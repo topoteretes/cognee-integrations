@@ -27,6 +27,8 @@ def inspector(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     module.HOOK_LOG = tmp_path / "hook.log"
     module.SERVER_LOG = tmp_path / "server.log"
+    module.HOOK_TRACE_LOG = tmp_path / "hook-trace.log"
+    module.HOOK_TRACE_SWITCH = tmp_path / "hook-trace.on"
     module.KEY_FILE = tmp_path / "api_key.json"
     return module
 
@@ -119,3 +121,61 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
     assert rows[0]["session"] == SESSION
     assert rows[0]["stages"][0]["stage"] == "distill_sessions"
     assert rows[1]["level"] == "error" and rows[1]["stages"] is None
+
+
+def test_hook_runs_are_rows_and_name_the_hook_of_each_plugin_event(inspector):
+    """With the runner's trace on, a row per hook run, and every event that hook
+    process logged carries the hook's name and session, so both filter together."""
+    trace = [
+        {
+            "ts": "2026-11-28T13:12:30+00:00",
+            "pid": 7,
+            "event": "hook_started",
+            "detail": {"hook": "Stop", "session": SESSION, "script": "send-unit.py"},
+        },
+        {
+            "ts": "2026-11-28T13:12:36+00:00",
+            "pid": 7,
+            "event": "hook_finished",
+            "detail": {
+                "hook": "Stop",
+                "session": SESSION,
+                "script": "send-unit.py",
+                "ms": 6012,
+                "outcome": "ok",
+                "printed": False,
+            },
+        },
+        {
+            "ts": "2026-11-28T13:12:40+00:00",
+            "pid": 8,
+            "event": "hook_started",
+            "detail": {"hook": "PostToolUse", "tool": "Bash", "script": "auto-review.py"},
+        },
+    ]
+    inspector.HOOK_TRACE_LOG.write_text("\n".join(json.dumps(line) for line in trace) + "\n")
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("coding_unit_captured", {"traces": 5}, pid=7, ts="2026-11-28T13:12:35+00:00"),
+                # Logged before pid 7's hook started (a reused pid): not attributed.
+                _hook("old_event", {}, pid=7, ts="2026-11-28T09:00:00+00:00"),
+                _hook("untraced_event", {}, pid=99),
+            ]
+        )
+        + "\n"
+    )
+    snapshot = inspector.snapshot()
+    assert snapshot["hook_tracing"] is False
+    rows = {row["title"]: row for row in snapshot["events"]}
+    finished = rows["Stop: send-unit.py (6012 ms, ok)"]
+    assert finished["source"] == "hook" and finished["hook"] == "Stop"
+    assert finished["session"] == SESSION
+    running = rows["PostToolUse [Bash]: auto-review.py (started, not finished)"]
+    assert running["hook"] == "PostToolUse"
+    assert rows["coding_unit_captured"]["hook"] == "Stop"
+    assert rows["coding_unit_captured"]["session"] == SESSION
+    assert rows["old_event"]["hook"] == "" and rows["untraced_event"]["hook"] == ""
+
+    inspector.HOOK_TRACE_SWITCH.write_text("")
+    assert inspector.snapshot()["hook_tracing"] is True

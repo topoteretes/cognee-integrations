@@ -16,6 +16,12 @@ Settings (environment):
     INSPECTOR_SERVER_LOG   server log to tail (default: the console log of the
                            server the plugin starts)
     INSPECTOR_HOOK_LOG     hook event log (default: the plugin's hook.log)
+
+Hook runs ("which hook fired, for how long, how it ended") come from the hook
+runner's trace, which is off by default. Turn it on and off with:
+
+    touch ~/.cognee-plugin/claude-code/hook-trace.on
+    rm ~/.cognee-plugin/claude-code/hook-trace.on
 """
 
 from __future__ import annotations
@@ -37,6 +43,8 @@ HOOK_LOG = Path(os.environ.get("INSPECTOR_HOOK_LOG") or PLUGIN_DIR / "claude-cod
 SERVER_LOG = Path(
     os.environ.get("INSPECTOR_SERVER_LOG") or PLUGIN_DIR / "claude-code/server-console.log"
 )
+HOOK_TRACE_LOG = HOOK_LOG.with_name("hook-trace.log")
+HOOK_TRACE_SWITCH = HOOK_LOG.with_name("hook-trace.on")
 PAGE = Path(__file__).with_name("index.html")
 
 
@@ -102,7 +110,71 @@ def _session_of(detail) -> str:
     return ""
 
 
-def hook_events() -> list[dict]:
+def _json_lines(path: Path) -> list[dict]:
+    events = []
+    for line in _tail(path):
+        start = line.find("{")
+        if start < 0:
+            continue
+        try:
+            event = json.loads(line[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def hook_runs() -> tuple[list[dict], dict]:
+    """The hook runner's trace: one row per finished run, one per run still going.
+
+    Also returns ``{pid: [(started ts, hook), ...]}`` so the events a hook
+    process logged can be shown under the hook that ran it.
+    """
+    rows, started, hook_by_pid = [], {}, {}
+    for event in _json_lines(HOOK_TRACE_LOG):
+        detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+        pid, ts = event.get("pid"), str(event.get("ts") or "")[:19]
+        hook = str(detail.get("hook") or "") or "(no event name)"
+        if event.get("event") == "hook_started":
+            started[pid] = (ts, detail)
+            hook_by_pid.setdefault(pid, []).append((ts, hook))
+            continue
+        if event.get("event") != "hook_finished":
+            continue
+        started.pop(pid, None)
+        outcome = str(detail.get("outcome") or "")
+        rows.append(_hook_row(ts, pid, hook, detail, f"{detail.get('ms')} ms, {outcome}", outcome))
+    for pid, (ts, detail) in started.items():
+        hook = str(detail.get("hook") or "") or "(no event name)"
+        rows.append(_hook_row(ts, pid, hook, detail, "started, not finished", ""))
+    return rows, hook_by_pid
+
+
+def _hook_row(ts, pid, hook, detail, state, outcome) -> dict:
+    tool = f" [{detail['tool']}]" if detail.get("tool") else ""
+    return {
+        "ts": ts,
+        "source": "hook",
+        "level": "error" if outcome.startswith("crashed") else "info",
+        "title": f"{hook}{tool}: {detail.get('script')} ({state})",
+        "pid": pid,
+        "hook": hook,
+        "session": str(detail.get("session") or "").replace("claude_", ""),
+        "detail": _redact(detail),
+    }
+
+
+def _hook_of(hook_by_pid: dict, pid, ts: str) -> str:
+    """The hook whose run (same pid, latest start not after ``ts``) logged an event."""
+    name = ""
+    for started, hook in hook_by_pid.get(pid, []):
+        if started <= ts:
+            name = hook
+    return name
+
+
+def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
     rows, session_by_pid = [], {}
     for line in _tail(HOOK_LOG):
         start = line.find("{")
@@ -128,6 +200,7 @@ def hook_events() -> list[dict]:
                 "level": level,
                 "title": name,
                 "pid": pid,
+                "hook": _hook_of(hook_by_pid or {}, pid, str(event.get("ts") or "")[:19]),
                 "session": session,
                 "detail": detail,
             }
@@ -217,13 +290,20 @@ def server_health() -> dict:
 
 def snapshot() -> dict:
     runs, runs_error = server_runs()
-    events = hook_events() + server_log() + runs
+    runs_of_hooks, hook_by_pid = hook_runs()
+    plugin_events = hook_events(hook_by_pid)
+    # A traced run names its session; give it to that process's other events too.
+    session_by_pid = {row["pid"]: row["session"] for row in runs_of_hooks if row["session"]}
+    for row in plugin_events:
+        row["session"] = row["session"] or session_by_pid.get(row["pid"], "")
+    events = runs_of_hooks + plugin_events + server_log() + runs
     events.sort(key=lambda row: row["ts"], reverse=True)
     return {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
         "server": SERVER,
         "health": server_health(),
         "runs_error": runs_error,
+        "hook_tracing": HOOK_TRACE_SWITCH.exists(),
         "events": events[:1500],
     }
 
