@@ -707,3 +707,40 @@ def test_a_traced_hook_that_exits_or_crashes_says_how_it_ended(host, tmp_path):
     assert outcomes == ["exit 2", "crashed: RuntimeError: boom"]
     # A payload that is not JSON gives a trace line without its fields.
     assert _trace_lines(host, tmp_path)[2]["detail"] == {"script": "crashing.py"}
+
+
+_REEXEC_HOOK = (
+    "import json, os, sys\n"
+    "if not os.environ.get('STUB_REEXECED'):\n"
+    "    # As _plugin_common._reexec_into_venv does: same script, through the runner.\n"
+    "    os.environ['STUB_REEXECED'] = '1'\n"
+    "    os.execv(sys.executable, [sys.executable, os.environ['COGNEE_HOOK_RUNNER'], *sys.argv])\n"
+    "payload = json.load(sys.stdin)\n"
+    "print(json.dumps({'session': payload['session_id'], 'reexeced': True}))\n"
+)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.execv starts a new process on Windows")
+def test_a_traced_hook_keeps_its_payload_across_the_plugins_reexec(host, tmp_path):
+    """The plugin re-executes each hook under its own interpreter before the hook
+    reads stdin. Tracing reads the payload first, so it must still be there for the
+    second process, and the run is one start and one end, with the payload's fields."""
+    script = tmp_path / "hook.py"
+    script.write_text(_REEXEC_HOOK)
+    _trace_on(host, tmp_path)
+    result = _run_runner(host, tmp_path, script, stdin=_PAYLOAD)
+    assert json.loads(result.stdout) == {"session": "s-1", "reexeced": True}
+    started, finished = _trace_lines(host, tmp_path)
+    assert (started["event"], finished["event"]) == ("hook_started", "hook_finished")
+    assert finished["detail"]["hook"] == "PostToolUse"
+    assert finished["detail"]["session"] == "s-1"
+    assert finished["detail"]["outcome"] == "ok"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.execv starts a new process on Windows")
+def test_an_untraced_hook_reexecs_as_before(host, tmp_path):
+    script = tmp_path / "hook.py"
+    script.write_text(_REEXEC_HOOK)
+    result = _run_runner(host, tmp_path, script, stdin=_PAYLOAD)
+    assert json.loads(result.stdout) == {"session": "s-1", "reexeced": True}
+    assert _trace_lines(host, tmp_path) == []
