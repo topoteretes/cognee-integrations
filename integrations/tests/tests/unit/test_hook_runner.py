@@ -371,3 +371,77 @@ def test_claude_code_hooks_run_under_the_powershell_fallback(
         )
         assert result.returncode == 0, f"{event}: {result.stderr.decode('utf-8', 'replace')}"
         assert len(_records(calls)) == 1, event
+
+
+# --- hook tracing (a development aid, off by default) ---------------------------
+
+
+def _trace_lines(suite, home: Path) -> list[dict]:
+    path = home / ".cognee-plugin" / suite.state_subdir / "hook-trace.log"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _trace_on(suite, home: Path) -> None:
+    state = home / ".cognee-plugin" / suite.state_subdir
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "hook-trace.on").write_text("")
+
+
+_ECHO_HOOK = (
+    "import json, sys\n"
+    "payload = json.load(sys.stdin)\n"
+    "print(json.dumps({'session': payload['session_id']}))\n"
+)
+_PAYLOAD = json.dumps(
+    {"session_id": "s-1", "hook_event_name": "PostToolUse", "tool_name": "Bash", "prompt": "secret"}
+)
+
+
+def test_tracing_is_off_unless_switched_on(host, tmp_path):
+    script = tmp_path / "hook.py"
+    script.write_text(_ECHO_HOOK)
+    result = _run_runner(host, tmp_path, script, stdin=_PAYLOAD)
+    assert json.loads(result.stdout) == {"session": "s-1"}
+    assert _trace_lines(host, tmp_path) == []
+
+
+def test_a_traced_hook_logs_its_start_and_end_and_still_gets_its_payload(host, tmp_path):
+    script = tmp_path / "hook.py"
+    script.write_text(_ECHO_HOOK)
+    _trace_on(host, tmp_path)
+    result = _run_runner(host, tmp_path, script, "--stop", stdin=_PAYLOAD)
+    # The payload is read for the trace and handed on to the hook unchanged.
+    assert json.loads(result.stdout) == {"session": "s-1"}
+    started, finished = _trace_lines(host, tmp_path)
+    assert started["event"] == "hook_started" and finished["event"] == "hook_finished"
+    assert started["pid"] == finished["pid"]
+    assert started["detail"] == {
+        "hook": "PostToolUse",
+        "session": "s-1",
+        "tool": "Bash",
+        "script": "hook.py --stop",
+    }
+    assert finished["detail"]["outcome"] == "ok" and finished["detail"]["printed"] is True
+    assert isinstance(finished["detail"]["ms"], int)
+    # Names only: nothing of the prompt or the tool input is written.
+    assert "secret" not in json.dumps([started, finished])
+
+
+def test_a_traced_hook_that_exits_or_crashes_says_how_it_ended(host, tmp_path):
+    _trace_on(host, tmp_path)
+    exiting = tmp_path / "exiting.py"
+    exiting.write_text("import sys\nsys.exit(2)\n")
+    assert _run_runner(host, tmp_path, exiting, stdin=_PAYLOAD).returncode == 2
+    crashing = tmp_path / "crashing.py"
+    crashing.write_text("raise RuntimeError('boom')\n")
+    assert _run_runner(host, tmp_path, crashing, stdin="not json").returncode == 0
+    outcomes = [
+        line["detail"]["outcome"]
+        for line in _trace_lines(host, tmp_path)
+        if line["event"] == "hook_finished"
+    ]
+    assert outcomes == ["exit 2", "crashed: RuntimeError: boom"]
+    # A payload that is not JSON gives a trace line without its fields.
+    assert _trace_lines(host, tmp_path)[2]["detail"] == {"script": "crashing.py"}

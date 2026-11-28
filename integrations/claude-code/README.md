@@ -1515,7 +1515,9 @@ Shared state (used by both Claude Code and Codex plugins):
 
 `tools/inspector/inspector.py` serves a local, read-only page (http://127.0.0.1:8030) with
 one live timeline of the plugin's hook events, the server's pipeline runs (improve stages
-included), the enola commands it ran and its errors, each row with its session. See
+included), the enola commands it ran and its errors, each row with its session. With hook
+tracing on (`touch ~/.cognee-plugin/claude-code/hook-trace.on`; off by default) the hook
+runner also records every hook run, and the page filters by hook. See
 [`tools/inspector/README.md`](tools/inspector/README.md).
 
 ## Usage metrics

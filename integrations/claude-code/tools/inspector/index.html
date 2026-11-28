@@ -7,7 +7,7 @@
 <style>
   :root {
     --bg: #14161a; --panel: #1c1f25; --line: #2a2e36; --text: #e6e8ec; --dim: #8b93a1;
-    --plugin: #6ea8fe; --server: #b392f0; --enola: #f0b35a; --run: #57c7a3; --error: #ff6b6b;
+    --plugin: #6ea8fe; --server: #b392f0; --enola: #f0b35a; --run: #57c7a3; --hook: #ff9ecb; --error: #ff6b6b;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -30,6 +30,8 @@
   .server .dot, .dot.server { background: var(--server); }
   .enola .dot, .dot.enola { background: var(--enola); }
   .run .dot, .dot.run { background: var(--run); }
+  .hook .dot, .dot.hook { background: var(--hook); }
+  .hooktag { color: var(--dim); font-size: 12px; margin-left: 8px; }
   button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
            border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
   button:hover { border-color: var(--dim); }
@@ -66,7 +68,9 @@
   <div class="controls">
     <input type="text" id="q" placeholder="Filter text (event, file, error…)" aria-label="Filter text">
     <select id="session" aria-label="Session"><option value="">All sessions</option></select>
-    <label class="chip plugin"><input type="checkbox" data-src="plugin" checked><span class="dot"></span>Plugin hooks</label>
+    <select id="hook" aria-label="Hook"><option value="">All hooks</option></select>
+    <label class="chip hook"><input type="checkbox" data-src="hook" checked><span class="dot"></span>Hook runs</label>
+    <label class="chip plugin"><input type="checkbox" data-src="plugin" checked><span class="dot"></span>Plugin events</label>
     <label class="chip run"><input type="checkbox" data-src="run" checked><span class="dot"></span>Server runs</label>
     <label class="chip enola"><input type="checkbox" data-src="enola" checked><span class="dot"></span>enola</label>
     <label class="chip server"><input type="checkbox" data-src="server" checked><span class="dot"></span>Server log</label>
@@ -84,12 +88,13 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;",
 const local = ts => { const d = new Date(ts + "Z"); return isNaN(d) ? ts : d; };
 
 function render() {
-  const q = $("q").value.trim().toLowerCase(), session = $("session").value;
+  const q = $("q").value.trim().toLowerCase(), session = $("session").value, hook = $("hook").value;
   const sources = new Set([...document.querySelectorAll("[data-src]")].filter(c => c.checked).map(c => c.dataset.src));
   const errorsOnly = $("errors").checked, quiet = $("quiet").checked;
   const rows = data.events.filter(e =>
     sources.has(e.source) &&
     (!session || e.session === session) &&
+    (!hook || e.hook === hook) &&
     (!errorsOnly || e.level === "error") &&
     (!quiet || e.source !== "plugin" || e.level === "error" || !ROUTINE.test(e.title)) &&
     (!q || (e.title + " " + JSON.stringify(e.detail || {})).toLowerCase().includes(q)));
@@ -105,7 +110,7 @@ function render() {
       ${e.session
         ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
-      <span class="title">${esc(e.title)}</span>`;
+      <span class="title">${esc(e.title)}${e.hook && e.source !== "hook" ? `<span class="hooktag">${esc(e.hook)}</span>` : ""}</span>`;
     if (open.has(key)) {
       if (e.stages) {
         html += `<table class="stages">` + e.stages.map(s =>
@@ -116,6 +121,12 @@ function render() {
     html += `</div>`;
   });
   $("list").innerHTML = html || `<div class="empty">Nothing matches. Clear the filters, or run something in Claude Code.</div>`;
+}
+
+function fillHooks() {
+  const current = $("hook").value, names = [...new Set(data.events.map(e => e.hook).filter(Boolean))].sort();
+  $("hook").innerHTML = `<option value="">All hooks</option>` + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  $("hook").value = names.includes(current) ? current : "";
 }
 
 function fillSessions() {
@@ -137,8 +148,9 @@ async function refresh() {
     $("status").innerHTML = `Server <b>${esc(data.server)}</b>: <b class="${ok ? "" : "bad"}">${esc(h.status || "?")}</b>` +
       (ok ? ` · ${esc(h.version || "")} · ${caps}` : "") +
       (data.runs_error ? ` · <span class="bad">runs not loaded: ${esc(data.runs_error)}</span>` : "") +
+      ` · hook tracing <b>${data.hook_tracing ? "on" : "off"}</b>` +
       ` · ${data.events.length} events · updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
-    fillSessions(); render();
+    fillSessions(); fillHooks(); render();
   } catch (error) {
     $("status").innerHTML = `<span class="bad">Inspector server not reachable.</span>`;
   }
@@ -151,7 +163,7 @@ $("list").addEventListener("click", ev => {
   const row = ev.target.closest(".row"); if (!row) return;
   const key = row.dataset.key; open.has(key) ? open.delete(key) : open.add(key); render();
 });
-["q", "session", "errors", "quiet"].forEach(id => $(id).addEventListener("input", render));
+["q", "session", "hook", "errors", "quiet"].forEach(id => $(id).addEventListener("input", render));
 document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", render));
 $("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; if (!paused) refresh(); });
 refresh(); setInterval(refresh, 2500);

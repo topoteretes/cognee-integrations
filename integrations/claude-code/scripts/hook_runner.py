@@ -18,7 +18,11 @@ The runner:
   ``~/.cognee-plugin/<plugin>/hook-crash.log`` (the temp dir if no home can be
   resolved), prints one line to stderr, surfaces a rate-limited
   ``systemMessage`` so the user learns memory is off, and exits 0;
-* leaves an explicit ``sys.exit(code)`` from the script untouched.
+* leaves an explicit ``sys.exit(code)`` from the script untouched;
+* with hook tracing on (the file ``hook-trace.on`` exists in the plugin's state
+  dir), appends one ``hook_started`` and one ``hook_finished`` line per run to
+  ``hook-trace.log`` there: the host's event, the script, the session, the tool,
+  how long it took and how it ended. Off by default; a development aid.
 
 Stdlib only, and nothing from the plugin is imported here: this file has to
 work precisely when the plugin's own modules don't. The Claude Code, Codex and
@@ -46,6 +50,10 @@ _REPORTED_NAME = "hook-crash-reported.json"
 _REPORT_INTERVAL_SECONDS = 3600
 #: Read by _plugin_common._reexec_into_venv so the venv re-exec keeps the runner.
 RUNNER_ENV = "COGNEE_HOOK_RUNNER"
+#: Hook tracing: on while this file exists in the state dir (touch it, remove it).
+_TRACE_SWITCH_NAME = "hook-trace.on"
+_TRACE_LOG_NAME = "hook-trace.log"
+_TRACE_LOG_MAX_BYTES = 2_000_000
 
 
 def _log_dir() -> str:
@@ -160,6 +168,67 @@ def _report(script: str, summary: str, detail: str, stdout: _WriteTracker) -> in
     return 0
 
 
+def _trace_enabled(log_dir: str) -> bool:
+    try:
+        return os.path.exists(os.path.join(log_dir, _TRACE_SWITCH_NAME))
+    except Exception:
+        return False
+
+
+def _trace_payload() -> dict:
+    """The fields of the host's payload a trace line names, read without losing it.
+
+    The payload arrives once, on stdin, and the hook script reads it itself, so
+    the text is put back as a fresh stream. An unreadable or non-JSON payload
+    gives no fields; the script then sees exactly what the host sent.
+    """
+    import io
+
+    try:
+        raw = sys.stdin.read()
+    except Exception:
+        return {}
+    sys.stdin = io.StringIO(raw)
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    fields = {}
+    for name, key in (
+        ("hook", "hook_event_name"),
+        ("session", "session_id"),
+        ("tool", "tool_name"),
+        ("source", "source"),
+    ):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            fields[name] = value
+    return fields
+
+
+def _trace(log_dir: str, event: str, detail: dict) -> None:
+    """Append one trace line; same shape as the plugin's hook.log lines."""
+    path = os.path.join(log_dir, _TRACE_LOG_NAME)
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        if os.path.exists(path) and os.path.getsize(path) > _TRACE_LOG_MAX_BYTES:
+            os.replace(path, path + ".1")
+        line = json.dumps(
+            {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+                "pid": os.getpid(),
+                "event": event,
+                "detail": detail,
+            }
+        )
+        with open(path, "a", encoding="utf-8", errors="backslashreplace") as handle:
+            handle.write(line + "\n")
+    except Exception:
+        pass
+
+
 def main(argv: list) -> int:
     _force_utf8_stdio()
     stdout = _WriteTracker(sys.stdout)
@@ -181,13 +250,31 @@ def main(argv: list) -> int:
     script_dir = os.path.dirname(script)
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
+
+    log_dir = _log_dir()
+    traced = None
+    if _trace_enabled(log_dir):
+        traced = _trace_payload()
+        traced["script"] = " ".join([os.path.basename(script), *argv[2:]])
+        _trace(log_dir, "hook_started", traced)
+    started = time.monotonic()
+
+    def finished(outcome: str) -> None:
+        if traced is not None:
+            detail = dict(traced, ms=int((time.monotonic() - started) * 1000), outcome=outcome)
+            detail["printed"] = bool(getattr(stdout, "written", False))
+            _trace(log_dir, "hook_finished", detail)
+
     try:
         runpy.run_path(script, run_name="__main__")
-    except SystemExit:
+    except SystemExit as exit_request:
+        finished("exit {}".format(exit_request.code if exit_request.code is not None else 0))
         raise  # the script chose its exit status
     except Exception as exc:
         summary = "{}: {}".format(type(exc).__name__, str(exc)[:200])
+        finished("crashed: " + summary)
         return _report(script, summary, traceback.format_exc(), stdout)
+    finished("ok")
     return 0
 
 

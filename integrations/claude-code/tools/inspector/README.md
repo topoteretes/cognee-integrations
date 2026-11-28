@@ -8,18 +8,35 @@ python3 integrations/claude-code/tools/inspector/inspector.py
 # open http://127.0.0.1:8030
 ```
 
-It merges four sources:
+It merges five sources:
 
 | Source | What it shows | Where it comes from |
 |---|---|---|
-| Plugin hooks | every event the plugin logs (prompt, recall, capture, lessons, review) | `~/.cognee-plugin/claude-code/hook.log` |
+| Hook runs | which hook fired (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd), with which script, for how long and how it ended | `~/.cognee-plugin/claude-code/hook-trace.log` (hook tracing, see below) |
+| Plugin events | every event the plugin logs (prompt, recall, capture, lessons, review) | `~/.cognee-plugin/claude-code/hook.log` |
 | Server runs | pipeline and operation runs; an improve run expands to its stages | `GET /api/v1/activity/pipeline-runs` |
 | enola | each enola command the server ran | the server log |
 | Server log | improve, distillation and code-graph lines, and errors | the server log |
 
-Every row shows the session it belongs to. Click a session id to show only that
+Every row shows the session it belongs to. The hook filter narrows the page to one hook
+(for example `Stop`): its runs and the events those runs logged. Click a session id to show only that
 session, click a row to expand its details. "Hide routine events" drops the plugin's
 bookkeeping events; "Errors only" keeps failures.
+
+## Hook tracing
+
+Hook runs are recorded only while hook tracing is on. It is off by default:
+
+```bash
+touch ~/.cognee-plugin/claude-code/hook-trace.on    # on, from the next hook
+rm ~/.cognee-plugin/claude-code/hook-trace.on       # off
+```
+
+While it is on, the hook runner appends two lines per hook run to `hook-trace.log`
+(started, finished) with the host's event name, the script, the session id, the tool
+name, the duration and the outcome. It writes names only, never the prompt, the tool
+input or the reply. The file is rotated to `hook-trace.log.1` at 2 MB. The page header
+says whether tracing is on.
 
 ## What it does not do
 
