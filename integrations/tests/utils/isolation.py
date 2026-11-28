@@ -33,6 +33,9 @@ from .suites import Suite
 ISOLATED_MODULES = (
     "config",
     "_plugin_common",
+    "_update_check",
+    "_state_sweep",
+    "_credits",
     "_cognee_client",
     "_env_file",
     "_logfiles",
@@ -54,6 +57,7 @@ ISOLATED_MODULES = (
     "_context_cache",
     "_remember_http",
     "_code_graph",
+    "_coding_memory",
     "_observer",
     "cognee_plugin",
     "cognee_statusline_render",

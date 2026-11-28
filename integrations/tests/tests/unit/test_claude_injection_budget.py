@@ -62,6 +62,34 @@ def test_required_header_larger_than_budget_is_explicit_error():
         budget.fit_sections([{"entries": ["header"], "required": True}], 1)
 
 
+def test_dropped_entries_name_exactly_what_did_not_fit():
+    # SDK-1098: the receipt marks these over_budget, so they must be recorded,
+    # in retrieval order, and never include required or uncounted entries.
+    low = [f"low {i} " + "x" * 300 for i in range(5)]
+    high = [f"high {i} " + "y" * 300 for i in range(3)]
+    _, stats = budget.fit_sections(
+        [
+            {"entries": ["header"], "required": True},
+            {"entries": ["instruction " + "z" * 3000], "priority": 100, "counted": False},
+            {"entries": high, "priority": 40},
+            {"entries": low, "priority": 10},
+        ],
+        1500,
+    )
+    kept = set(stats["entries"])
+    assert stats["dropped_entries"] == [e for e in high + low if e not in kept]
+    assert len(stats["dropped_entries"]) == stats["entries_dropped"] > 0
+    assert not any(e.startswith(("header", "instruction")) for e in stats["dropped_entries"])
+
+
+def test_duplicate_entries_are_dropped_by_count():
+    entry = "same " + "x" * 600
+    _, stats = budget.fit_sections(
+        [{"entries": ["header"], "required": True}, {"entries": [entry, entry, entry]}], 1400
+    )
+    assert stats["entries"].count(entry) + stats["dropped_entries"].count(entry) == 3
+
+
 @pytest.mark.parametrize(
     "value,expected", [("256", 1024), ("999999", 9000), ("5000", 5000), ("bad", 9000)]
 )
@@ -325,3 +353,61 @@ def test_graph_sections_render_shared_headings_once(lookup):
     assert passages in text
     assert text.index("Global retrieval context") < text.index("## Related facts")
     assert text.index("Global retrieval context") < text.index("## Relevant passages")
+
+
+def _marked_sections(lookup, budget_chars=9000):
+    from types import SimpleNamespace
+
+    keys = []
+    entries = [
+        {
+            "dataset_name": "live_context_support_agent_demo",
+            "text": "## Relevant passages\nsource: maya-7f3a-f50bfe3707aae01a3d822a46fb5e87ad\n"
+            "Maya ordered EU 39.\n---\nsource: text_a345aa1f23888b8ad9d6408014c1ac04\nUnnamed note."
+            "\n\n## Related facts\nMaya is a customer.",
+        },
+        {
+            "dataset_name": "live_context_support_agent_demo",
+            "text": "## Related facts\nThe order shipped.",
+        },
+        # An older server names no dataset: the item says where it came from.
+        {"text": "## Relevant passages\nsource: notes-2f1c\nRelease checklist."},
+    ]
+    sections = lookup._injection_sections({"graph_context": entries}, True, keys)
+    text, _ = budget.fit_sections(sections, budget_chars)
+    return SimpleNamespace(text=text, keys=keys)
+
+
+def test_marks_name_the_dataset_only(lookup):
+    # Items are marked with the dataset the server says they came from (SDK-1393),
+    # never with a document, and carry no mN.
+    out = _marked_sections(lookup)
+    ds = "[dataset live_context_support_agent_demo]"
+    assert f"{ds}\nsource: maya-7f3a" in out.text
+    assert f"{ds}\nsource: text_a345" in out.text
+    assert f"## Related facts {ds}\nMaya is a customer." in out.text
+    # A later block from the same dataset carries the mark on its first entry.
+    assert f"{ds}\nThe order shipped." in out.text
+    assert "[document]\nsource: notes-2f1c" in out.text
+    assert "document maya" not in out.text and "· dataset" not in out.text
+    assert "[m" not in out.text
+    # One key per item, each the exact text the item opens with.
+    assert len(out.keys) == 5
+    assert all(key in out.text for key in out.keys)
+
+
+def test_without_marks_nothing_is_collected(lookup):
+    keys = []
+    sections = lookup._injection_sections(
+        {"graph_context": [{"dataset_name": "d", "text": "## Related facts\n- x"}]}, False, keys
+    )
+    text, _ = budget.fit_sections(sections, 9000)
+    assert keys == [] and "[dataset" not in text
+
+
+def test_instruction_asks_for_the_dataset_line(lookup):
+    text = lookup.credit_instruction(False, 2)
+    assert "Cognee found 2 memories for this prompt" in text
+    assert "as [dataset <name>]" in text
+    assert "> Cognee memory: <what you remembered>, from the <dataset> dataset" in text
+    assert "<document>" not in text and "[mN]" not in text and "🧠" not in text

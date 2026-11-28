@@ -43,6 +43,7 @@ from _plugin_common import (
     _https_context,
     _reexec_into_venv,
     apply_cognee_env,
+    auto_recall_active,
     clear_server_pidfile,
     ensure_launch_record,
     get_session_key,
@@ -146,7 +147,7 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
-_PINNED_COGNEE_VERSION = "1.6.5"
+_PINNED_COGNEE_VERSION = "1.6.6"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
 # Maps a configured backend provider env var to the cognee package "extra" that
@@ -386,7 +387,7 @@ def _venv_cognee_version() -> str:
 
 
 # One distribution per extra whose presence in the venv proves that extra's
-# drivers are installed (verified against cognee 1.6.5's optional-dependencies:
+# drivers are installed (verified against cognee 1.6.6's optional-dependencies:
 # fastembed and codegraph are empty extras there, their packages being core).
 # Probing the venv is deliberately preferred over recording installed extras in
 # venv-ready.json: that marker is shared with plugins that don't know about
@@ -1265,10 +1266,23 @@ async def _ensure_agent_credentials_and_register(
     # sub-user, which is exactly the user the data plane operates as.
     user_id = await _user_id_via_api(service_url, api_key)
 
-    def _register() -> tuple[bool, dict]:
+    async def _register() -> tuple[bool, dict]:
         # Registration is a lifecycle counter + connection registry under the
         # effective identity. The connection handle IS the Cognee session id.
         # Under shared memory the binding is the canonical dataset's UUID.
+        if not shared.get("dataset_id"):
+            # Without a canonical id the dataset goes by NAME, which the server
+            # resolves only among the caller's existing datasets (cognee >=
+            # 1.6.3): a name that does not exist yet is refused with 403, and on
+            # a new account that is the default dataset. Create it first, as
+            # the identity that registers. Best-effort: when it fails, the
+            # registration reports the real error.
+            try:
+                await ensure_dataset_ready_via_api(
+                    service_url, api_key, str(config.get("dataset", "") or "").strip()
+                )
+            except Exception as exc:
+                hook_log("dataset_ensure_before_register_failed", {"error": str(exc)[:200]})
         return register_agent_via_http(
             agent_session_name=agent_session_name,
             session_id=session_id,
@@ -1276,13 +1290,20 @@ async def _ensure_agent_credentials_and_register(
             dataset_ids=[shared["dataset_id"]] if shared.get("dataset_id") else None,
         )
 
-    registered, registration = _register()
-    if not registered and registration.get("auth_failed") and agent_key:
+    def _refused(reg: dict) -> bool:
+        # A refused key (401/403) and a refused dataset (a 403 naming it) take
+        # the same path: the principal can still create the dataset and
+        # register. ``dataset_refused`` only changes what the user is told.
+        return bool(reg.get("auth_failed") or reg.get("dataset_refused"))
+
+    registered, registration = await _register()
+    if not registered and _refused(registration) and agent_key:
         # 401: the key itself is dead — revoked out-of-band (dashboard
         # disconnect or revoke) or pruned server-side. It is blocked so no
         # later hook reuses it, and replaced.
-        # 403: the key works but the server refused this registration; the key
-        # is kept — blocking it would make every launch mint another one.
+        # 403: the key works but the server refused this registration (the key
+        # or the dataset); the key is kept — blocking it would make every
+        # launch mint another one.
         key_rejected = registration.get("status_code") == 401
         replacement = ""
         if key_rejected:
@@ -1301,14 +1322,18 @@ async def _ensure_agent_credentials_and_register(
             os.environ["COGNEE_API_KEY"] = api_key
             config["api_key"] = api_key
             user_id = await _user_id_via_api(service_url, api_key)
-            registered, registration = _register()
+            registered, registration = await _register()
             if not registered and registration.get("status_code") == 401:
                 block_cached_agent_key(agent_key)
-        if not registered and registration.get("auth_failed"):
+        if not registered and _refused(registration):
             if plugin_identity_mode(config) == "enabled":
+                # Raised without an HTTP status, so the status line does not
+                # report an auth failure for a refused dataset.
                 raise RuntimeError(
                     "Plugin identity rejected and could not be replaced; owner fallback is disabled"
                     if key_rejected
+                    else "The server refused the dataset; owner fallback is disabled"
+                    if registration.get("dataset_refused")
                     else "Plugin identity was refused registration (403); owner fallback "
                     "is disabled"
                 )
@@ -1333,7 +1358,7 @@ async def _ensure_agent_credentials_and_register(
             os.environ["COGNEE_API_KEY"] = api_key
             config["api_key"] = api_key
             user_id = await _user_id_via_api(service_url, api_key)
-            registered, registration = _register()
+            registered, registration = await _register()
     # Optional lifecycle routes (older / minimal servers, lifecycle_supported is
     # False): the session runs unregistered rather than failing. Anything else
     # is a real failure on a server that has the route — raise with the HTTP
@@ -1341,6 +1366,10 @@ async def _ensure_agent_credentials_and_register(
     if not registered and registration.get("lifecycle_supported") is not False:
         status = registration.get("status_code")
         message = f"Failed to register session '{session_id}' on {service_url}."
+        if registration.get("dataset_refused"):
+            # The key works; the server refused the dataset. Raised without an
+            # HTTP status so the status line does not report an auth failure.
+            raise RuntimeError(f"{message} The server refused the dataset.")
         if status:
             raise urllib.error.HTTPError(service_url, status, message, None, None)
         raise RuntimeError(message)
@@ -2142,7 +2171,7 @@ async def _start(payload: dict | None = None) -> dict:
         file=sys.stderr,
     )
 
-    status_line = render_status_for_host(session_key)
+    status_line = render_status_for_host(session_key, auto_recall_active(session_key))
     return {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
@@ -2179,6 +2208,62 @@ def _update_nudge_suffix() -> str:
         f"\n\nCognee update available {installed} → {latest} — run "
         "your Antigravity plugin manager to update."
     )
+
+
+#: Said once per machine and dataset (SDK-1393): recall is auto by default, so
+#: a configured dataset no longer restricts it.
+RECALL_MODE_NOTICE = (
+    "Cognee: recall now searches every dataset you can read, not only `{dataset}` "
+    "(saves still go there). To keep recall on `{dataset}`, set "
+    "`COGNEE_PLUGIN_RECALL_MODE=pinned`, or ask to pin recall for this session. To "
+    "search one dataset once, name it in your request."
+)
+
+
+def _apply_recall_mode_notice(output: dict, payload: dict | None = None) -> dict:
+    """Tell a user whose configured dataset used to restrict recall that it no longer does.
+
+    Shown once per machine and dataset, in the message the user sees (not the
+    agent's context), when ``COGNEE_PLUGIN_DATASET`` names a non-default
+    dataset, ``COGNEE_PLUGIN_RECALL_MODE`` was never set (exported or in
+    ``~/.cognee/.env``) and this session has not pinned recall itself. Not on a
+    compaction, which lands mid-task.
+    """
+    if str((payload or {}).get("source") or "") == "compact":
+        return output
+    try:
+        import _plugin_common
+        from _recall_text import mark_notice_shown, notice_due
+        from config import _DEFAULTS
+
+        if os.environ.get("COGNEE_PLUGIN_RECALL_MODE", "").strip():
+            return output
+        dataset = str(load_config().get("dataset") or "").strip()
+        if not dataset or dataset == _DEFAULTS["dataset"]:
+            return output
+        if not _plugin_common.auto_recall_active(get_session_key()):
+            return output
+        # The resume notice's once-only marker, keyed by the dataset.
+        marker = f"recall-mode:{dataset}"
+        if not notice_due(_plugin_common._PLUGIN_DIR, marker, 1.0):
+            return output
+        mark_notice_shown(_plugin_common._PLUGIN_DIR, marker, 1.0)
+    except Exception as exc:
+        hook_log("recall_mode_notice_failed", {"error": str(exc)[:200]})
+        return output
+    hook_log("recall_mode_notice_shown", {"dataset": dataset})
+    message = RECALL_MODE_NOTICE.format(dataset=dataset)
+    result = dict(output or {})
+    hso = dict(result.get("hookSpecificOutput") or {})
+    hso.setdefault("hookEventName", "SessionStart")
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+    result["hookSpecificOutput"] = hso
+    # The user sees the top-level systemMessage (where Claude Code documents it,
+    # and where the Antigravity adapter reads it).
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
+    return result
 
 
 def main():
@@ -2221,6 +2306,7 @@ def main():
         hook_log("session_start_exception", {"error": str(exc)[:200]})
     output = _apply_host_python_warning(output)
     output = _apply_key_limit_warning(output)
+    output = _apply_recall_mode_notice(output, payload)
     print(json.dumps(output))
 
 

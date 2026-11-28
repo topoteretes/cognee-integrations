@@ -32,17 +32,16 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 import _plugin_common
 from _cloud_worker import enabled as cloud_enabled
-from _evidence import evidence_items, render_item, write_receipt
+from _evidence import append_receipt, evidence_items, render_item
 from _injection_budget import fit_sections, injection_limit
 from _plugin_common import (
     DEFINITIVE_FAILURE_STATES,
     _float_env,
     authed_liveness,
+    auto_recall_active,
     buffered_saves_segments,
-    cached_readable_datasets,
     clear_payment_required,
     clear_slow_streak,
-    cross_dataset_search_command,
     elapsed_ms,
     get_session_key,
     hook_log,
@@ -51,7 +50,6 @@ from _plugin_common import (
     mark_recall_slow,
     mark_server_ready,
     notify,
-    other_readable_datasets,
     outage_header,
     phase_begin,
     phase_end,
@@ -78,7 +76,6 @@ from _plugin_common import (
 from _recall_http import DOWN, SLOW, classify_transport_exception
 from _recall_text import (
     PASSAGE_SEPARATOR,
-    MemoryTags,
     begin_turn,
     code_facts,
     credit_enabled,
@@ -86,12 +83,14 @@ from _recall_text import (
     format_code_facts,
     has_credited,
     is_session_transcript,
+    item_mark,
+    mark_injected,
     passage_origin,
     split_passages,
     split_sections,
     trim_recall_text,
 )
-from config import get_dataset, get_session_id, load_config
+from config import coding_memory_enabled, get_dataset, get_session_id, load_config
 
 #: Per-field caps for recall-audit.log lines (characters).
 _AUDIT_PROMPT_CHARS = 2000
@@ -112,60 +111,6 @@ TRUNCATE_RETURN = 400
 # Smallest deadline worth dispatching; with less budget than this, nothing is
 # fired rather than sending every scope a doomed request.
 MIN_SCOPE_TIMEOUT = 0.2
-
-# Cross-dataset search hint. Recall reads the active dataset only, and whether
-# what came back actually answers the user is a judgement only the model can
-# make — graph retrieval is nearest-neighbour, so it returns *something* from
-# any populated dataset, and "zero hits" never happens in practice. So every
-# prompt the server answered carries the list of the other readable datasets
-# and how to run a one-off graph search on one (not a switch), worded for the
-# model to act on only when memory did not answer. The listing comes from the
-# per-plugin cache (``cached_readable_datasets``) and is refreshed only when
-# stale, inside what is left of the recall budget. Every other readable dataset
-# is named: nothing ranks them, so the user picks. The model must not switch on
-# its own, but a bare "Do not switch datasets." also beat users who asked for a
-# switch in plain words, so the line names the switch skill for that case.
-# COGNEE_RECALL_DATASET_HINT=off disables the hint.
-
-
-def _dataset_hint_enabled() -> bool:
-    raw = os.environ.get("COGNEE_RECALL_DATASET_HINT", "").strip().lower()
-    return raw not in ("0", "false", "off", "no")
-
-
-def _format_dataset_hint(active: str, others: list) -> str:
-    rows = "\n".join(f"  - {row.get('name', '')} [{row.get('id', '')}]" for row in others)
-    return (
-        f"Other Cognee datasets you can search (active: {active or 'unknown'}):\n{rows}\n"
-        "Memory above was recalled from the active dataset only. If the user is asking to recall "
-        "something and that context does not answer it, do not conclude that memory has nothing: "
-        "ask which of these datasets to search, with AskUserQuestion (single select, the dataset "
-        'names as options; more than four → the first three plus a "More…" option and page on '
-        "the next question; say in the question that they can also decline). Do not switch "
-        "datasets on your own; if the user asks to switch, use "
-        "/cognee-memory:cognee-switch-datasets. Then run the graph-only search on their choice "
-        "and say which dataset the answer came from:\n"
-        f"  {cross_dataset_search_command()}"
-    )
-
-
-def _other_datasets_hint(active: str, active_ids: list, service_url: str, deadline: float) -> str:
-    """The hint block, or "" when there is no other dataset to offer.
-
-    Cache first; one bounded network refresh only when the cache is stale and
-    the recall budget still has room for an honest attempt.
-    """
-    remaining = deadline - time.monotonic()
-    rows = cached_readable_datasets(
-        service_url=service_url,
-        refresh=remaining >= MIN_SCOPE_TIMEOUT,
-        timeout=max(MIN_SCOPE_TIMEOUT, min(2.0, remaining)),
-    )
-    others = other_readable_datasets(rows, active, active_ids)
-    if not others:
-        return ""
-    hook_log("recall_dataset_hint", {"active": active, "offered": len(others)})
-    return _format_dataset_hint(active, others)
 
 
 def _load_session_id() -> str:
@@ -263,6 +208,44 @@ def _line_entries(text: str) -> list[str]:
     return entries
 
 
+def _answer_entries(text: str) -> list[str]:
+    """A server answer as its lines, to be joined back with a single newline.
+
+    An answer is one text, not a list of records: ``_line_entries`` would make
+    every line its own entry and the section would join them with a blank line,
+    which breaks a table or a list. Here a line that follows a blank line
+    carries that blank line with it, so the entries joined with ``"\n"`` read
+    as the answer the server wrote, and the budget still drops whole lines
+    from the end. Fenced code stays one entry.
+    """
+    entries, pending = [], []
+    fence = ""
+    gap = False
+
+    def push(entry):
+        entries.append("\n" + entry if gap and entries else entry)
+
+    for line in text.strip().splitlines():
+        stripped = line.strip()
+        marker = re.match(r"^(`{3,}|~{3,})", stripped)
+        if fence:
+            pending.append(line)
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
+                push("\n".join(pending))
+                pending, fence, gap = [], "", False
+        elif marker:
+            pending.append(line)
+            fence = marker[1]
+        elif stripped:
+            push(line)
+            gap = False
+        else:
+            gap = True
+    if pending:
+        push("\n".join(pending))
+    return entries
+
+
 def _entry_origin(source: str, entry: dict) -> str:
     """Where a non-graph recall item came from, in a few words for its tag."""
     if source == "code":
@@ -278,42 +261,63 @@ def _entry_origin(source: str, entry: dict) -> str:
 
 
 def _injection_sections(
-    by_source: dict, tags: MemoryTags | None = None, labels: dict | None = None
+    by_source: dict,
+    marks: bool = False,
+    keys: list | None = None,
+    answer: bool = False,
 ) -> list[dict]:
     """Expose bare records; shared labels belong to one section heading.
 
-    With ``tags``, every item carries its credit tag (SDK-1071): an evidence
-    item, passage, session turn or trace on its own first line, a block of
-    entities, facts or other lines on its heading. Tags are only assigned
-    here; ``labels`` collects each ``[mN · origin]`` so the caller can count
-    the ones that survive the budget and dedupe as shown.
+    With ``answer`` (COGNEE_RECALL_ANSWER) a graph result that is not a
+    retrieved context is the server's answer: it is one text, not a list of
+    records, so it keeps its line breaks and is never deduplicated against
+    what earlier prompts injected.
+
+    With ``marks``, every item carries a mark saying where it came from
+    (SDK-1071): an evidence item, passage, session turn or trace on its own
+    first line, a block of entities, facts or other lines on its heading. A
+    graph item names the dataset the server says it came from, ``[dataset
+    <name>]`` (SDK-1393); any other item, or a graph item from a server that
+    names no dataset, its origin, ``[agent trace, …]``. ``keys`` collects the
+    exact text each marked item opens with, so the caller can count the ones
+    that survive the budget and dedupe.
     """
     grouped = {}
+    # The dataset the server says the current graph result came from.
+    result_dataset = [""]
 
-    def label(kind, origin, text, ident=""):
-        if tags is None:
+    def label(origin):
+        if not marks:
             return ""
-        tag = tags.assign(kind, origin, text, ident)
-        text = f"[{tag} · {origin}]"
-        if labels is not None:
-            labels[text] = tag
-        return text
+        return item_mark(origin, result_dataset[0])
 
-    def tagged(text, kind, origin, ident=""):
-        mark = label(kind, origin, text, ident)
-        return f"{mark}\n{text}" if mark else text
+    def remember(key):
+        if keys is not None and key not in keys:
+            keys.append(key)
 
-    def add_block(source, kind, title, priority, entries, result_id, mark):
-        """One tag for a block of entries: on the heading, or on the block's first
+    def tagged(text, origin):
+        mark = label(origin)
+        if not mark:
+            return text
+        marked = f"{mark}\n{text}"
+        remember(marked)
+        return marked
+
+    def add_block(source, kind, title, priority, entries, result_id, mark, **section):
+        """One mark for a block of entries: on the heading, or on the block's first
         entry when an earlier result already gave the section its heading."""
         if mark and entries:
             if (source, kind) in grouped:
                 entries = [f"{mark}\n{entries[0]}"] + entries[1:]
+                remember(entries[0])
             else:
                 title = f"{title} {mark}"
-        add(source, kind, title, priority, entries, result_id)
+                # ``fit_sections`` renders a section as its title, a newline and
+                # its entries: the block opens the section.
+                remember(f"{title}\n{entries[0]}")
+        add(source, kind, title, priority, entries, result_id, **section)
 
-    def add(source, kind, title, priority, entries, result_id, separator="\n\n"):
+    def add(source, kind, title, priority, entries, result_id, separator="\n\n", dedupe=True):
         section = grouped.setdefault(
             (source, kind),
             {
@@ -321,8 +325,15 @@ def _injection_sections(
                 "entries": [],
                 "priority": priority,
                 "source": source,
+                # Named per entry in the receipt (SDK-1098).
+                "kind": kind,
                 "entry_ids": {},
                 "separator": separator,
+                # False for an answer: the injection ledger drops an entry an
+                # earlier prompt already injected, which would take the lines
+                # two answers share (a conclusion, "Evidence:", a source) out
+                # of the later one.
+                "dedupe": dedupe,
             },
         )
         for entry in entries:
@@ -338,6 +349,8 @@ def _injection_sections(
         ("trace", "=== Prior agent trace ===", 10),
     ):
         for result_id, entry in enumerate(by_source.get(source, [])):
+            dataset_name = str(entry.get("dataset_name") or "").strip()
+            result_dataset[0] = dataset_name if source == "graph_context" else ""
             items = evidence_items(entry)
             available = [(render_item(item), item) for item in items or []]
             available = [(text, item) for text, item in available if text]
@@ -347,8 +360,7 @@ def _injection_sections(
                 for text, item in available:
                     derived = (item.get("source") or {}).get("derived")
                     origin = "derived graph evidence" if derived else "source evidence"
-                    # Keyed by its citation: the same evidence keeps its tag.
-                    text = tagged(text, "evidence", origin, str(item.get("citation") or ""))
+                    text = tagged(text, origin)
                     add(source, "evidence", title, priority, [text], result_id)
                     grouped[(source, "evidence")].setdefault("evidence", {})[text] = item
                 continue
@@ -373,11 +385,11 @@ def _injection_sections(
                                     "entities": "knowledge graph entities",
                                     "facts": "knowledge graph facts",
                                 }[kind]
-                                mark = label(kind, origin, parts[kind])
+                                mark = label(origin)
                                 add_block(source, kind, label_, rank, entries, result_id, mark)
                                 continue
                             passages = [
-                                tagged(p, "passage", passage_origin(p))
+                                (tagged(p, passage_origin(p)), is_session_transcript(p))
                                 for p in split_passages(parts[kind])
                             ]
                             # Raw turns bridged from other sessions are the bulk and
@@ -388,7 +400,7 @@ def _injection_sections(
                                 kind,
                                 label_,
                                 rank,
-                                [p for p in passages if not is_session_transcript(_untag(p))],
+                                [p for p, transcript in passages if not transcript],
                                 result_id,
                                 PASSAGE_SEPARATOR,
                             )
@@ -398,39 +410,34 @@ def _injection_sections(
                                 "=== Cognee memory: transcripts ===\n[cognee-memory]\n"
                                 "## Passages from other sessions",
                                 rank - 1,
-                                [p for p in passages if is_session_transcript(_untag(p))],
+                                [p for p, transcript in passages if transcript],
                                 result_id,
                                 PASSAGE_SEPARATOR,
                             )
+                    continue
+                if answer:
+                    add_block(
+                        source,
+                        "answer",
+                        title + "\n[cognee-memory]",
+                        priority,
+                        _answer_entries(text),
+                        result_id,
+                        label(_entry_origin(source, entry)),
+                        separator="\n",
+                        dedupe=False,
+                    )
                     continue
             formatted = _format_entry(entry)
             origin = _entry_origin(source, entry)
             if source in {"graph_context", "code", "session_context"}:
                 prefix, _, body = formatted.partition("\n")
-                mark = label(source, origin, formatted)
+                mark = label(origin)
                 block = _line_entries(body)
                 add_block(source, "body", title + "\n" + prefix, priority, block, result_id, mark)
             else:
-                # An earlier turn or trace is known by its server id, so it keeps
-                # its tag when recalled again.
-                ident = str(entry.get("qa_id") or entry.get("trace_id") or "")
-                add(
-                    source,
-                    "body",
-                    title,
-                    priority,
-                    [tagged(formatted, source, origin, ident)],
-                    result_id,
-                )
+                add(source, "body", title, priority, [tagged(formatted, origin)], result_id)
     return list(grouped.values())
-
-
-def _untag(text: str) -> str:
-    """``text`` without the credit tag line ``_injection_sections`` put on it."""
-    first, sep, rest = text.partition("\n")
-    if sep and first.startswith("[m") and " · " in first and first.endswith("]"):
-        return rest
-    return text
 
 
 def _recall_output(context: str, notice: str = "") -> dict:
@@ -523,15 +530,37 @@ async def _run(prompt: str, cwd: str = "", notice: str = "") -> dict | None:
         phase_end("recalling", count=total or 0, ok=total is not None)
 
 
+#: Scopes every prompt dispatches; a skipped recall reports them (SDK-1098).
+_BASE_SCOPES = ("graph", "session_context")
+
+
+def _skipped_receipt(prompt: str, service_url: str, skipped: str) -> None:
+    """Receipt for a prompt whose recall never reached the server, so the
+    history shows the gap instead of missing the prompt (SDK-1098)."""
+    key = get_session_key()
+    if not key:
+        return
+    try:
+        append_receipt(
+            key,
+            cognee_session_id=_load_session_id() or "",
+            prompt=prompt,
+            server_url=service_url,
+            per_scope={s: {"hits": 0, "elapsed_ms": 0, "skipped": True} for s in _BASE_SCOPES},
+            skipped=skipped,
+        )
+    except (OSError, ValueError) as exc:
+        hook_log("injection_receipt_failed", {"error": str(exc)[:200]})
+
+
 async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | None, int | None]:
     if credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT):
-        # First, so a recall that returns early leaves this turn with no tags
-        # and the Stop hook cannot check the answer against the previous
-        # turn's (SDK-1071).
+        # First, so a recall that returns early is not an injected turn and
+        # the Stop hook cannot credit the previous turn's memory to it (SDK-1071).
         try:
             begin_turn(_plugin_common._PLUGIN_DIR, get_session_key())
         except Exception as exc:
-            hook_log("memory_tags_write_failed", {"error": str(exc)[:200]})
+            hook_log("memory_credit_write_failed", {"error": str(exc)[:200]})
     config = load_config()
     runtime = resolve_runtime_mode()
     hook_log(
@@ -570,6 +599,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     )
     if known_bad and cloud_enabled(runtime):
         hook_log("recall_skipped_not_ready", {"state": prior_state, "cached": True})
+        _skipped_receipt(prompt, service_url, "skipped_outage")
         # The notice is one-shot (already consumed by main); never drop it here.
         return _outage_output(prior_state, notice), None
     if known_bad:
@@ -593,6 +623,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             # "slow"/"unknown" from the probe is NO verdict — keep the recorded
             # state untouched rather than promote a timeout to a failure.
             hook_log("recall_skipped_not_ready", {"base_url": service_url, "state": state})
+            _skipped_receipt(prompt, service_url, "skipped_outage")
             # Report the outage instead of going quiet: the recorded failure
             # names it when the probe itself was inconclusive.
             return (
@@ -645,7 +676,9 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     try:
         from _code_graph import auto_code_lane
 
-        code_lane = auto_code_lane(prompt, cwd) or {}
+        # A graph lives on the server that built it, so the lane fires only for
+        # one built on the server this recall goes to.
+        code_lane = auto_code_lane(prompt, cwd, service_url=service_url) or {}
     except Exception as exc:
         hook_log("code_lane_gate_error", {"error": str(exc)[:200]})
     if code_lane:
@@ -703,9 +736,14 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
         _bopen, _bretry = breaker_open(service_url)
     except Exception:
         _bopen, _bretry = False, 0
+    # What became of each scope, for the receipt (SDK-1098): ok, timeout or
+    # error per dispatched scope; why none ran when recall was skipped.
+    scope_status: dict[str, str] = {}
+    skip_reason = ""
     if _bopen:
         hook_log("recall_breaker_open", {"retry_in": _bretry})
         scope_specs = []
+        skip_reason = "skipped_breaker"
     # Health accounting for this prompt's recall attempts (the attempt IS the
     # probe): a scope that returns is proof of life; a refused connection is
     # proof of death; timeouts alone are no verdict and only feed the streak.
@@ -723,6 +761,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     if scope_specs and remaining < MIN_SCOPE_TIMEOUT:
         hook_log("recall_budget_exceeded", {"collected": 0})
         scope_specs = []
+        skip_reason = "skipped_budget"
     # Clamped into [0, budget]: on a coarse clock (Windows) ``remaining`` can
     # read a few ULPs above the budget when no tick has passed since the start.
     scope_timeout = min(recall_budget, max(remaining, 0.0))
@@ -738,6 +777,17 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # name-addressed — it is this repo's own dataset.
     session_dataset = get_dataset(config)
     write_id, read_ids = resolve_active_dataset_ids() if scope_specs else ("", [])
+    # Auto recall (SDK-1393): unless recall is pinned (a picked dataset,
+    # COGNEE_PLUGIN_RECALL_MODE=pinned, an explicit read set), the graph scope names
+    # no dataset and the server routes it (cognee 1.6.6; an older server reads
+    # every readable dataset). Local state only: it costs no request.
+    auto_route = False
+    if scope_specs:
+        try:
+            auto_route = auto_recall_active()
+        except Exception as exc:
+            hook_log("recall_auto_route_error", {"error": str(exc)[:200]})
+    answer_mode = _recall_answer_enabled()
 
     async def _dispatch(scope_list: list, qtype, context_profile):
         """One scope's request, run off the event loop.
@@ -759,6 +809,9 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
         # history it would add is the agent's own conversation. Only the
         # guidance request needs the session.
         scope_session_id = "" if scope_list == ["graph"] else session_id
+        # Answer mode (COGNEE_RECALL_ANSWER): the graph request asks the server
+        # for its completion with sources instead of the retrieved context.
+        scope_answer = answer_mode and scope_list == ["graph"]
         part, exc = None, None
         t0 = time.monotonic()
         try:
@@ -771,7 +824,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
                 session_id=scope_session_id,
                 top_k=TOP_K,
                 scope=scope_list,
-                only_context=True,
+                only_context=not scope_answer,
                 search_type=qtype,
                 context_profile=context_profile,
                 dataset=scope_dataset,
@@ -779,7 +832,10 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
                 code_query=scope_code_query,
                 timeout=scope_timeout,
                 # Only this hook renders evidence items; other graph callers skip the cost.
-                evidence_mode="context" if "graph" in scope_list else None,
+                # An answer carries its own sources, and evidence items would replace it.
+                evidence_mode="context" if "graph" in scope_list and not scope_answer else None,
+                auto_route=auto_route and scope_list == ["graph"],
+                include_references=scope_answer,
             )
         except Exception as caught:
             exc = caught
@@ -796,6 +852,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     ):
         # hits = raw count from this scope's call (pre-bucketing/filtering).
         per_scope[scope_list[0]] = {"hits": len(part or []), "elapsed_ms": elapsed}
+        # An answered 404 (no guidance, no graph yet) stays ok below.
+        scope_status[scope_list[0]] = "ok"
         if exc is None:
             if part:
                 results.extend(part)
@@ -822,12 +880,14 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             # (scopes_answered_err) so real failures stay visible (SDK-469).
             # It IS an answer, though: the server was reached and said so. Since
             # memory became one request (SDK-741) nothing else answers on such a
-            # prompt, so this must count as ok or the ready marker, the breaker
-            # and the dataset hint would all read a fresh dataset as an outage.
+            # prompt, so this must count as ok or the ready marker and the
+            # breaker would both read a fresh dataset as an outage.
             hook_log("recall_graph_not_built", {"scope": scope_list, "dataset": scope_dataset})
             scopes_ok += 1
             continue
+        scope_status[scope_list[0]] = "timeout" if verdict == SLOW else "error"
         if isinstance(exc, _urlerr.HTTPError):
+            scope_status[scope_list[0]] = "error"
             scopes_answered_err += 1
             if exc.code in (401, 403):
                 auth_rejected = True
@@ -962,8 +1022,13 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             # Keep the retrieved context only (SDK-904): the question template
             # goes, own-session passages go, the rest is capped and pruned.
             # Unparsed text (a pre-1.6.0 bare context, an unknown template)
-            # is injected whole — fail-open, logged.
-            if r.get("text") and not any(render_item(i) for i in evidence_items(r) or []):
+            # is injected whole — fail-open, logged. In answer mode the text is
+            # the server's answer, not a context: the trimmer does not run.
+            if (
+                not answer_mode
+                and r.get("text")
+                and not any(render_item(i) for i in evidence_items(r) or [])
+            ):
                 trimmed, guidance, stats = trim_recall_text(
                     str(r.get("text") or ""), prompt, session_id
                 )
@@ -992,7 +1057,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # fired on 12 of 40 turns" activation number the status line shows next to
     # the per-turn count — no extra calls, just the turn that was already
     # counted. Keyed by host session, so /clear starts over and --resume
-    # continues. Read here, before the dataset hint, which it gates.
+    # continues.
     from pathlib import Path as _Path
 
     _state = _Path.home() / ".cognee-plugin" / "claude-code" / "last_recall.json"
@@ -1009,28 +1074,6 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
         except Exception:
             pass
     _totals["turns"] += 1
-
-    # Name the other datasets the user could search instead (see
-    # _other_datasets_hint). The block is static text, so it rides along on
-    # the session's FIRST answered prompt — the model keeps it from there —
-    # and again on any prompt memory answered with nothing, the moment it is
-    # actually needed (SDK-904). Not when nothing answered: the search it
-    # recommends would fail the same way. Decoration on the recall path — it
-    # must never break the hook output.
-    dataset_hint = ""
-    if scopes_ok and _dataset_hint_enabled() and (_totals["turns"] <= 1 or total == 0):
-        try:
-            dataset_hint = _other_datasets_hint(
-                session_dataset,
-                read_ids or ([write_id] if write_id else []),
-                service_url,
-                budget_deadline,
-            )
-        except Exception as exc:
-            hook_log(
-                "recall_error",
-                {"scope": ["dataset_hint"], "error": str(exc)[:200], "verdict": "unknown"},
-            )
 
     # Build a one-line visibility header so the user (via the assistant's
     # context) can tell that memory fired on this turn — both what it
@@ -1049,14 +1092,11 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
 
     if scope_timeouts:
         header += "; memory recall timed out"
-    # Tag each recalled item so the answer can credit it (SDK-1071).
-    tags = (
-        MemoryTags.load(_plugin_common._PLUGIN_DIR, get_session_key())
-        if credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT)
-        else None
-    )
-    labels: dict = {}
-    memory_sections = _injection_sections(by_source, tags, labels)
+    # Mark each recalled item so the answer can credit it (SDK-1071); ``marked``
+    # holds the text each one opens with, to count the ones that are injected.
+    cite = credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT)
+    marked: list = []
+    memory_sections = _injection_sections(by_source, cite, marked, answer=answer_mode)
     # Reserve the largest possible drop notice before fitting. Replacing it
     # with the actual smaller count (or removing it) can only shrink output.
     entry_count = sum(len(section["entries"]) for section in memory_sections)
@@ -1071,10 +1111,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # deduplicated, since the count changes the meaning. It outranks every memory
     # entry but is not required: at the smallest budget it gives way rather than
     # fail the whole recall (SDK-1071).
-    first_credit = bool(labels) and not has_credited(_plugin_common._PLUGIN_DIR, _key)
-    reserved_instruction = (
-        credit_instruction(first_credit, len(set(labels.values()))) if labels else ""
-    )
+    first_credit = bool(marked) and not has_credited(_plugin_common._PLUGIN_DIR, _key)
+    reserved_instruction = credit_instruction(first_credit, len(marked)) if marked else ""
     instruction_sections = (
         [{"entries": [reserved_instruction], "priority": 100, "counted": False, "dedupe": False}]
         if reserved_instruction
@@ -1090,8 +1128,6 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
         sections.append(
             {"entries": ["(no memory matches for this prompt)"], "priority": 1, "counted": False}
         )
-    if dataset_hint:
-        sections.append({"entries": [dataset_hint], "priority": 0, "counted": False})
     notice = _bounded_notice(header, notice)
 
     def measure(text):
@@ -1115,16 +1151,30 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             )
     else:
         full_context, injection_stats = fit_sections(sections, injection_limit(), measure=measure)
+    receipt_id = ""
+    unavailable = [
+        item
+        for entries in by_source.values()
+        for entry in entries
+        for item in evidence_items(entry) or []
+        if item.get("status") != "available"
+    ]
     if _key_safe:
         try:
-            unavailable = [
-                item
-                for entries in by_source.values()
-                for entry in entries
-                for item in evidence_items(entry) or []
-                if item.get("status") != "available"
-            ]
-            write_receipt(_key, memory_sections, injection_stats, unavailable)
+            receipt_id = append_receipt(
+                _key,
+                cognee_session_id=session_id,
+                prompt=prompt,
+                server_url=service_url,
+                per_scope={
+                    scope: {**record, "status": scope_status.get(scope, "ok")}
+                    for scope, record in per_scope.items()
+                },
+                sections=memory_sections,
+                stats=injection_stats,
+                unavailable=unavailable,
+                skipped=skip_reason,
+            )
         except (OSError, ValueError) as exc:
             hook_log("injection_receipt_failed", {"error": str(exc)[:200]})
     retrieved_counts = counts
@@ -1147,15 +1197,16 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             reserved_drop, f"; {dropped} dropped to fit" if dropped else "", 1
         )
     full_context = actual_header + full_context[len(full_context.split("\n", 1)[0]) :]
-    if tags is not None:
-        # Only what survived the budget and the dedupe was injected on this turn.
-        for mark, tag in labels.items():
-            if mark in full_context:
-                tags.show(tag)
     if reserved_instruction and reserved_instruction in full_context:
-        if tags.found:
-            instruction = credit_instruction(first_credit, len(tags.found))
+        # Only what survived the budget and the dedupe was injected on this turn.
+        found = sum(1 for opening in marked if opening in full_context)
+        if found:
+            instruction = credit_instruction(first_credit, found)
             full_context = full_context.replace(reserved_instruction, instruction, 1)
+            try:
+                mark_injected(_plugin_common._PLUGIN_DIR, _key)
+            except Exception as exc:
+                hook_log("memory_credit_write_failed", {"error": str(exc)[:200]})
         else:
             full_context = full_context.replace("\n\n" + reserved_instruction, "", 1)
     injection_stats["context_chars"] = len(full_context)
@@ -1205,10 +1256,12 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             "per_scope": per_scope,
             "saves_last_turn": saves_last_turn,
             "elapsed_ms": elapsed_ms(recall_start),
+            "receipt_id": receipt_id,
+            # The entry lists hold recalled text: counts only in the log.
             **{
                 k: v
                 for k, v in injection_stats.items()
-                if k not in {"entries", "source_hits", "deduped_entries"}
+                if k not in {"entries", "source_hits", "deduped_entries", "dropped_entries"}
             },
         },
     )
@@ -1231,6 +1284,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
         hits=int(total > 0),
         entries_injected=injection_stats["entries_kept"],
         entries_deduped=injection_stats.get("entries_deduped", 0),
+        entries_over_budget=dropped,
+        entries_unavailable=len(unavailable),
         chars_injected=len(full_context),
         dedup_chars_saved=injection_stats.get("dedup_chars_saved", 0),
         dedup_measurements=int("dedup_chars_saved" in injection_stats),
@@ -1245,6 +1300,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
         from datetime import timezone as _tz
         from pathlib import Path as _Path
 
+        from _capture_policy import sanitize as _sanitize
         from _logfiles import append_line as _append_log_line
 
         _audit = _Path.home() / ".cognee-plugin" / "claude-code" / "recall-audit.log"
@@ -1258,6 +1314,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
                 {
                     "ts": _dt.now(_tz.utc).isoformat(timespec="seconds"),
                     "session_id": session_id,
+                    # Joins this line to its receipt (SDK-1098).
+                    "receipt_id": receipt_id,
                     "prompt": _audit_clip(prompt, _AUDIT_PROMPT_CHARS),
                     "hits": counts,
                     "retrieved_hits": retrieved_counts,
@@ -1265,22 +1323,62 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
                     # The header the user sees: an empty recall no longer
                     # puts it in the injected context (SDK-1071).
                     "header": header,
-                    "context": _audit_clip(full_context, _AUDIT_CONTEXT_CHARS),
-                    **{k: v for k, v in injection_stats.items() if k != "entries"},
+                    "context": _audit_clip(_sanitize(full_context), _AUDIT_CONTEXT_CHARS),
+                    # deduped_entries and dropped_entries hold whole recalled
+                    # entries; the hook.log line leaves them out too.
+                    **{
+                        k: v
+                        for k, v in injection_stats.items()
+                        if k not in {"entries", "deduped_entries", "dropped_entries"}
+                    },
                 }
             ),
         )
     except Exception as exc:
         hook_log("recall_audit_write_failed", {"error": str(exc)[:200]})
 
-    # The Stop hook checks the answer's citations against these (SDK-1071).
-    if tags is not None:
-        try:
-            tags.save(_plugin_common._PLUGIN_DIR, get_session_key())
-        except Exception as exc:
-            hook_log("memory_tags_write_failed", {"error": str(exc)[:200]})
-
     return _recall_output(full_context, notice), total
+
+
+def _coding_prompt(payload: dict) -> dict | None:
+    """Coding memory (SDK-1336): record the request's start, then give the lessons
+    block once per session instead of a recall per prompt. Fails open."""
+    import _coding_memory
+
+    prompt = payload.get("prompt", "")
+    prompt = prompt if isinstance(prompt, str) else ""
+    cwd = str(payload.get("cwd") or "") or os.getcwd()
+    key = get_session_key()
+    block = ""
+    try:
+        with quiet_hook_output("session-context-lookup"):
+            _coding_memory.begin_turn(key, prompt, cwd)
+            from _capture_policy import sanitize
+
+            block = _coding_memory.deliver(key, str(sanitize(prompt)), cwd)
+    except Exception as exc:
+        hook_log("coding_delivery_failed", {"error": str(exc)[:200]})
+        return None
+    if not block:
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": block,
+        }
+    }
+
+
+def _recall_answer_enabled() -> bool:
+    """Whether the per-prompt graph recall asks the server for its answer.
+
+    Off by default: the hook asks for the retrieved context and the agent writes
+    the answer. COGNEE_RECALL_ANSWER=true asks the server for its completion
+    with sources instead, for a deployment whose retrieved context is far larger
+    than the injection limit. Every prompt that reaches recall then costs one
+    server-side completion.
+    """
+    return os.environ.get("COGNEE_RECALL_ANSWER", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _recall_min_prompt_chars() -> int:
@@ -1319,7 +1417,21 @@ def main():
         hook_log("context_lookup_missing_session_key")
         return
 
+    if coding_memory_enabled():
+        output = _coding_prompt(payload)
+        if output:
+            print(json.dumps(output))
+        return
+
     prompt = payload.get("prompt", "")
+    try:
+        from _capture_policy import sanitize
+
+        # Every recall lane and the audit line see only this copy.
+        prompt = sanitize(prompt) if isinstance(prompt, str) else ""
+    except Exception as exc:  # a malformed custom pattern: no recall, never the raw text
+        hook_log("context_lookup_sanitize_failed", {"error": str(exc)[:200]})
+        return
     if not prompt or len(prompt) < 5:
         return
     # Only a raised floor applies here: the stock gate above keeps its exact

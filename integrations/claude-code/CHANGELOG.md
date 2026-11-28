@@ -10,6 +10,946 @@ Code only offers an update when that string changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.8.13]
+
+### Changed
+
+- **You are asked before a repository is indexed.** A session that opens inside a git
+  repository holding code that is not in the code graph yet has Claude ask once, with
+  your first message: index it, not now, or never for this repository. Nothing is
+  submitted without a yes, on a local server or on Cognee Cloud. Until now a local
+  server indexed a new repository without asking. The question names the server, and
+  a yes covers that server only: the command it gives says which, and how the server
+  reads the repository
+  (`cognee-index-repo.sh <repo> --server <url> --expect-server local|remote`).
+  "Never" is remembered per repository and per kind of server (`--decline`), holds
+  against `always` too, and indexing the repository yourself lifts it. `COGNEE_CODE_AUTOINDEX` is now `ask` (default),
+  `always` (index without asking) or `off` (never ask, never index); `auto` is read as
+  `ask`. Repositories already indexed keep refreshing as before.
+- **`always` indexes a repository of any size.** A repository of more than 3000 source
+  files used to be skipped without a word. A yes and the index command already indexed
+  any size; the question states the size, counting up to 10000 files.
+- **A failed index is not recorded as indexed.** A repository counted as indexed as soon
+  as the server took the request, even when the run then failed (a repository the
+  server cannot clone), so it was never asked about again and recall queried an empty
+  dataset. A run that fails while the command waits records nothing; one it did not wait
+  for is checked at the next session start. A failed first index is then forgotten and
+  asked about again (`always` retries it after a backoff), and a failed refresh is
+  submitted again.
+- **Runs with nobody to answer are not asked.** Print mode (`claude -p`), the Agent
+  SDK, the GitHub Action and scheduled triggers skip the question
+  (`code.index_offer_skipped`), and the agent no longer falls back to asking in prose
+  when it has no `AskUserQuestion` tool.
+
+### Fixed
+
+- **Indexing a checkout works on Cognee Cloud.** A remote server cannot read your disk,
+  and a checkout was either skipped there or submitted as a local path the server
+  rejected. It is now indexed by its git remote: the server is sent the `https` URL
+  (`git@github.com:org/repo.git` becomes `https://github.com/org/repo`, a token in the
+  remote URL is dropped) and clones it, so no file is uploaded. The checkout stays
+  linked to that graph, so `--code` searches, the per-prompt code lane and file context
+  on `Read` resolve it from the folder, and it is re-indexed at the first session start
+  after a push to the default branch (`origin/HEAD`; without it, the remote's only
+  branch, `main` or `master`). A checkout that cannot tell which branch that is, such as
+  a single-branch clone of another branch, says so instead of silently never
+  refreshing; fetching the default branch and `git remote set-head origin --auto` fix it.
+  The server must be able to clone the URL without credentials; a
+  checkout with no git remote is reported as such instead of being submitted.
+- **A code graph is used and refreshed only on the server that built it.** Each graph
+  records its server (the URL's scheme, host and port; `localhost` and `127.0.0.1`
+  count as one). On any other server (Cognee Cloud after a local index, a second Cloud
+  tenant, another local port) the repository counts as not indexed: it is asked about
+  there, and nothing is submitted to that server, not even a refresh after a push,
+  until it gets its own yes. Code recall, file context on `Read` and `--code` searches
+  no longer ask one server for another's dataset. A checkout indexed on several
+  servers keeps every graph. Graphs indexed before this release match any server of
+  their kind, and are bound to the server of their next refresh.
+- **`cognee-index-repo.sh` reads `~/.cognee/.env` the way the hooks do.** A setting kept
+  there (`COGNEE_CODE_SERVER_SHARES_FILES`) now decides how the command reads a
+  repository just as it decides what the session-start question says.
+- **Code-graph settings take effect from the next session on Cognee Cloud.** The
+  background worker that runs the startup pass there kept the `COGNEE_CODE_AUTOINDEX`,
+  `COGNEE_CODE_SERVER_SHARES_FILES` and `COGNEE_CODING_MEMORY` it was started with, so
+  removing `always` could still index a new repository without asking. Each session now
+  hands the worker the values its own SessionStart read, and a value the plugin does
+  not know means `ask`. A pass that runs only after the session's registration had to
+  be retried indexes nothing new: the standing yes may have been withdrawn by then.
+- **A repository under a path with non-ASCII characters is found on Windows.** git's
+  output was read in the console code page instead of UTF-8, so such a checkout's root
+  came back as a path that does not exist, and it was never indexed or refreshed.
+- **`cognee-index-repo.sh` no longer reports a local failure as an unreachable
+  server.** An error on this machine (the index state or a "never" that could not be
+  saved) printed nothing, which the script read as "server unreachable, nothing was
+  submitted". It now prints the error.
+
+### Upgrade note
+
+- **A server that is not on `localhost` but reads your files.** Until now such a server
+  (a container, a LAN host that mounts the same paths) was sent a repository's path.
+  It is now treated like Cognee Cloud and sent the git remote to clone, and a graph it
+  built from a path is no longer used or refreshed. Set
+  `COGNEE_CODE_SERVER_SHARES_FILES=true` to keep indexing by path there.
+
+## [1.8.12]
+
+### Added
+
+- **`COGNEE_RECALL_ANSWER` — recall the server's answer instead of the retrieved
+  context.** The per-prompt graph recall is an `only_context` request: the server
+  returns what it retrieved and the agent writes the answer. When a deployment's
+  retrieved context is far larger than the 9,000-character injection limit, most of it
+  is dropped to fit and the agent answers from a fragment. With
+  `COGNEE_RECALL_ANSWER=true` the request asks for the server's completion with its
+  sources (`only_context=false`, `include_references=true`) and the answer is injected
+  without the context trimming. It is injected as one text: it keeps its line breaks,
+  so a table or a source list arrives as the server wrote it, and it is not
+  deduplicated against what earlier prompts of the session injected. Off by default; with the variable unset every request
+  is unchanged. Each prompt that reaches recall then costs one server-side completion
+  and waits for it, so set `COGNEE_RECALL_BUDGET` to cover the answer time and
+  `COGNEE_RECALL_MIN_PROMPT_CHARS` to skip short prompts. The guidance request,
+  `cognee-search`, pre-compact and the recap skills keep asking for context.
+
+## [1.8.11]
+
+**This release takes back versions 1.8.2 to 1.8.10.** The plugin is the code on `dev`
+again: 1.8.0 with the registration fixes released as 1.8.1 (SDK-1513, #594) and the
+recall receipts below. It ships under a new version number so that installed clients
+are offered it. The shared capture policy in the Codex, Cursor and Antigravity plugins
+goes back with it.
+
+### Restored
+
+- **Credentials and connection settings come from the shell and `~/.cognee/.env`**,
+  as in 1.8.1: `COGNEE_BASE_URL`, `COGNEE_API_KEY`, `COGNEE_PRINCIPAL_API_KEY`,
+  `COGNEE_USER_EMAIL`, `COGNEE_USER_PASSWORD`, `LLM_API_KEY` and `EMBEDDING_API_KEY`.
+  A value exported in the shell wins over the file.
+- **Everything 1.8.2 to 1.8.10 changed or removed:** the hooks module as it was in
+  1.8.1 (it can run the doctor and save a pasted value), its `search` and `remember`
+  tools, `cognee-forget.sh env`, the `cognee-report` Notion export, `--server` check and
+  outcome-trial harness, and the variable names `COGNEE_SESSION_KEY` and
+  `COGNEE_LLM_KEY_CHECK`.
+
+### Added
+
+- **A recall receipt for every prompt** (SDK-1098). Each prompt that reaches recall
+  appends one receipt to `sessions/<host id>/recall-receipts.jsonl`, with the status of
+  each scope (ok, timeout, error, or skipped) and which entries were injected, already
+  in context, over budget or unavailable. `cognee-evidence explain` prints the newest
+  receipt, and `cognee-report` prints a `receipts:` line per session.
+  `injection-receipt.json` is no longer written.
+
+### Removed
+
+- What 1.8.2 to 1.8.10 added: the server URL, API key, LLM and embedding key and login
+  plugin options, the relay for the skills' scripts, `scripts/_version.py`,
+  `scripts/_authed_request.py`, `scripts/_env_names.py`, `capture_deny_paths.txt`, and
+  the `cognee-search.sh --category` and `cognee-forget.sh forget-*` commands.
+
+### Upgrade note
+
+- **If you set up on 1.8.2 or later,** you entered the Cloud URL and the keys as plugin
+  options. This version does not read them. Put them back in `~/.cognee/.env`
+  (`COGNEE_BASE_URL=…`, `COGNEE_API_KEY=…`, `LLM_API_KEY=…`), then start a new session.
+
+The entries for 1.8.2 to 1.8.10 below are kept as a record of what those versions did.
+
+## [1.8.10]
+
+### Changed
+
+- **Back to 1.8.7.** This release restores the 1.8.7 code: it reverts the
+  options holder from 1.8.8 (#623) and the removal of the hooks module from 1.8.9
+  (#624). Keys are read from the plugin's options again, and the hooks module
+  (`hooks/register.ts`), with its status row and picker, is back.
+
+### Upgrade note
+
+- Start a new session after updating.
+
+## [1.8.7]
+
+### Changed
+
+- **Keys are plugin options.** The Cognee API key, the LLM API key and the
+  embedding API key are options of the plugin (`/plugin`, Cognee Memory,
+  Configure options), kept in Claude Code's secure store. The plugin reads a key
+  nowhere else. `COGNEE_API_KEY`, `COGNEE_PRINCIPAL_API_KEY`, `LLM_API_KEY` and
+  `EMBEDDING_API_KEY` in the shell or in `~/.cognee/.env` are ignored, and
+  session start says so until the option is set. Everything that is not a key
+  (provider, model, dataset, tuning) still comes from `~/.cognee/.env`.
+- **The login is a pair of options.** A server without an API key is logged in
+  to with the login email and login password options. `COGNEE_USER_EMAIL`,
+  `COGNEE_USER_PASSWORD` and a `DEFAULT_USER_*` export are no longer read.
+- **No key in a variable or on disk.** Plugin processes no longer hand each other
+  the key in an environment variable, and the option is never written to
+  `api_key.json`. Only the key minted on the plugin's own local server is
+  cached, as before. The LLM and embedding keys exist in the environment of the
+  local server the plugin starts, and nowhere else.
+
+### Added
+
+- **Server URL option.** The Cognee server URL is set in the options, next to the
+  Cognee API key, so Cloud is configured in one place. The option wins: a
+  `COGNEE_BASE_URL` in the shell or in `~/.cognee/.env` is used only when it is
+  empty, and the Cognee API key option is sent only to the URL that results. (An
+  export used to beat the option, which sent the key to a leftover server.)
+- **Relay for the skills' scripts.** Claude Code hands options to hooks only, so
+  a script a skill runs has no key. A hook starts a relay (`scripts/_relay.py`)
+  that runs the script as its own child and returns the output. It accepts only
+  the plugin's own scripts, on a Unix socket only the user can reach, or on a
+  loopback port with a one-time code where Unix sockets do not exist.
+
+- **Settings from `~/.cognee/.env`, each by its own name.** The file is no
+  longer copied into the plugin's environment as a whole. Each setting the
+  scripts read is handled by its own name, from a generated list
+  (`scripts/_env_names.py`). Anything else in the file (database, vector store
+  and other cognee settings) is handed to the local server and the installer
+  when the plugin starts them, and never enters the plugin's own environment.
+  A proxy or certificate setting for the hooks' own requests must now be
+  exported in the shell.
+- **The shell scripts hold no key.** `cognee-forget.sh` and
+  `cognee-index-repo.sh` no longer keep the key in a shell variable or pass it
+  on a command line: `scripts/_authed_request.py` sends each request.
+- **The key goes to the configured server only.** A script the relay runs sends
+  the Cognee API key option only to the server the relay resolved from the
+  options. A shell that points the script at another address gets no key and is
+  told why, and a shell's `COGNEE_ENV_FILE` is no longer passed to it.
+- **The broad forgets take exactly their arguments and a typed confirmation.**
+  `cognee-forget.sh forget-dataset <dataset_id> --confirm-delete-dataset` and
+  `forget-memory <dataset_id> --confirm-clear-memory`; every other command refuses
+  a missing or extra argument, so a mistyped single-document delete can never
+  remove a dataset.
+- **The redaction deny-list is a data file** (`scripts/capture_deny_paths.txt`).
+  If it cannot be read, every path is refused.
+- **Local models are a choice.** With no LLM set up for the local server (no LLM key
+  option, no observer, no provider that needs no key, no key in the server's own
+  `.env`), the plugin no longer starts it: Cognee would fall back on its own to
+  GLiNER and fastembed, downloading torch on the first memory build and changing the
+  embedder of existing datasets. Session start says how to choose, the status row
+  shows `no_llm_chosen`, and captures are kept until a server runs. The new **local
+  models** option turns that fallback on deliberately. A server the plugin starts
+  without that option gets `GLINER_AUTO_INSTALL=false`.
+- **Anthropic and Mistral get their SDK.** `LLM_PROVIDER=anthropic` or `mistral`
+  installs Cognee with the matching extra, and a venv without the SDK is reinstalled;
+  before, every memory build failed with `ModuleNotFoundError`.
+
+### Upgrade note
+
+- Enter your keys once in the plugin's options. Until then Cognee Cloud is not
+  connected. If your LLM key was in the shell or `~/.cognee/.env`, local memory
+  pauses until you enter it in the options: the local server is not started, and
+  captures are kept until it is. The other choices use a different embedder, so they
+  need a new dataset: the local models option (no LLM key), or the Claude observer
+  with `COGNEE_LLM_OBSERVER=true`.
+
+## [1.8.6]
+
+Changes for the plugin directory's validator, on top of the restored 1.8.5 (SDK-1411).
+The hooks module changes as described below, and `cognee-forget.sh env` is gone.
+
+### Changed
+
+- **The hooks module only draws.** `hooks/register.ts` starts no program, opens
+  no connection and writes no file. It reads the row's data, the dataset list
+  and the activity marker from files the hooks keep, and holds two values in its
+  own store.
+- **A dataset pick applies with the next message.** The picker and
+  `/cognee-dataset` save the pick; the prompt hook carries it out before it
+  recalls, and a toast reports the outcome. If a pick is not confirmed after two
+  messages the module says so and points at the `cognee-switch-datasets` skill.
+- **The fix dialog only explains.** Its **run doctor** button and its field for
+  saving a value are gone. Ask Claude to run `scripts/cognee-doctor.sh` instead.
+
+### Removed
+
+- **The module's `search` and `remember` tools** and the `tools` option. The
+  `cognee-search` and `cognee-remember` skills are the path for both.
+
+### Changed
+
+- **Five small changes for the plugin directory's validator** (SDK-1411). None changes
+  behaviour. The status line and the update check take the version from
+  `scripts/_version.py`, so no script opens the manifest, which names the listing icon.
+  The settings loader calls a setting's name `name`, not `key`. The status line reads
+  each URL setting by its own name. A changelog entry and three README passages
+  describe a header, a request and the default login in words, and the README's example
+  key value is `YOUR_API_KEY`. The settings template names the Cloud URL without an
+  example host.
+
+- **Skills no longer put the key into a shell command** (SDK-1411). The forget and
+  search skills and the `cognee-recall` agent told Claude to print the key with
+  `cognee-forget.sh env` and send its own request. The helpers do it now:
+  `cognee-search.sh --category <user_context|project_docs|agent_actions>` filters a
+  graph search, and `cognee-forget.sh forget-memory <dataset_id> --confirm-clear-memory`,
+  `forget-dataset <dataset_id> --confirm-delete-dataset` and `forget-everything --confirm-delete-all` cover the
+  broader deletions. `cognee-forget.sh env` is removed, so no command prints the key.
+
+- **Two variables renamed** (SDK-1411). `COGNEE_SESSION_KEY`, which the plugin sets and
+  reads itself to name a process's session, is now `COGNEE_SESSION_REF`.
+  `COGNEE_LLM_KEY_CHECK`, the setting that turns the local LLM check off, is now
+  `COGNEE_LLM_CHECK`; the old name is no longer read. Neither was a credential, but the
+  directory's validator treats any name with KEY in it as one.
+- **Every setting is read by its own name** (SDK-1411). Helpers such as `_float_env`
+  took a variable's name and read it, and a few loops read a list of names, so a check
+  of the files could not see which variables the plugin reads. Callers now read each
+  setting themselves and pass the value. The settings-file loader is the one exception:
+  it copies whatever names `~/.cognee/.env` holds. No behaviour change.
+
+- **The hooks module reads no settings and inspects no file** (SDK-1411). It asked Claude
+  Code for its theme, read `COGNEE_STATUSLINE_THEME`, and checked a file's size before
+  the remember tool stored it. The status line renderer now says which purple to use
+  (`light` in its `--json` answer), and `cognee_remember.py --file-size` reports the
+  size. The purple may correct itself a moment after a session starts on a light theme.
+- **The hooks module reads no file** (SDK-1411). It read the session's activity marker
+  once a second while something ran, and the logo once per session. The status line
+  renderer prints the marker now (`--phase`), about 23 ms per run, and the logo is held
+  in the module as text. The directory holds a module that can both read local files
+  and start programs.
+- **The hooks module writes no file** (SDK-1411). It wrote `band/<session>.json` so the
+  settings status line would not draw the row a second time. The status line renderer
+  keeps that marker now: the module passes `band` on the `--json` call it already
+  makes. Turning the `band` option off removes the marker, so the status line comes
+  back at once instead of staying hidden until the marker was swept.
+
+### Removed
+
+- **From `cognee-report`: the Notion export and the `--server` check** (SDK-1411). The
+  report script read a Notion token and the Cognee key from the environment and called
+  `api.notion.com` and the Cognee server. Neither was part of the skill's instructions.
+  The report itself, built from local telemetry, is unchanged.
+- **From `cognee-report`: the outcome-trial harness** (SDK-1411): the `outcomes`
+  command, its three scripts, `OUTCOMES.md` and the sample suite. It benchmarks task
+  outcomes with and without memory, needs a model key and an evaluation server's key,
+  and is a developer tool. It lives in the repository now, under
+  `integrations/tests/claude_outcome_eval/`.
+
+## [1.8.5]
+
+**This release takes back versions 1.8.2, 1.8.3 and 1.8.4.** The plugin is 1.8.1 again,
+under a new version number so that installed clients are offered it.
+
+Those three versions removed features to clear the plugin directory's holds. The
+directory's validator now shows which files it flags, and the reports say the removals
+did not clear the holds: 1.8.4 is held for the same three reasons as the published
+1.6.6. The features come back here, and the findings will be fixed one by one on top of
+this version, each checked with the validator (SDK-1411).
+
+**If you set up on 1.8.2 to 1.8.4,** you entered the Cloud URL and the keys as plugin
+options. 1.8.5 alone did not read them. 1.8.5 was not released on its own: 1.8.7, the
+version that ships, reads the server URL, the Cognee API key, the LLM API key and the
+embedding API key from the same options again, and ignores keys in `~/.cognee/.env`
+(see 1.8.7).
+
+### Restored
+
+- **The Claude observer** (removed in 1.8.4): local mode without an LLM API key builds
+  memory again.
+- **Everything 1.8.2 removed:** the hooks module (`hooks/register.ts`) and what it
+  draws, Cognee's install at session start, plugin identity and the `cognee-keys` skill,
+  the status line install, the update check, the credit balance, the local LLM key
+  check, Ollama and custom LLM endpoints, the `cognee-cli` fallback, and the
+  `cognee-report` server check and Notion export.
+- **Credentials and connection settings** are read from the shell and `~/.cognee/.env`
+  again, as in 1.8.1. (Replaced in 1.8.7: keys and the server URL are plugin options.)
+- **`cognee-forget.sh env`** (removed in 1.8.3).
+
+### Removed
+
+- What 1.8.2 to 1.8.4 added: the credential and connection plugin options,
+  `cognee-search.sh --category`, `cognee-forget.sh forget-memory`, `forget-dataset` and
+  `forget-everything`, and `COGNEE_PLUGIN_DISABLED`.
+
+The entries for 1.8.2 to 1.8.4 below are kept as a record of what those versions did.
+
+## [1.8.4]
+
+**Breaking for local mode without an LLM API key.** Until 1.8.3 such an install built
+memory on your Claude subscription. From 1.8.4 it builds nothing new until you set a
+key: `/plugin`, cognee-memory, Configure options, LLM API key, then start a new session.
+Memory already in the graph is still recalled and sessions are still captured. Cloud
+mode is unaffected.
+
+1.8.3 was held by the plugin directory with the same two findings as 1.8.2 (*Uses a
+credential from the user's machine*, *Update adds credential forward*): "no new
+findings, none fixed". Two releases that removed code patterns cleared nothing, so this
+one removes a behaviour: the Claude observer, which ran the local server's LLM calls
+under the user's stored Claude login (SDK-1411).
+
+### Removed
+
+- **The Claude observer.** Local mode with no LLM API key no longer runs the server's
+  LLM calls as `claude -p` behind a loopback shim. The plugin starts no `claude`
+  process, runs no shim and keeps no shim token; `_observer.py` and
+  `claude-observer.py` are gone, and `COGNEE_LLM_OBSERVER` and the `COGNEE_OBSERVER_*`
+  settings are ignored. **Local mode now needs the LLM API key option to build memory
+  into the graph.** Without it, memory already in the graph is still recalled and new
+  sessions are still captured, but nothing new is built into the graph. Cloud mode is
+  unaffected.
+
+### Changed
+
+- **A local session without an LLM says so.** Session start names the missing LLM API
+  key option every time, doctor's LLM row reads `None — no LLM API key option set`,
+  and the status line shows `✕ (incorrect_llm_api_key)` for as long as the session
+  runs. The idle watcher no longer probes anything: it reads what session start
+  recorded about the LLM options and renews the mark every five minutes. The LLM
+  provider option without a key gets the same notices (only `bedrock` and `llama_cpp`
+  need no key). A local server the plugin did not start (a managed endpoint, or your
+  own Cognee on the port) has its own LLM settings and gets none of them.
+- **Nothing is installed in the observer's place.** Without a usable LLM, cognee would
+  switch to its local extractor and download gliner2 and torch on the first build. The
+  plugin starts the server with `GLINER_AUTO_INSTALL=false` in that case, so the build
+  is refused instead.
+- **An install that ran on the observer keeps its embedder.** The observer paired its
+  LLM with cognee's local embedder (fastembed, `BAAI/bge-small-en-v1.5`, 384
+  dimensions), and a dataset can only be searched with the embedder that built it. So
+  when the newest local session on record ran on the observer (on any version from
+  1.6.0 to 1.8.3), the first session start of 1.8.4 records that in
+  `~/.cognee-plugin/claude-code/embedder.json` and keeps fastembed from then on, also
+  after an LLM key is added, unless an embedding option (provider, model, dimensions or
+  key) is set: the kept embedder is applied as a whole or not at all. Doctor shows the
+  kept embedder.
+- **Upgrading mid-flight.** A local server that 1.8.3 started on the observer keeps
+  that LLM, and the shim that version started, until it restarts; session start says
+  so. This version does not touch `~/.cognee-plugin/observer/`: once no such server is
+  running, the folder can be deleted.
+- **Option descriptions.** The LLM API key and LLM provider options no longer offer
+  the Claude subscription as the alternative to a key.
+
+## [1.8.3]
+
+1.8.2 was still held by the plugin directory with the same findings as 1.8.1 (*Uses a
+credential from the user's machine*, *Update adds credential forward*). This release
+removes what a check of the plugin's files can still read as "a credential taken from
+the environment and sent to a server" (SDK-1411). The options and modes are unchanged.
+The broader deletions of the forget skill are now helper commands, and the helper's
+`env` command is gone.
+
+### Changed
+
+- **No key is copied into an environment variable.** 1.8.2 took every key from the
+  plugin options but then copied each one into `COGNEE_API_KEY`, `LLM_API_KEY` or
+  `EMBEDDING_API_KEY` and read it back from there in a dozen scripts, which looks the
+  same as reading the shell. The Cloud key is now read from its option
+  (`CLAUDE_PLUGIN_OPTION_COGNEE_API_KEY`) where a request needs it; the resolvers return
+  it and no longer write it, or the local server's owner key, into the environment. No
+  key is handed to a detached watcher or sync process: each reads the option it
+  inherits, or looks the local owner key up itself. `COGNEE_API_KEY` and
+  `COGNEE_PRINCIPAL_API_KEY` from the shell are removed from every plugin process.
+- **The LLM and embedding keys reach only the server the plugin starts.** They are read
+  from their options when the server's environment is built and are no longer placed in
+  the plugin's own processes. The Claude observer's shim token is handled the same way:
+  it is read from its file when the server's environment is built, keeps priority
+  there, and is no longer written to `LLM_API_KEY` in the plugin's processes.
+  The observer decides "an LLM key is configured" from the option, not from a variable.
+  `LLM_API_KEY` and `EMBEDDING_API_KEY` are removed from every plugin process, whatever
+  put them there.
+- **The forget and index helpers send their requests from Python.** `cognee-forget.sh`
+  built each request with `curl` and passed the key on command lines; it now runs
+  `cognee_forget.py`, which resolves the server and authorizes the request in one
+  process. `cognee-index-repo.sh` no longer passes a key to `_code_graph.py`, which
+  resolves it itself. No shell script holds a key, and `curl` is no longer needed. The
+  commands, their arguments and their output (the response, then an `HTTP <status>`
+  line) are unchanged.
+- **Skill and agent texts no longer resolve a key into the shell.** The `cognee-search`
+  and `cognee-forget` skills and the `cognee-recall` agent had the model take the key
+  from the forget helper into its shell and send it in a hand-written request, for a
+  category search, a ground-truth check and the broader deletions. The helper's `env` command, which
+  printed the key as shell exports, is removed. No shipped text, the release history
+  included, evaluates helper output, sends a hand-written request with a key, or expands
+  a key variable.
+
+### Added
+
+- **`cognee-search.sh --category <user_context|project_docs|agent_actions>`** filters a
+  graph search to one category (the server's `node_name` filter), replacing the
+  hand-written `curl`.
+- **`cognee-forget.sh forget-memory <dataset_id>` and `forget-dataset <dataset_id>`**
+  clear a dataset's graph and vectors, or delete the whole dataset. Each takes exactly
+  one validated dataset id and keeps the key inside the helper; anything after the id
+  is refused, so a single-document delete typed under the wrong command cannot delete
+  a dataset.
+- **`cognee-forget.sh forget-everything --confirm-delete-all`** deletes all of a user's
+  data. It names no dataset, so it runs only with that one literal argument. The skill
+  asks the user before any of the three.
+
+### Removed
+
+- **`cognee-forget.sh env`**, which printed the server URL and the key as shell exports.
+
+## [1.8.2]
+
+A conservative release to meet Anthropic's plugin directory policy (SDK-1411). Since
+1.7.0 every version has been held by that policy, and since Nov 4 the listed 1.6.6 no
+longer meets its credential rule. The plugin now reads no credential from the
+machine, stores none, writes nothing into Claude Code's settings, installs nothing
+and sends nothing anywhere but the Cognee server. **Existing users: enter your Cloud URL
+and key, or your local LLM settings, once in the plugin's options; in local mode,
+install Cognee with the command session start prints.**
+
+### Changed
+
+- **Credentials and connection settings are plugin options.** Claude Code asks for the
+  Cognee Cloud URL and API key, and the local server's LLM and embedding settings, when
+  the plugin is enabled (`userConfig`: `cognee_base_url`, `cognee_api_key`,
+  `llm_api_key`, `llm_provider`, `llm_model`, `embedding_provider`, `embedding_model`,
+  `embedding_dimensions`, `embedding_api_key`), and keeps the keys in its secure
+  credential store. The plugin reads them only from those options: `COGNEE_BASE_URL`,
+  `COGNEE_API_KEY`, `COGNEE_PRINCIPAL_API_KEY`, `COGNEE_USER_*`, `LLM_*` and
+  `EMBEDDING_*` in the shell or in `~/.cognee/.env` are ignored. The status line and
+  Bash-run skills, which get no options, read the URL option where Claude Code saves it
+  (`pluginConfigs` in `~/.claude/settings.json`).
+- **`~/.cognee/.env` holds only tuning settings.** The plugin loads only an allowlist of
+  its own non-secret `COGNEE_*` settings from the file, and keeps a value only for a
+  name on that allowlist: every other line's value is dropped as it is parsed, whatever
+  its name. `doctor.py` lists credential and connection names as "ignored (set in the
+  plugin options)" and the rest as "ignored (not a plugin setting)".
+  `COGNEE_LOCAL_API_URL` is honoured only for a loopback address: `localhost`, `::1`
+  or an address in `127.0.0.0/8` (a name that merely starts with `127.` is remote, and
+  `0.0.0.0` does not count). The plugin no longer
+  writes a commented template into the file. Session start says once when the file
+  still holds Cloud or LLM settings that the options lack, and on every start when the
+  Cloud URL option is set without its key, or the key without a URL (Cognee then runs
+  locally).
+- **The local server starts with an allowlisted environment.** Only path, home,
+  locale, temp, proxy, TLS and platform variables, the plugin's own settings and the
+  option-derived LLM and embedding values reach it: no provider key, database password
+  or token from the shell. It gets `COGNEE_ENV_FILE` pointing at an empty plugin-owned
+  file (`~/.cognee-plugin/claude-code/server.env`), so cognee never picks up another
+  `.env`, and `HASH_API_KEY=false`. Database, AWS, Azure and similar credentials are not
+  plugin options: run your own Cognee server for those backends and connect to it with
+  the URL and API key options. The login is always the local default user
+  (`COGNEE_USER_EMAIL`/`COGNEE_USER_PASSWORD` no longer apply). The server always keeps
+  its stores under `~/.cognee`: `DATA_ROOT_DIRECTORY`, `SYSTEM_ROOT_DIRECTORY` and
+  database provider settings in the shell or in `~/.cognee/.env` are ignored, and
+  session start says so once when it finds any (data stored elsewhere is untouched but
+  not used). Cognee's `TELEMETRY_DISABLED` opt-out is passed through. The driver
+  extras checked for are `fastembed` (embedding provider) and, for the LLM provider
+  option, `anthropic` and `mistral`, whose SDKs the base cognee install lacks: a venv
+  without them is refused and the printed command includes the extra.
+- **Ollama and custom LLM endpoints are not supported in this version.** There is no
+  endpoint option and `LLM_ENDPOINT` is ignored, so a local Ollama, Azure or other
+  OpenAI-compatible endpoint cannot be configured. This is the most restrictive version
+  on purpose; they will be added back shortly if the plugin directory accepts it.
+- **Requests to this machine never go through a proxy.** The local Cognee server and
+  the observer shim are reached directly even with `HTTP_PROXY` set, including the
+  code-graph indexing requests and the `cognee-forget.sh` commands (whose `env`
+  output also exempts this machine in `NO_PROXY`); a remote server uses the proxy as
+  before. The local server gets `127.0.0.1`, `localhost` and `::1` added to `NO_PROXY`
+  when a proxy setting is passed to it, so its calls to the observer shim stay on this
+  machine. The observer's health check sends no token.
+- **No request to the local server without its key.** When the local owner key is not
+  available yet (the server is busy, or still starting), the request is not sent, and
+  the prompt hook no longer reports that as a rejected key.
+- **`COGNEE_PLUGIN_DISABLED=true`** (shell or `~/.cognee/.env`) turns the whole plugin
+  off. The skill-routing eval scaffold uses it instead of pointing the plugin at an
+  unreachable server, which the env file can no longer do.
+- **The Cloud key never goes to a local server.** A server on this machine always gets
+  its own owner key, and the key is not even put in the environment of a process that
+  talks to one. The one exception is a terminal pinned with `COGNEE_BACKEND=cloud`
+  whose Cloud URL option is itself a loopback address (a self-hosted server used as
+  Cloud); the pin with no URL option sends the key nowhere. Every process picks the
+  same owner key: the first listed one that is a real key, skipping a masked one and a
+  stored hash, so a key minted at session start is the one the other hooks use. A
+  local server that hides its keys (`HASH_API_KEY=true`) is refused with a message
+  instead of getting a new key every session.
+- **No key is stored on disk.** `~/.cognee-plugin/api_key.json` and
+  `~/.cognee-plugin/claude-code/agent_key.json` are no longer read or written. In local
+  mode the plugin looks up its own server's owner key by logging in as the server's
+  default user. A found key is kept for the process; a failed lookup is retried after
+  5 seconds. The prompt-time recall and `Read` file-context hooks give up after 1.5
+  seconds; the lookup time is logged as `local_owner_key_lookup_ms`.
+- **Plugin identity is off.** Every request runs as the user's own key: no per-machine
+  agent key is minted, so there is no shared agent memory role and no agent key limit.
+  `COGNEE_PLUGIN_IDENTITY` is ignored. Registration still says `type: claude_code`.
+  The `shared_memory.json` an earlier version left is no longer read: writes go to the
+  user's own dataset by name, not to the canonical dataset UUID it recorded (which after
+  a storage change no longer exists, so every write was refused with HTTP 403).
+- **Local mode needs a Cognee you install.** Session start no longer installs Cognee
+  (no uv, no pip, no interpreter fallback). It uses `~/.cognee-plugin/venv` when that
+  holds cognee 1.6.6 or newer with the driver extras your providers need; otherwise it
+  prints the exact install command and local mode stays off.
+- **The status line is no longer installed.** Session start does not write a
+  `statusLine` entry into `~/.claude/settings.json`, and nothing removes or updates one.
+  An entry an earlier version wrote keeps working until a plugin update moves its
+  script path; `doctor.py` shows the connection state instead.
+- **Claude auto-memory is advised about, not changed.** In Cloud mode session start says
+  once that Claude Code's auto-memory is on alongside Cognee and how to turn it off; it
+  no longer sets `autoMemoryEnabled`. If an earlier version turned it off, it says so
+  once. `COGNEE_DISABLE_AUTO_MEMORY` no longer applies.
+- **The Claude observer passes no credential.** The `claude -p` child it runs gets only
+  an allowlisted environment (path, home, config dir, locale, proxy and certificate
+  settings). A login that lives only in the Claude CLI's long-lived login variable
+  can no longer run the observer; set the LLM API key option instead. The observer no
+  longer opens the local server's `.env` to decide whether to start. When the observer
+  cannot answer, the status line and doctor say it can use only Claude Code's stored
+  login (not Bedrock, Vertex, a gateway or a long-lived CLI login).
+- **Doctor reports what session start decided.** Run from a shell it has no plugin
+  options, so it shows the key source, LLM provider and model, and observer state from
+  the newest launch record ("as of session start"), which holds booleans and names
+  only.
+- **Skills stop early in Cloud mode.** A skill run from the shell with a remote URL and
+  no key exits with status 2 and "no API key" before sending any request, instead of
+  a 401 that pointed at the option the user had already set.
+
+### Removed
+
+- **The hooks module (`hooks/register.ts`)** and everything it drew: the status row above
+  the prompt with its dataset picker and `see fix` dialog, activity after the spinner, the
+  first-run tour (`/cognee-tour`), `/cognee-dataset`, and the direct tools
+  `mcp__cognee-memory__search` / `mcp__cognee-memory__remember`, with their options
+  (`icon`, `band`, `spinner`, `tools`, `tour`), and the helper that wrote a pasted key
+  into `~/.cognee/.env`. The skills and `cognee-switch-datasets` remain.
+- **The `cognee-keys` skill** and `scripts/plugin-keys.py`: there are no agent keys left
+  to list or revoke. Keys minted by earlier versions can be revoked from the Cognee
+  Cloud dashboard.
+- **The update check:** no daily request for the published version, and no update
+  notice on the status line or at session start. Claude Code's plugin updates cover it.
+- **The status line's credit balance** and its refresh (`credits-refresh.py`, the
+  `StopFailure` hook, `COGNEE_STATUSLINE_CREDITS`, `COGNEE_BILLING_URL`): no request to
+  the Cognee platform API.
+- **The local LLM key check** (`COGNEE_LLM_KEY_CHECK`, `COGNEE_LLM_CHECK_INTERVAL`): the
+  plugin no longer validates your LLM key with a provider call; only the Claude
+  observer is checked.
+- **The `cognee-cli` fallback** of the search and remember skills.
+- **From `cognee-report`:** the `--server` check, the Notion export
+  (`--export-notion`, which read `NOTION_TOKEN`) and the `outcomes` command. The outcome
+  harness moved to `integrations/tests/claude_outcome_eval/` in the repository and no
+  longer ships with the plugin.
+
+### Known limitations
+
+- Claude Code passes plugin options only to hook processes. Skills that call the server
+  through the Bash tool (search, remember, forget, code indexing, the recaps, the
+  dataset switch's listing, the doctor's auth check, the `cognee-recall` agent) cannot
+  authenticate in Cloud mode. Automatic recall and capture work in both modes.
+- Local mode logs in to its own server in each hook process (median about 40 ms
+  against an idle server), adding a little latency; the key is never passed to child
+  processes through the environment.
+- Upgrading users re-enter their Cloud or LLM settings once in the plugin options.
+
+## [1.8.1] - 2026-11-14
+
+### Fixed
+
+- Make the merged first-session registration fixes available to existing marketplace installs.
+  The plugin now creates a named dataset before registering against it, and distinguishes
+  a dataset-access refusal from an invalid API key (SDK-1513, #594). These changes were
+  already on `main` under the unchanged 1.8.0 version, so installed clients were not offered
+  an update. The plugin manifest, marketplace entry and inventory now agree on 1.8.1.
+
+### Updating
+
+- Refresh the marketplace with `claude plugin marketplace update cognee`, then run
+  `claude plugin update cognee-memory@cognee` and start a new Claude Code session.
+- This release does not include the pending cloud-worker capture fix in #598. If captures
+  remain queued after registration succeeds, investigate that separately.
+
+## [1.8.0]
+
+### Added
+- **Coding memory mode (SDK-1336), opt-in with `COGNEE_CODING_MEMORY=true`.** Built for the
+  server's coding distillation (`DISTILLATION_MODE=coding`, cognee PR #6568). With the setting
+  unset nothing changes. With it on, the plugin does nothing while the agent works (per-call traces, the `Stop` QA entry, the every-150-entries `improve`, the per-prompt recall, file context on `Read`, the pre-compact anchor and its `improve`, the session-start steer, recap and digest, and code-graph indexing are
+  off) and instead:
+  - **sends each request once, at its end.** A new `Stop` hook (`send-unit.py`) reads the
+    transcript and queues every tool call not sent yet, failed calls, reads and `ls` included,
+    then one QA entry with the request, the final message and
+    `{"cwd", "transcript_path", "date", "start_commit", "end_commit", "branch"}`. Every entry
+    carries the time of its event (`time`, and `prompt_time` on the QA entry), which the server
+    uses to pair calls to requests. Sent calls are remembered by id, so a second `Stop` in the
+    same request sends only what is new, as a continuation. Subagent calls are read from the session's `subagents/` transcripts. Entries go through the
+    existing queue (the cloud spool, or the replay buffer), so a server
+    outage loses nothing. `SessionEnd` queues anything the last `Stop` missed before the final
+    sync's `improve`.
+  - **sends what the coding distillation can use:** a failed command's error starts with the
+    line that names it plus `(exit code N)`, then output cut at a line boundary, so unrelated
+    failures are not merged into one pitfall. That line is a Python traceback's last exception
+    (never its `Traceback (most recent call last):` header), else the first anchored error line
+    (a pytest `E` line, `error:`/`fatal:`, an exception name, a located compiler or linter
+    diagnostic such as ruff's `a.py:3:1: F401`, npm's `npm error …`, a `program: message`
+    error), else the first line with an error word that is not a run summary (`Found 1 error.`),
+    so a tool's generic closing line (npm's log path) never keys the pitfall. A warning is never
+    the error line outside a traceback. Codex file edits go as one
+    `Write`/`Edit` per file with `file_path`, so the capture deny list drops edits to and renames
+    into secret files (`.env`, `*.pem`, ...). A request interrupted with Esc (on Codex, any
+    aborted turn) is sent once, closed at the interrupt, as
+    `[Interrupted by the user before finishing.]` plus any partial text and `interrupted: true`. A forked session (`--fork-session`, `/branch`, a Codex legacy-history
+    fork) sends only its own records, not its parent's copied history. The QA `cwd` is the
+    repository root (the session's directory goes as `session_cwd`), and git tags are computed
+    from the root, so sessions started in a subdirectory keep them.
+  - **runs `improve` at session end and once a day** (`COGNEE_IMPROVE_COOLDOWN`) in long sessions.
+  - **gives one short memory block at the first request of a session**, and again after a
+    compaction: the newest `test-baseline`, the two newest pitfalls and the lessons recalled for
+    the request (1,500 characters of whole lessons not counting their git tags, at most 1,800 with them), each tagged with its session date and commit
+    and the files it names that changed or were deleted since, plus the last three commits. Lessons
+    are read from the dataset listing's metadata (`lesson_type`, `state_key`, `git_commit`,
+    `files`, `project_node_sets`) and their bodies cached under `coding/lessons/`, filled in the
+    background at session start. Only this repository's lessons are used.
+  - **tags its writes per repository:** `COGNEE_PROJECT_NODE_SET=auto` (the repository root),
+    when not set. It is a plugin setting, applied in every hook, on any server.
+  - **sets up the server it starts:** `DISTILLATION_MODE=coding` and `AUTO_FEEDBACK=false`, each
+    only when not set, and records the mode in the server pidfile (`coding_memory`). A local
+    server that is already running keeps the mode it started with; when it differs from the
+    session's, session start says so with the server's pid and how to restart it (it never
+    restarts a shared server).
+  - **grants its own agent `delete` on the dataset it writes to** (shared memory), so the coding
+    distillation can replace older lessons; without it, no lesson was stored. The shared role
+    keeps read and write only.
+  - **says when the server's mode is unknown:** for a local server with no pidfile record, a
+    remote URL or a `COGNEE_MANAGED_ENDPOINT`, session start tells a coding session to shut the
+    server down and restart the plugin, which then starts its own server in coding mode, and to
+    remove the URL or managed-endpoint setting first. Cognee Cloud gives no note.
+- **Memory is off on a server that is too old.** Without the event-time fields of cognee PR
+  #6568, coding mode neither captures nor injects, and session start says why.
+- **Doctor shows coding memory** while it is on: server support, whether the running local
+  server is in coding mode, and whether the key holds `delete` on the dataset (the coding distillation deletes replaced lessons).
+- New `coding.*` log events (see `EVENTS.md`).
+- **A recall receipt for every prompt (SDK-1098).** The body-free injection receipt was
+  one file, `sessions/<host id>/injection-receipt.json`, overwritten on every prompt, so
+  only the last turn could be explained. Each prompt that reaches recall now appends one
+  receipt to `sessions/<host id>/recall-receipts.jsonl` (0600, removed with the session
+  folder after a week idle; `injection-receipt.json` is no longer written):
+  - each receipt has a `receipt_id`, a hash of the prompt (never the prompt), the Cognee
+    session id, and the server's origin (no credentials or query string);
+  - `per_scope` gives each scope's `status` (`ok`, `timeout`, `error`) and how many
+    results it returned. A prompt whose recall never reached the server still gets a
+    receipt, with every scope `skipped_outage`, `skipped_breaker` or `skipped_budget`;
+  - items keep their shipped fields (`hash`, `reason`, `reference`, `source`, `rank`,
+    `priority`, `addressable`) and gain `section` and `chars`. `citation` is no longer
+    stored, since `reference` carries the same pointer; `cognee-evidence.py explain`
+    prints it rebuilt from the reference;
+  - `over_budget` is now recorded: the budget step returns the entries it dropped
+    instead of only their count, so the reason is no longer inferred from what was left
+    over. An entry in none of the kept, deduplicated or dropped lists is marked
+    `unaccounted` instead of being passed off as budget.
+  - The prompt's `recall-audit.log` line and `context_lookup_*` event carry its
+    `receipt_id`. `stats.json` counts `entries_over_budget` and `entries_unavailable`.
+  - `cognee-report` prints a `receipts:` line per session, counted from the receipts
+    recorded inside the window: injected, already in context, over budget and
+    unavailable entries, and scope failures such as `graph timed out on 1 of 3
+    recalls`. Its injected evidence hashes now come from every receipt in the window;
+    before, they came only from the last-turn file and never matched its 16-character
+    hashes.
+
+### Fixed
+- **The first session on a new dataset is registered (SDK-1513).** Without a shared
+  dataset id, a session registers its dataset by name, and since cognee 1.6.3 the server
+  resolves names only among the caller's existing datasets. On a new account the default
+  dataset does not exist yet, so the first session was refused with 403: it ran unregistered
+  and its status line reported an auth failure. SessionStart now creates the dataset before
+  it registers. A 403 that names a dataset is no longer read as a refused key, so an explicit
+  plugin identity no longer fails with "refused registration", and the status line no longer
+  reports an auth failure for it.
+- **Project tags: an unanswered check is retried.** When the session-start check of project-tag
+  support gets no answer (timeout, connection error, a reply that is not JSON, HTTP 408, 429 or
+  5xx), capture stays queued and the check runs again from the next hook that writes, drains or
+  recalls, after 30 s, 2 min, then every 10 min, instead of blocking writes for the rest of the
+  session. A server without `node_set`, or one that refuses the check (any other HTTP status),
+  still keeps capture queued. The check never runs from a hook before session setup has run it,
+  so a session is not bound to a key that isn't minted yet; a setup that ends without running
+  it lets the next hook run it, however it ends (the server never came up, registration failed,
+  a managed endpoint was down, the bootstrap worker could not start, an error), unless a worker
+  took the session over. A companion-dataset failure
+  still falls back to the primary dataset at once, as before. Session start says once that the
+  session's memory is queued.
+- **`_plugin_common.py` is back under the plugin directory's 256 KiB per-file limit**
+  (262 KB → 245 KB; it had 55 bytes left). The credits marker and the cloud billing reading
+  moved to `_credits.py`; `_plugin_common` re-exports every name, so no importer changes. The
+  size test now measures files as git stores them (LF), so a Windows checkout's CRLF no longer
+  fails a file that ships under the limit.
+- **A compaction in cloud mode keeps a memory anchor again (SDK-1492).** Since 1.6.12 the
+  cloud `PreCompact` hook queued an `improve` and returned, so it printed no anchor and the
+  compaction dropped the transcript with nothing carrying the session. It still queues the
+  `improve` and now also builds the anchor (recent turns, or recalled memory), behind the
+  same server-ready check as local mode. A busy improve request is logged
+  (`precompact.improve_request_failed`) and no longer costs the anchor.
+
+## [1.7.8]
+
+### Added
+- **Recall is auto by default (SDK-1393).** Unless recall is pinned, the graph recall on
+  each prompt, and a `cognee-search` that names no dataset, send no dataset: a cognee 1.6.6 server
+  picks the readable dataset(s) most likely to hold the answer, or searches every readable one
+  when it cannot narrow (dataset routing, SDK-1317; best effort). Routing needs a cognee 1.6.6 server;
+  an older one searches every readable dataset. Pin a dataset to keep recall on one.
+  Saves still go to the active dataset. Session history and guidance, the code
+  lane and a `COGNEE_PLUGIN_READ_DATASET_IDS` read set keep their explicit scope; shared agent
+  memory's dataset ids are dropped with the dataset under auto recall and kept while restricted; recap, evidence and file-context reads stay on the active dataset.
+- **Picking a dataset restricts recall to it.** A switch restricts recall to the new dataset
+  (stored as `recall_pinned` in the launch record); the new `switch-dataset.py pin` restricts
+  recall to the active dataset without a new session, and so does naming the active dataset (by
+  name or id, also when another principal owns it); `switch-dataset.py auto` lifts the
+  restriction and leaves saves where they are. `--list` reports the mode in effect (`recall:
+  auto|pinned`, and when pinned why: `dataset_picked`, `configured_pin` or `read_dataset_ids`). A
+  session switched before this release stays restricted. `auto` is a reserved name: no dataset can
+  be switched to or created as `auto`, and `COGNEE_PLUGIN_DATASET=auto` means the default dataset.
+- **One message per result.** `switch-dataset.py --json` adds `message`, one or two plain
+  sentences for the user, to the `--list` output (which recall is on and why) and to every switch,
+  `pin` and `auto` result; the text output prints the same sentences, and the skills relay them.
+- **`COGNEE_PLUGIN_RECALL_MODE` sets the recall mode a session starts in.** `auto` (the default)
+  or `pinned` (recall restricted to the session's dataset, reason `configured_pin`), exported or
+  in `~/.cognee/.env`; any other value is `auto`. A choice made in the session (`pin`, `auto`, or
+  a switch) wins over it for that session. **Behaviour change:** a configured non-default
+  `COGNEE_PLUGIN_DATASET` no longer restricts recall: it only names the dataset saves go to. Set
+  `COGNEE_PLUGIN_RECALL_MODE=pinned` to keep recall on it. Session start says so once per machine
+  and dataset, in the message the user sees, when a non-default dataset is configured,
+  `COGNEE_PLUGIN_RECALL_MODE` was never set and the session has not pinned recall itself.
+- **`cognee-search`'s CLI fallback follows the recall mode.** With the server unreachable, the
+  `cognee-cli` fallback sends no dataset under auto recall and the active dataset when pinned.
+- **The status-row picker and `/cognee-dataset` know about auto recall.** The picker starts with
+  `auto (best-matching dataset)` and the row reads `auto (<dataset>)` while recall is auto;
+  `/cognee-dataset auto` lifts a restriction, `/cognee-dataset pin` restricts recall to the active
+  dataset, and `/cognee-dataset` alone says which mode is on. Picking the active dataset runs
+  `switch-dataset.py pin`; toasts and the listing show the script's `message`. The `search` tool
+  reports results "from memory" unless recall is restricted.
+
+### Changed
+- **A dataset switch no longer waits for the session it leaves to sync.** It used to run
+  `sync-session-to-graph.py --strict` and block until the sync finished. In cloud mode that meant
+  waiting for the cloud worker to reach the request behind other sessions' queued syncs (each up
+  to 7 minutes), so the row read "switching dataset…" for 10 minutes until the band gave up. The
+  switch now only starts that sync: in cloud mode it files an improve request (`switch`) for the
+  cloud worker, and locally it starts a detached sync. The switch takes seconds. The retired session
+  stays in `touched`, so the session-end sync retries it if this sync never lands. A sync that
+  cannot even be started no longer stops the switch; the result reports it. `previous.synced` is
+  replaced by `previous.sync` (`"queued"` or `"not_started"`, with `sync_error`), and the message
+  says the previous session "is syncing in the background". `--strict` is gone from
+  `sync-session-to-graph.py` (a cloud `/cognee-sync` also returns once queued), `--force` from
+  `switch-dataset.py`, and exit code 3 is retired. The band's switch timeout drops from 10 min to 2.
+- **Reopening a chat names the dataset it was saved to, without the brain icon.** The
+  notice now reads "This conversation was sent to the agent_sessions dataset in Cognee's
+  long-term memory when you left at 14:13." A failed save names its dataset, and the earlier
+  save it mentions names its own when that differs. The save record keeps the dataset of the
+  last successful save (`improved_dataset`) beside the one a later failed attempt targeted.
+- **Local mode installs cognee 1.6.6** (was 1.6.5), the first release with dataset routing.
+- **The memory credit names the dataset (SDK-1393).** Every graph item the recall hook injects
+  is marked `[dataset <name>]`, since under auto recall the server picks the dataset and the mark
+  is the only place the answer learns which one; an item from a server that names no dataset, and
+  every other item, keeps its origin mark (`[agent trace, …]`, `[code graph]`). The credit line is
+  now `> Cognee memory: <what>, from the <dataset> dataset`, with no `[mN]` tags or brain, and the
+  hidden per-session tags (`tags.json`) are gone. "Cognee found N memories" counts the items that
+  survive the size budget and the dedupe (two results from one dataset no longer count as one),
+  and the instruction is left out when none does. The recall hook records the turn it injected
+  memory on (`injected_turn` in `credit.json`); the Stop hook counts a credit when the answer on
+  that turn ends with the credit line. The `memory_credit` event now carries `{injected,
+  credited}`, and `memory_tags_write_failed` is now `memory_credit_write_failed`.
+- **The settings-file status line says when recall is auto.** It shows the dataset as
+  `auto (<dataset>)` while recall is not pinned, as the row above the prompt does.
+- **The terminal dataset picker is drawn from the start.** It shows the selected name and lights
+  under the pointer; a click or `ctrl+x tab` gives it the focus, which opens the list and lists the
+  datasets afresh. The `▾` button that opened it is gone.
+
+### Removed
+- **The status line no longer shows the last operation's cost** (`last remember ~$0.00`). In
+  cloud mode only a remember ever recorded one, so it was usually a stale, sub-cent reading from
+  days earlier. The credit balance and the **top up** link stay. The credits marker still records
+  `last_op`.
+- **The cross-dataset hint.** Auto-recall no longer appends the "Other Cognee datasets you can
+  search" block or asks the user to pick a dataset. `COGNEE_RECALL_DATASET_HINT`,
+  `COGNEE_DATASETS_CACHE_TTL`, `COGNEE_DATASETS_CACHE_RETRY` and the `readable-datasets.json`
+  cache are gone. A one-off search of one dataset (`cognee-search.sh --dataset-id`,
+  `list-datasets.py`) is unchanged.
+
+### Fixed
+- **The status row no longer shows a switch as done before it lands.** Picking a dataset left the
+  picker showing the pick while the switch was still running (or after it failed), and a turn's
+  save finishing meanwhile replaced "switching dataset…" with "✓ memory saved". While a switch
+  runs, the row now reads `<current> → <target>` with no picker, and the hooks' marker no longer
+  replaces or clears the module's own activity (a switch, a search, a remember).
+- **Switching to a dataset you don't own under shared memory lands in it (SDK-1393).** Under
+  shared agent memory the parent account owns the datasets, so the switch addressed the target
+  by its id, and the shared-memory resolver read that id as a *name*: it pinned the session to
+  an empty dataset named after the id (creating one when none existed) while reporting the right
+  id. A dataset picked by id now resolves as that dataset, the record keeps its name with its
+  canonical id, and a dataset the shared role cannot hold is addressed by its id instead of
+  forking a copy. Picked by id among datasets that share a name, it also stays the write target,
+  including across the periodic refresh, rather than giving way to the parent's same-named copy.
+  Present since shared memory became the default. Delete any leftover empty dataset whose name
+  is a UUID.
+- **No empty agent-owned copy of the shared dataset (SDK-1393).** Under shared memory the sync's
+  pre-improve dataset ensure posted the launch's dataset by name with the agent key, and the server,
+  which matches a name only among the caller's own datasets, created an empty agent-owned
+  `agent_sessions` beside the canonical one. The ensure now skips the by-name create when the name
+  has a canonical id, and the dataset listing marks only the canonical row as current, not every
+  dataset of that name.
+- **The status row no longer vanishes when the dataset picker opens on same-named datasets.**
+  The terminal picker offered a name once per dataset so named; the engine refuses a `Select` whose
+  values repeat and dropped the whole row, for the rest of the session. Each name is offered once.
+- **The status row follows `/clear` and `/resume`.** The engine sends no session start for the
+  conversation that replaces the ended one, so the row stayed unbound until the next prompt and
+  could show the ended session's sync as `✓ session saved`. The module now drops the ended
+  session's marker and binds the new conversation as soon as its id is out (watching for up to
+  30 s), with the snapshot, warm-up poll and dataset listing a session start gets.
+- **Searching another dataset while recall is restricted takes the person's pick (SDK-1393).**
+  The skills already said to list the other datasets and ask before a one-off search of one, but
+  `cognee-search.sh --dataset-id` and the `search` tool's `dataset_id` searched any id they were
+  given, so an agent could leave a pinned dataset on an id it found in a recalled memory. While
+  recall is pinned or limited to a read set, the wrapper now refuses a dataset other than the
+  active one (exit 2, a JSON `error` saying how to ask, no request sent) unless `--user-picked`
+  marks it as the person's choice: one they picked when asked or named in their request. The
+  `search` tool passes it for `user_picked: true`; the skills, the `cognee-recall` agent and the
+  README carry the flag. Auto recall, and the active dataset named by hand, need no flag.
+
+## [1.7.7]
+
+### Security
+- **`<private>…</private>` keeps text out of memory, logs and requests.** Anything you
+  wrap in the tag is replaced with `[private]` before the plugin writes it to a file or
+  log, sends it as a query, or stores it; the text around it is kept. Spans don't nest:
+  each opener ends at the next close, and text between two spans is kept; a span may
+  cross lines and carry attributes. An opener with no close is left as plain text. No setting turns this off. Claude still sees the span in the live turn.
+- **Explicit remember is sanitized like automatic capture.** `/cognee-remember` text,
+  and its `cognee-cli` fallback, used to be uploaded exactly as given, credentials
+  included. It now goes through the same `<private>` stripping and secret patterns,
+  whatever `COGNEE_CAPTURE` says. A `--file` upload is still sent byte for byte, so
+  `/cognee-handoff` now passes its note as text. Supersedes
+  [#468](https://github.com/topoteretes/cognee-integrations/pull/468), thanks to
+  @Tilzen for the report and the first fix.
+- **Queries are sanitized.** The per-prompt recall (graph, session and code lanes),
+  `cognee-search.sh` and its CLI fallback, the timeline topic and the evidence index
+  no longer send a span's content or a recognised secret to the server. A `--code-query`
+  is sanitized field by field, so it stays valid JSON.
+- **Fewer secrets on disk.** `recall-audit.log` sanitizes the prompt and context it
+  keeps and no longer copies the full text of every deduplicated memory entry. The
+  `sync_payload` line in `hook.log` records the payload's field names and size instead
+  of its first 200 characters.
+
+### Changed
+- `COGNEE_CAPTURE_REDACT=false` still turns the secret patterns off, but no longer
+  affects `<private>` spans.
+- `/cognee-forget` searches for what surrounds a secret, never the value itself.
+
+## [1.7.6]
+
+### Changed
+- **The hooks module runs no shell.** The `search` and `remember` tools and the fix
+  dialog's doctor now start the plugin's own Python scripts directly, each named in full
+  at its call site (`scripts/cognee_search.py`, `scripts/cognee_remember.py`,
+  `scripts/doctor.py`), instead of `bash scripts/<name>.sh`. The search and remember logic
+  moved out of the shell wrappers, and their twelve inline `python3 - <<'PY'` blocks, into
+  those two scripts; `cognee-search.sh` and `cognee-remember.sh` stay for the skills as
+  one-line wrappers around them, with the same arguments and output. The tools also work
+  where no `bash` is on PATH now.
+- **`_plugin_common.py` is back under the plugin directory's 256 KiB per-file limit**
+  (270 KB → 250 KB). The update check moved to `_update_check.py` and the state sweep to
+  `_state_sweep.py`; `_plugin_common` re-exports every name, so no importer changes. A
+  unit test fails on any plugin file over the limit.
+- **The README says everything the hooks module reads, writes, starts and sends**: the one
+  file it writes and why, each script it runs with when and what network call it makes,
+  the interpreter order (`python3`, `python`, `py`), the two tools it answers and that its
+  catch-all `tool.call` hook hands every other call on to the real tool.
+
+### Fixed
+- **The plugin directory's validator can follow the hooks module again.** The first 1.7.6 builds failed the
+  directory's validation ("code or text that the directory couldn't follow"). The module
+  still starts only the plugin's own Python scripts, each named in full at its call site,
+  never a shell; what changed back is how two values are written: the interpreter list
+  (`python3`, `python`, `py`) is a literal inside `runPython` again rather than a
+  module-level `as const` tuple read through a spread and `.filter`, and the state folder
+  path is written out in `stateDir` rather than built from a module constant.
+
 ## [1.7.5]
 
 ### Changed
@@ -480,18 +1420,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `sessions/<session>/` folder, which the state sweep removes after a week idle.
 
 - **Reading a secret file through the shell no longer stores it in memory.** Automatic
-  capture skipped `.env`, SSH keys, `~/.aws/credentials`, `.npmrc` and the other
+  capture skipped environment files, SSH keys, cloud credential files and the other
   secret-file globs only when the file arrived as a structured path (`Read`,
-  `Edit`, …). A shell call such as `cat ~/.aws/credentials`, `less ~/.ssh/id_rsa`,
-  `source .env.local` or `grep KEY .env` was captured with its output. A shell
-  command is now split into words (quotes removed, `$HOME` / `${HOME}` read as `~`,
-  words cut at `|`, `;`, `&`, `<`, `>`, parentheses and backticks) and is not captured
-  when any word matches the same globs, `COGNEE_CAPTURE_DENY_PATHS` included. A path
-  reached through another variable or a glob (`cat ~/.aws/cred*`) is not recognised.
+  `Edit`, …). A shell call that printed, paged, sourced or searched such a file was
+  captured with its output. A shell command is now split into words (quotes removed,
+  the home variable read as `~`, words cut at `|`, `;`, `&`, `<`, `>`, parentheses and
+  backticks) and is not captured when any word matches the same globs,
+  `COGNEE_CAPTURE_DENY_PATHS` included. A path reached through another variable or a
+  glob is not recognised.
 - **Redaction missed AWS and npm credentials.** The credential rule only fired when a
-  secret word ended the name, so `aws_secret_access_key = …`, `aws_access_key_id = …`,
-  `SECRET_KEY = …`, `SecretAccessKey` / `SessionToken` in AWS JSON and the
-  `.npmrc` `_authToken=` / `_auth=` lines passed through. These names are now
+  secret word ended the name, so the AWS secret and access-key settings, their JSON
+  forms, and the npm registry auth lines went through unredacted. These names are now
   redacted, as are AWS access key ids anywhere (`AKIA…`, `ASIA…`, … plus 16
   characters), `npm_…` tokens and `pypi-…` upload tokens.
 - A partial guidance change no longer makes the unchanged guidance entries look new on
@@ -1164,7 +2103,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `store_buffered_after_error`, and `saves` counts only what the server received.
 - **The recommended "server-first" `curl` 401'd in local mode, which read as a
   server fault (SDK-622).** `cognee-search`'s category-filter and
-  ground-truth examples sent `-H "X-Api-Key: ${COGNEE_API_KEY:-}"`, but in local
+  ground-truth examples sent the key variable in an `X-Api-Key` header, but in local
   mode that variable is empty: the key is minted into
   `~/.cognee-plugin/api_key.json` and never exported to the shell. The
   authoritative path therefore failed with a misleading 401, and the skill's own
@@ -1641,7 +2580,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **cognee-search SKILL.md no longer claims searches span all authorized
   datasets.** The wrapper has always scoped recall to the plugin dataset
   (`COGNEE_PLUGIN_DATASET`, default `agent_sessions`); the doc now says so, and
-  the raw `curl` examples pass `datasets` explicitly so following them doesn't
+  the raw `curl` examples send `datasets` explicitly so following them doesn't
   search every readable dataset.
 
 ### Changed

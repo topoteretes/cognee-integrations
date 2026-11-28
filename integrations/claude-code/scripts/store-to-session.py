@@ -47,11 +47,12 @@ from _plugin_common import (
     resolve_session_key_from_payload,
     run_session_improve_detailed,
     server_usable,
+    service_url_is_local,
     set_session_key,
     touch_activity,
     write_outcome_ambiguous,
 )
-from config import get_dataset, get_session_id, load_config
+from config import coding_memory_enabled, get_dataset, get_session_id, load_config
 
 # Hard cap per field to avoid ballooning the cache with massive tool outputs.
 _MAX_PARAMS_BYTES = 4000
@@ -194,8 +195,8 @@ async def _store_tool_call(payload: dict) -> None:
         allow_tool,
         is_plugin_invocation,
         low_signal_bash,
-        redact,
         safe_first_token,
+        sanitize,
     )
 
     try:
@@ -208,9 +209,9 @@ async def _store_tool_call(payload: dict) -> None:
         return
     if not allowed:
         return
-    tool_input = redact(tool_input)
-    tool_output = redact(tool_output)
-    payload = redact(payload)
+    tool_input = sanitize(tool_input)
+    tool_output = sanitize(tool_output)
+    payload = sanitize(payload)
 
     command = str(tool_input.get("command", "")) if isinstance(tool_input, dict) else ""
     status, error_message = _infer_status(payload)
@@ -390,18 +391,17 @@ async def _store_tool_call(payload: dict) -> None:
 
 
 def _check_memory_credit(payload: dict) -> None:
-    """Check the answer's Cognee credits against the session's tags (SDK-1071).
+    """Check whether the answer credits the memory this turn injected (SDK-1071).
 
-    The recall hook tags each injected item ``m1``, ``m2``… and keeps a
-    memory's tag for the whole session. A cited tag the session handed out is
-    a valid credit (``earlier`` when it was not injected on this turn); one it
-    never handed out is invented. Both go to the log, which measures how
-    reliably agents credit memory, and the first valid credit switches off the
-    longer first-credit wording for the rest of the session. Local only:
-    nothing is sent anywhere.
+    The recall hook records the turn it injected memory on with the credit
+    instruction; an answer on that turn that ends with the credit line is a
+    credit. The result goes to the log, which measures how reliably agents
+    credit memory (a credit on a turn that injected nothing is logged too, and
+    not counted), and the first credit switches off the longer first-credit
+    wording for the rest of the session. Local only: nothing is sent anywhere.
     """
     import _plugin_common
-    from _recall_text import MemoryTags, check_credits, credit_enabled, record_credit
+    from _recall_text import check_credits, credit_enabled, injected_this_turn, record_credit
 
     if not credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT):
         return
@@ -409,20 +409,20 @@ def _check_memory_credit(payload: dict) -> None:
     if not msg or msg == "null":
         return
     key = get_session_key()
-    result = check_credits(msg, MemoryTags.load(_plugin_common._PLUGIN_DIR, key))
-    if not result["cited"] and not result["available"]:
-        return  # nothing injected, nothing cited: not a turn that could credit
+    result = check_credits(msg, injected_this_turn(_plugin_common._PLUGIN_DIR, key))
+    if not result["credited"] and not result["injected"]:
+        return  # nothing injected, nothing credited: not a turn that could credit
     record_credit(_plugin_common._PLUGIN_DIR, key, result, ts=str(int(time.time())))
     hook_log("memory_credit", result)
 
 
 async def _store_assistant_stop(payload: dict) -> None:
     """Write a Stop-hook payload (final assistant message) as a QAEntry."""
-    from _capture_policy import capture_enabled, redact
+    from _capture_policy import capture_enabled, sanitize
 
     if not capture_enabled():
         return
-    payload = redact(payload)
+    payload = sanitize(payload)
     msg = str(payload.get("assistant_message") or payload.get("last_assistant_message") or "")
     if not msg or msg == "null":
         return
@@ -453,9 +453,9 @@ async def _store_assistant_stop(payload: dict) -> None:
     # separate question-only and answer-only QA entries for the same turn.
     entry = {
         "type": "qa",
-        "question": redact(pending.get("prompt", "")),
+        "question": sanitize(pending.get("prompt", "")),
         "answer": msg,
-        "context": redact(pending.get("context", "")),
+        "context": sanitize(pending.get("context", "")),
     }
 
     if cloud_enabled(runtime):
@@ -537,14 +537,15 @@ async def _store_assistant_stop(payload: dict) -> None:
 def _maybe_reingest_code_repo(payload: dict) -> None:
     """Freshness pass for indexed code repos (runs on the Stop hook only).
 
-    When this turn's cwd sits inside a repo indexed via cognee-index-repo.sh
+    When this turn's cwd sits inside a repo indexed on this server
     and the working tree's git fingerprint changed since the last index, the
     repo is re-submitted (background) so the code graph reflects the turn's
     edits by the next prompt. The fingerprint is only a cheap client-side
     gate — the server re-hashes every covered file anyway, so a false
-    positive costs one skipped submission. Repos indexed by git URL are NOT
-    re-submitted here: the server's clone only sees pushed commits, so local
-    edits cannot reach it. Never raises: this must not disturb the hook.
+    positive costs one skipped submission. A checkout a remote server cloned
+    by its git URL is gated on the pushed commit instead: the clone only sees
+    pushed commits, so it is re-submitted when that commit moved and never for
+    a local edit. Never raises: this must not disturb the hook.
     """
     try:
         from _code_graph import reingest_if_changed
@@ -559,7 +560,14 @@ def _maybe_reingest_code_repo(payload: dict) -> None:
             # next Stop retries once the server is back.
             hook_log("code_reingest_skipped_server", {"base_url": service_url})
             return
-        outcome = reingest_if_changed(cwd, service_url, os.environ.get("COGNEE_API_KEY", ""))
+        outcome = reingest_if_changed(
+            cwd,
+            service_url,
+            os.environ.get("COGNEE_API_KEY", ""),
+            # A checkout indexed on Cognee Cloud has a graph built from a clone:
+            # this server never saw it, and its URL is not this server's to pull.
+            is_local_server=service_url_is_local(service_url),
+        )
         if not outcome:
             return
         if outcome.get("changed") and outcome.get("submitted"):
@@ -567,6 +575,13 @@ def _maybe_reingest_code_repo(payload: dict) -> None:
             notify(f"code graph re-index submitted ({outcome.get('dataset', '')})")
         elif outcome.get("changed"):
             hook_log("code_reingest_failed", outcome)
+        elif outcome.get("error"):
+            # reingest_if_changed never raises; it returns what went wrong.
+            hook_log("code_reingest_error", outcome)
+        elif outcome.get("skipped"):
+            # Nothing could be compared: a cloned graph whose remote's default
+            # branch this checkout does not know (no_default_branch).
+            hook_log("code_reingest_skipped", outcome)
         else:
             hook_log("code_reingest_unchanged", {"repo_root": outcome.get("repo_root", "")})
     except Exception as exc:
@@ -575,6 +590,10 @@ def _maybe_reingest_code_repo(payload: dict) -> None:
 
 def main():
     if is_observer_child():
+        return
+    if coding_memory_enabled():
+        # Coding memory (SDK-1336): nothing is sent while the agent works; send-unit.py
+        # sends the whole request at Stop.
         return
     payload_raw = sys.stdin.read()
     if not payload_raw.strip():

@@ -23,20 +23,19 @@ in integration/test_code_graph.py.
 from __future__ import annotations
 
 import pytest
-from utils.recall import CODE_SCOPES, SCOPES, drive_recall
+from utils.recall import CODE_SCOPES, SCOPES, URL, drive_recall
 
 #: A 1.6.0-shaped memory item: the server's rendered LLM input, question and all.
 MEMORY = {"graph": [{"source": "graph", "text": "The question is: `q`\n\nContext:\n`a`"}]}
 
 
-def _header(output) -> str:
+def _header(run) -> str:
     """The one-line visibility header, wherever the suite puts it.
 
-    claude-code nests systemMessage inside hookSpecificOutput; codex emits it
-    at the top level alongside it. The header text is identical.
+    claude-code nests systemMessage inside hookSpecificOutput; codex keeps it
+    for the Stop hook to print under the answer. The header text is identical.
     """
-    hook_output = output["hookSpecificOutput"]
-    return str(hook_output.get("systemMessage") or output.get("systemMessage") or "")
+    return run.message()
 
 
 @pytest.fixture
@@ -46,19 +45,25 @@ def lookup(suite, hook_module):
 
 @pytest.fixture
 def indexed_repo(suite, isolated_modules, tmp_path):
-    """A repo recorded as indexed, so the lane's opt-in requirement is met."""
+    """A repo recorded as indexed, so the lane's opt-in requirement is met.
+
+    Indexed on the server ``drive_recall`` talks to, which is a remote one: the
+    state is the one a server-side clone of this checkout leaves. Where graphs
+    are bound to the server that built them, the state names that server.
+    """
     cg = isolated_modules(suite, "_code_graph")
     repo = tmp_path / "proj"
     (repo / "src").mkdir(parents=True)
-    cg.save_repo_state(
-        {
-            "spec": str(repo),
-            "spec_kind": "path",
-            "repo_root": str(repo),
-            "dataset": "codebase-proj",
-            "fingerprint": "seed",
-        }
-    )
+    state = {
+        "spec": "https://github.com/acme/proj",
+        "spec_kind": "url",
+        "repo_root": str(repo),
+        "dataset": "codebase-proj",
+        "fingerprint": "seed",
+    }
+    if suite.asks_before_code_index:
+        state["server"] = cg.server_identity(URL)
+    cg.save_repo_state(state)
     return repo
 
 
@@ -90,7 +95,7 @@ def test_header_shape_is_unchanged_when_the_lane_is_off(suite, lookup, monkeypat
     reads in plain words (``N memory hits · … turns had hits this session``).
     """
     run = drive_recall(lookup, monkeypatch, prompt="what happened earlier", recall=MEMORY)
-    header = _header(run.output)
+    header = _header(run)
     assert "code" not in header
     if not suite.has_rich_statusline:
         assert "memory hit" in header and "turns had hits this session" in header
@@ -154,7 +159,7 @@ def test_code_facts_are_injected_ahead_of_memory_and_counted(lookup, monkeypatch
 
     counts = run.detail("context_lookup_hit")["counts"]
     assert counts["code"] == 1 and counts["graph_context"] == 1
-    assert "1 code" in _header(run.output)
+    assert "1 code" in _header(run)
 
 
 def test_a_query_facts_payload_renders_one_line_per_symbol(lookup, monkeypatch, indexed_repo):
@@ -196,7 +201,7 @@ def test_an_empty_query_facts_payload_is_a_miss_not_a_hit(lookup, monkeypatch, i
     context = run.output["hookSpecificOutput"]["additionalContext"]
     assert "=== Code graph facts ===" not in context and '"facts": []' not in context
     assert run.detail("context_lookup_hit")["counts"]["code"] == 0
-    assert "0 code" in _header(run.output)
+    assert "0 code" in _header(run)
 
 
 def test_empty_code_lane_is_not_an_error(lookup, monkeypatch, indexed_repo):
@@ -211,7 +216,7 @@ def test_empty_code_lane_is_not_an_error(lookup, monkeypatch, indexed_repo):
     )
     context = run.output["hookSpecificOutput"]["additionalContext"]
     assert "=== Code graph facts ===" not in context
-    assert "0 code" in _header(run.output)
+    assert "0 code" in _header(run)
     assert not run.fired("recall_error")
 
 
@@ -241,3 +246,35 @@ def test_a_broken_gate_never_breaks_the_prompt(lookup, monkeypatch, indexed_repo
     assert run.calls == list(SCOPES)
     assert run.fired("code_lane_gate_error")
     assert "The question is: `q`" in run.output["hookSpecificOutput"]["additionalContext"]
+
+
+# ── the server the recall goes to decides ──────────────────────────────────
+
+
+@pytest.mark.parametrize(("server", "armed"), [(URL, True), ("https://other.example", False)])
+def test_the_lane_reads_only_a_graph_on_the_server_it_queries(
+    suite, lookup, monkeypatch, isolated_modules, tmp_path, server, armed
+):
+    """A graph lives on the server that built it. The lane asks the server this
+    recall goes to, so a graph on another one (another tenant, another local
+    port) would be a dataset that server does not have."""
+    if not suite.asks_before_code_index:
+        pytest.skip("this host's code lane does not bind graphs to a server")
+    cg = isolated_modules(suite, "_code_graph")
+    repo = tmp_path / "proj"
+    (repo / "src").mkdir(parents=True)
+    cg.save_repo_state(
+        {
+            "spec": "https://github.com/acme/proj",
+            "spec_kind": "url",
+            "repo_root": str(repo),
+            "server": cg.server_identity(server),
+            "dataset": "codebase-proj",
+            "fingerprint": "seed",
+        }
+    )
+    run = drive_recall(
+        lookup, monkeypatch, prompt="what calls process_payment?", cwd=str(repo / "src")
+    )
+    assert bool(run.fired("code_lane_armed")) is armed
+    assert sorted(run.calls) == sorted(CODE_SCOPES if armed else SCOPES), run.calls

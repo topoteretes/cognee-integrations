@@ -96,11 +96,11 @@ class Suite:
     #: (PR #405 / "delete old local SDK mode"); Antigravity keeps it, so its
     #: concurrent fan-out has two dispatch paths to pin, not one.
     has_local_sdk_recall: bool
-    #: Capability: the cross-dataset search flow — ``list_readable_datasets`` /
-    #: ``cached_readable_datasets`` in the common module, ``list-datasets.py``,
-    #: the prompt hook's "Other Cognee datasets you can search" hint on every
-    #: answered prompt, and ``cognee-search.sh --dataset-id`` forcing a foreign dataset to a
-    #: graph-only read. claude-code and codex carry it; Antigravity does not.
+    #: Capability: the cross-dataset search flow — ``list_readable_datasets``
+    #: in the common module, ``list-datasets.py``, and ``cognee-search.sh
+    #: --dataset-id`` reading a foreign dataset graph-only, without the session
+    #: id. The prompt hook no longer offers other datasets (recall is auto,
+    #: SDK-1393). claude-code, codex and cursor carry it; Antigravity does not.
     has_cross_dataset_search: bool
     #: Capability: the recap skills (``cognee-standup`` / ``cognee-digest`` /
     #: ``cognee-timeline``) and the ``cognee-recap.py`` wrapper behind them.
@@ -125,6 +125,13 @@ class Suite:
     #: local path's ``sync_bridge_done`` / ``final_sync_once_*`` events. codex and
     #: Antigravity still talk to the tenant from the hooks.
     has_cloud_worker: bool
+    #: Behaviour: indexing a repository the session opened in is the user's
+    #: decision. SessionStart has the agent ask (``_code_graph.index_offer``), a
+    #: "never" is recorded per repository, and nothing is submitted without a
+    #: yes; against a remote server a checkout is indexed by its git remote URL,
+    #: which the server clones. The other suites index a new repository unasked
+    #: on a local server and skip a remote one.
+    asks_before_code_index: bool
 
 
 CLAUDE = Suite(
@@ -150,6 +157,7 @@ CLAUDE = Suite(
     cites_memory_by_default=True,
     injects_empty_recall=True,
     has_cloud_worker=True,
+    asks_before_code_index=True,
 )
 
 CODEX = Suite(
@@ -177,9 +185,10 @@ CODEX = Suite(
     has_local_sdk_recall=False,
     has_cross_dataset_search=True,
     has_recap_skills=True,
-    cites_memory_by_default=False,
+    cites_memory_by_default=True,
     injects_empty_recall=False,
     has_cloud_worker=False,
+    asks_before_code_index=False,
 )
 
 ANTIGRAVITY = Suite(
@@ -205,6 +214,7 @@ ANTIGRAVITY = Suite(
     cites_memory_by_default=False,
     injects_empty_recall=True,
     has_cloud_worker=False,
+    asks_before_code_index=False,
 )
 
 #: Cursor runs a copy of the codex runtime behind ``cursor_hook.py``, the adapter
@@ -236,6 +246,7 @@ CURSOR = Suite(
     cites_memory_by_default=False,
     injects_empty_recall=False,
     has_cloud_worker=False,
+    asks_before_code_index=False,
 )
 
 ALL_SUITES = [CLAUDE, CODEX, ANTIGRAVITY, CURSOR]

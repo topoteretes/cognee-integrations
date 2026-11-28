@@ -49,6 +49,7 @@ from _injection_budget import fit_sections, injection_limit
 from _plugin_common import (  # noqa: E402
     DEFINITIVE_FAILURE_STATES,
     _float_env,
+    _local_api_url,
     _session_key_path_safe,
     elapsed_ms,
     get_session_key,
@@ -61,6 +62,7 @@ from _plugin_common import (  # noqa: E402
     resolve_session_key_from_payload,
     set_session_key,
 )
+from config import coding_memory_enabled
 
 ENV_ENABLED = "COGNEE_FILE_CONTEXT"
 ENV_SCOPES = "COGNEE_FILE_CONTEXT_SCOPES"
@@ -199,14 +201,19 @@ def mark_seen(session_key: str, file_path: str, now: float | None = None) -> Non
 
 
 def code_lane_for(file_path: str) -> dict:
-    """``{"dataset", "repo_root", "rel"}`` when the file sits in an indexed repo, else {}."""
+    """``{"dataset", "repo_root", "rel"}`` when the file sits in an indexed repo, else {}.
+
+    Indexed on the server the lane's recall goes to (``_local_api_url``), that
+    is: a graph lives on the server that built it, and any other server has no
+    such dataset.
+    """
     try:
         from _code_graph import CODE_EXTENSIONS, find_indexed_repo
 
         # CODE_EXTENSIONS holds bare extensions ("py", not ".py").
         if Path(file_path).suffix.lower().lstrip(".") not in CODE_EXTENSIONS:
             return {}
-        state = find_indexed_repo(os.path.dirname(file_path))
+        state = find_indexed_repo(os.path.dirname(file_path), service_url=_local_api_url())
         if not state or not state.get("dataset") or not state.get("repo_root"):
             return {}
         root = str(state["repo_root"])
@@ -590,6 +597,9 @@ def run(payload: dict) -> str:
 
 def main() -> None:
     if is_observer_child():
+        return
+    if coding_memory_enabled():
+        # Coding memory (SDK-1336): no context is added during the work.
         return
     payload_raw = sys.stdin.read()
     if not payload_raw.strip():
