@@ -54,6 +54,8 @@ RUNNER_ENV = "COGNEE_HOOK_RUNNER"
 _TRACE_SWITCH_NAME = "hook-trace.on"
 _TRACE_LOG_NAME = "hook-trace.log"
 _TRACE_LOG_MAX_BYTES = 2_000_000
+#: Carries a traced run across the hook's re-exec into the plugin's interpreter.
+_TRACE_RUN_ENV = "COGNEE_HOOK_TRACE_RUN"
 
 
 def _log_dir() -> str:
@@ -178,19 +180,31 @@ def _trace_enabled(log_dir: str) -> bool:
 def _trace_payload() -> dict:
     """The fields of the host's payload a trace line names, read without losing it.
 
-    The payload arrives once, on stdin, and the hook script reads it itself, so
-    the text is put back as a fresh stream. An unreadable or non-JSON payload
-    gives no fields; the script then sees exactly what the host sent.
+    The payload arrives once, on stdin, and the hook script reads it itself,
+    possibly in a second process: the plugin re-executes a hook under its own
+    interpreter (``os.execv``), and that process inherits file descriptor 0.
+    So the text is copied into an unnamed temporary file that takes stdin's
+    place: this process and any it execs read the payload from its start. An
+    unreadable or non-JSON payload gives no fields.
     """
     import io
 
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read()
+        holder = tempfile.TemporaryFile()
+        holder.write(raw)
+        holder.flush()
+        holder.seek(0)
+        os.dup2(holder.fileno(), 0)
+        os.lseek(0, 0, os.SEEK_SET)
+        holder.close()
+        sys.stdin = io.TextIOWrapper(
+            io.FileIO(0, closefd=False), encoding="utf-8", errors="surrogateescape"
+        )
     except Exception:
         return {}
-    sys.stdin = io.StringIO(raw)
     try:
-        payload = json.loads(raw) if raw.strip() else {}
+        payload = json.loads(raw.decode("utf-8", errors="replace")) if raw.strip() else {}
     except ValueError:
         return {}
     if not isinstance(payload, dict):
@@ -252,16 +266,29 @@ def main(argv: list) -> int:
         sys.path.insert(0, script_dir)
 
     log_dir = _log_dir()
-    traced = None
+    traced, started = None, time.time()
     if _trace_enabled(log_dir):
-        traced = _trace_payload()
-        traced["script"] = " ".join([os.path.basename(script), *argv[2:]])
-        _trace(log_dir, "hook_started", traced)
-    started = time.monotonic()
+        # A hook that re-executes itself under the plugin's interpreter keeps
+        # its pid: its run was announced, with the payload's fields, before the
+        # exec. The variable is removed either way, so no child inherits it.
+        run = None
+        try:
+            run = json.loads(os.environ.pop(_TRACE_RUN_ENV, "") or "null")
+        except ValueError:
+            pass
+        if isinstance(run, dict) and run.get("pid") == os.getpid():
+            traced, started = dict(run.get("detail") or {}), float(run.get("started") or started)
+        else:
+            traced = _trace_payload()
+            traced["script"] = " ".join([os.path.basename(script), *argv[2:]])
+            _trace(log_dir, "hook_started", traced)
+        os.environ[_TRACE_RUN_ENV] = json.dumps(
+            {"pid": os.getpid(), "detail": traced, "started": started}
+        )
 
     def finished(outcome: str) -> None:
         if traced is not None:
-            detail = dict(traced, ms=int((time.monotonic() - started) * 1000), outcome=outcome)
+            detail = dict(traced, ms=int((time.time() - started) * 1000), outcome=outcome)
             detail["printed"] = bool(getattr(stdout, "written", False))
             _trace(log_dir, "hook_finished", detail)
 
