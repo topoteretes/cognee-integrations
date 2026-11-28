@@ -91,6 +91,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `codex plugin marketplace upgrade cognee`.
 
 ### Fixed
+- **`cognee-forget.sh sync` flushes the live session (#559).** Run from the agent's
+  shell the sync gets no hook payload, so it did not know which session it belonged to:
+  it synced a new, empty session and left the live one unflushed, and a forget could not
+  find what was said in the current conversation. It now finds the launch the way a
+  dataset switch does (the host's session id where one is exported, then the process and
+  the working directory).
 - **The first session on a new dataset is registered (SDK-1513).** Without a shared
   dataset id, a session registers its dataset by name, and since cognee 1.6.3 the server
   resolves names only among the caller's existing datasets. On a new account the default

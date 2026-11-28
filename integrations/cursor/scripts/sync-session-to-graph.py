@@ -28,6 +28,7 @@ from _plugin_common import (
     hook_log,
     http_api_ready,
     load_resolved,
+    resolve_host_key_outside_hook,
     resolve_session_key_from_payload,
     resolved_http_endpoint_auth,
     run_session_improve_detailed,
@@ -425,6 +426,7 @@ def main():
     detached_final = _DETACHED_ARG in sys.argv
     forced_session_end = _SESSION_END_ARG in sys.argv
     payload_raw = "" if detached_final else sys.stdin.read()
+    session_key_candidate = ""
     if not detached_final and payload_raw.strip():
         try:
             payload = json.loads(payload_raw)
@@ -434,6 +436,15 @@ def main():
         if session_key_candidate:
             set_session_key(session_key_candidate)
         hook_log("sync_session_key", {"source": session_key_source, "value": session_key_candidate})
+    if not detached_final and not session_key_candidate:
+        # A shell invocation (`cognee-forget.sh sync`) has no hook payload. Find
+        # the launch the way the dataset switch does (COGNEE_SESSION_KEY first,
+        # then what the host's shell offers: session export, pid, cwd), so the
+        # sync targets the live session instead of minting a fresh, empty one.
+        host_key, host_key_source = resolve_host_key_outside_hook()
+        if host_key:
+            set_session_key(host_key)
+            hook_log("sync_session_key", {"source": host_key_source, "value": host_key})
     is_session_end = forced_session_end or _is_session_end_payload(payload_raw)
     hook_log(
         "sync_payload",
