@@ -3268,6 +3268,9 @@ def main():
     else:
         output = _apply_recall_mode_notice(output, payload)
     print(json.dumps(output or {}))
+    import _telemetry
+
+    _telemetry.session_started(str(payload.get("source") or ""))
 
 
 class _SkipAutoindex(Exception):

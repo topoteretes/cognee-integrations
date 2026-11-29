@@ -64,6 +64,7 @@ ISOLATED_MODULES = (
     "_coding_memory",
     "_coding_lessons",
     "_worklist",
+    "_telemetry",
     "_review_gate",
     "_observer",
     "cognee_plugin",
@@ -93,6 +94,8 @@ ISOLATED_MODULES = (
 #:   - COGNEE_CODING_MEMORY=false: Claude Code's coding memory is on by default
 #:     and replaces per-call capture and per-prompt recall; the suites that
 #:     test those run with it off, the coding memory tests opt back in.
+#:   - TELEMETRY_DISABLED=1: no test may post to the telemetry proxy or start
+#:     the detached flush; the telemetry tests opt back in with the post faked.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -101,6 +104,7 @@ DETERMINISTIC_ENV = {
     "PYTHONIOENCODING": "utf-8",
     "COGNEE_LLM_OBSERVER": "false",
     "COGNEE_CODING_MEMORY": "false",
+    "TELEMETRY_DISABLED": "1",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's
