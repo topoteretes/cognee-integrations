@@ -552,3 +552,45 @@ def test_the_hook_survives_a_broken_review_module(env, hook, monkeypatch):
     output = {"hookSpecificOutput": {"additionalContext": "kept"}}
     assert hook._with_review_notice(output, str(env.repo)) is output
     assert os.path.isdir(env.repo)
+
+
+def recall_of(chars: int) -> dict:
+    """A recall output whose JSON is ``chars`` long."""
+    out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ""}}
+    out["hookSpecificOutput"]["additionalContext"] = "x" * (chars - len(json.dumps(out)))
+    return out
+
+
+def test_recall_leaves_room_for_a_pending_notice(env, hook, monkeypatch):
+    """Recall is fitted into the budget minus the notice's share, so a recall
+    that fills its budget still has the notice in front of it."""
+    reviewed(env, REGRESSION, 1)
+    pending = hook._review_notice(str(env.repo))
+    monkeypatch.setattr(hook, "_NOTICE_RESERVE", hook._notice_reserve(pending[0]))
+    assert hook._NOTICE_RESERVE > len(pending[0])
+    budget = hook._recall_budget()
+    assert budget == hook.injection_limit() - hook._NOTICE_RESERVE
+    full = recall_of(budget - 1)
+    merged = hook._with_review_notice(full, str(env.repo), pending)
+    assert merged is not full
+    assert merged["hookSpecificOutput"]["additionalContext"].startswith("Cognee code review")
+    assert len(json.dumps(merged)) + 1 <= hook.injection_limit()
+    # Without a pending review recall keeps the whole budget.
+    monkeypatch.setattr(hook, "_NOTICE_RESERVE", hook._notice_reserve(""))
+    assert hook._recall_budget() == hook.injection_limit()
+
+
+def test_a_notice_that_never_fits_is_shown_as_one_line_and_settled(env, hook, monkeypatch):
+    reviewed(env, REGRESSION, 1)
+    monkeypatch.setenv("COGNEE_INJECT_MAX_CHARS", "1024")
+    full = recall_of(700)
+    for _ in range(env.cr.NOTICE_MAX_ATTEMPTS - 1):
+        assert hook._with_review_notice(full, str(env.repo)) is full
+    brief = hook._with_review_notice(full, str(env.repo))
+    assert brief["hookSpecificOutput"] == full["hookSpecificOutput"]
+    assert brief["systemMessage"].startswith("Cognee code review of proj against main")
+    assert "\n" not in brief["systemMessage"]
+    # Settled: the next prompt makes no request.
+    env.server.calls.clear()
+    assert hook._with_review_notice(full, str(env.repo)) is full
+    assert env.server.calls == []
