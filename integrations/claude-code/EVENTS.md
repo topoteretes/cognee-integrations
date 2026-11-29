@@ -379,6 +379,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `idle-watcher:throttle_check_failed` | `idle_watcher.throttle_check_failed` |
 | `idle-watcher:update_check_error` | `idle_watcher.update_check_error` |
 | `hook:code_review_notice_deferred` | `code_review.notice_deferred` |
+| `hook:code_review_notice_dropped` | `code_review.notice_dropped` |
 | `hook:code_review_notice_failed` | `code_review.notice_failed` |
 | `hook:code_review_notice_shown` | `code_review.notice_shown` |
 | `hook:symbol_marks_skipped` | `coding.symbol_marks_skipped` |

@@ -549,8 +549,10 @@ request: 1,500 characters of whole lessons not counting their git tags (at most 
 without duplicates. Each lesson
 is tagged with its session's date and commit and the files it names that changed or no longer
 exist since (read-only git; no tag for an unknown commit or outside git). A lesson that carries
-symbol stamps (below) is tagged by them instead: it names the stamped symbols whose body changed
-or that are gone, and a change elsewhere in the same file leaves it untagged. Lessons are read from the
+symbol stamps (below) is tagged by them instead: it names the stamped symbols whose body changed,
+that went back to an earlier version from the lesson's own turns, or that are gone, and a change
+elsewhere in a stamped file leaves it untagged; files the lesson names without a stamp keep their
+file tags. Lessons are read from the
 dataset listing's metadata, so only this repository's lessons are used (`project_node_sets`), and
 their bodies are cached in `~/.cognee-plugin/claude-code/coding/lessons/`, filled in the background at
 session start. A session without lessons gets no block.
@@ -558,15 +560,19 @@ session start. A session without lessons gets no block.
 **Symbol stamps.** In a repository indexed by path, the QA entry's context also carries
 `symbols`: the functions, methods and classes the request's `Edit`, `MultiEdit` and `Write`
 calls changed, each with the hash of its body, from the server's `locate` code operation. The
-line ranges come from the calls' own inputs (where the new text sits in the file when the
-request ends), so a deletion, an edit a later edit replaced and a change made through the shell
-add none. Before asking, the plugin re-indexes the repository if the working tree changed and
-waits for it, so the hashes are those of the edited code; the whole step has 20 seconds. The
+line ranges are the ones Claude Code recorded for each call (its `structuredPatch`), carried
+through the request's later edits of the same file; a call without one falls back to its new
+text, used only where that text occurs once in the file. A deletion and a change made through
+the shell add none. Before asking, the Stop hook re-submits the repository in the background if
+the working tree changed and waits for the run to load, so the hashes are those of the edited
+code; the whole step has 20 seconds, and a run still loading then is picked up by the next
+request without being submitted again. The final capture at session end stamps nothing. The
 server stores the stamps on the request's lessons, and the memory block compares the stamps of
-the lessons it shows with the code graph in one call. The comparison reads the graph as last
-indexed. On a server without `locate`, a repository that is not indexed by path, or any failure,
-the request is sent without stamps and the lessons keep their file tags; `hook.log` gets one
-`coding.symbol_stamps_skipped` or `coding.symbol_marks_skipped` line.
+the lessons it shows with the code graph in one call, only when the graph is known to hold the
+working tree (the prompt never re-indexes). On a server without `locate`, a repository that is
+not indexed by path, or any failure, the request is sent without stamps and the lessons keep
+their file tags; `hook.log` gets one `coding.symbol_stamps_skipped` or
+`coding.symbol_marks_skipped` line.
 
 **Server.** Coding mode needs a cognee server with PR #6568. On an older one (no event-time
 fields in `/openapi.json`), memory is off: nothing is captured or injected, and session start

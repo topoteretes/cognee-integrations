@@ -1442,6 +1442,11 @@ def reingest_if_changed(
                 if result == UNREACHABLE
                 else str(result.get("error") if isinstance(result, dict) else result)[:200]
             )
+            if isinstance(result, dict) and result.get("transient"):
+                # A timeout waiting for the answer: the run may well land, so it
+                # is not a failure and starts no backoff (do_index_repo).
+                outcome["transient"] = True
+                return outcome
             _record_retry_failure(state, outcome["error"], now)
             outcome["retry_in"] = round(retry_backoff_seconds(state["error_count"]))
         return outcome
@@ -1747,6 +1752,95 @@ def confirm_pending_index(
     state["fingerprint"] = ""
     _record_retry_failure(state, "the server's run errored", time.time())
     return {"refresh_failed": True, "dataset": state.get("dataset")}
+
+
+def graph_state(cwd, service_url, is_local_server=None) -> str:
+    """Whether the server's graph of ``cwd``'s path-indexed checkout holds the
+    working tree, without asking the server.
+
+    ``"current"``: the tree is what was last submitted and that run is
+    confirmed. ``"pending"``: it was submitted and the run is not confirmed
+    yet. ``"stale"``: the tree changed since. ``""``: no path-indexed state
+    here, or the checkout cannot be fingerprinted.
+    """
+    state = find_indexed_repo(cwd, service_url, is_local_server)
+    if not state or state.get("spec_kind") != "path":
+        return ""
+    fingerprint = _state_fingerprint(str(state.get("repo_root") or ""), False)
+    if not fingerprint:
+        return ""
+    if fingerprint != str(state.get("fingerprint") or ""):
+        return "stale"
+    return "pending" if _pending_run(state) else "current"
+
+
+def wait_for_graph(
+    cwd,
+    service_url,
+    api_key,
+    budget_seconds: float,
+    *,
+    submit: bool = True,
+    opener=urllib.request.urlopen,
+) -> bool:
+    """Make the graph of ``cwd``'s checkout hold the working tree, within
+    ``budget_seconds``; True when it does.
+
+    A changed tree is submitted in the background (``submit``), as the Stop
+    hook's refresh does, which records the run as pending; a pending run is
+    then polled until it is confirmed or the budget runs out. A run still
+    going when the budget ends is no failure: it stays pending and a later
+    call picks it up, without submitting it again. With ``submit=False`` (the
+    prompt path) nothing is submitted, and a pending run is asked about once.
+    """
+    deadline = time.monotonic() + max(0.0, budget_seconds)
+    state_now = graph_state(cwd, service_url)
+    if state_now == "current":
+        return True
+    if state_now == "stale":
+        if not submit:
+            return False
+        outcome = reingest_if_changed(
+            cwd,
+            service_url,
+            api_key,
+            opener=opener,
+            run_in_background=True,
+            timeout=max(1.0, min(10.0, deadline - time.monotonic())),
+        )
+        if not outcome.get("submitted"):
+            return False
+    state = find_indexed_repo(cwd, service_url)
+    pending = _pending_run(state)
+    if not pending:
+        return graph_state(cwd, service_url) == "current"
+    left = deadline - time.monotonic()
+    if left <= 0.5:
+        return False
+    outcome = poll_code_graph_status(
+        service_url,
+        api_key,
+        pending["dataset_id"],
+        # The prompt path asks once; the Stop path waits for the run.
+        max(0.0, left - 1.0) if submit else 0.0,
+        opener=opener,
+        interval_seconds=1.0,
+        request_timeout=max(0.5, min(5.0, left)),
+    )
+    if outcome == "errored":
+        # Settled as a failed refresh (backoff, fingerprint cleared).
+        confirm_pending_index(state, service_url, api_key, opener=opener)
+        return False
+    if outcome != "completed":
+        return False
+    state.pop("pending", None)
+    save_repo_state(state)
+    _clear_index_failure(
+        str(state.get("repo_root") or ""),
+        str(state.get("server") or ""),
+        str(state.get("spec_kind") or ""),
+    )
+    return graph_state(cwd, service_url) == "current"
 
 
 def autoindex_on_session_start(

@@ -1141,16 +1141,16 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
                 _key,
                 header,
                 sections[1:],
-                injection_limit(),
+                _recall_budget(),
                 measure=measure,
             )
         except (OSError, ValueError) as exc:
             hook_log("injection_ledger_failed", {"error": str(exc)[:200]})
             full_context, injection_stats = fit_sections(
-                sections, injection_limit(), measure=measure
+                sections, _recall_budget(), measure=measure
             )
     else:
-        full_context, injection_stats = fit_sections(sections, injection_limit(), measure=measure)
+        full_context, injection_stats = fit_sections(sections, _recall_budget(), measure=measure)
     receipt_id = ""
     unavailable = [
         item
@@ -1369,23 +1369,52 @@ def _coding_prompt(payload: dict) -> dict | None:
     }
 
 
-def _with_review_notice(output: dict | None, cwd: str) -> dict | None:
-    """Put a stored code review's regression in front of this prompt's context.
+#: Characters of the injection budget held back from recall for a pending code
+#: review notice (set by main before recall is built; 0 when none is pending).
+_NOTICE_RESERVE = 0
 
-    Shown once per stored verdict, and only after ``cognee-review.sh`` ran for
-    this repository: with no review pending this is one file read. The block
-    is left for the next prompt when it would not fit the injection budget.
-    """
+
+def _recall_budget() -> int:
+    """The injection budget recall may fill: the notice's share is kept free."""
+    return max(1024, injection_limit() - _NOTICE_RESERVE)
+
+
+def _review_notice(cwd: str) -> tuple:
+    """``(text, mark_shown)`` of a stored code review's regression for this
+    prompt, ``("", None)`` when there is none. With no review pending this is
+    one file read."""
     try:
         import _code_review
         from _plugin_common import _api_key, _local_api_url
 
-        text, mark_shown = _code_review.prompt_notice(
+        return _code_review.prompt_notice(
             cwd, lambda: {"service_url": _local_api_url(), "api_key": _api_key()}
         )
     except Exception as exc:
         hook_log("code_review_notice_failed", {"error": str(exc)[:200]})
-        return output
+        return "", None
+
+
+def _notice_reserve(text: str) -> int:
+    """What putting ``text`` in front of the context and its first line in
+    front of ``systemMessage`` adds to the output, measured as JSON."""
+    if not text:
+        return 0
+    first = text.split("\n", 1)[0]
+    return len(json.dumps({"additionalContext": text + "\n\n", "systemMessage": first + "\n"}))
+
+
+def _with_review_notice(output: dict | None, cwd: str, notice: tuple | None = None) -> dict | None:
+    """Put a stored code review's regression in front of this prompt's context.
+
+    Shown once per stored verdict, and only after ``cognee-review.sh`` ran for
+    this repository. Recall is built with the notice's share of the budget held
+    back (``_NOTICE_RESERVE``), so the notice is not crowded out by a full
+    recall. If it still does not fit (a very small ``COGNEE_INJECT_MAX_CHARS``),
+    the deferral counts as an attempt; after the last one only its first line
+    is shown, in ``systemMessage``, and the verdict is settled.
+    """
+    text, mark_shown = notice if notice is not None else _review_notice(cwd)
     if not text:
         return output
     merged = dict(output or {})
@@ -1398,8 +1427,25 @@ def _with_review_notice(output: dict | None, cwd: str) -> dict | None:
     top = str(merged.get("systemMessage") or "")
     merged["systemMessage"] = first + ("\n" + top if top else "")
     if len(json.dumps(merged)) + 1 > injection_limit():
-        hook_log("code_review_notice_deferred", {"chars": len(text)})
-        return output
+        try:
+            import _code_review
+
+            attempts = _code_review.notice_deferred(cwd)
+        except Exception as exc:
+            hook_log("code_review_notice_failed", {"error": str(exc)[:200]})
+            return output
+        if attempts < _code_review.NOTICE_MAX_ATTEMPTS:
+            hook_log("code_review_notice_deferred", {"chars": len(text), "attempts": attempts})
+            return output
+        brief = dict(output or {})
+        brief["systemMessage"] = first + ("\n" + top if top else "")
+        if len(json.dumps(brief)) + 1 > injection_limit():
+            mark_shown()
+            hook_log("code_review_notice_dropped", {"chars": len(text)})
+            return output
+        mark_shown()
+        hook_log("code_review_notice_shown", {"chars": len(first), "brief": True})
+        return brief
     mark_shown()
     hook_log("code_review_notice_shown", {"chars": len(text)})
     return merged
@@ -1466,6 +1512,8 @@ def main():
         return
 
     if coding_memory_enabled():
+        # The lessons block is about 1,800 characters, far below the budget,
+        # so no share is held back for the notice here.
         output = _with_review_notice(
             _coding_prompt(payload), str(payload.get("cwd") or "") or os.getcwd()
         )
@@ -1494,6 +1542,10 @@ def main():
 
     notice_output = with_base_url_notice(None, "UserPromptSubmit") or {}
     notice = str(notice_output.get("hookSpecificOutput", {}).get("additionalContext") or "")
+    # A pending code review's notice is read first, so recall leaves it room.
+    global _NOTICE_RESERVE
+    review_notice = _review_notice(cwd)
+    _NOTICE_RESERVE = _notice_reserve(review_notice[0])
     output = None
     try:
         with quiet_hook_output("session-context-lookup"):
@@ -1504,7 +1556,7 @@ def main():
     if output is None and notice:
         header = "Cognee memory: recall unavailable"
         output = _recall_output(header, _bounded_notice(header, notice))
-    output = _with_review_notice(output, cwd)
+    output = _with_review_notice(output, cwd, review_notice)
     if output:
         print(json.dumps(output))
 
