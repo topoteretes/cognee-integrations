@@ -17,6 +17,9 @@ Settings (environment):
                            server the plugin starts)
     INSPECTOR_HOOK_LOG     hook event log (default: the plugin's hook.log)
 
+An event that names lessons by id (the lists a session start and a prompt are
+given) is shown with their text, read from the plugin's lesson cache.
+
 Hook runs ("which hook fired, for how long, how it ended") come from the hook
 runner's trace, which is off by default. Turn it on and off with:
 
@@ -43,6 +46,7 @@ HOOK_LOG = Path(os.environ.get("INSPECTOR_HOOK_LOG") or PLUGIN_DIR / "claude-cod
 SERVER_LOG = Path(
     os.environ.get("INSPECTOR_SERVER_LOG") or PLUGIN_DIR / "claude-code/server-console.log"
 )
+LESSON_CACHE = HOOK_LOG.with_name("coding") / "lessons"
 HOOK_TRACE_LOG = HOOK_LOG.with_name("hook-trace.log")
 HOOK_TRACE_SWITCH = HOOK_LOG.with_name("hook-trace.on")
 PAGE = Path(__file__).with_name("index.html")
@@ -174,6 +178,26 @@ def _hook_of(hook_by_pid: dict, pid, ts: str) -> str:
     return name
 
 
+def _lesson(data_id: str) -> dict:
+    """One lesson an event names by id, read from the plugin's lesson cache.
+
+    A cached lesson is the stored document: ``Lesson-Type:`` / ``State-Key:``
+    header lines, a ``# Session learning`` title, then the statement.
+    """
+    safe = re.sub(r"[^A-Za-z0-9-]", "", str(data_id))
+    try:
+        raw = (LESSON_CACHE / f"{safe}.txt").read_text(encoding="utf-8")
+    except OSError:
+        return {"id": safe, "type": "", "text": "(not in the plugin's lesson cache)"}
+    kind, body = "", []
+    for line in raw.splitlines():
+        if line.startswith("Lesson-Type:"):
+            kind = line.split(":", 1)[1].strip()
+        elif not line.startswith(("State-Key:", "#")) and line.strip():
+            body.append(line.strip())
+    return {"id": safe, "type": kind, "text": " ".join(body)}
+
+
 def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
     rows, session_by_pid = [], {}
     for line in _tail(HOOK_LOG):
@@ -203,6 +227,12 @@ def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
                 "hook": _hook_of(hook_by_pid or {}, pid, str(event.get("ts") or "")[:19]),
                 "session": session,
                 "detail": detail,
+                "lessons": [
+                    _lesson(data_id)
+                    for data_id in (detail.get("lessons") if isinstance(detail, dict) else None)
+                    or []
+                    if isinstance(data_id, str)
+                ],
             }
         )
     # A hook process logs several lines and names its session in one of them.
