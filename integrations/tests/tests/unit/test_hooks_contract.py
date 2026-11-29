@@ -97,6 +97,21 @@ def test_pretooluse_read_is_wired_to_file_context(suite, manifest):
                 assert 0 < int(hook.get("timeout", 0)) <= 15, "file context must stay cheap"
 
 
+def test_pretooluse_edit_is_wired_to_edit_guidance(suite, manifest):
+    """Claude Code only: the rules of a file ride on PreToolUse for the edit tools."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: PreToolUse edit guidance is a Claude Code feature")
+    wired = [
+        g
+        for g in manifest.get("PreToolUse", [])
+        if any("edit-guidance.py" in str(h.get("command", "")) for h in g.get("hooks", []))
+    ]
+    assert [g.get("matcher") for g in wired] == ["Edit|Write|MultiEdit"]
+    for hook in wired[0]["hooks"]:
+        assert not hook.get("async"), "edit guidance must be synchronous to inject context"
+        assert 0 < int(hook.get("timeout", 0)) <= 15, "edit guidance must stay cheap"
+
+
 def test_every_python_hook_falls_back_to_python(suite, manifest):
     """Every `python3 x.py` must carry a `|| python x.py` fallback.
 

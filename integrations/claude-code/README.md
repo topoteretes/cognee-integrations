@@ -683,6 +683,7 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
 | `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts and lessons about the file about to be read, injected as `additionalContext`; the [read gate](#read-gate) refuses a repeated whole read of a large unchanged file |
+| `PreToolUse` (`Edit`, `Write`, `MultiEdit`) | [rules before an edit](#rules-before-an-edit): the declared architecture rules that govern the file about to be edited, each with its reason, injected as `additionalContext`; it never blocks or changes the edit |
 | `PostToolUse` | async trace write (off in coding memory); for `Bash` in coding memory, the gate of the [automatic review](#automatic-review) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-on-by-default), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
@@ -1169,6 +1170,9 @@ indexed repo, non-code files, sensitive paths (the capture deny list: `.env`, ke
 credentials), a server known to be down, or an open circuit breaker; every skip is
 logged as `file_context_skipped` with its reason.
 
+The hook speaks before a `Read`. Before an `Edit`, `Write` or `MultiEdit`, a second hook
+prints the declared rules for the file: see [Rules before an edit](#rules-before-an-edit).
+
 | Variable | Default | Effect |
 |---|---|---|
 | `COGNEE_FILE_CONTEXT` | `true` | `false` turns the hook off. |
@@ -1194,6 +1198,57 @@ model is told to read the part it needs, and that repeating the Read goes throug
 |---|---|---|
 | `COGNEE_READ_GATE` | `true` | `false` turns the gate off. |
 | `COGNEE_READ_GATE_BYTES` | `32768` | Smallest file size, in bytes, the gate applies to. |
+
+### Rules before an edit
+
+Before an `Edit`, `Write` or `MultiEdit` of a source file in a repository indexed by
+path, a `PreToolUse` hook (`edit-guidance.py`) prints the declared architecture rules
+that govern that file, each with its reason, and what uses the file from elsewhere. The
+[review](#reviewing-a-change) reports a broken rule after the change is made; this is the
+same rule before it:
+
+```
+## Cognee: rules for db.py
+
+Declared architecture rules that govern app/store/db.py (component store). Keep this edit inside them:
+  - store-never-calls-api (ratchet): store must not reach api via imports. Why: storage is below the API
+  - util-stays-leaf (ratchet): util must not reach store via imports. Why: helpers must not know about persistence
+
+Used from 3 place(s) outside this file: app/api/routes.get_item, app/api/routes.put_item, app/util/fmt.peek
+(From the code graph's last index; changed since: 1 modified (e.g. app/api/routes.py).)
+```
+
+The hook never blocks or changes the edit. It makes one request: the server's `plan`
+analysis (`POST /api/v1/code/analyze`) for the one path, without the radius
+re-evaluation. A file is asked about once per session.
+
+What the answer is read from:
+
+- **The rules and their reasons** are read from `enola-intent.yaml` and
+  `enola/constraints/*.yaml` in the working tree, as they are at the time of the edit.
+- **The components of the file** come from its path, so a file a `Write` is about to
+  create gets its rules too. A component selected by a code property (`where`) is
+  resolved over the last index.
+- **The users of the file** come from the code graph's last index, not from the working
+  tree. When the tree changed since that index, the line under them says what changed.
+  The hook does not re-index first: a re-index reads the whole repository and does not
+  fit the hook's time budget.
+
+The hook is silent, and logs `edit_guidance_skipped` with the reason, when:
+
+- the repository has neither rule file (no request is made), or no rule governs the file;
+- the file is not source code, is outside every repository indexed by path, or is a
+  sensitive path;
+- the server is down, or does not answer inside the budget (the next edit of the file
+  asks again);
+- the server cannot run the analysis: no `/api/v1/code/analyze` route, no `plan`
+  analysis, a refused repository path. That answer is remembered for the session and
+  not asked for again.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `COGNEE_EDIT_GUIDANCE` | `true` | `false` turns the hook off. |
+| `COGNEE_EDIT_GUIDANCE_BUDGET` | `2.0` | Seconds for the whole hook; with no answer inside it the edit goes ahead without the rules. |
 
 ## Forget (delete) behavior
 
