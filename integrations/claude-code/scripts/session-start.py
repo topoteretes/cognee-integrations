@@ -59,6 +59,7 @@ from _plugin_common import (
     phase_touch,
     probe_health,
     quiet_hook_output,
+    reset_delivery_retries,
     resolve_session_key_from_payload,
     server_presence,
     server_ready_hint,
@@ -2684,6 +2685,8 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
             }
         }
     os.environ["COGNEE_SESSION_KEY"] = session_key
+    # A session that stopped retrying a dead server tries again from here.
+    reset_delivery_retries()
     if payload.get("source") in {"clear", "compact"}:
         from _injection_ledger import reset as reset_injection_ledger
         from _injection_ledger import session_dir as ledger_dir
