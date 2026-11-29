@@ -4,7 +4,8 @@
 Usage:
   cognee-review.py [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>]
                    [--max-spillover <n>] [--target <symbol-or-package>]
-                   [--expected <packages>] [--json]
+                   [--expected <packages>] [--author <name>]
+                   [--reviewer-window <commits>] [--json]
   cognee-review.py --stored [--json]
 
 <base-ref>:      what to compare against (a branch, tag or commit). Default: the
@@ -22,6 +23,10 @@ Usage:
                  the scope given with --target / --expected.
 --target:        the symbol, type or package you meant to change.
 --expected:      comma-separated packages you expected to touch as well.
+--author:        whose change this is, for the suggested reviewers. Default:
+                 git's user.name as the server reads it for the repository.
+--reviewer-window: how many recent commits authorship is measured over
+                 (enola's default is 500).
 --stored:        print the verdict the server stored for this repository,
                  without running a review (says when the graph was reloaded
                  since).
@@ -42,7 +47,14 @@ that the change removed it), then resolved findings, removed symbols and, with
 --target, what the change reached outside it. Those come from the server's
 `locate`, `impact` and `touched` analyses, asked one after another within 60
 seconds; one that fails or runs out of time costs its part and a line saying
-so, never the review. `impact` is asked for the five largest changed symbols.
+so, never the review. `impact` is asked for the five largest changed symbols,
+each by its name, kind and file; the counts are enola's totals of the whole
+walk, and the line says when enola's list of the dependents was truncated.
+
+Every review also asks enola who should review the change (`check
+--reviewers`). The report ends with "Suggested reviewers" when enola names
+any: the owner of a touched module in which the author of the change is a
+minor contributor.
 
 Exit status: 0 reviewed (clean), 1 regression, 2 the review could not run,
 3 the base is not comparable.
@@ -64,6 +76,8 @@ _VALUE_FLAGS = {
     "--max-spillover": "max_spillover",
     "--target": "target",
     "--expected": "expected",
+    "--author": "author",
+    "--reviewer-window": "reviewer_window",
 }
 
 
@@ -78,7 +92,7 @@ def _parse(argv: list) -> tuple:
             name = _VALUE_FLAGS[arg]
             if name in ("fail_on", "expected"):
                 params[name] = [item.strip() for item in value.split(",") if item.strip()]
-            elif name == "max_spillover":
+            elif name in ("max_spillover", "reviewer_window"):
                 params[name] = int(value)
             elif name == "min_confidence":
                 params[name] = float(value)

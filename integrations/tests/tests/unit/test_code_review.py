@@ -66,6 +66,72 @@ REGRESSION = {
     "edge_kinds_removed": {"imports": 2},
     "diff": {"comparability": {"comparable": True}, "findings_new": [CYCLE, DEAD, DEAD]},
 }
+#: A breach of a rule declared under enola/constraints/, as ``check
+#: --fail-on=constraints,layers,intent`` reported it (enola 0.5.4).
+RULE_BREACH = {
+    "title": "Constraint storage-sends-nothing violated: layersgate/storage -> "
+    "layersgate/notify -> layersgate/notify via imports",
+    "source": "constraints",
+    "confidence": 1,
+    "evidence": [
+        {
+            "file": "storage/storage.go",
+            "symbol": "layersgate/storage -> layersgate/notify",
+            "fact": "layersgate/notify",
+            "detail": "forbidden imports edge",
+            "line": 3,
+        }
+    ],
+}
+BROKEN_RULE = {
+    "status": "regression",
+    "policy": {
+        "fail_explainers": ["constraints", "layers", "intent"],
+        "min_confidence": 1,
+        "warn_only": False,
+    },
+    "law": {"rules": 1, "by_mode": {"ratchet": 1}, "breaches": 1},
+    "failures": [RULE_BREACH],
+    "advisories": [dict(DEAD, confidence=0.8)],
+    "edges_added": 2,
+    "edges_removed": 0,
+    "facts_added": 1,
+    "facts_removed": 0,
+    "facts_changed": 0,
+    "edge_kinds_added": {"imports": 1, "calls": 1},
+    "diff": {
+        "comparability": {"comparable": True},
+        "findings_new": [RULE_BREACH, dict(DEAD, confidence=0.8)],
+    },
+}
+#: ``check --reviewers`` (enola 0.5.4): Dave changed a module Bob wrote, and Dave
+#: wrote less than 5% of it; nobody is suggested for the module Dave owns.
+REVIEWERS = {
+    "actor": "Dave",
+    "window": 500,
+    "routes": [
+        {
+            "module": "layersgate/storage",
+            "owner": "Bob",
+            "owner_share": 0.9736842105263158,
+            "minor": 1,
+            "total": 2,
+            "commits": 38,
+            "actor_share": 0.02631578947368421,
+            "actor_is_minor": True,
+            "via_dependents": [{"dependent": "layersgate/app", "share": 0.8571428571428571}],
+        },
+        {
+            "module": "layersgate/app",
+            "owner": "Dave",
+            "owner_share": 0.8571428571428571,
+            "minor": 0,
+            "total": 2,
+            "commits": 7,
+            "actor_share": 0.8571428571428571,
+        },
+    ],
+}
 CLEAN = {
     "status": "clean",
     "edges_added": 3,
@@ -132,7 +198,12 @@ def test_a_review_posts_check_for_the_checkouts_code_dataset(env):
     assert env.server.bodies(ANALYZE) == [
         {
             "analysis": "check",
-            "params": {"base": "main", "fail_on": ["cycles"], "max_spillover": 0},
+            "params": {
+                "base": "main",
+                "reviewers": True,
+                "fail_on": ["cycles"],
+                "max_spillover": 0,
+            },
             "dataset": env.state["dataset"],
         }
     ]
@@ -157,6 +228,54 @@ def test_the_report_of_a_regression_names_findings_edges_and_scope(env):
         "(over the limit)"
     ) in text
     assert "RULE FILES" not in text and "reloaded" not in text
+
+
+def test_a_broken_declared_rule_is_named_in_the_report(env):
+    text = env.cr.report(REVIEW, BROKEN_RULE, 1, "0.5.4")
+    assert (
+        "Status: REGRESSION, the review's policy failed: 1 declared rule violation(s) "
+        "(fail-on constraints,layers,intent)"
+    ) in text
+    assert (
+        "  - [constraints] Constraint storage-sends-nothing violated: layersgate/storage -> "
+        "layersgate/notify -> layersgate/notify via imports (storage/storage.go:3), confidence 1"
+    ) in text
+
+
+def test_the_report_lists_the_reviewers_enola_suggests(env):
+    text = env.cr.report(REVIEW, dict(CLEAN, reviewers=REVIEWERS), 0)
+    assert text.splitlines()[-2:] == [
+        "Suggested reviewers (authorship over the last 500 commits; never part of the verdict):",
+        "  - Bob: wrote 97% of layersgate/storage, Dave wrote 3%",
+    ]
+
+
+@pytest.mark.parametrize(
+    "reviewers",
+    [
+        None,
+        # No history to measure (``--reviewer-window`` larger than what touched the modules).
+        {"window": 1},
+        # The author is not in the history: enola reports owners and suggests nobody.
+        {
+            "actor": "Nobody",
+            "actor_unknown": True,
+            "window": 500,
+            "routes": [{"module": "m", "owner": "Bob", "owner_share": 0.97, "commits": 38}],
+        },
+        # The author wrote enough of the module: an owner, but no suggestion.
+        {
+            "actor": "Dave",
+            "window": 500,
+            "routes": [{"module": "m", "owner": "Bob", "owner_share": 0.87, "actor_share": 0.13}],
+        },
+    ],
+)
+def test_no_suggested_reviewer_prints_nothing(env, reviewers):
+    verdict = dict(CLEAN, reviewers=reviewers)
+    assert env.cr.suggested_reviewers(verdict) == []
+    assert "reviewer" not in env.cr.report(REVIEW, verdict, 0).lower()
+    assert env.cr.reviewer_notice_line(verdict) == ""
 
 
 def test_the_report_of_a_clean_review(env):
@@ -194,6 +313,7 @@ def test_the_script_passes_the_confidence_floor(env, script):
     script.main(["main", "--fail-on", "dead-code", "--min-confidence", "0.8"])
     assert env.server.bodies(ANALYZE)[0]["params"] == {
         "base": "main",
+        "reviewers": True,
         "fail_on": ["dead-code"],
         "min_confidence": 0.8,
     }
@@ -246,7 +366,7 @@ def test_the_default_base_is_the_remote_default_branch(env):
         check=True,
     )
     assert run(env, base="")["ok"]
-    assert env.server.bodies(ANALYZE)[0]["params"] == {"base": "origin/trunk"}
+    assert env.server.bodies(ANALYZE)[0]["params"] == {"base": "origin/trunk", "reviewers": True}
 
 
 # -- A server that cannot do it: one clear line ----------------------------------
@@ -367,12 +487,27 @@ def test_the_script_exits_with_the_verdict(env, script, capsys):
     assert "Status: REGRESSION" in capsys.readouterr().out
     assert env.server.bodies(ANALYZE)[0]["params"] == {
         "base": "main",
+        "reviewers": True,
         "fail_on": ["cycles", "layers"],
         "max_spillover": 0,
     }
     env.server.on("POST", ANALYZE, (200, check_reply(CLEAN)))
     assert script.main(["main", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["output"]["status"] == "clean"
+
+
+def test_the_script_asks_for_reviewers_and_prints_them(env, script, capsys):
+    env.server.on("POST", ANALYZE, (200, check_reply(dict(CLEAN, reviewers=REVIEWERS))))
+    assert script.main(["main", "--author", "Dave", "--reviewer-window", "200", "--no-where"]) == 0
+    assert env.server.bodies(ANALYZE)[0]["params"] == {
+        "base": "main",
+        "reviewers": True,
+        "author": "Dave",
+        "reviewer_window": 200,
+    }
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "  - Bob: wrote 97% of layersgate/storage, Dave wrote 3%"
+    )
 
 
 def test_the_script_prints_one_line_and_exits_2_when_it_cannot_run(env, script, capsys):
@@ -424,9 +559,10 @@ def test_a_checkout_that_is_not_indexed_costs_nothing(env, tmp_path):
 def test_a_regression_is_shown_once_per_stored_verdict(env):
     reviewed(env, REGRESSION, 1)
     text, mark_shown = notice(env)
+    # A failing verdict opens with a line no reader takes for a routine notice.
     assert text.splitlines()[0] == (
-        "Cognee code review of proj against main (stored verdict, reviewed "
-        "2026-11-26T17:17:25): REGRESSION"
+        "!! Cognee code review FAILED: proj against main (stored verdict, reviewed "
+        "2026-11-26T17:17:25): REGRESSION, 1 other failing finding(s), 1 scope limit(s) exceeded"
     )
     assert "- [cycles] Cyclic dependency detected (2 modules)" in text
     assert "- 1 package(s) reached outside the declared scope (over the limit)" in text
@@ -441,6 +577,35 @@ def test_a_regression_is_shown_once_per_stored_verdict(env):
     # A new review of the same repository is a new verdict.
     reviewed(env, REGRESSION, 1, reviewed_at="2026-11-27T09:00:00+00:00")
     assert "reviewed 2026-11-27T09:00:00" in notice(env)[0]
+
+
+def test_a_broken_declared_rule_opens_the_notice_and_is_named(env):
+    reviewed(env, dict(BROKEN_RULE, reviewers=REVIEWERS), 1)
+    text, _ = notice(env)
+    assert text.splitlines() == [
+        "!! Cognee code review FAILED: proj against main (stored verdict, reviewed "
+        "2026-11-26T17:17:25): REGRESSION, 1 declared rule violation(s) "
+        "(fail-on constraints,layers,intent)",
+        "- [constraints] Constraint storage-sends-nothing violated: layersgate/storage -> "
+        "layersgate/notify -> layersgate/notify via imports (storage/storage.go:3), confidence 1",
+        "Full report: cognee-review.sh --stored (the cognee-architecture skill).",
+        "Suggested reviewers: Bob (layersgate/storage)",
+    ]
+
+
+def test_failing_findings_past_the_listed_ones_are_counted(env):
+    failures = [dict(RULE_BREACH, title="Constraint rule-%d violated" % n) for n in range(6)]
+    reviewed(env, dict(BROKEN_RULE, failures=failures), 1)
+    lines = notice(env)[0].splitlines()
+    assert "REGRESSION, 6 declared rule violation(s)" in lines[0]
+    assert lines[4].startswith("- [constraints] Constraint rule-3 violated")
+    assert lines[5] == "- (2 more failing finding(s))"
+
+
+def test_a_manual_clean_review_does_not_show_reviewers_again(env):
+    """The script printed them; only an automatic review's are news at the next prompt."""
+    reviewed(env, dict(CLEAN, reviewers=REVIEWERS))
+    assert notice(env) == ("", None)
 
 
 def test_changed_rule_files_are_shown_without_a_regression(env):
@@ -519,9 +684,10 @@ def test_the_hook_puts_the_block_in_front_of_the_recall_context(env, hook):
     }
     merged = hook._with_review_notice(recall, str(env.repo))
     context = merged["hookSpecificOutput"]["additionalContext"]
-    assert context.startswith("Cognee code review of proj against main")
+    assert context.startswith("!! Cognee code review FAILED: proj against main")
     assert context.endswith("\n\nCognee memory: recall 1 memory")
-    assert merged["systemMessage"].startswith("Cognee code review of proj")
+    # The first line is also what the user sees.
+    assert merged["systemMessage"].startswith("!! Cognee code review FAILED: proj")
     # Shown: the next prompt gets the recall output untouched.
     assert hook._with_review_notice(recall, str(env.repo)) is recall
 
@@ -552,7 +718,7 @@ def test_the_notice_comes_before_recall_when_both_do_not_fit(env, hook, monkeypa
 
     assert len(json.dumps(merged)) + 1 <= 2000
     context = merged["hookSpecificOutput"]["additionalContext"]
-    assert context.startswith("Cognee code review of proj")
+    assert context.startswith("!! Cognee code review FAILED: proj")
     assert "REGRESSION" in context
     # Whole lines of recall are kept from the start, then the cut is named.
     assert "memory line 000 " in context and "memory line 039 " not in context
@@ -630,14 +796,35 @@ def analysis_reply(output, exit_code: int = 0) -> dict:
     return {"analysis": "x", "exit_code": exit_code, "output": output, "review": None}
 
 
-def impact_output(target: str) -> dict:
-    total, direct = DEPENDENTS[target]
-    by_depth = {}
+def asked_name(target: str) -> str:
+    """The fact name of a scoped impact target (``kind:symbol file:<file> <name>``)."""
+    return target.rsplit(" ", 1)[-1]
+
+
+def impact_reply(name: str, total: int, direct: int, listed=None, **extra) -> dict:
+    """``enola impact --json`` (0.5.4): ``total_dependents`` and ``tally`` count the
+    whole walk; the ``by_depth`` lists hold at most ``--max-nodes`` nodes (``listed``)."""
+    listed = total if listed is None else listed
+    by_depth, tally = {}, {}
     if direct:
-        by_depth["1"] = [{"name": f"d{n}"} for n in range(direct)]
+        tally["1"] = direct
+        by_depth["1"] = [{"name": f"d{n}", "depth": 1} for n in range(min(direct, listed))]
     if total - direct:
-        by_depth["2"] = [{"name": f"t{n}"} for n in range(total - direct)]
-    return {"target": target, "by_depth": by_depth}
+        tally["2"] = total - direct
+        by_depth["2"] = [{"name": f"t{n}", "depth": 2} for n in range(max(0, listed - direct))]
+    return {
+        "target": name,
+        "by_depth": {depth: nodes for depth, nodes in by_depth.items() if nodes},
+        "total_dependents": total,
+        "stats": {"nodes_visited": total + 1, "truncated": listed < total},
+        "tally": {"by_depth": tally},
+        **extra,
+    }
+
+
+def impact_output(target: str) -> dict:
+    name = asked_name(target)
+    return impact_reply(name, *DEPENDENTS[name])
 
 
 @pytest.fixture
@@ -689,12 +876,13 @@ def test_where_to_look_ranks_the_changed_symbols_by_what_depends_on_them(looking
     assert asked(env) == ["locate", *["impact"] * 5, "touched"]
     bodies = env.server.bodies(ANALYZE)
     assert "+    return 0" in bodies[0]["params"]["diff"]
+    # Each by its name, kind and file: enola matches a bare name as a substring.
     assert [b["params"]["target"] for b in bodies[1:6]] == [
-        "pricing.line_total",
-        "pricing.total",
-        "pricing.discount",
-        "pricing.tax",
-        "pricing.fmt",
+        "kind:symbol file:pricing.py pricing.line_total",
+        "kind:symbol file:pricing.py pricing.total",
+        "kind:symbol file:pricing.py pricing.discount",
+        "kind:symbol file:pricing.py pricing.tax",
+        "kind:symbol file:pricing.py pricing.fmt",
     ]
     assert bodies[6]["params"] == {
         "rev": env.review["base_commit"],
@@ -716,6 +904,127 @@ def test_where_to_look_ranks_the_changed_symbols_by_what_depends_on_them(looking
     ]
     # pricing.discount and pricing.nit: nothing depends on them, no fix: not places.
     assert where["more_places"] == 0 and where["unavailable"] == []
+
+
+def test_impact_counts_are_the_totals_of_the_walk_not_the_capped_list(looking):
+    """enola lists at most ``--max-nodes`` (200) dependents; its totals stay exact."""
+    env = looking
+    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:3]}]}}))
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    walks = {"pricing.line_total": (450, 230, 200), "pricing.total": (3, 2, 3)}
+    env.answers["impact"] = lambda p: (
+        200,
+        analysis_reply(impact_reply(asked_name(p["target"]), *walks[asked_name(p["target"])])),
+    )
+    where = look(env)
+    big = where["changed_symbols"][0]
+    assert (big["dependents"], big["direct_dependents"]) == (450, 230)
+    assert big["impact_listing_cut"] is True
+    assert where["changed_symbols"][1]["impact_listing_cut"] is False
+    assert env.cr.where_lines(where)[1:3] == [
+        "  1. pricing.line_total (pricing.py:20): 450 symbol(s) depend on it "
+        "(230 directly; whole-walk counts, enola's list of them was truncated)",
+        "  2. pricing.total (pricing.py:30): 3 symbol(s) depend on it (2 directly)",
+    ]
+
+
+def test_a_name_two_files_share_is_two_symbols(looking):
+    env = looking
+    one = dict(symbol("helper", 4), name="lib.helper", file="storage/lib.py")
+    two = dict(symbol("helper", 9), name="lib.helper", file="notify/lib.py", id="b" * 32)
+    files = [
+        {"file": "storage/lib.py", "symbols": [one, dict(one)]},
+        {"file": "notify/lib.py", "symbols": [two]},
+    ]
+    env.answers["locate"] = (200, analysis_reply({"diff": {"files": files}}))
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    walks = {"storage/lib.py": (4, 3), "notify/lib.py": (2, 1)}
+
+    def impact(params):
+        file = params["target"].split(" ")[1].removeprefix("file:")
+        return 200, analysis_reply(impact_reply("lib.helper", *walks[file]))
+
+    env.answers["impact"] = impact
+    where = look(env)
+    assert [b["params"]["target"] for b in env.server.bodies(ANALYZE)[1:3]] == [
+        "kind:symbol file:storage/lib.py lib.helper",
+        "kind:symbol file:notify/lib.py lib.helper",
+    ]
+    assert [(s["file"], s["dependents"]) for s in where["changed_symbols"]] == [
+        ("storage/lib.py", 4),
+        ("notify/lib.py", 2),
+    ]
+    assert env.cr.where_lines(where)[1:3] == [
+        "  1. lib.helper (storage/lib.py:4): 4 symbol(s) depend on it (3 directly)",
+        "  2. lib.helper (notify/lib.py:9): 2 symbol(s) depend on it (1 directly)",
+    ]
+
+
+def test_an_answer_about_another_node_is_not_used(looking):
+    """enola resolves a target that matches a few nodes to the best of them."""
+    env = looking
+    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:3]}]}}))
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+
+    def impact(params):
+        name = asked_name(params["target"])
+        resolved = "pricing.total_with_tax" if name == "pricing.total" else name
+        return 200, analysis_reply(impact_reply(resolved, 9, 9))
+
+    env.answers["impact"] = impact
+    where = look(env)
+    assert "dependents" not in where["changed_symbols"][1]
+    assert where["unavailable"] == [
+        "impact of pricing.total: enola resolved it to pricing.total_with_tax"
+    ]
+    assert [place["symbol"] for place in where["places"]] == ["pricing.line_total"]
+
+
+def test_a_choice_between_symbols_of_one_name_is_said(looking):
+    """Overloads share a name and a file: no scope tells them apart."""
+    env = looking
+    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:2]}]}}))
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    resolution = {
+        "matched": "pricing.line_total",
+        "ambiguous": True,
+        "candidates": [
+            {"name": "pricing.line_total", "kind": "symbol", "file": "pricing.py"},
+            {"name": "pricing.line_total", "kind": "symbol", "file": "pricing.py"},
+            # A longer name the substring also matched: not the same symbol.
+            {"name": "pricing.line_total_net", "kind": "symbol", "file": "pricing.py"},
+        ],
+    }
+    env.answers["impact"] = (
+        200,
+        analysis_reply(impact_reply("pricing.line_total", 2, 1, resolution=resolution)),
+    )
+    assert env.cr.where_lines(look(env))[1] == (
+        "  1. pricing.line_total (pricing.py:20): 2 symbol(s) depend on it "
+        "(1 directly; enola chose 1 of 2 symbols with this name)"
+    )
+
+
+def test_a_file_path_with_a_space_cannot_be_a_scope(looking):
+    """enola ends a scope at whitespace (0.5.4 answers "no facts matching")."""
+    env = looking
+    spaced = dict(symbol("helper", 1), name="my dir/c.helper", file="my dir/c.py")
+    assert env.cr.impact_target(spaced) == "kind:symbol my dir/c.helper"
+    assert env.cr.impact_target(SYMBOLS[0]) == "kind:symbol file:pricing.py pricing.tiny"
+
+
+def test_an_impact_answer_without_the_totals_is_not_counted_from_the_list(looking):
+    env = looking
+    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:2]}]}}))
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    old = {"target": "pricing.line_total", "by_depth": {"1": [{"name": "a"}, {"name": "b"}]}}
+    env.answers["impact"] = (200, analysis_reply(old))
+    where = look(env)
+    assert "dependents" not in where["changed_symbols"][0]
+    assert where["unavailable"] == [
+        "impact of pricing.line_total: the answer has no total_dependents / tally.by_depth "
+        "(enola 0.5.4 or later has)"
+    ]
 
 
 def test_findings_removed_symbols_and_the_scope_come_from_the_verdict(looking):
@@ -766,7 +1075,10 @@ def test_at_most_five_places_and_the_rest_is_counted(looking):
     env = looking
     many = [symbol(f"f{n}", n + 1, 9 - n) for n in range(5)]
     env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": many}]}}))
-    env.answers["impact"] = (200, analysis_reply({"by_depth": {"1": [{"name": "x"}]}}))
+    env.answers["impact"] = lambda p: (
+        200,
+        analysis_reply(impact_reply(asked_name(p["target"]), 1, 1)),
+    )
     env.answers["touched"] = (200, analysis_reply({"ranking": []}))
     removed = [{"kind": "symbol", "name": f"pricing.gone{n}", "file": "pricing.py"} for n in (1, 2)]
     where = look(env, dict(CLEAN, diff={"facts_removed": removed}))
@@ -777,10 +1089,13 @@ def test_at_most_five_places_and_the_rest_is_counted(looking):
 
 def test_nothing_to_look_at_says_so(looking):
     env = looking
-    env.answers["impact"] = (200, analysis_reply({"by_depth": {}}))
+    env.answers["impact"] = lambda p: (
+        200,
+        analysis_reply(impact_reply(asked_name(p["target"]), 0, 0)),
+    )
     env.answers["touched"] = (200, analysis_reply({"ranking": []}))
     where = look(env)
-    assert where["places"] == []
+    assert where["places"] == [] and where["unavailable"] == []
     assert env.cr.where_lines(where)[1].startswith("  nothing stands out: 7 changed symbol(s)")
 
 
@@ -817,7 +1132,7 @@ def test_impact_failing_for_some_symbols_is_one_line(looking):
     env = looking
 
     def impact(params):
-        if params["target"] in ("pricing.total", "pricing.fmt"):
+        if asked_name(params["target"]) in ("pricing.total", "pricing.fmt"):
             return 500, {"detail": "boom"}
         return 200, analysis_reply(impact_output(params["target"]))
 

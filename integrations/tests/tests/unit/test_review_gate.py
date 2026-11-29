@@ -406,6 +406,17 @@ SYMBOL = {
 }
 
 
+def impact(total: int, direct: int) -> dict:
+    """``enola impact --json`` for ``SYMBOL`` (0.5.4): the totals of the whole walk."""
+    return {
+        "target": SYMBOL["name"],
+        "by_depth": {},
+        "total_dependents": total,
+        "stats": {"truncated": False},
+        "tally": {"by_depth": {"1": direct, "2": total - direct} if total else {}},
+    }
+
+
 def reply(analysis: str, output, exit_code: int = 0, review=None) -> dict:
     return {"analysis": analysis, "exit_code": exit_code, "output": output, "review": review}
 
@@ -430,9 +441,7 @@ def server(hook, indexed, monkeypatch):
         "locate": reply(
             "locate", {"diff": {"files": [{"path": "pricing.py", "symbols": [SYMBOL]}]}}
         ),
-        "impact": reply(
-            "impact", {"by_depth": {"1": [{"name": "pricing.total"}], "2": [{"name": "main.main"}]}}
-        ),
+        "impact": reply("impact", impact(2, 1)),
         "touched": reply("touched", {"commits": [], "ranking": []}),
     }
     fake.on("POST", ANALYZE, lambda body: (200, fake.by_analysis[body["analysis"]]))
@@ -489,10 +498,120 @@ def test_the_review_asks_the_server_one_analysis_after_another(hook, indexed, se
     assert _code_review.prompt_notice(str(indexed), lambda: server.rt) == ("", None)
 
 
+#: ``check --fail-on=constraints,layers,intent`` on a change that breaks a rule
+#: declared under enola/constraints/ (enola 0.5.4, exit code 1).
+BROKEN_RULE = {
+    **CLEAN,
+    "status": "regression",
+    "policy": {"fail_explainers": ["constraints", "layers", "intent"], "min_confidence": 1},
+    "failures": [
+        {
+            "title": "Constraint storage-sends-nothing violated: storage -> notify via imports",
+            "source": "constraints",
+            "confidence": 1,
+            "evidence": [{"file": "storage/storage.go", "line": 3}],
+        }
+    ],
+}
+
+
+def test_the_policy_is_the_declared_rules_unless_the_setting_says_otherwise(gate, monkeypatch):
+    import _review_gate
+
+    monkeypatch.delenv("COGNEE_AUTO_REVIEW_FAIL_ON", raising=False)
+    assert _review_gate.fail_on() == ["constraints", "layers", "intent"]
+    monkeypatch.setenv("COGNEE_AUTO_REVIEW_FAIL_ON", " ")
+    assert _review_gate.fail_on() == ["constraints", "layers", "intent"]
+    monkeypatch.setenv("COGNEE_AUTO_REVIEW_FAIL_ON", "constraints, cycles")
+    assert _review_gate.fail_on() == ["constraints", "cycles"]
+    for off in ("none", "None", "false", "off", "0"):
+        monkeypatch.setenv("COGNEE_AUTO_REVIEW_FAIL_ON", off)
+        assert _review_gate.fail_on() == []
+
+
+def test_a_change_that_breaks_a_declared_rule_fails_the_review(hook, indexed, server, monkeypatch):
+    import _code_review
+
+    monkeypatch.delenv("COGNEE_AUTO_REVIEW_FAIL_ON", raising=False)
+    stored = server.by_analysis["check"]["review"]
+    server.by_analysis["check"] = reply("check", BROKEN_RULE, exit_code=1, review=stored)
+    read_back = {**stored, "exit_code": 1, "verdict": BROKEN_RULE}
+    server.on("POST", RECALL, (200, code_rows({"operation": "review", "reviews": [read_back]})))
+    outcome = run_review(hook, indexed, server)
+    # The policy: the rules the repository declares, and who should review.
+    assert server.bodies(ANALYZE)[0]["params"] == {
+        "base": "origin/main",
+        "reviewers": True,
+        "fail_on": ["constraints", "layers", "intent"],
+    }
+    assert outcome["ok"] and outcome["status"] == "regression" and outcome["exit_code"] == 1
+    assert outcome["fail_on"] == "constraints,layers,intent" and outcome["failures"] == 1
+
+    text, _ = _code_review.prompt_notice(str(indexed), lambda: server.rt)
+    assert text.splitlines()[:2] == [
+        "!! Cognee code review FAILED: proj against origin/main (stored verdict, reviewed "
+        "2026-11-27T10:00:00): REGRESSION, 1 declared rule violation(s) "
+        "(fail-on constraints,layers,intent)",
+        "- [constraints] Constraint storage-sends-nothing violated: storage -> notify via "
+        "imports (storage/storage.go:3), confidence 1",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("setting", "params"),
+    [
+        ("none", {"base": "origin/main", "reviewers": True}),
+        (
+            "constraints,cycles",
+            {"base": "origin/main", "reviewers": True, "fail_on": ["constraints", "cycles"]},
+        ),
+    ],
+)
+def test_the_setting_changes_the_policy_or_turns_failing_off(
+    hook, indexed, server, monkeypatch, setting, params
+):
+    monkeypatch.setenv("COGNEE_AUTO_REVIEW_FAIL_ON", setting)
+    outcome = run_review(hook, indexed, server)
+    assert server.bodies(ANALYZE)[0]["params"] == params
+    assert outcome["ok"] and outcome["fail_on"] == ",".join(params.get("fail_on", []))
+
+
+def test_a_clean_automatic_review_still_shows_the_suggested_reviewers(hook, indexed, server):
+    import _code_review
+
+    reviewers = {
+        "actor": "Dave",
+        "window": 500,
+        "routes": [
+            {
+                "module": "pricing",
+                "owner": "Bob",
+                "owner_share": 0.97,
+                "actor_share": 0.03,
+                "actor_is_minor": True,
+            }
+        ],
+    }
+    verdict = {**CLEAN, "reviewers": reviewers}
+    stored = server.by_analysis["check"]["review"]
+    server.by_analysis["check"] = reply("check", verdict, review=stored)
+    server.by_analysis["impact"] = reply("impact", impact(0, 0))
+    read_back = {**stored, "exit_code": 0, "verdict": verdict}
+    server.on("POST", RECALL, (200, code_rows({"operation": "review", "reviews": [read_back]})))
+    assert run_review(hook, indexed, server)["places"] == 0
+    text, _ = _code_review.prompt_notice(str(indexed), lambda: server.rt)
+    assert text.splitlines() == [
+        "Cognee code review of proj against origin/main (stored verdict, reviewed "
+        "2026-11-27T10:00:00): clean",
+        "Full report: cognee-review.sh --stored (the cognee-architecture skill).",
+        "Suggested reviewers: Bob (pricing)",
+    ]
+
+
 def test_a_clean_review_with_nothing_to_look_at_shows_nothing(hook, indexed, server):
     import _code_review
 
-    server.by_analysis["impact"] = reply("impact", {"by_depth": {}})
+    server.by_analysis["impact"] = reply("impact", impact(0, 0))
     outcome = run_review(hook, indexed, server)
     assert outcome["ok"] and outcome["places"] == 0
     assert _code_review.prompt_notice(str(indexed), lambda: server.rt) == ("", None)

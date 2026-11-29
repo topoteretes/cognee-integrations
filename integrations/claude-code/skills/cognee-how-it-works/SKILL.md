@@ -38,8 +38,11 @@ Explain the paths relevant to the question:
   enola. Rule proposals run only when asked for. In coding mode a review also runs by
   itself after a Bash call that ran `git commit`, `git push` or `gh pr create` in a
   repository indexed by path, when the change holds code files and that commit was not
-  reviewed yet; `COGNEE_AUTO_REVIEW=false` turns that off. A stored review's regression,
-  and an automatic review's "Where to look" lines, are shown once at the next prompt.
+  reviewed yet; `COGNEE_AUTO_REVIEW=false` turns that off. That review fails when the
+  change breaks a rule the repository declares (`COGNEE_AUTO_REVIEW_FAIL_ON=none` makes it
+  report only); it never blocks the git command. A stored review's regression, and an
+  automatic review's "Where to look" lines and suggested reviewers, are shown once at the
+  next prompt.
 - In coding mode (the default) nothing is written while the agent works: each request is
   sent once, at its end. Memory is read during the session: up to five lessons at session
   start, recall and a `Lessons for this prompt` list on every prompt, and file context on

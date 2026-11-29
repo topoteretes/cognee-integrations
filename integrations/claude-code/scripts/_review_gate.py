@@ -22,6 +22,9 @@ published or recorded a change that is worth a review. ``decide`` answers
    otherwise.
 8. No automatic review of this HEAD against this merge-base ran or is running
    (``claim``; the state file sits next to the review marker).
+
+``fail_on`` is the policy of the review that then runs: the explainers whose
+new findings make its verdict a regression (``COGNEE_AUTO_REVIEW_FAIL_ON``).
 """
 
 from __future__ import annotations
@@ -32,9 +35,11 @@ from pathlib import PurePosixPath
 
 import _code_analysis
 import _code_graph
+import _code_review
 from _capture_policy import _command_words
 
 ENV_AUTO_REVIEW = "COGNEE_AUTO_REVIEW"
+ENV_FAIL_ON = "COGNEE_AUTO_REVIEW_FAIL_ON"
 _FALSE = {"0", "false", "no", "off"}
 
 #: Words that may stand in front of a command without changing what runs.
@@ -48,6 +53,23 @@ _SEPARATORS = ";&|()"
 
 def enabled() -> bool:
     return os.environ.get(ENV_AUTO_REVIEW, "").strip().lower() not in _FALSE
+
+
+def fail_on() -> list:
+    """The explainers whose new findings fail an automatic review.
+
+    Unset: the rules the repository declares (``DECLARED_RULE_EXPLAINERS``), so
+    a change that breaks one is a regression and a heuristic finding is only
+    reported. ``COGNEE_AUTO_REVIEW_FAIL_ON`` replaces the list (comma-separated
+    enola explainer names; the server refuses a name enola does not know);
+    ``none`` or a false word empties it, and the review then only reports.
+    """
+    raw = os.environ.get(ENV_FAIL_ON, "").strip()
+    if not raw:
+        return list(_code_review.DECLARED_RULE_EXPLAINERS)
+    if raw.lower() in _FALSE | {"none"}:
+        return []
+    return [name.strip() for name in raw.split(",") if name.strip()]
 
 
 # -- Command line --------------------------------------------------------------------
