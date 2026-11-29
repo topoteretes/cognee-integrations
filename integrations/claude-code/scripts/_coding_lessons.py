@@ -5,7 +5,7 @@
 the two lists shown during the session, from the same lessons and the same
 ranking (``_coding_memory.select_lessons``):
 
-* ``at_session_start``: up to five lessons of the project with no query, so the
+* ``at_session_start``: up to ten lessons of the project with no query, so the
   newest ``test-baseline``, the two newest pitfalls, then the newest lessons.
   Only lessons whose text is already in the lesson cache are used and nothing
   is fetched: with a cold cache there is no list, and the first prompt's block
@@ -38,6 +38,11 @@ import _coding_memory
 from _plugin_common import hook_log
 
 MAX_LESSONS = 5
+#: Lessons in the session-start list, and the characters their lines may take in
+#: the model's context. The list is the session's first view of the project, so
+#: it is longer than a prompt's list.
+START_MAX_LESSONS = 10
+START_LINES_CAP = 3600
 #: Seconds SessionStart may spend on its list (one dataset listing, no fetch).
 START_BUDGET_SECONDS = 3.0
 #: Characters of a lesson's first sentence in a "shown earlier" line.
@@ -193,12 +198,18 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
             hook_log("coding_start_lessons", {"shown": 0, "cached": 0})
             return {}
         # No query: after the baseline and the pitfalls, the newest lessons.
-        chosen = ranked(lessons, [lesson["body"] for lesson in lessons])[:MAX_LESSONS]
-        line_for = _line_for(cwd, chosen, deadline)
-        lines = _coding_memory._cap_lines(
-            [line_for(lesson) for lesson in chosen], _coding_memory.LESSON_LINES_CAP
-        )
-        chosen = chosen[: len(lines)]
+        candidates = ranked(lessons, [lesson["body"] for lesson in lessons])[:START_MAX_LESSONS]
+        line_for = _line_for(cwd, candidates, deadline)
+        # A lesson whose line no longer fits is left out with its line, so the
+        # two lists stay paired.
+        chosen, lines, used = [], [], 0
+        for lesson in candidates:
+            line = line_for(lesson)
+            if used + len(line) + 1 > START_LINES_CAP:
+                continue
+            chosen.append(lesson)
+            lines.append(line)
+            used += len(line) + 1
         if not lines:
             return {}
         head = (
