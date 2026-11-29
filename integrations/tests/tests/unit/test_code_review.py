@@ -533,14 +533,46 @@ def test_the_hook_shows_the_block_when_recall_printed_nothing(env, hook):
     assert "REGRESSION" in merged["hookSpecificOutput"]["additionalContext"]
 
 
-def test_a_block_over_the_injection_budget_waits_for_the_next_prompt(env, hook, monkeypatch):
+def test_the_notice_comes_before_recall_when_both_do_not_fit(env, hook, monkeypatch):
+    """Recalled context that fills the injection budget must not push the notice out:
+    it is cut at a line to make room, and the cut is said."""
+    reviewed(env, REGRESSION, 1)
+    recall_lines = ["memory line %03d " % n + "x" * 60 for n in range(40)]
+    full = {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "\n".join(recall_lines),
+        }
+    }
+    logged = []
+    monkeypatch.setattr(hook, "hook_log", lambda event, detail=None: logged.append((event, detail)))
+    monkeypatch.setenv("COGNEE_INJECT_MAX_CHARS", "2000")
+
+    merged = hook._with_review_notice(full, str(env.repo))
+
+    assert len(json.dumps(merged)) + 1 <= 2000
+    context = merged["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("Cognee code review of proj")
+    assert "REGRESSION" in context
+    # Whole lines of recall are kept from the start, then the cut is named.
+    assert "memory line 000 " in context and "memory line 039 " not in context
+    assert context.endswith("(recalled memory was cut here to fit the code review notice)")
+    ((event, detail),) = logged
+    assert event == "code_review_notice_shown" and detail["recall_chars_cut"] > 0
+    # Shown once: the next prompt gets its recall whole.
+    assert hook._with_review_notice(full, str(env.repo)) is full
+
+
+def test_a_notice_that_does_not_fit_alone_waits_for_the_next_prompt(env, hook, monkeypatch):
     reviewed(env, REGRESSION, 1)
     full = {
-        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "x" * 990}
+        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "x" * 90}
     }
-    monkeypatch.setenv("COGNEE_INJECT_MAX_CHARS", "1024")
+    # The setting cannot go below 1024, which the notice fits: bound the hook itself.
+    limit = {"chars": 120}
+    monkeypatch.setattr(hook, "injection_limit", lambda: limit["chars"])
     assert hook._with_review_notice(full, str(env.repo)) is full
-    monkeypatch.delenv("COGNEE_INJECT_MAX_CHARS")
+    limit["chars"] = 9000
     assert "REGRESSION" in json.dumps(hook._with_review_notice(full, str(env.repo)))
 
 
