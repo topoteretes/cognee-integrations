@@ -223,6 +223,23 @@ def test_rules_over_the_injection_limit_are_counted(env, monkeypatch):
     assert len(json.dumps(env.eg._output(context))) <= 1024
 
 
+def test_users_over_the_injection_limit_are_said_to_be_left_out(env, monkeypatch):
+    monkeypatch.setenv("COGNEE_INJECT_MAX_CHARS", "1024")
+    radius = {
+        "fan_in": 20,
+        "fan_out": 0,
+        "in": ["pkg/module_%02d.caller_name" % i for i in range(20)],
+    }
+    rules = [{**LEAF, "rule": "rule-%02d" % i} for i in range(3)]
+    context, stats = env.eg.build_context(
+        "store/db.py", plan_output("store/db.py", [("store", rules)], radius)
+    )
+    assert stats == {"rules": 3, "shown": 3, "users": 0}
+    assert "Used from" not in context
+    assert context.endswith("… what uses this file is not shown (injection limit)")
+    assert len(json.dumps(env.eg._output(context))) <= 1024
+
+
 def test_a_file_a_write_is_about_to_create_is_asked_about(env):
     env.server.on("POST", ANALYZE, reply(plan_output("util/new_helper.py", [("util", [LEAF])])))
     context = env.run("util/new_helper.py", tool="Write")

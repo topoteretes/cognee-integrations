@@ -86,8 +86,8 @@ TOOLS = ("Edit", "Write", "MultiEdit")
 #: Where enola reads declared rules from, relative to the repository root.
 RULES_FILE = "enola-intent.yaml"
 RULES_DIRECTORY = "enola/constraints"
-#: Kept free in the injection limit for the "not shown" line.
-_NOT_SHOWN_RESERVE = 80
+#: Kept free in the injection limit for the two "not shown" lines.
+_NOT_SHOWN_RESERVE = 160
 
 #: Answers that will not change within a session: asked once, then remembered.
 _UNAVAILABLE_CODES = frozenset(
@@ -355,6 +355,8 @@ def build_context(rel: str, output) -> tuple:
         fitted += "\n… %d more rule(s) not shown (injection limit)" % budget["entries_dropped"]
     if users and users in fitted:
         stats["users"] = int(target["blast_radius"]["fan_in"])
+    elif users:
+        fitted += "\n… what uses this file is not shown (injection limit)"
     return fitted, stats
 
 
