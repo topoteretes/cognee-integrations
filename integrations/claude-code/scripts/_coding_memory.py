@@ -1896,6 +1896,9 @@ def lesson_tag(lesson: dict, cwd: str, view: _GitView | None = None) -> str:
     date = str(lesson.get("session_date") or "")[:10]
     parts.append(f"session {date}, commit {short}" if date else f"commit {short}")
     detail = [p for p in (_kind(changed, "changed since"), _kind(gone, "no longer exists")) if p]
+    if isinstance(state, dict):
+        # Whole phrases from the stamps' comparison ("<symbol> moved to <file>").
+        detail += [str(marker) for marker in state.get("markers") or []]
     return "(" + "; ".join([parts[0]] + detail) + ")"
 
 

@@ -4,7 +4,8 @@ At the end of a turn the edit calls' line ranges go through the server's
 ``locate`` CODE operation and the returned symbols ride in the turn's context;
 in the lessons block one ``locate`` call compares the stamps of the lessons
 shown with the code graph. The server is a fake opener answering the contract
-of cognee 029d36a78. ``_symbol_stamps`` ships with Claude Code only; Codex has
+of cognee 029d36a78 (no statuses) or of cognee 177044d57 (enola's stamp and
+statuses). ``_symbol_stamps`` ships with Claude Code only; Codex has
 the same ``_coding_memory`` and no stamps.
 """
 
@@ -129,7 +130,7 @@ def test_replace_all_covers_every_occurrence(env):
 # -- Stamping a turn -----------------------------------------------------------------
 
 
-def test_stamps_are_the_located_symbols_cut_to_the_five_keys(env):
+def test_a_server_without_enola_fields_gives_the_five_key_stamps(env):
     env.server.on("POST", RECALL, located(LINE_TOTAL, {**HELPER, "body_hash": None}))
     out = env.stamps.stamp_turns(
         {"u1": [edit(env.repo / "src" / "app.py", "return price * qty")], "u2": []}, env.root
@@ -329,14 +330,9 @@ def test_a_lesson_is_marked_by_its_stamped_symbols(env):
     )
     # A lesson without stamps keeps the file-level marker.
     assert env.cm.lesson_line(lessons[1], env.root, True).endswith("src/app.py changed since)")
-    # One call, with the identity of every stamp and no hashes.
+    # One call, with every stamp as it was stored.
     (body,) = env.server.bodies(RECALL)
-    assert body["code_query"] == {
-        "operation": "locate",
-        "symbols": [
-            {k: s[k] for k in ("repo", "file", "name", "kind")} for s in (LINE_TOTAL, HELPER)
-        ],
-    }
+    assert body["code_query"] == {"operation": "locate", "symbols": [LINE_TOTAL, HELPER]}
 
 
 def test_lessons_are_compared_with_a_graph_that_holds_the_working_tree(env, monkeypatch):
@@ -471,3 +467,236 @@ def test_the_listing_reads_the_lessons_stamps(env, monkeypatch):
     )
     _, lessons = env.cm.list_lessons("agent_sessions", [], time.monotonic() + 5)
     assert [item["symbols"] for item in lessons] == [[LINE_TOTAL], []]
+
+
+# -- Enola's stamp and statuses (cognee 177044d57) -------------------------------------
+
+ID_TOTAL, ID_HELPER, ID_NEW = "a" * 32, "b" * 32, "c" * 32
+FULL_TOTAL = {
+    "id": ID_TOTAL,
+    **LINE_TOTAL,
+    "symbol_kind": "function",
+    "inner_hash": "1111aaaa",
+    "decl_hash": None,
+}
+#: What the plugin stores and sends for FULL_TOTAL: enola's fields that have a value.
+STAMP_TOTAL = {**LINE_TOTAL, "id": ID_TOTAL, "symbol_kind": "function", "inner_hash": "1111aaaa"}
+STAMP_HELPER = {**HELPER, "id": ID_HELPER, "symbol_kind": "method", "inner_hash": "2222bbbb"}
+
+
+def now(stamp, **changes) -> dict:
+    """The symbol a stamp names, as locate returns it now."""
+    symbol = {"inner_hash": None, "decl_hash": None, **stamp, "line": 1, "end_line": 2, **changes}
+    return {"symbol_kind": symbol["kind"], **symbol}
+
+
+def checked(*checks) -> tuple:
+    """A locate answer with statuses: ``(stamp, status, extra)`` per stamp."""
+    entries = [{"stamp": stamp, "status": status, **extra} for stamp, status, extra in checks]
+    return 200, code_rows(
+        {
+            "operation": "locate",
+            "symbols": [e["symbol"] for e in entries if "symbol" in e],
+            "unmatched": [],
+            "stamps": entries,
+            "missing": [
+                e["stamp"] for e in entries if e["status"] in ("moved", "gone", "ambiguous")
+            ],
+        }
+    )
+
+
+def tag(env, item) -> str:
+    """The markers of the lesson's tag, after the session and commit."""
+    line = env.cm.lesson_line(item, env.root, True)
+    return line.rsplit("(", 1)[1].rstrip(")").partition("; ")[2]
+
+
+def test_a_turn_keeps_enolas_stamp(env):
+    env.server.on(
+        "POST",
+        RECALL,
+        located(FULL_TOTAL, {**FULL_TOTAL, "name": "src/app.bad", "id": "not-an-id"}),
+    )
+    out = env.stamps.stamp_turns(
+        {"u": [edit(env.repo / "src" / "app.py", "return price * qty")]}, env.root
+    )
+    # Null fields, line and end_line are left out; a symbol with a bad id is dropped.
+    assert out == {
+        "u": [{**LINE_TOTAL, "id": ID_TOTAL, "symbol_kind": "function", "inner_hash": "1111aaaa"}]
+    }
+    assert list(out["u"][0]) == [
+        "repo",
+        "file",
+        "name",
+        "kind",
+        "body_hash",
+        "id",
+        "symbol_kind",
+        "inner_hash",
+    ]
+
+
+def test_each_status_gets_its_own_marker(env):
+    commit = git(env.repo, "rev-parse", "HEAD")
+    names = ["current", "present", "sig", "body", "plain", "moved", "gone", "twice"]
+    stamps = {
+        name: {**STAMP_TOTAL, "name": f"src/app.{name}", "id": f"{index:032x}"}
+        for index, name in enumerate(names)
+    }
+    there = {**now(stamps["moved"]), "id": ID_NEW, "file": "inventory/reports.py"}
+    env.server.on(
+        "POST",
+        RECALL,
+        checked(
+            (stamps["current"], "current", {"symbol": now(stamps["current"])}),
+            (stamps["present"], "present", {"symbol": now(stamps["present"], body_hash=None)}),
+            (stamps["sig"], "rewritten", {"symbol": now(stamps["sig"]), "change": "signature"}),
+            (stamps["body"], "rewritten", {"symbol": now(stamps["body"]), "change": "body"}),
+            (stamps["plain"], "rewritten", {"symbol": now(stamps["plain"])}),
+            (stamps["moved"], "moved", {"symbol": there}),
+            (stamps["gone"], "gone", {"candidates": [now(stamps["current"])]}),
+            (stamps["twice"], "ambiguous", {"candidates": [there, there]}),
+        ),
+    )
+    lessons = [stamped(f"About {name}.", stamps[name], commit=commit) for name in names]
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert [tag(env, item) for item in lessons] == [
+        "",
+        "",
+        "sig signature changed",
+        "body body changed",
+        "plain changed since",
+        "moved moved to inventory/reports.py",
+        "gone no longer exists",
+        "twice ambiguous now",
+    ]
+    assert lessons[5]["symbol_state"] == {
+        "changed": [],
+        "gone": [],
+        "markers": ["moved moved to inventory/reports.py"],
+    }
+    # Every stamp is sent whole, once.
+    (body,) = env.server.bodies(RECALL)
+    assert body["code_query"] == {"operation": "locate", "symbols": list(stamps.values())}
+
+
+def test_a_moved_symbol_is_not_called_gone(env):
+    commit = git(env.repo, "rev-parse", "HEAD")
+    stamp = {**STAMP_TOTAL, "file": "inventory/store.py", "name": "inventory/store.restock_report"}
+    there = {**now(stamp), "id": ID_NEW, "file": "inventory/reports.py"}
+    there["name"] = "inventory/reports.restock_report"
+    env.server.on("POST", RECALL, checked((stamp, "moved", {"symbol": there})))
+    item = {
+        **stamped("restock_report lists low items.", stamp, commit=commit),
+        "session_date": "2026-11-28",
+    }
+    assert env.stamps.mark_changed([item], env.root) is True
+    short = git(env.repo, "rev-parse", "--short", commit)
+    assert env.cm.lesson_line(item, env.root, True) == (
+        "- restock_report lists low items. "
+        f"(session 2026-11-28, commit {short}; restock_report moved to inventory/reports.py)"
+    )
+
+
+def test_a_move_inside_the_file_names_the_new_symbol(env):
+    stamp = {**STAMP_HELPER}
+    there = {**now(stamp), "id": ID_NEW, "name": "src/app.Shop.helper"}
+    unknown = {**STAMP_TOTAL}
+    env.server.on(
+        "POST",
+        RECALL,
+        checked(
+            (stamp, "moved", {"symbol": there}),
+            # A symbol without a new place, and a status this plugin does not know: no marker.
+            (unknown, "moved", {"symbol": now(unknown)}),
+        ),
+    )
+    lessons = [{"symbols": [stamp, unknown]}]
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert lessons[0]["symbol_state"]["markers"] == ["Store.helper moved to src/app.Shop.helper"]
+
+    env.server.on("POST", RECALL, checked((stamp, "current", {}), (unknown, "renamed", {})))
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert lessons[0]["symbol_state"] == {"changed": [], "gone": [], "markers": []}
+
+
+def test_markers_name_two_symbols_and_count_the_rest(env):
+    stamps = [{**STAMP_TOTAL, "name": f"src/app.f{n}", "id": f"{n:032x}"} for n in range(7)]
+    answers = [(s, "rewritten", {"symbol": now(s), "change": "body"}) for s in stamps[:3]] + [
+        (s, "moved", {"symbol": {**now(s), "id": ID_NEW, "file": f"new/f{n}.py"}})
+        for n, s in enumerate(stamps[3:], 3)
+    ]
+    env.server.on("POST", RECALL, checked(*answers))
+    lessons = [{"symbols": stamps}]
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert lessons[0]["symbol_state"]["markers"] == [
+        "f0, f1 +1 more body changed",
+        "f3 moved to new/f3.py",
+        "f4 moved to new/f4.py",
+        "+2 more moved",
+    ]
+
+
+def test_a_stamp_stored_before_ids_is_sent_as_it_is_and_can_move(env):
+    """An old stamp has less to compare: no id, no inner hash, so a rewrite has no
+    ``change``. With its body hash the server can still find where it moved."""
+    old_total, old_helper = dict(LINE_TOTAL), {**HELPER, "body_hash": None}
+    there = {**now(LINE_TOTAL), "id": ID_NEW, "file": "src/totals.py"}
+    env.server.on(
+        "POST",
+        RECALL,
+        checked(
+            (old_total, "moved", {"symbol": there}),
+            ({k: v for k, v in old_helper.items() if v is not None}, "present", {}),
+        ),
+    )
+    lessons = [{"symbols": [old_total, old_helper]}]
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert lessons[0]["symbol_state"] == {
+        "changed": [],
+        "gone": [],
+        "markers": ["line_total moved to src/totals.py"],
+    }
+    (body,) = env.server.bodies(RECALL)
+    # A null hash is left out of the request; nothing is added.
+    assert body["code_query"]["symbols"] == [
+        LINE_TOTAL,
+        {k: HELPER[k] for k in ("repo", "file", "name", "kind")},
+    ]
+
+
+def test_two_stamps_of_one_symbol_are_checked_apart(env):
+    """Two lessons stamped the same symbol at different versions: each gets its own answer."""
+    older = {**STAMP_TOTAL, "body_hash": "0000old0"}
+    env.server.on(
+        "POST",
+        RECALL,
+        checked(
+            (older, "rewritten", {"symbol": now(STAMP_TOTAL), "change": "body"}),
+            (STAMP_TOTAL, "current", {"symbol": now(STAMP_TOTAL)}),
+        ),
+    )
+    lessons = [{"symbols": [older]}, {"symbols": [STAMP_TOTAL]}]
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert [item["symbol_state"]["markers"] for item in lessons] == [
+        ["line_total body changed"],
+        [],
+    ]
+    assert len(env.server.bodies(RECALL)[0]["code_query"]["symbols"]) == 2
+
+
+def test_every_stamp_gone_is_cannot_tell(env):
+    env.server.on("POST", RECALL, checked((STAMP_TOTAL, "gone", {}), (STAMP_HELPER, "gone", {})))
+    lessons = [{"symbols": [STAMP_TOTAL, STAMP_HELPER]}]
+    assert env.stamps.mark_changed(lessons, env.root) is False
+    assert "symbol_state" not in lessons[0]
+    assert env.logged == [("symbol_marks_skipped", {"reason": "nothing_matched", "stamps": 2})]
+
+
+def test_a_stamp_with_a_bad_id_is_not_sent(env):
+    bad = {**STAMP_HELPER, "id": "XYZ"}
+    env.server.on("POST", RECALL, checked((STAMP_TOTAL, "current", {})))
+    lessons = [{"symbols": [STAMP_TOTAL, bad, {**STAMP_HELPER, "inner_hash": 7}]}]
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert env.server.bodies(RECALL)[0]["code_query"]["symbols"] == [STAMP_TOTAL]
