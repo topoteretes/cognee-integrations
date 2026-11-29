@@ -520,7 +520,7 @@ a session:
 | Lessons at session start | on: up to ten, from the lesson cache |
 | Recall on every prompt, with the prompt's lessons | on, as outside coding mode (the first prompt gets the lessons block instead) |
 | File context on `Read` | on, as outside coding mode (`COGNEE_FILE_CONTEXT`) |
-| Automatic code review after a commit, a push or `gh pr create` | on ([below](#automatic-review)); `COGNEE_AUTO_REVIEW=false` turns it off |
+| Automatic code review after a commit, a push or `gh pr create` | on ([below](#automatic-review)); `COGNEE_AUTO_REVIEW=false` turns it off. It fails when the change breaks a rule the repository declares; `COGNEE_AUTO_REVIEW_FAIL_ON=none` makes it report only |
 | Trace per tool call | off: the end-of-request capture sends every call, and capturing both would store each call twice |
 | `improve` every 150 entries | off: it counts per-call entries; `improve` runs at session end and once a day |
 | Pre-compact anchor | off: it is built from the per-call session entries, and it runs an `improve` |
@@ -801,6 +801,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (on) | [coding memory](#coding-memory-on-by-default): capture once per request, lessons at session start and with every prompt; `false` turns it off |
 | `COGNEE_AUTO_REVIEW` | unset (on) | In coding mode, [review a change by itself](#automatic-review) after `git commit`, `git push` or `gh pr create` in a repository indexed by path; `false` turns it off |
+| `COGNEE_AUTO_REVIEW_FAIL_ON` | unset (`constraints,layers,intent`) | What makes the [automatic review](#automatic-review) fail: a comma-separated list of enola explainers whose new findings are a regression. The default is the rules the repository declares (`enola/constraints/`, `enola-intent.yaml`). `none` turns failing off: the review then only reports |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 
@@ -943,7 +944,7 @@ instead; change detection ignores those directories as well.
 ### Reviewing a change
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>] [--max-spillover <n>] [--target <symbol-or-package>]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>] [--max-spillover <n>] [--target <symbol-or-package>] [--author <name>] [--reviewer-window <commits>]
 "${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" --stored
 ```
 
@@ -956,7 +957,25 @@ the files that decide its own grade (`enola-intent.yaml`, `mcp-arch.yaml`,
 `enola/constraints/`). Nothing counts as a regression until `--fail-on` or
 `--max-spillover` says what should, and a `--fail-on` finding counts only when enola is
 certain of it: pass `--min-confidence 0.8` to count heuristic findings such as
-`dead-code` (the report says when findings fell below the floor). The plugin never runs enola itself.
+`dead-code` (the report says when findings fell below the floor). A regression says what
+failed: how many of the failing findings break a rule the repository declares (the
+`constraints`, `layers` and `intent` explainers), how many others, and the policy. The
+plugin never runs enola itself.
+
+Every review also asks enola who should review the change (`check --reviewers`). The
+report ends with them when enola suggests any:
+
+```
+Suggested reviewers (authorship over the last 500 commits; never part of the verdict):
+  - Bob: wrote 97% of layersgate/storage, Dave wrote 3%
+```
+
+enola suggests the owner of a module the change touched when the author of the change
+wrote less than 5% of that module's recent commits. The author is git's `user.name` as the
+server reads it for the repository (`--author` names another); an author with no commits
+in the window gets no suggestion, and neither does a module with too few commits to have
+an owner. Nothing is printed then. The suggestion comes from git history and never
+changes the verdict.
 
 After the verdict the report says **where to look**: at most five symbols, each with its
 file, line and reason, the most depended-on first.
@@ -976,7 +995,12 @@ outside it. The extra analyses are asked one after another (each takes the datas
 the server) within 60 seconds in all: one `locate`, one `impact` for each of the five
 largest changed symbols (the report says when more were left out) and one `touched`. One
 that fails or runs out of time costs its part and a `Not available:` line, never the
-review. A working tree edited since the last index is re-indexed first, so the symbols are
+review. `impact` is asked for each symbol by its name, kind and file, so a name that two
+files share is two symbols with their own counts, and an answer enola gave about another
+symbol is not used (a `Not available:` line names what it resolved to). The counts are
+enola's totals of the whole walk; enola lists at most 200 of the dependents, and the line
+says when that list was truncated or when enola chose between symbols of one name in one
+file. A working tree edited since the last index is re-indexed first, so the symbols are
 those of the code under review. `--json` carries the pieces under `where_to_look`;
 `--no-where` skips the section and its calls.
 
@@ -984,7 +1008,10 @@ The server stores the verdict on the repository's code graph. After a review, th
 prompt in that repository reads the stored verdict once and, when it reports a
 regression or changed rule files, puts a short block in front of the prompt's memory
 context: once per stored verdict, within the injection budget, and at most two seconds
-of waiting. `--stored` prints the stored verdict in full and says when the graph was
+of waiting. A regression opens the block, and the line the user sees, with
+`!! Cognee code review FAILED:`, followed by what failed and the failing findings (four
+are listed, the rest counted); a broken rule is named by its id. Suggested reviewers are
+one more line. `--stored` prints the stored verdict in full and says when the graph was
 reloaded since.
 
 #### Automatic review
@@ -1008,11 +1035,23 @@ without a request, and starts a detached review only when all of this holds:
 7. No automatic review of this HEAD against this merge-base ran or is running.
 
 Anything else is one `code_review.auto_skipped` line in `hook.log` with the reason. The
-review calls the server like `cognee-review.sh <base>` does, with no `--fail-on` or
-`--max-spillover` policy. Its "Where to look" lines are shown once at the
+review calls the server like `cognee-review.sh <base> --fail-on constraints,layers,intent`
+does. Those three explainers grade what the repository itself declares: the rules under
+`enola/constraints/` (`constraints`) and the layer order and intent of `enola-intent.yaml`
+(`layers`, `intent`). A change that breaks one of them is a regression, and the next
+prompt says so first (`!! Cognee code review FAILED: ...`) and names the rule. Everything
+enola infers (dead code, hotspots, a layer order nobody declared) is below its confidence
+floor and is only reported, and a repository that declares nothing cannot fail.
+`COGNEE_AUTO_REVIEW_FAIL_ON` replaces the list (for example `constraints,cycles`; the
+server refuses a name enola does not know, and the review is then one
+`code_review.auto_failed` line); `none` turns failing off. A failing review never blocks
+or undoes the git command that triggered it: it is reported at the next prompt.
+
+The review's "Where to look" lines and suggested reviewers are shown once at the
 next prompt, in the same notice and also when the status is clean; a clean review with
-nothing to look at shows nothing. It never delays the agent's turn, and every failure is one
-line in `hook.log` (`code_review.auto_failed`).
+neither shows nothing. It never delays the agent's turn, and every failure is one
+line in `hook.log` (`code_review.auto_failed`). `code_review.auto_finished` carries the
+policy (`fail_on`) and the number of failing findings (`failures`).
 
 Reviews and the rule proposals below need a local Cognee server with the code analysis
 API (`POST /api/v1/code/analyze`, cognee 1.6.11 or later) and a repository indexed by

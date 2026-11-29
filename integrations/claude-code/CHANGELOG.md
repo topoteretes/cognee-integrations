@@ -48,13 +48,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   change removed it; then resolved findings, removed symbols and, with `--target`, what was
   reached outside it. The extra analyses run one after another within 60 seconds, and one
   that fails costs its part and a line saying so. `--json` carries the pieces under
-  `where_to_look`; `--no-where` skips them.
+  `where_to_look`; `--no-where` skips them. The dependent counts are enola's totals of
+  the whole walk (not its list, which stops at 200 nodes), asked for each symbol by name,
+  kind and file. The report ends with the reviewers enola suggests (`check --reviewers`),
+  when it suggests any.
 - **Automatic review** (coding mode, `COGNEE_AUTO_REVIEW`, on by default). After a Bash
   call that ran `git commit`, `git push` or `gh pr create` in a repository indexed by
   path, a detached review runs when the change holds code files, a base exists and this
   HEAD was not reviewed yet. Its "Where to look" lines are shown once at the next prompt,
   also when the status is clean. The gate is local and deterministic; anything else is one
-  line in `hook.log`.
+  line in `hook.log`. The review fails when the change breaks a rule the repository
+  declares (`--fail-on constraints,layers,intent`), and the next prompt then opens with
+  `!! Cognee code review FAILED:` and names the rule; `COGNEE_AUTO_REVIEW_FAIL_ON` changes
+  the list, and `none` makes the review report only.
 - **`cognee-plugin trace [--follow] [--session <id>]`** prints a session's hook events
   and the server's pipeline runs for it in time order, with one line per improve stage
   when the server reports them.

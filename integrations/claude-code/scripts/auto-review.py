@@ -9,6 +9,11 @@ detached copy of this script (``--run``) runs the review the way
 analyses, one call after another) and leaves the places for the next prompt's
 review notice. The hook itself returns at once.
 
+The review fails (a regression verdict, shown at the next prompt) when the
+change breaks a rule the repository declares: ``_review_gate.fail_on`` is its
+``--fail-on`` policy, and ``COGNEE_AUTO_REVIEW_FAIL_ON`` changes it or turns it
+off. A failing verdict never touches the git command that triggered it.
+
 ``COGNEE_AUTO_REVIEW=false`` turns it off. Nothing here can fail the agent's
 turn: every failure is one line in ``hook.log``.
 """
@@ -82,7 +87,8 @@ class _CountingOpener:
 
 def review(repo_root: str, base: str, head: str, trigger: str, *, opener=None) -> dict:
     """Run the review and leave its places for the next prompt. Returns the
-    outcome that is logged: ``{"ok", "status", "places", "requests", "elapsed_ms"}``."""
+    outcome that is logged: ``{"ok", "status", "fail_on", "failures", "places",
+    "requests", "elapsed_ms"}``."""
     import _code_review
     import _review_gate
 
@@ -90,9 +96,16 @@ def review(repo_root: str, base: str, head: str, trigger: str, *, opener=None) -
     _review_gate.settle(repo_root, pid=os.getpid())
     opener = opener or _CountingOpener()
     rt = _runtime()
-    outcome = {"trigger": trigger, "head": head[:12], "base": base}
+    fail_on = _review_gate.fail_on()
+    outcome = {"trigger": trigger, "head": head[:12], "base": base, "fail_on": ",".join(fail_on)}
     answer = _code_review.run_review(
-        repo_root, base, {}, rt, opener=opener, timeout=CHECK_TIMEOUT_SECONDS, refresh=True
+        repo_root,
+        base,
+        {"fail_on": fail_on} if fail_on else {},
+        rt,
+        opener=opener,
+        timeout=CHECK_TIMEOUT_SECONDS,
+        refresh=True,
     )
     if not answer["ok"]:
         outcome.update(ok=False, code=str(answer.get("code") or "failed"))
@@ -117,6 +130,7 @@ def review(repo_root: str, base: str, head: str, trigger: str, *, opener=None) -
             ok=True,
             status=str(verdict.get("status") or ""),
             exit_code=result.get("exit_code"),
+            failures=len(verdict.get("failures") or []),
             places=places,
         )
     outcome["requests"] = getattr(opener, "calls", None)

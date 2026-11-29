@@ -84,10 +84,17 @@ change. Without them every finding is reported and the status stays clean. A
 fell below the floor.
 
 Report the status, the new findings with their files, the edges added and removed
-by kind, and what was reached outside the expected scope. Then relay the "Where to
+by kind, and what was reached outside the expected scope. When the status is a
+regression, lead with it and with each line under "Failed the policy:": a line from
+the `constraints`, `layers` or `intent` explainer is a rule the repository declared,
+named by its id. Do not call such a change clean or ready. Then relay the "Where to
 look" section: at most five symbols with file, line and the reason (how much depends
 on each, earlier fix commits, a new finding, removed), and any `Not available:` line
-as it is (that part of the section could not be computed; the verdict stands). Lead with the line about
+as it is (that part of the section could not be computed; the verdict stands). The
+dependent counts are enola's totals for that symbol in that file; relay a note that
+its list was truncated or that it chose between symbols of one name as written.
+Relay the "Suggested reviewers" lines when the report ends with them; when it has
+none, do not name a reviewer yourself. Lead with the line about
 changed rule files when it appears: the change then alters the rules it is graded
 by, and those edits need the user's eyes first. When the report says the graph was
 reloaded since the review, run it again before relying on it.
@@ -97,5 +104,10 @@ repository indexed by path; the script says so in one line when the server is
 older, is Cognee Cloud, or holds only a clone of pushed commits. Relay that line
 and stop; do not substitute a review of your own. A stored regression or changed
 rule files are also shown once at the next prompt. In coding mode the plugin runs
-this review by itself after a commit, a push or `gh pr create`, and shows its
-"Where to look" lines at the next prompt.
+this review by itself after a commit, a push or `gh pr create`, with the declared
+rules as its policy (`--fail-on constraints,layers,intent`;
+`COGNEE_AUTO_REVIEW_FAIL_ON` changes it), and shows its "Where to look" lines and
+suggested reviewers at the next prompt. A prompt that opens with
+`!! Cognee code review FAILED:` means the change broke a declared rule: tell the
+user which one before anything else, then fix the change or, when the user decides
+the rule should change, edit the rule file.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Architecture review of a change (enola ``check``, run by the Cognee server).
 
-Three parts, shared by ``cognee-review.py`` and the prompt hook:
+Its parts, shared by ``cognee-review.py`` and the prompt hook:
 
 * ``run_review`` asks the server to grade the working tree of the checkout's
   path-indexed repository against a base ref. The server stores the verdict on
@@ -9,18 +9,23 @@ Three parts, shared by ``cognee-review.py`` and the prompt hook:
 * ``report`` renders a verdict as a short text report.
 * ``where_to_look`` composes, from the server's other analyses, the places a
   reviewer should read first: the symbols the change touched (``locate`` over
-  its diff), how much depends on each (``impact``), which were changed by fix
-  commits before (``touched``), and the new findings, resolved findings and
-  removed symbols of the verdict. Every extra call is optional and they run one
-  after another inside one time budget (each takes the dataset lock).
+  its diff), how much depends on each (``impact``, asked for that symbol in
+  that file; the counts are enola's totals of the whole walk), which were
+  changed by fix commits before (``touched``), and the new findings, resolved
+  findings and removed symbols of the verdict. Every extra call is optional and
+  they run one after another inside one time budget (each takes the dataset
+  lock).
+* ``reviewer_lines`` renders the reviewers enola suggests for the change
+  (``check --reviewers``, which every review asks for).
 * ``prompt_notice`` is the prompt hook's part. A review run by the script leaves
   a marker for its repository; while the marker is pending, the next prompt
   reads the stored verdict with the ``review`` CODE operation and, when it
   reports a regression or changed rule files, returns a short block once for
-  that verdict. Without a marker it costs one file read and no request. A
-  review the gate ran by itself (``auto-review.py``) also leaves its "Where to
-  look" lines in the marker, and those are shown once even when the verdict is
-  clean.
+  that verdict. A verdict that fails its policy opens with a line that says so
+  and which rules it breaks. Without a marker it costs one file read and no
+  request. A review the gate ran by itself (``auto-review.py``) also leaves its
+  "Where to look" lines in the marker, and those and its suggested reviewers
+  are shown once even when the verdict is clean.
 
 Nothing here runs enola, and nothing here decides to run a review.
 """
@@ -40,6 +45,8 @@ NOTICE_TIMEOUT_SECONDS = 2.0
 NOTICE_MAX_ATTEMPTS = 3
 NOTICE_MAX_CHARS = 900
 _MAX_LISTED = 8
+#: Failing findings a prompt notice lists (the rest is counted).
+_NOTICE_FAILURES = 4
 #: Places a "Where to look" section lists.
 MAX_PLACES = 5
 #: Changed symbols ``impact`` is asked for (one server call each), largest first.
@@ -51,6 +58,13 @@ REFRESH_TIMEOUT_SECONDS = 60.0
 #: Commit subjects that count as a fix (``touched``'s subject filter, a regular expression).
 FIX_SUBJECT = "(?i)\\bfix"
 _PLACE_LINE_CHARS = 220
+#: The explainers that grade what the repository itself declares: the rules under
+#: ``enola/constraints/`` (``constraints``) and the layer order and intent of
+#: ``enola-intent.yaml`` (``layers``, ``intent``). enola is certain of a breach of
+#: those (confidence 1.0), so naming them in ``fail_on`` fails a change that breaks
+#: a declared rule and nothing else: an undeclared layer order or a heuristic
+#: finding stays below the confidence floor (checked against enola 0.5.4).
+DECLARED_RULE_EXPLAINERS = ("constraints", "layers", "intent")
 
 
 def default_base(repo_root: str) -> str:
@@ -102,7 +116,7 @@ def run_review(
         rt,
         FEATURE,
         "check",
-        {"base": base, **params},
+        {"base": base, "reviewers": True, **params},
         state["dataset"],
         timeout=timeout,
         opener=opener,
@@ -227,14 +241,106 @@ def _scope_lines(verdict: dict) -> list:
     return lines
 
 
+def failure_summary(verdict: dict) -> str:
+    """What made a verdict fail its policy, in one clause: how many of the failing
+    findings break a rule the repository declares, how many others, and the scope."""
+    failures = [f for f in verdict.get("failures") or [] if isinstance(f, dict)]
+    declared = sum(1 for f in failures if f.get("source") in DECLARED_RULE_EXPLAINERS)
+    parts = []
+    if declared:
+        parts.append("%d declared rule violation(s)" % declared)
+    if len(failures) - declared:
+        parts.append("%d other failing finding(s)" % (len(failures) - declared))
+    breaches = [b for b in verdict.get("breaches") or [] if isinstance(b, dict)]
+    if breaches:
+        parts.append("%d scope limit(s) exceeded" % len(breaches))
+    explainers = (verdict.get("policy") or {}).get("fail_explainers") or []
+    return (", ".join(parts) or "the policy failed") + (
+        " (fail-on %s)" % ",".join(str(e) for e in explainers) if explainers else ""
+    )
+
+
 def status_line(verdict: dict, exit_code) -> str:
     status = str(verdict.get("status") or "unknown")
     if exit_code == 3:
         reason = ((verdict.get("diff") or {}).get("comparability") or {}).get("reason") or ""
         return "Status: DECLINED, the base is not comparable%s" % (": " + reason if reason else "")
     if is_regression(verdict, exit_code):
-        return "Status: REGRESSION (the policy given with --fail-on / --max-spillover failed)"
+        return "Status: REGRESSION, the review's policy failed: " + failure_summary(verdict)
     return "Status: %s" % status
+
+
+def suggested_reviewers(verdict: dict) -> list:
+    """The reviewers enola suggests (``check --reviewers``), one per touched module.
+
+    enola measures who wrote each module the change touched over the last
+    ``window`` commits. It suggests a module's owner when the author of the
+    change is a minor contributor there and is not that owner; an author it
+    cannot place in the history gets no suggestion. ``[]`` when it gave none.
+    """
+    reviewers = verdict.get("reviewers") if isinstance(verdict.get("reviewers"), dict) else {}
+    actor = str(reviewers.get("actor") or "")
+    return [
+        {
+            "reviewer": str(route["owner"]),
+            "module": str(route.get("module") or ""),
+            "owner_share": route.get("owner_share"),
+            "actor": actor,
+            "actor_share": route.get("actor_share") or 0,
+            "window": reviewers.get("window"),
+        }
+        for route in reviewers.get("routes") or []
+        if isinstance(route, dict)
+        and route.get("actor_is_minor")
+        and route.get("owner")
+        and route["owner"] != actor
+    ]
+
+
+def _percent(share) -> str:
+    return "%d%%" % round(share * 100) if isinstance(share, (int, float)) else "?"
+
+
+def reviewer_lines(verdict: dict) -> list:
+    """The "Suggested reviewers" section of the report; ``[]`` when enola suggested none."""
+    suggested = suggested_reviewers(verdict)
+    if not suggested:
+        return []
+    lines = [
+        "Suggested reviewers (authorship over the last %s commits; never part of the verdict):"
+        % (suggested[0]["window"] or "?")
+    ]
+    lines.extend(
+        "  - %s: wrote %s of %s, %s wrote %s"
+        % (
+            entry["reviewer"],
+            _percent(entry["owner_share"]),
+            entry["module"],
+            entry["actor"] or "the author",
+            _percent(entry["actor_share"]),
+        )
+        for entry in suggested
+    )
+    return lines
+
+
+def reviewer_notice_line(verdict: dict) -> str:
+    """One line for the prompt notice: each suggested reviewer with the modules
+    they own; "" when enola suggested none."""
+    modules: dict = {}
+    for entry in suggested_reviewers(verdict):
+        modules.setdefault(entry["reviewer"], []).append(entry["module"])
+    if not modules:
+        return ""
+    return "Suggested reviewers: " + "; ".join(
+        "%s (%s%s)"
+        % (
+            name,
+            ", ".join(owned[:_MAX_LISTED]),
+            ", +%d more" % (len(owned) - _MAX_LISTED) if len(owned) > _MAX_LISTED else "",
+        )
+        for name, owned in modules.items()
+    )
 
 
 def report(review: dict, verdict: dict, exit_code, enola_version: str = "") -> str:
@@ -267,6 +373,8 @@ def report(review: dict, verdict: dict, exit_code, enola_version: str = "") -> s
     if failures:
         lines.append("Failed the policy:")
         lines.extend("  - " + _finding_line(f) for f in failures[:_MAX_LISTED])
+        if len(failures) > _MAX_LISTED:
+            lines.append("  (%d more; --json prints all)" % (len(failures) - _MAX_LISTED))
     new = [f for f in (verdict.get("diff") or {}).get("findings_new") or [] if isinstance(f, dict)]
     if new:
         by_explainer: dict = {}
@@ -305,6 +413,7 @@ def report(review: dict, verdict: dict, exit_code, enola_version: str = "") -> s
     lines.append(
         "Outside the expected scope: " + ("; ".join(scope) if scope else "nothing reported")
     )
+    lines.extend(reviewer_lines(verdict))
     return "\n".join(lines)
 
 
@@ -351,13 +460,17 @@ def where_to_look(
 ) -> dict:
     """The pieces of the "Where to look" section, as data.
 
-    ``changed_symbols`` are the symbols the diff since the merge-base touches,
-    each with ``dependents`` / ``direct_dependents`` (``impact``, asked for the
-    ``IMPACT_SYMBOLS`` largest) and ``fix_commits`` (``touched`` over the
-    history before the merge-base, commits whose subject matches
-    ``FIX_SUBJECT``). ``places`` are at most ``MAX_PLACES`` symbols with a
-    reason to read them: something depends on them, a fix changed them before,
-    a new finding names them, or the change removed them. ``unavailable`` has
+    ``changed_symbols`` are the symbols the diff since the merge-base touches
+    (one per name and file: a name two files share is two symbols), each with
+    ``dependents`` / ``direct_dependents`` (``impact``, asked for the
+    ``IMPACT_SYMBOLS`` largest; enola's totals of the whole walk, with
+    ``impact_listing_cut`` when its list of them was capped and
+    ``impact_same_name`` when it chose between that many symbols of the name)
+    and ``fix_commits`` (``touched`` over the history before the merge-base,
+    commits whose subject matches ``FIX_SUBJECT``). ``places`` are at most
+    ``MAX_PLACES`` symbols with a reason to read them: something depends on
+    them, a fix changed them before, a new finding names them, or the change
+    removed them. ``unavailable`` has
     one line per part that failed or ran out of time; the rest is still there.
     ``graph_lag`` is ``run_review``'s: why the graph could not be brought up to
     the working tree before the review.
@@ -431,15 +544,16 @@ def where_to_look(
                 for symbol in (entry.get("symbols") or []) if isinstance(entry, dict) else []:
                     if not isinstance(symbol, dict) or not symbol.get("name"):
                         continue
-                    if symbol["name"] in seen:
+                    file = str(symbol.get("file") or entry.get("file") or "")
+                    if (symbol["name"], file) in seen:
                         continue
-                    seen.add(symbol["name"])
+                    seen.add((symbol["name"], file))
                     symbols.append(
                         {
                             "id": str(symbol.get("id") or ""),
                             "name": str(symbol["name"]),
                             "kind": str(symbol.get("symbol_kind") or ""),
-                            "file": str(symbol.get("file") or ""),
+                            "file": file,
                             "line": symbol.get("line"),
                             "end_line": symbol.get("end_line"),
                             "lines": int(symbol.get("lines") or 0),
@@ -453,14 +567,12 @@ def where_to_look(
         where["impact_left_out"] = len(symbols) - len(asked)
         failed = []
         for symbol in asked:
-            answer = call("impact", {"target": symbol["name"]})
-            if not answer["ok"]:
-                failed.append((symbol["name"], _reason(answer)))
-                continue
-            by_depth = (answer["result"].get("output") or {}).get("by_depth") or {}
-            by_depth = by_depth if isinstance(by_depth, dict) else {}
-            symbol["dependents"] = sum(len(v) for v in by_depth.values() if isinstance(v, list))
-            symbol["direct_dependents"] = len(by_depth.get("1") or [])
+            answer = call("impact", {"target": impact_target(symbol)})
+            problem = "" if answer["ok"] else _reason(answer)
+            if answer["ok"]:
+                problem = _read_impact(symbol, answer["result"].get("output"))
+            if problem:
+                failed.append((symbol["name"], problem))
         if failed:
             where["unavailable"].append(
                 "impact of %s: %s" % (", ".join(_short_name(n) for n, _ in failed), failed[0][1])
@@ -489,14 +601,59 @@ def _short_name(name: str) -> str:
     return str(name).rsplit("/", 1)[-1]
 
 
+def impact_target(symbol: dict) -> str:
+    """The ``impact`` target for one changed symbol, scoped so it cannot match another.
+
+    enola matches a target as a substring of fact names and picks the best of a
+    few matches by itself; the ``kind:`` and ``file:`` scopes keep that choice
+    inside the symbol's own file. A scope ends at whitespace, so a file whose
+    path holds any cannot be named: the target is then scoped by kind alone, and
+    ``_read_impact`` refuses an answer about another name.
+    """
+    scope = "kind:symbol "
+    if symbol["file"] and not any(char.isspace() for char in symbol["file"]):
+        scope += "file:%s " % symbol["file"]
+    return scope + symbol["name"]
+
+
+def _read_impact(symbol: dict, output) -> str:
+    """Put enola's impact numbers on ``symbol``; "" or why the answer cannot be used.
+
+    ``total_dependents`` and ``tally.by_depth`` count the whole walk. The
+    top-level ``by_depth`` lists are capped (``--max-nodes``); ``stats.truncated``
+    says when they were. ``target`` is the node enola resolved, and
+    ``resolution.candidates`` are the nodes it chose from when the target
+    matched more than one.
+    """
+    output = output if isinstance(output, dict) else {}
+    resolved = str(output.get("target") or "")
+    if resolved != symbol["name"]:
+        return "enola resolved it to %s" % (resolved or "nothing")
+    tally = output.get("tally") if isinstance(output.get("tally"), dict) else {}
+    by_depth = tally.get("by_depth")
+    total = output.get("total_dependents")
+    if not isinstance(total, int) or not isinstance(by_depth, dict):
+        return "the answer has no total_dependents / tally.by_depth (enola 0.5.4 or later has)"
+    symbol["dependents"] = total
+    symbol["direct_dependents"] = int(by_depth.get("1") or 0)
+    symbol["impact_listing_cut"] = bool((output.get("stats") or {}).get("truncated"))
+    resolution = output.get("resolution") if isinstance(output.get("resolution"), dict) else {}
+    symbol["impact_same_name"] = sum(
+        1
+        for candidate in resolution.get("candidates") or []
+        if isinstance(candidate, dict) and candidate.get("name") == resolved
+    )
+    return ""
+
+
 def _places(where: dict) -> tuple:
     """``(places, how many more had a reason)``: most depended-on first, then by
     earlier fixes, then findings; removed symbols after the changed ones."""
-    by_name: dict = {}
+    by_place: dict = {}
 
     def place(name: str, file: str, line) -> dict:
-        return by_name.setdefault(
-            name,
+        return by_place.setdefault(
+            (name, file),
             {"symbol": name, "file": file, "line": line, "reasons": [], "rank": (0, 0, 0, 0)},
         )
 
@@ -507,9 +664,15 @@ def _places(where: dict) -> tuple:
             continue
         entry = place(symbol["name"], symbol["file"], symbol.get("line"))
         if dependents:
+            notes = ["%d directly" % int(symbol.get("direct_dependents") or 0)]
+            if symbol.get("impact_listing_cut"):
+                notes.append("whole-walk counts, enola's list of them was truncated")
+            if int(symbol.get("impact_same_name") or 0) > 1:
+                notes.append(
+                    "enola chose 1 of %d symbols with this name" % symbol["impact_same_name"]
+                )
             entry["reasons"].append(
-                "%d symbol(s) depend on it (%d directly)"
-                % (dependents, int(symbol.get("direct_dependents") or 0))
+                "%d symbol(s) depend on it (%s)" % (dependents, "; ".join(notes))
             )
         if fixes:
             entry["reasons"].append("changed by %d fix commit(s) before" % fixes)
@@ -524,7 +687,7 @@ def _places(where: dict) -> tuple:
     for removed in where["removed_symbols"]:
         entry = place(removed["name"], removed["file"], removed.get("line"))
         entry["reasons"].append("removed by this change; check what still refers to it")
-    ordered = sorted(by_name.values(), key=lambda entry: tuple(-n for n in entry["rank"]))
+    ordered = sorted(by_place.values(), key=lambda entry: tuple(-n for n in entry["rank"]))
     places = [{k: v for k, v in entry.items() if k != "rank"} for entry in ordered]
     return places[:MAX_PLACES], max(0, len(places) - MAX_PLACES)
 
@@ -595,26 +758,34 @@ def note_where(repo_root: str, review: dict, where: dict) -> None:
 # -- Prompt hook -----------------------------------------------------------------
 
 
-def _notice_text(review: dict, where: list = ()) -> str:
+def _notice_text(review: dict, where: list = (), automatic: bool = False) -> str:
     """The block for one stored verdict. ``where`` are the places an automatic
-    review left for it: they are shown even when the verdict is clean."""
+    review left for it: they, and the reviewers enola suggests for an
+    ``automatic`` review, are shown even when the verdict is clean. A verdict
+    that fails its policy opens with ``!! Cognee code review FAILED``."""
     verdict = review.get("verdict") if isinstance(review.get("verdict"), dict) else {}
     regression = is_regression(verdict, review.get("exit_code"))
     rule_files = [str(f) for f in review.get("rule_files_changed") or []]
     where = [str(line) for line in where or [] if str(line).strip()][:MAX_PLACES]
-    if not regression and not rule_files and not where:
+    reviewers = reviewer_notice_line(verdict)
+    if not regression and not rule_files and not where and not (automatic and reviewers):
         return ""
     lines = [
-        "Cognee code review of %s against %s (stored verdict, reviewed %s): %s"
+        "%s %s against %s (stored verdict, reviewed %s): %s"
         % (
+            "!! Cognee code review FAILED:" if regression else "Cognee code review of",
             review.get("repo") or "this repository",
             review.get("base") or "?",
             str(review.get("reviewed_at") or "?")[:19],
-            "REGRESSION" if regression else str(verdict.get("status") or "no regression"),
+            "REGRESSION, " + failure_summary(verdict)
+            if regression
+            else str(verdict.get("status") or "no regression"),
         )
     ]
-    for failure in [f for f in verdict.get("failures") or [] if isinstance(f, dict)][:4]:
-        lines.append("- " + _finding_line(failure))
+    failures = [f for f in verdict.get("failures") or [] if isinstance(f, dict)]
+    lines.extend("- " + _finding_line(failure) for failure in failures[:_NOTICE_FAILURES])
+    if len(failures) > _NOTICE_FAILURES:
+        lines.append("- (%d more failing finding(s))" % (len(failures) - _NOTICE_FAILURES))
     lines.extend("- " + line for line in _scope_lines(verdict)[:2])
     if rule_files:
         lines.append("Rule files changed by the change itself: " + ", ".join(rule_files[:6]))
@@ -623,6 +794,8 @@ def _notice_text(review: dict, where: list = ()) -> str:
         lines.append("The code graph was reloaded since this review; run it again.")
     lines.append("Full report: cognee-review.sh --stored (the cognee-architecture skill).")
     text = "\n".join(lines)[:NOTICE_MAX_CHARS]
+    if reviewers:
+        text += "\n" + reviewers
     if where:
         text += "\nWhere to look:\n" + "\n".join("- " + line for line in where)
     return text
@@ -666,10 +839,12 @@ def prompt_notice(cwd: str, rt: dict, *, timeout=NOTICE_TIMEOUT_SECONDS, opener=
         return "", None
     review = answer["review"] or {}
     reviewed_at = str(review.get("reviewed_at") or "")
-    where = marker.get("where") if marker.get("where_for") == reviewed_at else []
+    # ``note_where`` names the verdict an automatic review left its places for.
+    automatic = bool(reviewed_at) and marker.get("where_for") == reviewed_at
+    where = marker.get("where") if automatic else []
     text = ""
     if reviewed_at and reviewed_at != marker.get("shown"):
-        text = _notice_text(review, where if isinstance(where, list) else [])
+        text = _notice_text(review, where if isinstance(where, list) else [], automatic)
     if not text:
         settle(pending="", shown=reviewed_at or marker.get("shown") or "", attempts=0, where=[])
         return "", None
