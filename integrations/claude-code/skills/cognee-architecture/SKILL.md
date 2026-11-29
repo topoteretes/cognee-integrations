@@ -54,6 +54,11 @@ Enola explainer findings and their supporting facts. `impact_analysis` follows t
 named target's dependencies; replace the example with the user's actual symbol.
 `delta` describes changes from the last index, not an arbitrary unindexed diff.
 
+The findings about one file are also printed without asking, when the file is read and
+before it is edited (the default explainers of `COGNEE_FILE_FINDINGS`). For every
+finding about a file, of every explainer, add `"file":"<path in the repository>"` to the
+`insights` query.
+
 Cite fact names, files, and lines when explaining findings. Separate structural
 facts from your interpretation of risk. Render `diagram.source` in a Mermaid block
 when requested; if the result has no diagram, say so. Ask for an exact candidate

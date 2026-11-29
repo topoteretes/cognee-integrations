@@ -382,9 +382,15 @@ def code_operation(rt: dict, dataset: str, code_query: dict, *, timeout=30.0, op
         return _failure("unreachable", _transport_message(rt, payload))
     code = str(payload.get("code") or "") if isinstance(payload, dict) else ""
     if status == 422 and code in ("unknown_operation", "invalid_operation"):
-        _store_capability(rt["service_url"], "op:" + operation, False)
+        operation_unsupported(rt, operation)
         return _failure("unknown_operation", "this server has no %s CODE operation" % operation)
     return _failure(code or "http_%s" % status, "HTTP %s: %s" % (status, _detail(payload)[:300]))
+
+
+def operation_unsupported(rt: dict, operation: str) -> None:
+    """Remember an hour that the server lacks the operation, or a part of one
+    (``insights:file``: the ``file`` filter of ``insights``)."""
+    _store_capability(rt["service_url"], "op:" + operation, False)
 
 
 def operation_known(rt: dict, operation: str) -> bool:

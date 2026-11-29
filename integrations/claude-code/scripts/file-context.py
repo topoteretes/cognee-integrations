@@ -37,6 +37,13 @@ Lanes (``COGNEE_FILE_CONTEXT_SCOPES``, default ``code,lessons``):
   Off by default: it is an LLM-free vector+graph search, but it costs a graph
   round trip on every first read of a file.
 
+Findings (``COGNEE_FILE_FINDINGS``, a comma list of enola explainers, ``off``
+for none): for a file of an indexed repo, the code-analysis findings about it
+(a query in a loop, a function nothing references, a cycle its package takes
+part in), one more request inside what is left of the budget
+(``_file_findings``). Dropped, with one log line, when no time is left, the
+request fails or the server is older than the ``file`` filter of ``insights``.
+
 Read gate (``COGNEE_READ_GATE``, on by default): the one case where the hook
 refuses a Read. A whole-file read (no ``offset``/``limit``) of a file of
 ``COGNEE_READ_GATE_BYTES`` (32 KB) or more is refused when the same session
@@ -62,6 +69,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
+from _file_findings import STALE_NOTE, edited_since_index  # noqa: E402
 from _injection_budget import fit_sections, injection_limit
 from _plugin_common import (  # noqa: E402
     DEFINITIVE_FAILURE_STATES,
@@ -246,24 +254,6 @@ def code_lane_for(file_path: str) -> dict:
     except Exception as exc:
         hook_log("file_context_error", {"stage": "code_lane", "error": str(exc)[:200]})
         return {}
-
-
-def edited_since_index(file_path: str, last_index_at: object) -> bool:
-    """Whether the file changed after the code graph's snapshot of its repo.
-
-    ``last_index_at`` is stamped before the server reads the tree (first index
-    and every Stop-hook re-index alike), so an mtime past it means the graph
-    predates the file on disk: symbols likely still hold, line numbers may not.
-    Unknown on either side (no stamp, unreadable file) is "not edited" — the
-    note is a hint, and a missing hint only restores the pre-note behaviour.
-    A re-index that was submitted but is still processing server-side is not
-    caught; the stamp cannot tell submitted from done.
-    """
-    try:
-        stamp = float(last_index_at or 0)
-        return stamp > 0 and os.stat(file_path).st_mtime > stamp
-    except (TypeError, ValueError, OSError):
-        return False
 
 
 def facts_from(results: list) -> list[dict]:
@@ -466,6 +456,8 @@ def build_context(
     sections: list[dict] = []
     lanes = scopes()
     session_id = str(resolved.get("session_id") or "")
+    stale = bool(lane) and edited_since_index(file_path, lane.get("last_index_at"))
+    findings: dict = {}
 
     if "code" in lanes and lane:
         remaining = deadline - time.monotonic()
@@ -493,12 +485,9 @@ def build_context(
                     facts, lane["rel"], _int_env(ENV_MAX_SYMBOLS, DEFAULT_MAX_SYMBOLS)
                 )
                 if block:
-                    if edited_since_index(file_path, lane.get("last_index_at")):
+                    if stale:
                         stats["stale"] = True
-                        block += (
-                            "\n(This file changed after the code graph was last indexed: "
-                            "line numbers may have shifted — trust the file.)"
-                        )
+                        block += "\n" + STALE_NOTE
                     sections.append(_block_section(block, "code", 2))
             except Exception as exc:
                 hook_log(
@@ -520,13 +509,31 @@ def build_context(
                     stats["answered"] = True
                 stats["lessons"] = block.count("\n  - ") if block else 0
                 if block:
-                    sections.append(_block_section(block, "lessons", 3))
+                    # With the findings about a broken rule (4), above the
+                    # other findings (3) and the symbol map (2).
+                    sections.append(_block_section(block, "lessons", 4))
             except Exception as exc:
                 hook_log(
                     "file_context_error",
                     {"stage": "lessons", "error": str(exc)[:200], "elapsed_ms": elapsed_ms(t0)},
                 )
             stats["lessons_ms"] = elapsed_ms(t0)
+
+    if lane and session_key:
+        # After the symbol map and the lessons, which outrank it, and before
+        # the optional graph lane: inside what is left of the budget.
+        try:
+            import _file_findings
+
+            found = _file_findings.load(session_key, file_path, lane, deadline)
+            if found is not None:
+                stats["answered"] = True
+                findings = _file_findings.for_read(
+                    found, STALE_NOTE if stale and not stats.get("stale") else ""
+                )
+                sections.extend(findings["sections"])
+        except Exception as exc:
+            hook_log("file_context_error", {"stage": "findings", "error": str(exc)[:200]})
 
     if "graph" in lanes and str(resolved.get("dataset") or ""):
         remaining = deadline - time.monotonic()
@@ -569,15 +576,27 @@ def build_context(
                 "counted": False,
             }
         ],
-        injection_limit(),
+        # Room for the lines that count the findings left out.
+        injection_limit() - (_file_findings.NOT_SHOWN_RESERVE if findings.get("sections") else 0),
         measure=lambda text: len(json.dumps(_output(text))) + 1,
     )
+    if findings.get("sections"):
+        fitted, shown = _file_findings.close(
+            findings, fitted, budget_stats, session_key, file_path, "read"
+        )
+        stats.update(shown)
     stats.update(
         retrieved_code=stats["code"],
         retrieved_lessons=stats["lessons"],
         retrieved_graph=stats["graph"],
     )
-    stats.update({k: v for k, v in budget_stats.items() if k not in {"entries", "source_hits"}})
+    stats.update(
+        {
+            k: v
+            for k, v in budget_stats.items()
+            if k not in {"entries", "dropped_entries", "source_hits"}
+        }
+    )
     for source in ("code", "lessons", "graph"):
         stats[source] = budget_stats["source_hits"].get(source, 0)
     return fitted if budget_stats["entries_kept"] else "", stats

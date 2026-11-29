@@ -122,6 +122,33 @@ def mark_lessons_shown(session_id: str, ids=(), lines=(), at_start: bool = False
         atomic_json(directory / "injected.json", data)
 
 
+def findings_shown(session_id: str, file_path: str) -> dict:
+    """``{finding id: "read" | "edit"}``: the code-analysis findings about the
+    file already in this session's context, and the hook that put each there
+    last. Cleared with the ledger (``reset``)."""
+    try:
+        data = _read(session_dir(session_id) / "injected.json")
+    except ValueError:
+        return {}
+    files = data.get("findings") if isinstance(data.get("findings"), dict) else {}
+    shown = files.get(file_path)
+    return dict(shown) if isinstance(shown, dict) else {}
+
+
+def mark_findings_shown(session_id: str, file_path: str, ids, when: str) -> None:
+    directory = session_dir(session_id)
+    with file_lock(directory / "injected.lock", timeout=0.2) as acquired:
+        if not acquired:
+            raise OSError("injection ledger is busy")
+        data = _read(directory / "injected.json")
+        files = data.get("findings") if isinstance(data.get("findings"), dict) else {}
+        shown = files.get(file_path) if isinstance(files.get(file_path), dict) else {}
+        shown.update({str(i): when for i in ids})
+        files[file_path] = shown
+        data["findings"] = files
+        atomic_json(directory / "injected.json", data)
+
+
 def repeats_whole_read(session_id: str, key: str, signature: str) -> bool:
     """Record a whole-file read and say whether it repeats one already in context.
 

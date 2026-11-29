@@ -1,0 +1,1760 @@
+{
+ "_about": "Results of the insights CODE operation, run in-process (cognee branch feature/findings-for-file) over a throwaway repository indexed with the enola 0.5.4 binary. orders, store and cart are the answers to the request the plugin sends (file, sources, informational: false) for shop/services/orders.py, store/store.go and shop/models/cart.py; older_server is the answer to the same request without file, which is what a server without the file filter returns. orders_source is that repository's shop/services/orders.py, the file the line numbers refer to.",
+ "cart": {
+  "by_source": {
+   "cycles": 1
+  },
+  "file": "shop/models/cart.py",
+  "has_more": false,
+  "insights": [
+   {
+    "description": "The following modules form a dependency cycle: shop/models -> shop/services -> shop/models. This can cause initialization issues, make refactoring harder, and indicates tight coupling.",
+    "evidence": [
+     {
+      "description": "module: abstractness=0, afferent=1, distance=0.5, efferent=1, instability=0.5, language=python",
+      "enola_id": "7dac3f564b551834724986f1a4fa66ed",
+      "file": "shop/models",
+      "id": "ed06efc1-1812-5f75-af01-67921d90e952",
+      "kind": "module",
+      "name": "shop/models",
+      "properties": {
+       "abstractness": 0,
+       "afferent": 1,
+       "distance": 0.5,
+       "efferent": 1,
+       "instability": 0.5,
+       "language": "python"
+      },
+      "repo": "shop",
+      "type": "CodeModule"
+     },
+     {
+      "description": "module: abstractness=0, afferent=2, distance=0.667, efferent=1, instability=0.333, language=python",
+      "enola_id": "21a266560a747a03d3599fc27bae5e7e",
+      "file": "shop/services",
+      "id": "fb7e1a37-99eb-5fac-9822-978ba46e54b8",
+      "kind": "module",
+      "name": "shop/services",
+      "properties": {
+       "abstractness": 0,
+       "afferent": 2,
+       "distance": 0.667,
+       "efferent": 1,
+       "instability": 0.333,
+       "language": "python"
+      },
+      "repo": "shop",
+      "type": "CodeModule"
+     }
+    ],
+    "id": "5ae64911-56ec-5b7a-9ad8-2bb2ba9107a0",
+    "kind": "insight",
+    "name": "Cyclic dependency detected (2 modules)",
+    "properties": {
+     "confidence": 1,
+     "description": "The following modules form a dependency cycle: shop/models -> shop/services -> shop/models. This can cause initialization issues, make refactoring harder, and indicates tight coupling.",
+     "source": "cycles",
+     "suggested_actions": [
+      "Introduce an interface to break the cycle",
+      "Extract shared types to a separate package",
+      "Consider merging tightly coupled modules"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   }
+  ],
+  "limit": 50,
+  "offset": 0,
+  "operation": "insights",
+  "total": 1
+ },
+ "older_server": {
+  "by_source": {
+   "complexity-outliers": 1,
+   "cycles": 1,
+   "dead-code": 18,
+   "performance": 4,
+   "query-loops": 1
+  },
+  "has_more": false,
+  "insights": [
+   {
+    "description": "The following modules form a dependency cycle: shop/models -> shop/services -> shop/models. This can cause initialization issues, make refactoring harder, and indicates tight coupling.",
+    "evidence": [
+     {
+      "description": "module: abstractness=0, afferent=1, distance=0.5, efferent=1, instability=0.5, language=python",
+      "enola_id": "7dac3f564b551834724986f1a4fa66ed",
+      "file": "shop/models",
+      "id": "ed06efc1-1812-5f75-af01-67921d90e952",
+      "kind": "module",
+      "name": "shop/models",
+      "properties": {
+       "abstractness": 0,
+       "afferent": 1,
+       "distance": 0.5,
+       "efferent": 1,
+       "instability": 0.5,
+       "language": "python"
+      },
+      "repo": "shop",
+      "type": "CodeModule"
+     },
+     {
+      "description": "module: abstractness=0, afferent=2, distance=0.667, efferent=1, instability=0.333, language=python",
+      "enola_id": "21a266560a747a03d3599fc27bae5e7e",
+      "file": "shop/services",
+      "id": "fb7e1a37-99eb-5fac-9822-978ba46e54b8",
+      "kind": "module",
+      "name": "shop/services",
+      "properties": {
+       "abstractness": 0,
+       "afferent": 2,
+       "distance": 0.667,
+       "efferent": 1,
+       "instability": 0.333,
+       "language": "python"
+      },
+      "repo": "shop",
+      "type": "CodeModule"
+     }
+    ],
+    "id": "5ae64911-56ec-5b7a-9ad8-2bb2ba9107a0",
+    "kind": "insight",
+    "name": "Cyclic dependency detected (2 modules)",
+    "properties": {
+     "confidence": 1,
+     "description": "The following modules form a dependency cycle: shop/models -> shop/services -> shop/models. This can cause initialization issues, make refactoring harder, and indicates tight coupling.",
+     "source": "cycles",
+     "suggested_actions": [
+      "Introduce an interface to break the cycle",
+      "Extract shared types to a separate package",
+      "Consider merging tightly coupled modules"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "function \"example.com/shop/store.unusedHelper\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=0c4ecba841a9a04b, cyclomatic=1, exported=False, inner_hash=7b49762a35c3e8be, language=go, orphan_class=isolated, symbol_kind=function",
+      "end_line": 24,
+      "enola_id": "f75a23719392295953ac1d5841ac5481",
+      "file": "store/store.go",
+      "id": "0366c49a-647b-5da0-982e-59a7f26642c7",
+      "kind": "symbol",
+      "line": 22,
+      "name": "example.com/shop/store.unusedHelper",
+      "properties": {
+       "body_hash": "0c4ecba841a9a04b",
+       "cyclomatic": 1,
+       "exported": false,
+       "inner_hash": "7b49762a35c3e8be",
+       "language": "go",
+       "orphan_class": "isolated",
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "b00ce2e1-4aca-5c90-ad77-d5aad8a844cd",
+    "kind": "insight",
+    "name": "Dead code candidate: function example.com/shop/store.unusedHelper",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"example.com/shop/store.unusedHelper\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "function \"shop/services/billing.describe\" is unreferenced — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=d2c653fc6a88f65b, cyclomatic=1, exported=True, inner_hash=291642983a28580a, language=python, orphan_class=unreferenced, symbol_kind=function",
+      "end_line": 9,
+      "enola_id": "dcbfcc20ad524a21a9866824dbce903d",
+      "file": "shop/services/billing.py",
+      "id": "beece03c-20db-5aac-8ecb-372ae7898681",
+      "kind": "symbol",
+      "line": 8,
+      "name": "shop/services/billing.describe",
+      "properties": {
+       "body_hash": "d2c653fc6a88f65b",
+       "cyclomatic": 1,
+       "exported": true,
+       "inner_hash": "291642983a28580a",
+       "language": "python",
+       "orphan_class": "unreferenced",
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "96a60ded-c5a2-5679-9cfb-10394f333338",
+    "kind": "insight",
+    "name": "Dead code candidate: function shop/services/billing.describe",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"shop/services/billing.describe\" is unreferenced — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "function \"shop/services/orders.legacy_total\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=9727f146b0cb5e10, cyclomatic=2, exported=True, inner_hash=b0325e8330a9d26e, language=python, loop_count=1, loop_depth=1, loops_over_param=True, orphan_class=isolated, scaling_loop_depth=1, symbol_kind=function",
+      "end_line": 39,
+      "enola_id": "d7e8f8a8e698cac88b2eee1a067e58f5",
+      "file": "shop/services/orders.py",
+      "id": "a4aa1aca-6282-5075-b086-b6b5845cdf4c",
+      "kind": "symbol",
+      "line": 35,
+      "name": "shop/services/orders.legacy_total",
+      "properties": {
+       "body_hash": "9727f146b0cb5e10",
+       "cyclomatic": 2,
+       "exported": true,
+       "inner_hash": "b0325e8330a9d26e",
+       "language": "python",
+       "loop_count": 1,
+       "loop_depth": 1,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0
+       ],
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 1,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "424e514f-9e70-5846-a135-240704c267aa",
+    "kind": "insight",
+    "name": "Dead code candidate: function shop/services/orders.legacy_total",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"shop/services/orders.legacy_total\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "function \"shop/services/orders.tangled\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=1c3b160bb05f7cca, cyclomatic=15, exported=True, inner_hash=bdc01a5a0a509a6e, language=python, loop_count=2, loop_depth=2, orphan_class=isolated, scaling_loop_depth=2, symbol_kind=function",
+      "end_line": 58,
+      "enola_id": "34a228c828693baa34ca7194c7745150",
+      "file": "shop/services/orders.py",
+      "id": "4859f380-258e-57f4-a2ff-a8938cdbc634",
+      "kind": "symbol",
+      "line": 42,
+      "name": "shop/services/orders.tangled",
+      "properties": {
+       "body_hash": "1c3b160bb05f7cca",
+       "cyclomatic": 15,
+       "exported": true,
+       "inner_hash": "bdc01a5a0a509a6e",
+       "language": "python",
+       "loop_count": 2,
+       "loop_depth": 2,
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 2,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "88e8a441-77f6-5926-8bce-6558f749f0f9",
+    "kind": "insight",
+    "name": "Dead code candidate: function shop/services/orders.tangled",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"shop/services/orders.tangled\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "function \"shop/util/text.slug\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=0012b64af55ce54c, cyclomatic=1, exported=True, inner_hash=6966d9559a17e275, language=python, orphan_class=isolated, symbol_kind=function",
+      "end_line": 2,
+      "enola_id": "55d1a0adc9fc6e728e9b8c01217bf6a2",
+      "file": "shop/util/text.py",
+      "id": "929c6b92-84cf-5164-bca1-014a965af55c",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/util/text.slug",
+      "properties": {
+       "body_hash": "0012b64af55ce54c",
+       "cyclomatic": 1,
+       "exported": true,
+       "inner_hash": "6966d9559a17e275",
+       "language": "python",
+       "orphan_class": "isolated",
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "c8aec196-9b9f-5a69-8631-617bdfdc7f8b",
+    "kind": "insight",
+    "name": "Dead code candidate: function shop/util/text.slug",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"shop/util/text.slug\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "example.com/shop/store.OrderStore.Totals calls database/sql.DB.QueryRow once per element of a loop nested 1 deep, and the call reaches a database query. N elements issue N queries.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=4a19ba7255b0e9fa, cyclomatic=3, db_direct=True, exported=True, inner_hash=8fa2401a5ab2a743, io_direct=True, language=go, loop_count=1, loop_depth=1, loops_over_param=True, performs_io=True, receiver=OrderStore, scaling_loop_depth=1, symbol_kind=method",
+      "end_line": 20,
+      "enola_id": "e72e53925664cda32ddaf2702f34a863",
+      "file": "store/store.go",
+      "id": "622067ab-0368-5ab1-9d94-e5749db15ad8",
+      "kind": "symbol",
+      "line": 9,
+      "name": "example.com/shop/store.OrderStore.Totals",
+      "properties": {
+       "body_hash": "4a19ba7255b0e9fa",
+       "calls_in_loop": [
+        "database/sql.DB.QueryRow",
+        "database/sql.Row.Scan"
+       ],
+       "calls_in_scaling_loop": [
+        "database/sql.DB.QueryRow",
+        "database/sql.Row.Scan"
+       ],
+       "calls_in_scaling_loop_depth": [
+        1,
+        1
+       ],
+       "calls_on_loop_element": [
+        "database/sql.DB.QueryRow",
+        "database/sql.Row.Scan"
+       ],
+       "cyclomatic": 3,
+       "db_calls": [
+        "database/sql.DB.QueryRow"
+       ],
+       "db_direct": true,
+       "exported": true,
+       "inner_hash": "8fa2401a5ab2a743",
+       "io_calls": [
+        "database/sql.DB.QueryRow"
+       ],
+       "io_direct": true,
+       "language": "go",
+       "loop_count": 1,
+       "loop_depth": 1,
+       "loops_over_param": true,
+       "performs_io": true,
+       "pure_calls": [
+        "database/sql.Row.Scan"
+       ],
+       "receiver": "OrderStore",
+       "scaling_loop_depth": 1,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "b7ead5c1-c0d3-516e-9f38-fb8468ed701b",
+    "kind": "insight",
+    "name": "example.com/shop/store.OrderStore.Totals issues database/sql.DB.QueryRow once per iteration",
+    "properties": {
+     "confidence": 0.8,
+     "description": "example.com/shop/store.OrderStore.Totals calls database/sql.DB.QueryRow once per element of a loop nested 1 deep, and the call reaches a database query. N elements issue N queries.",
+     "source": "query-loops",
+     "suggested_actions": [
+      "read the set once before the loop (WHERE id IN (...)) and index it by key",
+      "confirm with a query-count test that fails against the current code"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "Loops nest 2 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=1c3b160bb05f7cca, cyclomatic=15, exported=True, inner_hash=bdc01a5a0a509a6e, language=python, loop_count=2, loop_depth=2, orphan_class=isolated, scaling_loop_depth=2, symbol_kind=function",
+      "end_line": 58,
+      "enola_id": "34a228c828693baa34ca7194c7745150",
+      "file": "shop/services/orders.py",
+      "id": "4859f380-258e-57f4-a2ff-a8938cdbc634",
+      "kind": "symbol",
+      "line": 42,
+      "name": "shop/services/orders.tangled",
+      "properties": {
+       "body_hash": "1c3b160bb05f7cca",
+       "cyclomatic": 15,
+       "exported": true,
+       "inner_hash": "bdc01a5a0a509a6e",
+       "language": "python",
+       "loop_count": 2,
+       "loop_depth": 2,
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 2,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "5537bc30-07fb-5292-ad32-5e559a24b2c8",
+    "kind": "insight",
+    "name": "Performance risk (nested-loop, depth 2): shop/services/orders.tangled",
+    "properties": {
+     "confidence": 0.8,
+     "description": "Loops nest 2 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "Loops nest 3 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=bab9b656cf38747a, cyclomatic=4, exported=True, inner_hash=3c89dea333ffe2d9, language=python, loop_count=3, loop_depth=3, loops_over_param=True, receiver=OrderService, scaling_loop_depth=3, symbol_kind=method",
+      "end_line": 26,
+      "enola_id": "382f2c681aaec378e21369292ca68f2b",
+      "file": "shop/services/orders.py",
+      "id": "daaeef6b-30a8-574f-9aff-a7f3089178f8",
+      "kind": "symbol",
+      "line": 20,
+      "name": "shop/services/orders.OrderService.matrix",
+      "properties": {
+       "body_hash": "bab9b656cf38747a",
+       "calls_in_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop_depth": [
+        3
+       ],
+       "cyclomatic": 4,
+       "exported": true,
+       "inner_hash": "3c89dea333ffe2d9",
+       "language": "python",
+       "loop_count": 3,
+       "loop_depth": 3,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0,
+        1,
+        2
+       ],
+       "receiver": "OrderService",
+       "scaling_loop_depth": 3,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "0a0e9026-dd9b-592b-8b35-75770ed768ca",
+    "kind": "insight",
+    "name": "Performance risk (nested-loop, depth 3): shop/services/orders.OrderService.matrix",
+    "properties": {
+     "confidence": 0.8,
+     "description": "Loops nest 3 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "\"shop/services/orders.tangled\" has a cyclomatic complexity of 15 — well above the repo average. Highly branched functions are hard to test fully and are frequent defect sites.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=1c3b160bb05f7cca, cyclomatic=15, exported=True, inner_hash=bdc01a5a0a509a6e, language=python, loop_count=2, loop_depth=2, orphan_class=isolated, scaling_loop_depth=2, symbol_kind=function",
+      "end_line": 58,
+      "enola_id": "34a228c828693baa34ca7194c7745150",
+      "file": "shop/services/orders.py",
+      "id": "4859f380-258e-57f4-a2ff-a8938cdbc634",
+      "kind": "symbol",
+      "line": 42,
+      "name": "shop/services/orders.tangled",
+      "properties": {
+       "body_hash": "1c3b160bb05f7cca",
+       "cyclomatic": 15,
+       "exported": true,
+       "inner_hash": "bdc01a5a0a509a6e",
+       "language": "python",
+       "loop_count": 2,
+       "loop_depth": 2,
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 2,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "9a1d824b-2824-5cad-9d9c-992112053298",
+    "kind": "insight",
+    "name": "High cyclomatic complexity: shop/services/orders.tangled (15)",
+    "properties": {
+     "confidence": 0.7,
+     "description": "\"shop/services/orders.tangled\" has a cyclomatic complexity of 15 — well above the repo average. Highly branched functions are hard to test fully and are frequent defect sites.",
+     "source": "complexity-outliers",
+     "suggested_actions": [
+      "Extract guard clauses and nested branches into helper functions",
+      "Replace deep conditionals with table/strategy dispatch where possible",
+      "Add tests covering the distinct branches before refactoring"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_01.Item01\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=bf5c117aa8793482, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "1796c95029dafadf9afef93a75db64e8",
+      "file": "shop/models/item_01.py",
+      "id": "00542005-deab-5638-be74-df2958b90d07",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_01.Item01",
+      "properties": {
+       "body_hash": "bf5c117aa8793482",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "f7f9b18c-8a3c-51aa-bf30-c59b0443bccb",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_01.Item01",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_01.Item01\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_02.Item02\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=9a162987659f5ea8, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "6cdcb5d77ee463f2451f8f90c4edb425",
+      "file": "shop/models/item_02.py",
+      "id": "70406613-1ee8-54db-8c0c-4ee38b54093d",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_02.Item02",
+      "properties": {
+       "body_hash": "9a162987659f5ea8",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "cbf3befb-0360-5e44-865a-7b993d7f5b7f",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_02.Item02",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_02.Item02\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_03.Item03\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=63c2500327874312, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "087490bd7e781aab36a604f1a816a9e5",
+      "file": "shop/models/item_03.py",
+      "id": "3c7e03c9-dc3b-5c38-8d44-3001d75a6f3c",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_03.Item03",
+      "properties": {
+       "body_hash": "63c2500327874312",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "6ce8ee0b-35ca-5c96-8ef8-0c715be20101",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_03.Item03",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_03.Item03\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_04.Item04\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=70dbdfbf41fd2c9a, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "db518a583fdf3d456e2ccf42d74e40ac",
+      "file": "shop/models/item_04.py",
+      "id": "48c77fea-6d73-58b8-a2d5-3fe74a687dcb",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_04.Item04",
+      "properties": {
+       "body_hash": "70dbdfbf41fd2c9a",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "544dd804-c441-5546-b97c-a26d67945bbb",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_04.Item04",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_04.Item04\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_05.Item05\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=b5bbbcf3491fdb5f, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "7e1073573509ebe78a7484cd73cc13e9",
+      "file": "shop/models/item_05.py",
+      "id": "601b4f9c-45bc-5240-8dba-10f7c865d203",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_05.Item05",
+      "properties": {
+       "body_hash": "b5bbbcf3491fdb5f",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "3caac638-ef91-523a-90ba-668b92ead8b4",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_05.Item05",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_05.Item05\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_06.Item06\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=513b22802e559218, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "41cc4d8ca1dc33a84aa713f3aa458ed1",
+      "file": "shop/models/item_06.py",
+      "id": "42afd930-4fbd-554f-b667-bff04b7af0a4",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_06.Item06",
+      "properties": {
+       "body_hash": "513b22802e559218",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "48dbc6f0-95c1-5a9c-bd15-9b606fdc08c2",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_06.Item06",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_06.Item06\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_07.Item07\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=8a8f525e02753094, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "09af8095a7401f9dea6f085f7bfeded3",
+      "file": "shop/models/item_07.py",
+      "id": "be2a352c-798b-5885-a545-e9c3348c3e58",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_07.Item07",
+      "properties": {
+       "body_hash": "8a8f525e02753094",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "61597c58-f6a2-5c0b-9b2d-79418837e696",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_07.Item07",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_07.Item07\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_08.Item08\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=1abc3f574b9c9aeb, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "1c84ee80dcbf4c706d6b8fdf5d31df78",
+      "file": "shop/models/item_08.py",
+      "id": "36d46027-e75c-5327-be75-5eee34c10da8",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_08.Item08",
+      "properties": {
+       "body_hash": "1abc3f574b9c9aeb",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "bb9f93fb-bfb0-5ce6-a7a9-1fa89d4a4f88",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_08.Item08",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_08.Item08\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_09.Item09\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=482745093842c69e, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "8bf2b860dcfc5f601724712c8d93bd2f",
+      "file": "shop/models/item_09.py",
+      "id": "99ff211e-46b6-5de9-85dc-9f1e04924a48",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_09.Item09",
+      "properties": {
+       "body_hash": "482745093842c69e",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "4d5914fd-494e-50f8-8b17-db8265427d31",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_09.Item09",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_09.Item09\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_10.Item10\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=bb8fc2bb8cc27ad0, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "8a0ade2c420da2647cf339a24fd2445a",
+      "file": "shop/models/item_10.py",
+      "id": "7ba92e8f-1542-5e65-aceb-a50817f4f51d",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_10.Item10",
+      "properties": {
+       "body_hash": "bb8fc2bb8cc27ad0",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "8f314390-d8b6-52e1-a125-133eda9eb417",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_10.Item10",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_10.Item10\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "class \"shop/models/item_11.Item11\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=acc7cebb72ff838d, exported=True, inner_hash=28c16034f78481e5, language=python, symbol_kind=class",
+      "end_line": 6,
+      "enola_id": "2e67f32955c7321b45962549bf934cd7",
+      "file": "shop/models/item_11.py",
+      "id": "8aa71f00-2091-5d95-93d6-2c1d29817c35",
+      "kind": "symbol",
+      "line": 1,
+      "name": "shop/models/item_11.Item11",
+      "properties": {
+       "body_hash": "acc7cebb72ff838d",
+       "exported": true,
+       "inner_hash": "28c16034f78481e5",
+       "language": "python",
+       "symbol_kind": "class"
+      },
+      "repo": "shop",
+      "symbol_kind": "class",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "d3400db1-28d6-57d7-b1c3-4d008c675b88",
+    "kind": "insight",
+    "name": "Dead code candidate: class shop/models/item_11.Item11",
+    "properties": {
+     "confidence": 0.6,
+     "description": "class \"shop/models/item_11.Item11\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "struct \"example.com/shop/store.OrderStore\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=4681da1de463e4e8, exported=True, inner_hash=bf8df5d3f002bcf4, language=go, symbol_kind=struct",
+      "end_line": 7,
+      "enola_id": "b9b50c6a6fbe4676069c6f2d6442c420",
+      "file": "store/store.go",
+      "id": "1d8c5d62-e919-53a4-9fb3-2d8053c30e31",
+      "kind": "symbol",
+      "line": 5,
+      "name": "example.com/shop/store.OrderStore",
+      "properties": {
+       "body_hash": "4681da1de463e4e8",
+       "exported": true,
+       "inner_hash": "bf8df5d3f002bcf4",
+       "language": "go",
+       "symbol_kind": "struct"
+      },
+      "repo": "shop",
+      "symbol_kind": "struct",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "f3399c75-2df9-5d38-a6ee-7293de87da79",
+    "kind": "insight",
+    "name": "Dead code candidate: struct example.com/shop/store.OrderStore",
+    "properties": {
+     "confidence": 0.6,
+     "description": "struct \"example.com/shop/store.OrderStore\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "Calls self.db.execute inside a loop — a likely N+1 / per-iteration I/O pattern; batch or hoist out of the loop. Big-O is a deterministic estimate of structural worst case from parser facts, not a proof — treat as a lead to verify.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=08c1f8144eda1661, cyclomatic=2, exported=True, inner_hash=46a2fb208a7f54d1, io_direct=True, language=python, loop_count=1, loop_depth=1, loops_over_param=True, performs_io=True, receiver=OrderService, scaling_loop_depth=1, symbol_kind=method",
+      "end_line": 18,
+      "enola_id": "7efb758b3adba08be6ba697994cc73d6",
+      "file": "shop/services/orders.py",
+      "id": "01161f65-d0a3-52f7-b442-41d8be6f8fda",
+      "kind": "symbol",
+      "line": 11,
+      "name": "shop/services/orders.OrderService.list_orders",
+      "properties": {
+       "body_hash": "08c1f8144eda1661",
+       "calls_in_loop": [
+        "self.db.execute"
+       ],
+       "calls_in_scaling_loop": [
+        "self.db.execute"
+       ],
+       "calls_in_scaling_loop_depth": [
+        1
+       ],
+       "cyclomatic": 2,
+       "exported": true,
+       "inner_hash": "46a2fb208a7f54d1",
+       "io_direct": true,
+       "language": "python",
+       "loop_count": 1,
+       "loop_depth": 1,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0
+       ],
+       "performs_io": true,
+       "receiver": "OrderService",
+       "scaling_loop_depth": 1,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "3004b85c-c138-5a01-be4a-42ad11bbf060",
+    "kind": "insight",
+    "name": "Performance risk (call-in-loop, O(n)): shop/services/orders.OrderService.list_orders",
+    "properties": {
+     "confidence": 0.6,
+     "description": "Calls self.db.execute inside a loop — a likely N+1 / per-iteration I/O pattern; batch or hoist out of the loop. Big-O is a deterministic estimate of structural worst case from parser facts, not a proof — treat as a lead to verify.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "A loop here calls a function that itself loops: four or more levels of nesting across the call graph. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=bab9b656cf38747a, cyclomatic=4, exported=True, inner_hash=3c89dea333ffe2d9, language=python, loop_count=3, loop_depth=3, loops_over_param=True, receiver=OrderService, scaling_loop_depth=3, symbol_kind=method",
+      "end_line": 26,
+      "enola_id": "382f2c681aaec378e21369292ca68f2b",
+      "file": "shop/services/orders.py",
+      "id": "daaeef6b-30a8-574f-9aff-a7f3089178f8",
+      "kind": "symbol",
+      "line": 20,
+      "name": "shop/services/orders.OrderService.matrix",
+      "properties": {
+       "body_hash": "bab9b656cf38747a",
+       "calls_in_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop_depth": [
+        3
+       ],
+       "cyclomatic": 4,
+       "exported": true,
+       "inner_hash": "3c89dea333ffe2d9",
+       "language": "python",
+       "loop_count": 3,
+       "loop_depth": 3,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0,
+        1,
+        2
+       ],
+       "receiver": "OrderService",
+       "scaling_loop_depth": 3,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "2724d40d-2307-5cda-90b7-504ef2e29a7e",
+    "kind": "insight",
+    "name": "Performance risk (compounded, depth 4+): shop/services/orders.OrderService.matrix",
+    "properties": {
+     "confidence": 0.5,
+     "description": "A loop here calls a function that itself loops: four or more levels of nesting across the call graph. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "0 further high/medium-confidence orphan(s) were omitted from individual insights and 46 low-confidence orphan(s) (methods/types/consts/vars — usage not edge-tracked) were not surfaced individually. Use the find_orphans tool (output_mode=full) for the complete list.",
+    "evidence": [],
+    "id": "1c258042-e1c2-5686-9017-b627dccf548f",
+    "kind": "insight",
+    "name": "Additional dead-code candidates: 46 more (see find_orphans)",
+    "properties": {
+     "confidence": 0.4,
+     "description": "0 further high/medium-confidence orphan(s) were omitted from individual insights and 46 low-confidence orphan(s) (methods/types/consts/vars — usage not edge-tracked) were not surfaced individually. Use the find_orphans tool (output_mode=full) for the complete list.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Run find_orphans with confidence=high and visibility=unexported for the safest cleanup set"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   }
+  ],
+  "limit": 50,
+  "offset": 0,
+  "operation": "insights",
+  "total": 25
+ },
+ "orders": {
+  "by_source": {
+   "complexity-outliers": 1,
+   "cycles": 1,
+   "dead-code": 2,
+   "performance": 4
+  },
+  "file": "shop/services/orders.py",
+  "has_more": false,
+  "insights": [
+   {
+    "description": "The following modules form a dependency cycle: shop/models -> shop/services -> shop/models. This can cause initialization issues, make refactoring harder, and indicates tight coupling.",
+    "evidence": [
+     {
+      "description": "module: abstractness=0, afferent=1, distance=0.5, efferent=1, instability=0.5, language=python",
+      "enola_id": "7dac3f564b551834724986f1a4fa66ed",
+      "file": "shop/models",
+      "id": "ed06efc1-1812-5f75-af01-67921d90e952",
+      "kind": "module",
+      "name": "shop/models",
+      "properties": {
+       "abstractness": 0,
+       "afferent": 1,
+       "distance": 0.5,
+       "efferent": 1,
+       "instability": 0.5,
+       "language": "python"
+      },
+      "repo": "shop",
+      "type": "CodeModule"
+     },
+     {
+      "description": "module: abstractness=0, afferent=2, distance=0.667, efferent=1, instability=0.333, language=python",
+      "enola_id": "21a266560a747a03d3599fc27bae5e7e",
+      "file": "shop/services",
+      "id": "fb7e1a37-99eb-5fac-9822-978ba46e54b8",
+      "kind": "module",
+      "name": "shop/services",
+      "properties": {
+       "abstractness": 0,
+       "afferent": 2,
+       "distance": 0.667,
+       "efferent": 1,
+       "instability": 0.333,
+       "language": "python"
+      },
+      "repo": "shop",
+      "type": "CodeModule"
+     }
+    ],
+    "id": "5ae64911-56ec-5b7a-9ad8-2bb2ba9107a0",
+    "kind": "insight",
+    "name": "Cyclic dependency detected (2 modules)",
+    "properties": {
+     "confidence": 1,
+     "description": "The following modules form a dependency cycle: shop/models -> shop/services -> shop/models. This can cause initialization issues, make refactoring harder, and indicates tight coupling.",
+     "source": "cycles",
+     "suggested_actions": [
+      "Introduce an interface to break the cycle",
+      "Extract shared types to a separate package",
+      "Consider merging tightly coupled modules"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "function \"shop/services/orders.legacy_total\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=9727f146b0cb5e10, cyclomatic=2, exported=True, inner_hash=b0325e8330a9d26e, language=python, loop_count=1, loop_depth=1, loops_over_param=True, orphan_class=isolated, scaling_loop_depth=1, symbol_kind=function",
+      "end_line": 39,
+      "enola_id": "d7e8f8a8e698cac88b2eee1a067e58f5",
+      "file": "shop/services/orders.py",
+      "id": "a4aa1aca-6282-5075-b086-b6b5845cdf4c",
+      "kind": "symbol",
+      "line": 35,
+      "name": "shop/services/orders.legacy_total",
+      "properties": {
+       "body_hash": "9727f146b0cb5e10",
+       "cyclomatic": 2,
+       "exported": true,
+       "inner_hash": "b0325e8330a9d26e",
+       "language": "python",
+       "loop_count": 1,
+       "loop_depth": 1,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0
+       ],
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 1,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "424e514f-9e70-5846-a135-240704c267aa",
+    "kind": "insight",
+    "name": "Dead code candidate: function shop/services/orders.legacy_total",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"shop/services/orders.legacy_total\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "function \"shop/services/orders.tangled\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=1c3b160bb05f7cca, cyclomatic=15, exported=True, inner_hash=bdc01a5a0a509a6e, language=python, loop_count=2, loop_depth=2, orphan_class=isolated, scaling_loop_depth=2, symbol_kind=function",
+      "end_line": 58,
+      "enola_id": "34a228c828693baa34ca7194c7745150",
+      "file": "shop/services/orders.py",
+      "id": "4859f380-258e-57f4-a2ff-a8938cdbc634",
+      "kind": "symbol",
+      "line": 42,
+      "name": "shop/services/orders.tangled",
+      "properties": {
+       "body_hash": "1c3b160bb05f7cca",
+       "cyclomatic": 15,
+       "exported": true,
+       "inner_hash": "bdc01a5a0a509a6e",
+       "language": "python",
+       "loop_count": 2,
+       "loop_depth": 2,
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 2,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "88e8a441-77f6-5926-8bce-6558f749f0f9",
+    "kind": "insight",
+    "name": "Dead code candidate: function shop/services/orders.tangled",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"shop/services/orders.tangled\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "Loops nest 2 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=1c3b160bb05f7cca, cyclomatic=15, exported=True, inner_hash=bdc01a5a0a509a6e, language=python, loop_count=2, loop_depth=2, orphan_class=isolated, scaling_loop_depth=2, symbol_kind=function",
+      "end_line": 58,
+      "enola_id": "34a228c828693baa34ca7194c7745150",
+      "file": "shop/services/orders.py",
+      "id": "4859f380-258e-57f4-a2ff-a8938cdbc634",
+      "kind": "symbol",
+      "line": 42,
+      "name": "shop/services/orders.tangled",
+      "properties": {
+       "body_hash": "1c3b160bb05f7cca",
+       "cyclomatic": 15,
+       "exported": true,
+       "inner_hash": "bdc01a5a0a509a6e",
+       "language": "python",
+       "loop_count": 2,
+       "loop_depth": 2,
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 2,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "5537bc30-07fb-5292-ad32-5e559a24b2c8",
+    "kind": "insight",
+    "name": "Performance risk (nested-loop, depth 2): shop/services/orders.tangled",
+    "properties": {
+     "confidence": 0.8,
+     "description": "Loops nest 2 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "Loops nest 3 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=bab9b656cf38747a, cyclomatic=4, exported=True, inner_hash=3c89dea333ffe2d9, language=python, loop_count=3, loop_depth=3, loops_over_param=True, receiver=OrderService, scaling_loop_depth=3, symbol_kind=method",
+      "end_line": 26,
+      "enola_id": "382f2c681aaec378e21369292ca68f2b",
+      "file": "shop/services/orders.py",
+      "id": "daaeef6b-30a8-574f-9aff-a7f3089178f8",
+      "kind": "symbol",
+      "line": 20,
+      "name": "shop/services/orders.OrderService.matrix",
+      "properties": {
+       "body_hash": "bab9b656cf38747a",
+       "calls_in_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop_depth": [
+        3
+       ],
+       "cyclomatic": 4,
+       "exported": true,
+       "inner_hash": "3c89dea333ffe2d9",
+       "language": "python",
+       "loop_count": 3,
+       "loop_depth": 3,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0,
+        1,
+        2
+       ],
+       "receiver": "OrderService",
+       "scaling_loop_depth": 3,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "0a0e9026-dd9b-592b-8b35-75770ed768ca",
+    "kind": "insight",
+    "name": "Performance risk (nested-loop, depth 3): shop/services/orders.OrderService.matrix",
+    "properties": {
+     "confidence": 0.8,
+     "description": "Loops nest 3 deep. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "\"shop/services/orders.tangled\" has a cyclomatic complexity of 15 — well above the repo average. Highly branched functions are hard to test fully and are frequent defect sites.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=1c3b160bb05f7cca, cyclomatic=15, exported=True, inner_hash=bdc01a5a0a509a6e, language=python, loop_count=2, loop_depth=2, orphan_class=isolated, scaling_loop_depth=2, symbol_kind=function",
+      "end_line": 58,
+      "enola_id": "34a228c828693baa34ca7194c7745150",
+      "file": "shop/services/orders.py",
+      "id": "4859f380-258e-57f4-a2ff-a8938cdbc634",
+      "kind": "symbol",
+      "line": 42,
+      "name": "shop/services/orders.tangled",
+      "properties": {
+       "body_hash": "1c3b160bb05f7cca",
+       "cyclomatic": 15,
+       "exported": true,
+       "inner_hash": "bdc01a5a0a509a6e",
+       "language": "python",
+       "loop_count": 2,
+       "loop_depth": 2,
+       "orphan_class": "isolated",
+       "scaling_loop_depth": 2,
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "9a1d824b-2824-5cad-9d9c-992112053298",
+    "kind": "insight",
+    "name": "High cyclomatic complexity: shop/services/orders.tangled (15)",
+    "properties": {
+     "confidence": 0.7,
+     "description": "\"shop/services/orders.tangled\" has a cyclomatic complexity of 15 — well above the repo average. Highly branched functions are hard to test fully and are frequent defect sites.",
+     "source": "complexity-outliers",
+     "suggested_actions": [
+      "Extract guard clauses and nested branches into helper functions",
+      "Replace deep conditionals with table/strategy dispatch where possible",
+      "Add tests covering the distinct branches before refactoring"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "Calls self.db.execute inside a loop — a likely N+1 / per-iteration I/O pattern; batch or hoist out of the loop. Big-O is a deterministic estimate of structural worst case from parser facts, not a proof — treat as a lead to verify.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=08c1f8144eda1661, cyclomatic=2, exported=True, inner_hash=46a2fb208a7f54d1, io_direct=True, language=python, loop_count=1, loop_depth=1, loops_over_param=True, performs_io=True, receiver=OrderService, scaling_loop_depth=1, symbol_kind=method",
+      "end_line": 18,
+      "enola_id": "7efb758b3adba08be6ba697994cc73d6",
+      "file": "shop/services/orders.py",
+      "id": "01161f65-d0a3-52f7-b442-41d8be6f8fda",
+      "kind": "symbol",
+      "line": 11,
+      "name": "shop/services/orders.OrderService.list_orders",
+      "properties": {
+       "body_hash": "08c1f8144eda1661",
+       "calls_in_loop": [
+        "self.db.execute"
+       ],
+       "calls_in_scaling_loop": [
+        "self.db.execute"
+       ],
+       "calls_in_scaling_loop_depth": [
+        1
+       ],
+       "cyclomatic": 2,
+       "exported": true,
+       "inner_hash": "46a2fb208a7f54d1",
+       "io_direct": true,
+       "language": "python",
+       "loop_count": 1,
+       "loop_depth": 1,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0
+       ],
+       "performs_io": true,
+       "receiver": "OrderService",
+       "scaling_loop_depth": 1,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "3004b85c-c138-5a01-be4a-42ad11bbf060",
+    "kind": "insight",
+    "name": "Performance risk (call-in-loop, O(n)): shop/services/orders.OrderService.list_orders",
+    "properties": {
+     "confidence": 0.6,
+     "description": "Calls self.db.execute inside a loop — a likely N+1 / per-iteration I/O pattern; batch or hoist out of the loop. Big-O is a deterministic estimate of structural worst case from parser facts, not a proof — treat as a lead to verify.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "A loop here calls a function that itself loops: four or more levels of nesting across the call graph. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=bab9b656cf38747a, cyclomatic=4, exported=True, inner_hash=3c89dea333ffe2d9, language=python, loop_count=3, loop_depth=3, loops_over_param=True, receiver=OrderService, scaling_loop_depth=3, symbol_kind=method",
+      "end_line": 26,
+      "enola_id": "382f2c681aaec378e21369292ca68f2b",
+      "file": "shop/services/orders.py",
+      "id": "daaeef6b-30a8-574f-9aff-a7f3089178f8",
+      "kind": "symbol",
+      "line": 20,
+      "name": "shop/services/orders.OrderService.matrix",
+      "properties": {
+       "body_hash": "bab9b656cf38747a",
+       "calls_in_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop": [
+        "shop/services/billing.price"
+       ],
+       "calls_in_scaling_loop_depth": [
+        3
+       ],
+       "cyclomatic": 4,
+       "exported": true,
+       "inner_hash": "3c89dea333ffe2d9",
+       "language": "python",
+       "loop_count": 3,
+       "loop_depth": 3,
+       "loops_over_param": true,
+       "loops_over_param_index": [
+        0,
+        1,
+        2
+       ],
+       "receiver": "OrderService",
+       "scaling_loop_depth": 3,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "2724d40d-2307-5cda-90b7-504ef2e29a7e",
+    "kind": "insight",
+    "name": "Performance risk (compounded, depth 4+): shop/services/orders.OrderService.matrix",
+    "properties": {
+     "confidence": 0.5,
+     "description": "A loop here calls a function that itself loops: four or more levels of nesting across the call graph. That is a count of nested loops, not a complexity: they multiply only when each walks an independent collection. A walk from parents to their children, a loop over a fixed list, or a callee finishing its caller's traversal nests without multiplying. Check which loops here do.",
+     "source": "performance",
+     "suggested_actions": [
+      "Confirm the hot path with a profiler or benchmark before optimizing",
+      "Batch or hoist per-iteration I/O out of loops; add memoization or an iterative rewrite for recursion"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   }
+  ],
+  "limit": 50,
+  "offset": 0,
+  "operation": "insights",
+  "total": 8
+ },
+ "orders_source": "import sqlite3\n\nfrom shop.models.cart import Cart\nfrom shop.services import billing\n\n\nclass OrderService:\n    def __init__(self, path):\n        self.db = sqlite3.connect(path)\n\n    def list_orders(self, customer_ids):\n        orders = []\n        for customer_id in customer_ids:\n            cursor = self.db.execute(\n                \"SELECT id, total FROM orders WHERE customer_id = ?\", (customer_id,)\n            )\n            orders.extend(cursor.fetchall())\n        return orders\n\n    def matrix(self, rows, columns, layers):\n        out = []\n        for row in rows:\n            for column in columns:\n                for layer in layers:\n                    out.append(billing.price([row, column, layer]))\n        return out\n\n    def checkout(self, items):\n        cart = Cart()\n        for item in items:\n            cart.step_00(item)\n        return cart.total()\n\n\ndef legacy_total(orders):\n    total = 0\n    for order in orders:\n        total += order[1]\n    return total\n\n\ndef tangled(a, b, c, d):\n    if a and b:\n        if c or d:\n            for i in range(a):\n                if i % 2 and b > i:\n                    while c:\n                        c -= 1\n                        if d and c > 3:\n                            return i\n                elif i % 3 or d:\n                    try:\n                        b += 1\n                    except ValueError:\n                        b -= 1\n        elif a > b:\n            return c\n    return d\n",
+ "store": {
+  "by_source": {
+   "dead-code": 2,
+   "query-loops": 1
+  },
+  "file": "store/store.go",
+  "has_more": false,
+  "insights": [
+   {
+    "description": "function \"example.com/shop/store.unusedHelper\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=0c4ecba841a9a04b, cyclomatic=1, exported=False, inner_hash=7b49762a35c3e8be, language=go, orphan_class=isolated, symbol_kind=function",
+      "end_line": 24,
+      "enola_id": "f75a23719392295953ac1d5841ac5481",
+      "file": "store/store.go",
+      "id": "0366c49a-647b-5da0-982e-59a7f26642c7",
+      "kind": "symbol",
+      "line": 22,
+      "name": "example.com/shop/store.unusedHelper",
+      "properties": {
+       "body_hash": "0c4ecba841a9a04b",
+       "cyclomatic": 1,
+       "exported": false,
+       "inner_hash": "7b49762a35c3e8be",
+       "language": "go",
+       "orphan_class": "isolated",
+       "symbol_kind": "function"
+      },
+      "repo": "shop",
+      "symbol_kind": "function",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "b00ce2e1-4aca-5c90-ad77-d5aad8a844cd",
+    "kind": "insight",
+    "name": "Dead code candidate: function example.com/shop/store.unusedHelper",
+    "properties": {
+     "confidence": 0.8,
+     "description": "function \"example.com/shop/store.unusedHelper\" is isolated — nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "example.com/shop/store.OrderStore.Totals calls database/sql.DB.QueryRow once per element of a loop nested 1 deep, and the call reaches a database query. N elements issue N queries.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=4a19ba7255b0e9fa, cyclomatic=3, db_direct=True, exported=True, inner_hash=8fa2401a5ab2a743, io_direct=True, language=go, loop_count=1, loop_depth=1, loops_over_param=True, performs_io=True, receiver=OrderStore, scaling_loop_depth=1, symbol_kind=method",
+      "end_line": 20,
+      "enola_id": "e72e53925664cda32ddaf2702f34a863",
+      "file": "store/store.go",
+      "id": "622067ab-0368-5ab1-9d94-e5749db15ad8",
+      "kind": "symbol",
+      "line": 9,
+      "name": "example.com/shop/store.OrderStore.Totals",
+      "properties": {
+       "body_hash": "4a19ba7255b0e9fa",
+       "calls_in_loop": [
+        "database/sql.DB.QueryRow",
+        "database/sql.Row.Scan"
+       ],
+       "calls_in_scaling_loop": [
+        "database/sql.DB.QueryRow",
+        "database/sql.Row.Scan"
+       ],
+       "calls_in_scaling_loop_depth": [
+        1,
+        1
+       ],
+       "calls_on_loop_element": [
+        "database/sql.DB.QueryRow",
+        "database/sql.Row.Scan"
+       ],
+       "cyclomatic": 3,
+       "db_calls": [
+        "database/sql.DB.QueryRow"
+       ],
+       "db_direct": true,
+       "exported": true,
+       "inner_hash": "8fa2401a5ab2a743",
+       "io_calls": [
+        "database/sql.DB.QueryRow"
+       ],
+       "io_direct": true,
+       "language": "go",
+       "loop_count": 1,
+       "loop_depth": 1,
+       "loops_over_param": true,
+       "performs_io": true,
+       "pure_calls": [
+        "database/sql.Row.Scan"
+       ],
+       "receiver": "OrderStore",
+       "scaling_loop_depth": 1,
+       "symbol_kind": "method"
+      },
+      "repo": "shop",
+      "symbol_kind": "method",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "b7ead5c1-c0d3-516e-9f38-fb8468ed701b",
+    "kind": "insight",
+    "name": "example.com/shop/store.OrderStore.Totals issues database/sql.DB.QueryRow once per iteration",
+    "properties": {
+     "confidence": 0.8,
+     "description": "example.com/shop/store.OrderStore.Totals calls database/sql.DB.QueryRow once per element of a loop nested 1 deep, and the call reaches a database query. N elements issue N queries.",
+     "source": "query-loops",
+     "suggested_actions": [
+      "read the set once before the loop (WHERE id IN (...)) and index it by key",
+      "confirm with a query-count test that fails against the current code"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   },
+   {
+    "description": "struct \"example.com/shop/store.OrderStore\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+    "evidence": [
+     {
+      "description": "symbol: body_hash=4681da1de463e4e8, exported=True, inner_hash=bf8df5d3f002bcf4, language=go, symbol_kind=struct",
+      "end_line": 7,
+      "enola_id": "b9b50c6a6fbe4676069c6f2d6442c420",
+      "file": "store/store.go",
+      "id": "1d8c5d62-e919-53a4-9fb3-2d8053c30e31",
+      "kind": "symbol",
+      "line": 5,
+      "name": "example.com/shop/store.OrderStore",
+      "properties": {
+       "body_hash": "4681da1de463e4e8",
+       "exported": true,
+       "inner_hash": "bf8df5d3f002bcf4",
+       "language": "go",
+       "symbol_kind": "struct"
+      },
+      "repo": "shop",
+      "symbol_kind": "struct",
+      "type": "CodeSymbol"
+     }
+    ],
+    "id": "f3399c75-2df9-5d38-a6ee-7293de87da79",
+    "kind": "insight",
+    "name": "Dead code candidate: struct example.com/shop/store.OrderStore",
+    "properties": {
+     "confidence": 0.6,
+     "description": "struct \"example.com/shop/store.OrderStore\" is isolated — nothing in the snapshot graph references it (medium confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "source": "dead-code",
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    },
+    "repo": "shop",
+    "type": "CodeInsight"
+   }
+  ],
+  "limit": 50,
+  "offset": 0,
+  "operation": "insights",
+  "total": 3
+ }
+}
