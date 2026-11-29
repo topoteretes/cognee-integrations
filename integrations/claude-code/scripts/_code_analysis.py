@@ -9,7 +9,8 @@ session is connected to:
   ``code_repo`` row points at, so it needs a repository indexed by local path
   that the server can read.
 * ``code_operation`` runs one deterministic CODE operation (``review``,
-  ``locate``) through ``/api/v1/recall``, as ``cognee-search.sh --code`` does.
+  ``locate``, ``test_plan``, ``rule_proposals``) through ``/api/v1/recall``, as
+  ``cognee-search.sh --code`` does.
 
 A server without the feature gets one message, never a traceback and never a
 silent no-op: ``supports_analyze`` reads ``/openapi.json`` for the route (a
@@ -220,6 +221,31 @@ def unsupported_message(feature: str, rt: dict, reason: str) -> str:
         rt["service_url"],
         where,
     )
+
+
+def newer_server_message(feature: str, rt: dict, missing: str) -> str:
+    """One line for a server older than a CODE operation the feature reads."""
+    where = "" if is_local_url(rt["service_url"]) else " (a remote server)"
+    return "Cognee %s needs a newer Cognee server: this one has no %s. Connected to %s%s." % (
+        feature,
+        missing,
+        rt["service_url"],
+        where,
+    )
+
+
+def repo_name(state: dict) -> str:
+    """The repository's name on the server: the checkout's directory name."""
+    return os.path.basename(str(state["repo_root"]).rstrip(os.sep))
+
+
+def of_repo(entries, repo: str) -> list:
+    """The entries whose ``repo`` is exactly ``repo``.
+
+    A CODE operation takes ``repo`` as a substring, so in a dataset that holds
+    ``shop`` and ``shop-origin`` a request for ``shop`` answers for both.
+    """
+    return [e for e in entries or [] if isinstance(e, dict) and e.get("repo") == repo]
 
 
 def indexed_repo(cwd: str, feature: str, rt: dict) -> tuple:

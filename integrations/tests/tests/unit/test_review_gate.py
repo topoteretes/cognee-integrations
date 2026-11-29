@@ -397,23 +397,40 @@ CLEAN = {
 }
 SYMBOL = {
     "id": "a" * 32,
+    "repo": "proj",
     "name": "pricing.line_total",
+    "kind": "function",
     "symbol_kind": "function",
     "file": "pricing.py",
     "line": 1,
     "end_line": 2,
-    "lines": 2,
+    "node_id": "node-line-total",
+    "changed_lines": 1,
+    "name_shared_by": 0,
+    "findings": [],
 }
 
 
-def impact(total: int, direct: int) -> dict:
-    """``enola impact --json`` for ``SYMBOL`` (0.5.4): the totals of the whole walk."""
+def where_to_look(total: int, direct: int) -> dict:
+    """The ``review`` operation's answer for a change to ``SYMBOL`` with that many dependents."""
+    symbol = {**SYMBOL, "dependents": total, "direct_dependents": direct}
+    place = {
+        "symbol": symbol["name"],
+        "repo": "proj",
+        "file": "pricing.py",
+        "line": 1,
+        "changed": True,
+        "removed": False,
+        "dependents": total,
+        "direct_dependents": direct,
+        "findings": [],
+    }
     return {
-        "target": SYMBOL["name"],
-        "by_depth": {},
-        "total_dependents": total,
-        "stats": {"truncated": False},
-        "tally": {"by_depth": {"1": direct, "2": total - direct} if total else {}},
+        "max_depth": 3,
+        "changed_symbols": [symbol],
+        "places": [place] if total else [],
+        "files_without_symbols": [],
+        "not_determined": [],
     }
 
 
@@ -423,7 +440,9 @@ def reply(analysis: str, output, exit_code: int = 0, review=None) -> dict:
 
 @pytest.fixture
 def server(hook, indexed, monkeypatch):
-    """A fake server answering the review's analyses for ``indexed``."""
+    """A fake server answering the review's analyses and its ``review`` search
+    for ``indexed``: ``reviews`` are the stored verdicts, ``dependents`` what
+    depends on the changed symbol (in all, directly)."""
     import _code_analysis
     import _code_review
 
@@ -438,20 +457,21 @@ def server(hook, indexed, monkeypatch):
     }
     fake.by_analysis = {
         "check": reply("check", CLEAN, review=stored),
-        "locate": reply(
-            "locate", {"diff": {"files": [{"path": "pricing.py", "symbols": [SYMBOL]}]}}
-        ),
-        "impact": reply("impact", impact(2, 1)),
         "touched": reply("touched", {"commits": [], "ranking": []}),
     }
     fake.on("POST", ANALYZE, lambda body: (200, fake.by_analysis[body["analysis"]]))
-    read_back = {
-        **stored,
-        "exit_code": 0,
-        "verdict": CLEAN,
-        "current_graph_snapshot_id": "sha256:aaa",
-    }
-    fake.on("POST", RECALL, (200, code_rows({"operation": "review", "reviews": [read_back]})))
+    fake.reviews = [
+        {**stored, "exit_code": 0, "verdict": CLEAN, "current_graph_snapshot_id": "sha256:aaa"}
+    ]
+    fake.dependents = (2, 1)
+
+    def search(body):
+        raw = {"operation": "review", "reviews": fake.reviews}
+        if "diff" in body["code_query"]:
+            raw["where_to_look"] = where_to_look(*fake.dependents)
+        return 200, code_rows(raw)
+
+    fake.on("POST", RECALL, search)
     monkeypatch.setattr(_code_analysis, "_HTTPS_OPENER", SimpleNamespace(open=fake))
     monkeypatch.setattr(_code_review, "_refresh_graph", lambda *a, **k: "")
     monkeypatch.setattr(hook.module, "_runtime", lambda: fake.rt)
@@ -468,18 +488,18 @@ def run_review(hook, indexed, server) -> dict:
     )
 
 
-def test_the_review_asks_the_server_one_analysis_after_another(hook, indexed, server):
+def test_the_review_is_a_check_then_one_search_and_the_fix_history(hook, indexed, server):
     import _code_review
     import _review_gate
 
     assert _review_gate.decide(call(indexed))["run"] is True
     outcome = run_review(hook, indexed, server)
-    assert [body["analysis"] for body in server.bodies(ANALYZE)] == [
-        "check",
-        "locate",
-        "impact",
-        "touched",
-    ]
+    assert [
+        body["analysis"] if path == ANALYZE else body["code_query"]["operation"]
+        for _method, path, body in server.calls
+        if path in (ANALYZE, RECALL)
+    ] == ["check", "review", "touched"]
+    assert "pricing.py" in server.bodies(RECALL)[0]["code_query"]["diff"]
     assert outcome["ok"] and outcome["status"] == "clean" and outcome["places"] == 1
     state = _review_gate._code_analysis.read_json(_review_gate.state_path(str(indexed)))
     assert state["status"] == "done" and state["pid"] == os.getpid()
@@ -536,7 +556,7 @@ def test_a_change_that_breaks_a_declared_rule_fails_the_review(hook, indexed, se
     stored = server.by_analysis["check"]["review"]
     server.by_analysis["check"] = reply("check", BROKEN_RULE, exit_code=1, review=stored)
     read_back = {**stored, "exit_code": 1, "verdict": BROKEN_RULE}
-    server.on("POST", RECALL, (200, code_rows({"operation": "review", "reviews": [read_back]})))
+    server.reviews = [read_back]
     outcome = run_review(hook, indexed, server)
     # The policy: the rules the repository declares, and who should review.
     assert server.bodies(ANALYZE)[0]["params"] == {
@@ -595,9 +615,9 @@ def test_a_clean_automatic_review_still_shows_the_suggested_reviewers(hook, inde
     verdict = {**CLEAN, "reviewers": reviewers}
     stored = server.by_analysis["check"]["review"]
     server.by_analysis["check"] = reply("check", verdict, review=stored)
-    server.by_analysis["impact"] = reply("impact", impact(0, 0))
+    server.dependents = (0, 0)
     read_back = {**stored, "exit_code": 0, "verdict": verdict}
-    server.on("POST", RECALL, (200, code_rows({"operation": "review", "reviews": [read_back]})))
+    server.reviews = [read_back]
     assert run_review(hook, indexed, server)["places"] == 0
     text, _ = _code_review.prompt_notice(str(indexed), lambda: server.rt)
     assert text.splitlines() == [
@@ -611,7 +631,7 @@ def test_a_clean_automatic_review_still_shows_the_suggested_reviewers(hook, inde
 def test_a_clean_review_with_nothing_to_look_at_shows_nothing(hook, indexed, server):
     import _code_review
 
-    server.by_analysis["impact"] = reply("impact", impact(0, 0))
+    server.dependents = (0, 0)
     outcome = run_review(hook, indexed, server)
     assert outcome["ok"] and outcome["places"] == 0
     assert _code_review.prompt_notice(str(indexed), lambda: server.rt) == ("", None)

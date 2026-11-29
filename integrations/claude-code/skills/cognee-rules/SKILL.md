@@ -31,8 +31,9 @@ accurately. Do not claim Cognee improved the answer merely because a search ran.
 ```
 
 The server mines near-invariants from the repository's code graph (regularities
-most facts follow, with named exceptions) and lints each candidate shown as a
-draft. Nothing is written. Each candidate prints its id, its statement, its
+most facts follow, with named exceptions), ranks them, matches them with the
+stored lessons, and lints each candidate shown as a draft. No rule file is
+written. Each candidate prints its id, its statement, its
 support (`13/15` means 13 of 15 facts follow it), every exception, the lint
 result, and the stored `constraint` / `convention` lessons that mention the same
 files or symbols. Candidates with such lessons come first: they match something
@@ -67,7 +68,9 @@ When the user declines a candidate:
 It is remembered on this machine and not proposed again. Never accept or reject
 on your own judgement.
 
-Mining needs a local Cognee server with the code analysis API and a repository
-indexed by path (`cognee-index-repo.sh <path>`, see the `cognee-code` skill). When
-the script answers with one line saying the server cannot do it, relay that line
+Mining needs a local Cognee server with the code analysis API and the
+`rule_proposals` code operation, and a repository indexed by path into a code
+dataset of its own (`cognee-index-repo.sh <path>`, see the `cognee-code` skill).
+When the script answers with one line saying the server cannot do it (an older
+server, a dataset that holds several repositories), relay that line
 and stop; do not invent rules from reading the code.

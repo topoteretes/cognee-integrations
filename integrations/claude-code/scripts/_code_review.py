@@ -7,14 +7,13 @@ Its parts, shared by ``cognee-review.py`` and the prompt hook:
   path-indexed repository against a base ref. The server stores the verdict on
   the repository's code graph.
 * ``report`` renders a verdict as a short text report.
-* ``where_to_look`` composes, from the server's other analyses, the places a
-  reviewer should read first: the symbols the change touched (``locate`` over
-  its diff), how much depends on each (``impact``, asked for that symbol in
-  that file; the counts are enola's totals of the whole walk), which were
-  changed by fix commits before (``touched``), and the new findings, resolved
-  findings and removed symbols of the verdict. Every extra call is optional and
-  they run one after another inside one time budget (each takes the dataset
-  lock).
+* ``where_to_look`` asks the server, in one ``review`` CODE operation that
+  carries the change's diff, for the places a reviewer should read first: the
+  symbols the change touched, how much depends on each (counted over the stored
+  graph), the stored verdict's findings that name them and the symbols the
+  change removed, most depended-on first. Which symbols fix commits changed
+  before is git history, so it stays one ``touched`` analysis. Both calls are
+  optional and share one time budget.
 * ``reviewer_lines`` renders the reviewers enola suggests for the change
   (``check --reviewers``, which every review asks for).
 * ``prompt_notice`` is the prompt hook's part. A review run by the script leaves
@@ -32,7 +31,6 @@ Nothing here runs enola, and nothing here decides to run a review.
 
 from __future__ import annotations
 
-import os
 import time
 
 import _code_analysis
@@ -49,9 +47,7 @@ _MAX_LISTED = 8
 _NOTICE_FAILURES = 4
 #: Places a "Where to look" section lists.
 MAX_PLACES = 5
-#: Changed symbols ``impact`` is asked for (one server call each), largest first.
-IMPACT_SYMBOLS = 5
-#: Seconds the extra analyses of ``where_to_look`` may take in all.
+#: Seconds the two calls of ``where_to_look`` may take in all.
 WHERE_BUDGET_SECONDS = 60.0
 #: Seconds a review waits for the re-index of a working tree edited since the last one.
 REFRESH_TIMEOUT_SECONDS = 60.0
@@ -74,6 +70,14 @@ def default_base(repo_root: str) -> str:
     ).strip()
 
 
+def change_diff(repo_root: str, base_commit: str) -> str:
+    """The working tree's diff against ``base_commit``, without the snapshot
+    enola writes into the repository (``.enola/``): the index's own output."""
+    return _code_graph._run_git(
+        ["diff", base_commit, *_code_graph._FINGERPRINT_PATHSPEC], repo_root
+    )
+
+
 def _marker_path(repo_root: str):
     return _code_analysis.repo_state_path(repo_root)
 
@@ -91,7 +95,7 @@ def run_review(
     """``{"ok": True, "result", "state", "graph_lag"}`` or ``{"ok": False, "message", "code"}``.
 
     With ``refresh``, a working tree edited since the last index is re-indexed
-    before the review, so the verdict and the analyses that follow it describe
+    before the review, so the verdict and the places read after it describe
     the same graph; ``graph_lag`` says why when that could not be done ("" otherwise).
     """
     state, message = _code_analysis.indexed_repo(cwd, FEATURE, rt)
@@ -142,7 +146,7 @@ def stored_review(cwd: str, rt: dict, *, timeout=30.0, opener=None) -> dict:
 
 
 def _read_review(state: dict, rt: dict, *, timeout, opener=None) -> dict:
-    repo = os.path.basename(str(state["repo_root"]).rstrip(os.sep))
+    repo = _code_analysis.repo_name(state)
     answer = _code_analysis.code_operation(
         rt, state["dataset"], {"operation": "review", "repo": repo}, timeout=timeout, opener=opener
     )
@@ -425,8 +429,9 @@ def _reason(answer: dict) -> str:
 
 
 def _refresh_graph(state: dict, rt: dict, timeout: float, opener=None) -> str:
-    """Load a working tree edited since the last index, so the review, ``locate``
-    and ``impact`` read the code under review; "" or why the graph may lag."""
+    """Load a working tree edited since the last index, so the review and the
+    graph operations that take its diff read the code under review (the graph's
+    line numbers are those of the last index); "" or why the graph may lag."""
     kwargs = {"run_in_background": False, "timeout": timeout}
     if opener is not None:
         kwargs["opener"] = opener
@@ -436,15 +441,6 @@ def _refresh_graph(state: dict, rt: dict, timeout: float, opener=None) -> str:
     if outcome.get("changed") is False or outcome.get("submitted"):
         return ""
     return str(outcome.get("error") or "the re-index was not started")[:160]
-
-
-def _finding_symbols(finding: dict) -> list:
-    """``(symbol, file, line)`` of each evidence of a finding that names a symbol."""
-    found = []
-    for evidence in finding.get("evidence") or []:
-        if isinstance(evidence, dict) and evidence.get("symbol") and evidence.get("file"):
-            found.append((str(evidence["symbol"]), str(evidence["file"]), evidence.get("line")))
-    return found
 
 
 def where_to_look(
@@ -460,242 +456,169 @@ def where_to_look(
 ) -> dict:
     """The pieces of the "Where to look" section, as data.
 
-    ``changed_symbols`` are the symbols the diff since the merge-base touches
-    (one per name and file: a name two files share is two symbols), each with
-    ``dependents`` / ``direct_dependents`` (``impact``, asked for the
-    ``IMPACT_SYMBOLS`` largest; enola's totals of the whole walk, with
-    ``impact_listing_cut`` when its list of them was capped and
-    ``impact_same_name`` when it chose between that many symbols of the name)
-    and ``fix_commits`` (``touched`` over the history before the merge-base,
-    commits whose subject matches ``FIX_SUBJECT``). ``places`` are at most
-    ``MAX_PLACES`` symbols with a reason to read them: something depends on
-    them, a fix changed them before, a new finding names them, or the change
-    removed them. ``unavailable`` has
-    one line per part that failed or ran out of time; the rest is still there.
-    ``graph_lag`` is ``run_review``'s: why the graph could not be brought up to
-    the working tree before the review.
+    ``changed_symbols`` and ``places`` are the server's (the ``review`` CODE
+    operation, given the diff since the merge-base and read after ``check``
+    stored its verdict): every symbol the change touches with ``dependents`` /
+    ``direct_dependents`` and ``name_shared_by``, and every place with a reason
+    to read it, most depended-on first. This adds ``fix_commits`` (``touched``
+    over the history before the merge-base, commits whose subject matches
+    ``FIX_SUBJECT``) and each place's ``reasons``; a changed symbol whose only
+    reason is an earlier fix is a place after the server's. The report lists
+    ``MAX_PLACES`` of them and counts the rest. ``unavailable`` has one line
+    per part that failed, ran out of time or that the graph cannot say; the
+    rest is still there. ``graph_lag`` is ``run_review``'s: why the graph could
+    not be brought up to the working tree before the review.
     """
     deadline = time.monotonic() + budget
     root = str(state["repo_root"])
-    dataset = state["dataset"]
+    repo = _code_analysis.repo_name(state)
     base_commit = str(review.get("base_commit") or "")
     diff = verdict.get("diff") if isinstance(verdict.get("diff"), dict) else {}
     where = {
         "base_commit": base_commit,
         "changed_symbols": [],
-        "impact_asked": 0,
-        "impact_left_out": 0,
-        "new_findings": [
-            f
-            for f in list(verdict.get("failures") or []) + list(diff.get("findings_new") or [])
-            if isinstance(f, dict)
-        ],
         "resolved_findings": [
             f for f in diff.get("findings_resolved") or [] if isinstance(f, dict)
-        ],
-        "removed_symbols": [
-            {
-                "name": str(f.get("name") or ""),
-                "file": str(f.get("file") or ""),
-                "line": f.get("line"),
-            }
-            for f in diff.get("facts_removed") or []
-            if isinstance(f, dict) and f.get("kind") == "symbol" and f.get("name")
         ],
         "outside_scope": _scope_lines(verdict) if target else [],
         "target": target,
         "places": [],
-        "more_places": 0,
         "unavailable": [],
     }
 
-    def call(analysis: str, params: dict) -> dict:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return {
-                "ok": False,
-                "code": "timeout",
-                "message": "no time left in the review's budget",
-            }
-        return _code_analysis.analyze(
-            rt, FEATURE, analysis, params, dataset, timeout=remaining, opener=opener
-        )
+    def remaining() -> float:
+        return deadline - time.monotonic()
 
-    symbols: list = []
-    change = _code_graph._run_git(["diff", base_commit], root) if base_commit else ""
+    out_of_time = {"code": "timeout", "message": "no time left in the review's budget"}
+    change = change_diff(root, base_commit) if base_commit else ""
     if not change.strip():
         where["unavailable"].append(
             "changed symbols: git shows no diff against the merge-base %s"
             % (base_commit[:10] or "?")
         )
-    else:
-        if graph_lag:
-            where["unavailable"].append(
-                "code graph refresh: %s; symbols are read from the graph as last indexed"
-                % graph_lag
+        return where
+    if graph_lag:
+        where["unavailable"].append(
+            "code graph refresh: %s; symbols are read from the graph as last indexed" % graph_lag
+        )
+    answer = (
+        _code_analysis.code_operation(
+            rt,
+            state["dataset"],
+            {"operation": "review", "repo": repo, "diff": change},
+            timeout=remaining(),
+            opener=opener,
+        )
+        if remaining() > 0
+        else {"ok": False, **out_of_time}
+    )
+    found = answer["raw"].get("where_to_look") if answer["ok"] else None
+    if not answer["ok"]:
+        where["unavailable"].append("changed symbols: " + _reason(answer))
+        return where
+    if not isinstance(found, dict):
+        where["unavailable"].append(
+            "where to look: "
+            + _code_analysis.newer_server_message(
+                FEATURE, rt, "`where_to_look` in its review CODE operation"
             )
-        answer = call("locate", {"diff": change})
-        if not answer["ok"]:
-            where["unavailable"].append("changed symbols: " + _reason(answer))
-        else:
-            located = (answer["result"].get("output") or {}).get("diff") or {}
-            seen = set()
-            for entry in located.get("files") or []:
-                for symbol in (entry.get("symbols") or []) if isinstance(entry, dict) else []:
-                    if not isinstance(symbol, dict) or not symbol.get("name"):
-                        continue
-                    file = str(symbol.get("file") or entry.get("file") or "")
-                    if (symbol["name"], file) in seen:
-                        continue
-                    seen.add((symbol["name"], file))
-                    symbols.append(
-                        {
-                            "id": str(symbol.get("id") or ""),
-                            "name": str(symbol["name"]),
-                            "kind": str(symbol.get("symbol_kind") or ""),
-                            "file": file,
-                            "line": symbol.get("line"),
-                            "end_line": symbol.get("end_line"),
-                            "lines": int(symbol.get("lines") or 0),
-                        }
-                    )
+        )
+        return where
+    symbols = _code_analysis.of_repo(found.get("changed_symbols"), repo)
+    places = _code_analysis.of_repo(found.get("places"), repo)
+    where["max_depth"] = found.get("max_depth")
     where["changed_symbols"] = symbols
+    where["unavailable"].extend(
+        "%s%s: %s"
+        % (
+            note.get("what") or "?",
+            " of %s" % note["symbol"] if note.get("symbol") else "",
+            note.get("reason") or "no reason given",
+        )
+        for note in found.get("not_determined") or []
+        if isinstance(note, dict) and note.get("repo", repo) == repo
+    )
 
-    if symbols:
-        asked = sorted(symbols, key=lambda s: -s["lines"])[:IMPACT_SYMBOLS]
-        where["impact_asked"] = len(asked)
-        where["impact_left_out"] = len(symbols) - len(asked)
-        failed = []
-        for symbol in asked:
-            answer = call("impact", {"target": impact_target(symbol)})
-            problem = "" if answer["ok"] else _reason(answer)
-            if answer["ok"]:
-                problem = _read_impact(symbol, answer["result"].get("output"))
-            if problem:
-                failed.append((symbol["name"], problem))
-        if failed:
-            where["unavailable"].append(
-                "impact of %s: %s" % (", ".join(_short_name(n) for n, _ in failed), failed[0][1])
+    if symbols and base_commit:
+        answer = (
+            _code_analysis.analyze(
+                rt,
+                FEATURE,
+                "touched",
+                {"rev": base_commit, "subject": FIX_SUBJECT, "top": 0},
+                state["dataset"],
+                timeout=remaining(),
+                opener=opener,
             )
-        if base_commit:
-            answer = call("touched", {"rev": base_commit, "subject": FIX_SUBJECT, "top": 0})
-            if not answer["ok"]:
-                where["unavailable"].append("fix history: " + _reason(answer))
-            else:
-                ranking = (answer["result"].get("output") or {}).get("ranking") or []
-                counts = {
-                    str(r.get("id") or r.get("name")): int(r.get("count") or 0)
-                    for r in ranking
-                    if isinstance(r, dict)
-                }
-                for symbol in symbols:
-                    count = counts.get(symbol["id"]) or counts.get(symbol["name"]) or 0
-                    if count:
-                        symbol["fix_commits"] = count
+            if remaining() > 0
+            else {"ok": False, **out_of_time}
+        )
+        if not answer["ok"]:
+            where["unavailable"].append("fix history: " + _reason(answer))
+        else:
+            ranking = (answer["result"].get("output") or {}).get("ranking") or []
+            counts = {
+                str(r.get("id") or r.get("name")): int(r.get("count") or 0)
+                for r in ranking
+                if isinstance(r, dict)
+            }
+            for symbol in symbols:
+                count = counts.get(str(symbol.get("id") or "")) or counts.get(symbol["name"]) or 0
+                if count:
+                    symbol["fix_commits"] = count
 
-    where["places"], where["more_places"] = _places(where)
+    by_key = {(s["name"], s["file"]): s for s in symbols}
+    placed = {(p["symbol"], p["file"]) for p in places}
+    # The server knows no git history: a symbol only fix commits point at is added.
+    places += [
+        {
+            "symbol": s["name"],
+            "repo": repo,
+            "file": s["file"],
+            "line": s.get("line"),
+            "changed": True,
+            "removed": False,
+            "dependents": 0,
+            "direct_dependents": 0,
+            "findings": [],
+        }
+        for s in sorted(symbols, key=lambda s: -int(s.get("fix_commits") or 0))
+        if s.get("fix_commits") and (s["name"], s["file"]) not in placed
+    ]
+    for place in places:
+        place["reasons"] = _reasons(place, by_key.get((place["symbol"], place["file"])) or {})
+    where["places"] = places
     return where
 
 
-def _short_name(name: str) -> str:
-    return str(name).rsplit("/", 1)[-1]
-
-
-def impact_target(symbol: dict) -> str:
-    """The ``impact`` target for one changed symbol, scoped so it cannot match another.
-
-    enola matches a target as a substring of fact names and picks the best of a
-    few matches by itself; the ``kind:`` and ``file:`` scopes keep that choice
-    inside the symbol's own file. A scope ends at whitespace, so a file whose
-    path holds any cannot be named: the target is then scoped by kind alone, and
-    ``_read_impact`` refuses an answer about another name.
-    """
-    scope = "kind:symbol "
-    if symbol["file"] and not any(char.isspace() for char in symbol["file"]):
-        scope += "file:%s " % symbol["file"]
-    return scope + symbol["name"]
-
-
-def _read_impact(symbol: dict, output) -> str:
-    """Put enola's impact numbers on ``symbol``; "" or why the answer cannot be used.
-
-    ``total_dependents`` and ``tally.by_depth`` count the whole walk. The
-    top-level ``by_depth`` lists are capped (``--max-nodes``); ``stats.truncated``
-    says when they were. ``target`` is the node enola resolved, and
-    ``resolution.candidates`` are the nodes it chose from when the target
-    matched more than one.
-    """
-    output = output if isinstance(output, dict) else {}
-    resolved = str(output.get("target") or "")
-    if resolved != symbol["name"]:
-        return "enola resolved it to %s" % (resolved or "nothing")
-    tally = output.get("tally") if isinstance(output.get("tally"), dict) else {}
-    by_depth = tally.get("by_depth")
-    total = output.get("total_dependents")
-    if not isinstance(total, int) or not isinstance(by_depth, dict):
-        return "the answer has no total_dependents / tally.by_depth (enola 0.5.4 or later has)"
-    symbol["dependents"] = total
-    symbol["direct_dependents"] = int(by_depth.get("1") or 0)
-    symbol["impact_listing_cut"] = bool((output.get("stats") or {}).get("truncated"))
-    resolution = output.get("resolution") if isinstance(output.get("resolution"), dict) else {}
-    symbol["impact_same_name"] = sum(
-        1
-        for candidate in resolution.get("candidates") or []
-        if isinstance(candidate, dict) and candidate.get("name") == resolved
-    )
-    return ""
-
-
-def _places(where: dict) -> tuple:
-    """``(places, how many more had a reason)``: most depended-on first, then by
-    earlier fixes, then findings; removed symbols after the changed ones."""
-    by_place: dict = {}
-
-    def place(name: str, file: str, line) -> dict:
-        return by_place.setdefault(
-            (name, file),
-            {"symbol": name, "file": file, "line": line, "reasons": [], "rank": (0, 0, 0, 0)},
-        )
-
-    for symbol in where["changed_symbols"]:
-        dependents = int(symbol.get("dependents") or 0)
-        fixes = int(symbol.get("fix_commits") or 0)
-        if not dependents and not fixes:
-            continue
-        entry = place(symbol["name"], symbol["file"], symbol.get("line"))
-        if dependents:
-            notes = ["%d directly" % int(symbol.get("direct_dependents") or 0)]
-            if symbol.get("impact_listing_cut"):
-                notes.append("whole-walk counts, enola's list of them was truncated")
-            if int(symbol.get("impact_same_name") or 0) > 1:
-                notes.append(
-                    "enola chose 1 of %d symbols with this name" % symbol["impact_same_name"]
-                )
-            entry["reasons"].append(
-                "%d symbol(s) depend on it (%s)" % (dependents, "; ".join(notes))
+def _reasons(place: dict, symbol: dict) -> list:
+    """Why a place is worth reading, in the report's words. ``symbol`` is the
+    changed symbol the place is, ``{}`` for a place the change did not touch."""
+    reasons = []
+    dependents = int(place.get("dependents") or 0)
+    if dependents:
+        notes = ["%d directly" % int(place.get("direct_dependents") or 0)]
+        shared = int(symbol.get("name_shared_by") or 0)
+        if shared:
+            notes.append(
+                "%d other symbol(s) share its name, so the count may be incomplete" % shared
             )
-        if fixes:
-            entry["reasons"].append("changed by %d fix commit(s) before" % fixes)
-        entry["rank"] = (dependents, int(symbol.get("direct_dependents") or 0), fixes, 0)
-    for finding in where["new_findings"]:
-        for name, file, line in _finding_symbols(finding):
-            entry = place(name, file, line)
-            reason = "new finding [%s]" % (finding.get("source") or "?")
-            if reason not in entry["reasons"]:
-                entry["reasons"].append(reason)
-                entry["rank"] = (*entry["rank"][:3], entry["rank"][3] + 1)
-    for removed in where["removed_symbols"]:
-        entry = place(removed["name"], removed["file"], removed.get("line"))
-        entry["reasons"].append("removed by this change; check what still refers to it")
-    ordered = sorted(by_place.values(), key=lambda entry: tuple(-n for n in entry["rank"]))
-    places = [{k: v for k, v in entry.items() if k != "rank"} for entry in ordered]
-    return places[:MAX_PLACES], max(0, len(places) - MAX_PLACES)
+        reasons.append("%d symbol(s) depend on it (%s)" % (dependents, "; ".join(notes)))
+    if symbol.get("fix_commits"):
+        reasons.append("changed by %d fix commit(s) before" % symbol["fix_commits"])
+    for finding in place.get("findings") or []:
+        reason = "new finding [%s]" % (finding.get("source") or "?")
+        if reason not in reasons:
+            reasons.append(reason)
+    if place.get("removed"):
+        reasons.append("removed by this change; check what still refers to it")
+    return reasons
 
 
 def place_lines(where: dict) -> list:
-    """One line per place: ``symbol (file:line): reasons``."""
+    """One line per place, for the first ``MAX_PLACES``: ``symbol (file:line): reasons``."""
     lines = []
-    for place in where.get("places") or []:
+    for place in (where.get("places") or [])[:MAX_PLACES]:
         location = str(place.get("file") or "")
         if location and place.get("line"):
             location += ":%s" % place["line"]
@@ -719,24 +642,18 @@ def where_lines(where: dict) -> list:
             "  nothing stands out: %d changed symbol(s), none with dependents, earlier fixes, "
             "a new finding or removed" % changed
         )
-    if where.get("more_places"):
-        lines.append(
-            "  (%d more place(s) had a reason; --json lists all the pieces)" % where["more_places"]
-        )
-    if where.get("impact_left_out"):
-        lines.append(
-            "  (impact was asked for the %d largest of %d changed symbols)"
-            % (where["impact_asked"], where["impact_asked"] + where["impact_left_out"])
-        )
+    more = len(where.get("places") or []) - len(places)
+    if more:
+        lines.append("  (%d more place(s) had a reason; --json lists all the pieces)" % more)
     resolved = where.get("resolved_findings") or []
     if resolved:
         lines.append("Resolved findings: %d" % len(resolved))
         lines.extend("  - " + _finding_line(f) for f in resolved[:_MAX_LISTED])
-    removed = where.get("removed_symbols") or []
+    removed = [p for p in where.get("places") or [] if p.get("removed")]
     if removed:
         lines.append(
             "Removed symbols: "
-            + ", ".join(r["name"] for r in removed[:_MAX_LISTED])
+            + ", ".join(p["symbol"] for p in removed[:_MAX_LISTED])
             + (" (+%d more)" % (len(removed) - _MAX_LISTED) if len(removed) > _MAX_LISTED else "")
         )
     if where.get("target"):

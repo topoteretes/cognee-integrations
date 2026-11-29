@@ -32,7 +32,7 @@ Usage:
                  since).
 --json:          print the server's reply instead of the report, with the
                  pieces of the "Where to look" section under `where_to_look`.
---no-where:      skip the "Where to look" section, its extra analyses and the
+--no-where:      skip the "Where to look" section, its two extra calls and the
                  re-index of an edited working tree before the review.
 
 The Cognee server runs enola on the repository this checkout was indexed from,
@@ -44,12 +44,14 @@ After the verdict the report says where a reviewer should look: at most five
 symbols the change touched, each with its file and line and the reason (how
 much depends on it, earlier fix commits that changed it, a new finding, or
 that the change removed it), then resolved findings, removed symbols and, with
---target, what the change reached outside it. Those come from the server's
-`locate`, `impact` and `touched` analyses, asked one after another within 60
-seconds; one that fails or runs out of time costs its part and a line saying
-so, never the review. `impact` is asked for the five largest changed symbols,
-each by its name, kind and file; the counts are enola's totals of the whole
-walk, and the line says when enola's list of the dependents was truncated.
+--target, what the change reached outside it. The places come from the server
+in one `review` search that carries the change's diff: it reads the changed
+symbols, what depends on each (up to 3 hops) and the verdict's findings off the
+stored code graph, so it needs a server that has that. Earlier fix commits are
+git history: one `touched` analysis. The two calls share 60 seconds; one that
+fails or runs out of time costs its part and a line saying so, never the
+review. What the graph cannot say (a symbol whose name another symbol shares:
+references to it may be missing) is a "Not available" line, never a zero.
 
 Every review also asks enola who should review the change (`check
 --reviewers`). The report ends with "Suggested reviewers" when enola names

@@ -5,8 +5,9 @@ PostToolUse hook for ``Bash`` (asynchronous). ``_review_gate.decide`` reads the
 call and local state only; when it says no, this hook makes no request and
 writes one ``auto_review_skipped`` line to ``hook.log``. When it says yes, a
 detached copy of this script (``--run``) runs the review the way
-``cognee-review.sh`` does (the server's ``check``, then the "Where to look"
-analyses, one call after another) and leaves the places for the next prompt's
+``cognee-review.sh`` does (the server's ``check``, then one ``review`` search
+with the change's diff for the "Where to look" places and one ``touched``
+analysis for earlier fixes) and leaves the places for the next prompt's
 review notice. The hook itself returns at once.
 
 The review fails (a regression verdict, shown at the next prompt) when the
@@ -124,7 +125,7 @@ def review(repo_root: str, base: str, head: str, trigger: str, *, opener=None) -
                 opener=opener,
             )
             _code_review.note_where(repo_root, stored, where)
-            places = len(where["places"])
+            places = len(_code_review.place_lines(where))
             outcome["unavailable"] = len(where["unavailable"])
         outcome.update(
             ok=True,
