@@ -844,6 +844,7 @@ command, such as `/cognee-memory:cognee-search <query>`.
 | `cognee-code` | "index this repo", "what calls or uses process_payment?" |
 | `cognee-architecture` | "explain the architecture of this repo", "where are the hotspots?", "review my change's impact before I merge" |
 | `cognee-rules` | "propose architecture rules for this repo", "don't suggest that rule again" |
+| `cognee-test-plan` | "what should I test for this change?", "which tests cover my change?" |
 | `cognee-standup` | "prep my standup", "what did I work on yesterday?" |
 | `cognee-digest` | "recap my week", "what did we ship and decide this week?" |
 | `cognee-timeline` | "how did the retry policy evolve?", "when did we first discuss dataset switching?" |
@@ -1072,7 +1073,7 @@ neither shows nothing. It never delays the agent's turn, and every failure is on
 line in `hook.log` (`code_review.auto_failed`). `code_review.auto_finished` carries the
 policy (`fail_on`) and the number of failing findings (`failures`).
 
-Reviews and the rule proposals below need a local Cognee server with the code analysis
+Reviews, the rule proposals and the test plan below need a local Cognee server with the code analysis
 API (`POST /api/v1/code/analyze`, cognee 1.6.11 or later) and a repository indexed by
 path. On an older server, on Cognee Cloud, or for a repository indexed from a git URL
 (the server then holds a shallow clone of pushed commits), the scripts answer with one
@@ -1097,6 +1098,35 @@ come first. `accept` writes the rule to `enola/constraints/<name>.yaml` in the w
 tree: it commits nothing and sends nothing to the server. `reject` records the candidate
 in `~/.cognee-plugin/claude-code/code-review/` so it is not proposed again. The
 `cognee-rules` skill accepts or rejects only on your say-so.
+
+### Test plan for a change
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--budget <seconds>] [--json]
+```
+
+Prints what to test for the working tree (uncommitted edits included) against its
+merge-base with the base ref (default: the remote default branch), without an LLM:
+
+1. the changed symbols and, for each, the test files that reference it, nearest first
+   (`directly`, or the number of hops);
+2. the changed symbols no test file references within 6 hops;
+3. the endpoints that reach the change, with the client files that call each and the
+   models and tables behind it when the graph has them;
+4. the flows through the change (a route, a `main`, a framework hook);
+5. what to run first: every referencing test file once, nearest first.
+
+The server runs one `locate` over the diff, one `impact` and one `flows` for each changed
+symbol and one `endpoint` for each affected endpoint, one after another, within 90 seconds
+in all (`--budget` changes that). A call that failed or was not asked in that time is a
+line under `Not determined`, and its symbol reads `tests not determined`: it is never
+reported as having no test. Lists the server caps at 500 entries end with a count of what
+was not listed. Changed files the graph has no symbol for (test files, documents,
+configuration) and untracked files are listed and counted. A test references code by
+name, so a test that reaches it through a router, a subprocess or a browser is not seen:
+"no test references it" is not "untested". The script runs no tests. `--json` prints the
+plan as data, with the order under `run_first`. Exit status: `0` printed, `1` bad
+arguments, `2` the plan could not be built (the one line says why).
 
 ### What the graph reflects: working tree vs. pushed commits
 

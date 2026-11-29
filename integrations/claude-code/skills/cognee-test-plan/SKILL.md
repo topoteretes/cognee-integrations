@@ -1,0 +1,79 @@
+---
+name: cognee-test-plan
+description: >-
+  Build a test plan for the current change from Cognee's code graph: the changed
+  symbols, the existing tests that reference each, changed code no test references,
+  the endpoints and flows through it, and what to run first.
+when_to_use: >-
+  E.g. "what should I test for this change?", "which tests cover my change?", "is this
+  change covered by tests?", "build a test plan for this PR", "which tests do I run
+  first?". Not for the change's architecture verdict (cognee-architecture), one
+  symbol's callers or impact (cognee-code), proposing rules (cognee-rules), running
+  or writing the tests, or coverage percentages.
+---
+
+# Test plan for a change
+
+
+## Visible search progress
+
+Before running a Cognee search, send one short user-visible progress sentence,
+for example: "Searching Cognee for the earlier decision…" or "Checking Cognee's
+code graph for callers of this function…". Name Cognee in the normal working
+text before the tool call; keep this to one update per related search batch.
+Afterwards, describe relevant findings, an empty result, or a failed search
+accurately. Do not claim Cognee improved the answer merely because a search ran.
+
+## Build the plan
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--budget <seconds>] [--json]
+```
+
+The change is the working tree (uncommitted edits included) against its merge-base
+with the base ref. The base defaults to the remote default branch; when the script
+says git names none, ask which ref to compare against. Send the one-sentence
+progress update first ("Asking Cognee which tests reach this change…").
+
+The script calls no LLM. The server runs enola's `locate` over the diff, then
+`impact` (6 hops) and `flows` for each changed symbol and `endpoint` for each
+affected endpoint, one after another. The report has, in this order:
+
+1. **Changed symbols and the tests that reference them**: each symbol with its file
+   and line, how many dependents it has, and the test files that reach it. `directly`
+   means the test names the symbol; `3 hops` means it reaches it through two other
+   symbols, so a failure there says less about this symbol.
+2. **No test references**: the changed symbols no test file reaches within 6 hops.
+3. **Endpoints that reach the change**: method, path, handler, and how near each
+   changed symbol is; under it the client files that call the endpoint and the
+   models and tables behind it when the graph has them.
+4. **Flows through the change**: the ways into the program (a route, a `main`, a
+   framework hook) whose calls reach a changed symbol.
+5. **Run first**: every referencing test file once, nearest first, then the
+   endpoints and flows to exercise.
+
+The script does not run tests. Turn the test files into the repository's own test
+command (for example `pytest <files>`) only when the runner is evident from the
+repository, and say that the command is yours.
+
+## Report it honestly
+
+- "No test references" means no test **names a path** to the symbol. A test that
+  drives the code through a router, a subprocess, a browser or reflection is
+  invisible to the graph. Say "no test references it", not "untested", and look in
+  the symbol's package for an integration test before proposing a new one. For
+  each symbol that stays uncovered, propose in one line what a test would call.
+- Relay every line under **Not determined** as it is. A symbol marked
+  `tests not determined` was not answered (the call failed or the time budget was
+  spent; `--budget` raises it): it is neither covered nor uncovered.
+- Relay the counted remainders (`3 more test file(s) not listed`).
+- **Changed files with no symbol in the code graph** are test files, documents,
+  configuration or deleted files. A changed test file is itself a test to run.
+- Untracked files are not in the diff; the report counts and names them.
+- Separate what the graph says from your own judgement of what is risky.
+
+The plan needs a local Cognee server with the code analysis API and a repository
+indexed by path (`cognee-index-repo.sh <path>`, see the `cognee-code` skill). When
+the script answers with one line saying the server cannot do it (an older server,
+Cognee Cloud, a repository indexed from a git URL, an unreachable server), relay
+that line and stop; do not substitute a plan guessed from file names.

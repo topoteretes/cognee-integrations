@@ -61,6 +61,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   declares (`--fail-on constraints,layers,intent`), and the next prompt then opens with
   `!! Cognee code review FAILED:` and names the rule; `COGNEE_AUTO_REVIEW_FAIL_ON` changes
   the list, and `none` makes the review report only.
+- **Test plan for a change** (`cognee-test-plan.sh`, the new `cognee-test-plan` skill).
+  For the working tree against its merge-base with a base ref, the script prints the
+  changed symbols, the test files that reference each (nearest first), the changed
+  symbols no test references, the endpoints and flows through the change, and what to
+  run first. No LLM; the server runs enola's `locate`, `impact`, `flows` and `endpoint`.
+  What could not be determined is listed, never shown as "no test".
 - **`cognee-plugin trace [--follow] [--session <id>]`** prints a session's hook events
   and the server's pipeline runs for it in time order, with one line per improve stage
   when the server reports them.

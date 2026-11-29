@@ -1,0 +1,636 @@
+[
+ {
+  "analysis": "locate",
+  "params": {},
+  "output": {
+   "diff": {
+    "side": "new",
+    "files": [
+     {
+      "path": "app/pricing.py",
+      "file": "app/pricing.py",
+      "match": "span",
+      "symbols": [
+       {
+        "id": "aee430dbd3fa4b277cda9b7f4aa70b7a",
+        "repo": "shop",
+        "name": "app/pricing.base_price",
+        "symbol_kind": "function",
+        "file": "app/pricing.py",
+        "line": 1,
+        "end_line": 2,
+        "body_hash": "f8d17a134d06fc70",
+        "inner_hash": "cfe5770066bdd400",
+        "lines": 1
+       },
+       {
+        "id": "d96dde88b9ff04c68bd391c272d27149",
+        "repo": "shop",
+        "name": "app/pricing.tax",
+        "symbol_kind": "function",
+        "file": "app/pricing.py",
+        "line": 9,
+        "end_line": 10,
+        "body_hash": "bd06cf607e7f7232",
+        "inner_hash": "f861b48d6d68aba8",
+        "lines": 1
+       },
+       {
+        "id": "f425b2aa90c8bc9e15ebed7be2257e93",
+        "repo": "shop",
+        "name": "app/pricing.untested_helper",
+        "symbol_kind": "function",
+        "file": "app/pricing.py",
+        "line": 13,
+        "end_line": 14,
+        "body_hash": "e85f8d212be54c48",
+        "inner_hash": "416e9daf8fb345f0",
+        "lines": 1
+       },
+       {
+        "id": "34396af63c526dfc419b36385a3cae8f",
+        "repo": "shop",
+        "name": "app/pricing.brand_new",
+        "symbol_kind": "function",
+        "file": "app/pricing.py",
+        "line": 17,
+        "end_line": 18,
+        "body_hash": "d1c6d3c79c27f3f4",
+        "inner_hash": "c34dba7803af36c1",
+        "lines": 2
+       }
+      ],
+      "outside": 2
+     },
+     {
+      "path": "tests/test_api.py",
+      "match": "no_file"
+     },
+     {
+      "path": "web/src/client.ts",
+      "file": "web/src/client.ts",
+      "match": "span",
+      "symbols": [
+       {
+        "id": "c0c8c6689c2312c0249732589b98a6bf",
+        "repo": "shop",
+        "name": "web/src.unused",
+        "symbol_kind": "function",
+        "file": "web/src/client.ts",
+        "line": 10,
+        "end_line": 12,
+        "body_hash": "ccfcdec3823bb941",
+        "inner_hash": "834470813bac0606",
+        "lines": 3
+       }
+      ],
+      "outside": 1
+     }
+    ],
+    "symbols": 5
+   }
+  }
+ },
+ {
+  "analysis": "impact",
+  "params": {
+   "target": "file:web/src/client.ts web/src.unused",
+   "max_depth": 6,
+   "max_nodes": 500
+  },
+  "output": {
+   "served_routes": true,
+   "target": "web/src.unused",
+   "by_depth": {},
+   "total_dependents": 0,
+   "stats": {
+    "nodes_visited": 1,
+    "edges_traversed": 0,
+    "max_depth_reached": 0,
+    "truncated": false
+   },
+   "tally": {
+    "by_kind": {}
+   }
+  }
+ },
+ {
+  "analysis": "impact",
+  "params": {
+   "target": "file:app/pricing.py app/pricing.brand_new",
+   "max_depth": 6,
+   "max_nodes": 500
+  },
+  "output": {
+   "served_routes": true,
+   "target": "app/pricing.brand_new",
+   "by_depth": {},
+   "total_dependents": 0,
+   "stats": {
+    "nodes_visited": 1,
+    "edges_traversed": 0,
+    "max_depth_reached": 0,
+    "truncated": false
+   },
+   "tally": {
+    "by_kind": {}
+   }
+  }
+ },
+ {
+  "analysis": "impact",
+  "params": {
+   "target": "file:app/pricing.py app/pricing.base_price",
+   "max_depth": 6,
+   "max_nodes": 500
+  },
+  "output": {
+   "endpoints": [
+    {
+     "method": "GET",
+     "path": "/price/{item_id}",
+     "handler": "app/api.get_price",
+     "repo": "shop",
+     "file": "app/api.py",
+     "line": 8,
+     "precision": "call",
+     "depth": 2
+    }
+   ],
+   "served_routes": true,
+   "target": "app/pricing.base_price",
+   "by_depth": {
+    "1": [
+     {
+      "name": "app/pricing.discount",
+      "kind": "symbol",
+      "file": "app/pricing.py",
+      "line": 5,
+      "repo": "shop",
+      "depth": 1
+     },
+     {
+      "name": "tests/test_pricing.py",
+      "kind": "test_ref",
+      "file": "tests/test_pricing.py",
+      "repo": "shop",
+      "depth": 1
+     }
+    ],
+    "2": [
+     {
+      "name": "app/api.get_price",
+      "kind": "symbol",
+      "file": "app/api.py",
+      "line": 9,
+      "repo": "shop",
+      "depth": 2
+     },
+     {
+      "name": "app/main.main",
+      "kind": "symbol",
+      "file": "app/main.py",
+      "line": 4,
+      "repo": "shop",
+      "depth": 2
+     }
+    ],
+    "3": [
+     {
+      "name": "/price/{item_id}",
+      "kind": "route",
+      "file": "app/api.py",
+      "line": 8,
+      "repo": "shop",
+      "depth": 3
+     },
+     {
+      "name": "tests/test_api.py",
+      "kind": "test_ref",
+      "file": "tests/test_api.py",
+      "repo": "shop",
+      "depth": 3
+     },
+     {
+      "name": "app/main.py",
+      "kind": "file_ref",
+      "file": "app/main.py",
+      "line": 1,
+      "repo": "shop",
+      "depth": 3
+     }
+    ]
+   },
+   "total_dependents": 7,
+   "stats": {
+    "nodes_visited": 8,
+    "edges_traversed": 8,
+    "max_depth_reached": 3,
+    "truncated": false
+   },
+   "tally": {
+    "by_kind": {
+     "file_ref": 1,
+     "route": 1,
+     "symbol": 3,
+     "test_ref": 2
+    }
+   }
+  }
+ },
+ {
+  "analysis": "impact",
+  "params": {
+   "target": "file:app/pricing.py app/pricing.tax",
+   "max_depth": 6,
+   "max_nodes": 500
+  },
+  "output": {
+   "endpoints": [
+    {
+     "method": "GET",
+     "path": "/price/{item_id}",
+     "handler": "app/api.get_price",
+     "repo": "shop",
+     "file": "app/api.py",
+     "line": 8,
+     "precision": "call",
+     "depth": 1
+    },
+    {
+     "method": "POST",
+     "path": "/helper",
+     "handler": "app/api.post_helper",
+     "repo": "shop",
+     "file": "app/api.py",
+     "line": 14,
+     "precision": "call",
+     "depth": 2
+    }
+   ],
+   "served_routes": true,
+   "target": "app/pricing.tax",
+   "by_depth": {
+    "1": [
+     {
+      "name": "app/api.get_price",
+      "kind": "symbol",
+      "file": "app/api.py",
+      "line": 9,
+      "repo": "shop",
+      "depth": 1
+     },
+     {
+      "name": "app/pricing.untested_helper",
+      "kind": "symbol",
+      "file": "app/pricing.py",
+      "line": 13,
+      "repo": "shop",
+      "depth": 1
+     },
+     {
+      "name": "tests/test_pricing.py",
+      "kind": "test_ref",
+      "file": "tests/test_pricing.py",
+      "repo": "shop",
+      "depth": 1
+     }
+    ],
+    "2": [
+     {
+      "name": "/price/{item_id}",
+      "kind": "route",
+      "file": "app/api.py",
+      "line": 8,
+      "repo": "shop",
+      "depth": 2
+     },
+     {
+      "name": "tests/test_api.py",
+      "kind": "test_ref",
+      "file": "tests/test_api.py",
+      "repo": "shop",
+      "depth": 2
+     },
+     {
+      "name": "app/api.post_helper",
+      "kind": "symbol",
+      "file": "app/api.py",
+      "line": 15,
+      "repo": "shop",
+      "depth": 2
+     }
+    ],
+    "3": [
+     {
+      "name": "/helper",
+      "kind": "route",
+      "file": "app/api.py",
+      "line": 14,
+      "repo": "shop",
+      "depth": 3
+     }
+    ]
+   },
+   "total_dependents": 7,
+   "stats": {
+    "nodes_visited": 8,
+    "edges_traversed": 7,
+    "max_depth_reached": 3,
+    "truncated": false
+   },
+   "tally": {
+    "by_kind": {
+     "route": 2,
+     "symbol": 3,
+     "test_ref": 2
+    }
+   }
+  }
+ },
+ {
+  "analysis": "impact",
+  "params": {
+   "target": "file:app/pricing.py app/pricing.untested_helper",
+   "max_depth": 6,
+   "max_nodes": 500
+  },
+  "output": {
+   "endpoints": [
+    {
+     "method": "POST",
+     "path": "/helper",
+     "handler": "app/api.post_helper",
+     "repo": "shop",
+     "file": "app/api.py",
+     "line": 14,
+     "precision": "call",
+     "depth": 1
+    }
+   ],
+   "served_routes": true,
+   "target": "app/pricing.untested_helper",
+   "by_depth": {
+    "1": [
+     {
+      "name": "app/api.post_helper",
+      "kind": "symbol",
+      "file": "app/api.py",
+      "line": 15,
+      "repo": "shop",
+      "depth": 1
+     }
+    ],
+    "2": [
+     {
+      "name": "/helper",
+      "kind": "route",
+      "file": "app/api.py",
+      "line": 14,
+      "repo": "shop",
+      "depth": 2
+     }
+    ]
+   },
+   "total_dependents": 2,
+   "stats": {
+    "nodes_visited": 3,
+    "edges_traversed": 2,
+    "max_depth_reached": 2,
+    "truncated": false
+   },
+   "tally": {
+    "by_kind": {
+     "route": 1,
+     "symbol": 1
+    }
+   }
+  }
+ },
+ {
+  "analysis": "flows",
+  "params": {
+   "through": "web/src.unused",
+   "top": 500
+  },
+  "output": {
+   "through": "web/src.unused",
+   "total": 0,
+   "flows": []
+  }
+ },
+ {
+  "analysis": "flows",
+  "params": {
+   "through": "app/pricing.brand_new",
+   "top": 500
+  },
+  "output": {
+   "through": "app/pricing.brand_new",
+   "total": 0,
+   "flows": []
+  }
+ },
+ {
+  "analysis": "flows",
+  "params": {
+   "through": "app/pricing.base_price",
+   "top": 500
+  },
+  "output": {
+   "through": "app/pricing.base_price",
+   "total": 2,
+   "flows": [
+    {
+     "id": "ecd149b6d6c984f20c542ad10b79d540",
+     "name": "GET /price/{item_id}",
+     "rank": 1,
+     "repo": "shop",
+     "mechanism": "route",
+     "routes": [
+      {
+       "name": "/price/{item_id}",
+       "method": "GET",
+       "id": "6d7f0947cc45a4f609a045809609e3d6",
+       "file": "app/api.py",
+       "line": 8
+      }
+     ],
+     "entry": {
+      "name": "app/api.get_price",
+      "id": "41fcbf1f48d332fdac75397153521d7d",
+      "file": "app/api.py",
+      "line": 9
+     }
+    },
+    {
+     "id": "95029fa19db4ddb60912da15d95e765c",
+     "name": "app/main.main",
+     "rank": 3,
+     "repo": "shop",
+     "mechanism": "main",
+     "entry": {
+      "name": "app/main.main",
+      "id": "53fcd6a3568dff1bdd890ae3583848c8",
+      "file": "app/main.py",
+      "line": 4
+     }
+    }
+   ]
+  }
+ },
+ {
+  "analysis": "flows",
+  "params": {
+   "through": "app/pricing.tax",
+   "top": 500
+  },
+  "output": {
+   "through": "app/pricing.tax",
+   "total": 2,
+   "flows": [
+    {
+     "id": "ecd149b6d6c984f20c542ad10b79d540",
+     "name": "GET /price/{item_id}",
+     "rank": 1,
+     "repo": "shop",
+     "mechanism": "route",
+     "routes": [
+      {
+       "name": "/price/{item_id}",
+       "method": "GET",
+       "id": "6d7f0947cc45a4f609a045809609e3d6",
+       "file": "app/api.py",
+       "line": 8
+      }
+     ],
+     "entry": {
+      "name": "app/api.get_price",
+      "id": "41fcbf1f48d332fdac75397153521d7d",
+      "file": "app/api.py",
+      "line": 9
+     }
+    },
+    {
+     "id": "1016036e3618c07868c0e1c50d016885",
+     "name": "POST /helper",
+     "rank": 2,
+     "repo": "shop",
+     "mechanism": "route",
+     "routes": [
+      {
+       "name": "/helper",
+       "method": "POST",
+       "id": "c759fc7af2e22232e9545da91240b568",
+       "file": "app/api.py",
+       "line": 14
+      }
+     ],
+     "entry": {
+      "name": "app/api.post_helper",
+      "id": "086ceb1f62f53ed7ccff467f9ab4a625",
+      "file": "app/api.py",
+      "line": 15
+     }
+    }
+   ]
+  }
+ },
+ {
+  "analysis": "flows",
+  "params": {
+   "through": "app/pricing.untested_helper",
+   "top": 500
+  },
+  "output": {
+   "through": "app/pricing.untested_helper",
+   "total": 1,
+   "flows": [
+    {
+     "id": "1016036e3618c07868c0e1c50d016885",
+     "name": "POST /helper",
+     "rank": 2,
+     "repo": "shop",
+     "mechanism": "route",
+     "routes": [
+      {
+       "name": "/helper",
+       "method": "POST",
+       "id": "c759fc7af2e22232e9545da91240b568",
+       "file": "app/api.py",
+       "line": 14
+      }
+     ],
+     "entry": {
+      "name": "app/api.post_helper",
+      "id": "086ceb1f62f53ed7ccff467f9ab4a625",
+      "file": "app/api.py",
+      "line": 15
+     }
+    }
+   ]
+  }
+ },
+ {
+  "analysis": "endpoint",
+  "params": {
+   "endpoint": "GET /price/{item_id}"
+  },
+  "output": {
+   "query": "GET /price/{item_id}",
+   "routes": [
+    {
+     "method": "GET",
+     "path": "/price/{item_id}",
+     "handler": "app/api.get_price",
+     "file": "app/api.py"
+    }
+   ],
+   "callers": [
+    {
+     "file": "web/src/client.ts",
+     "reach_unknown": true,
+     "repo": "shop",
+     "calls_from": [
+      "web/src.fetchPrice"
+     ],
+     "calls": [
+      "GET /price/{item_id}"
+     ]
+    }
+   ],
+   "stopped_at": "model"
+  }
+ },
+ {
+  "analysis": "endpoint",
+  "params": {
+   "endpoint": "POST /helper"
+  },
+  "output": {
+   "query": "POST /helper",
+   "routes": [
+    {
+     "method": "POST",
+     "path": "/helper",
+     "handler": "app/api.post_helper",
+     "file": "app/api.py"
+    }
+   ],
+   "callers": [
+    {
+     "file": "web/src/client.ts",
+     "reach_unknown": true,
+     "repo": "shop",
+     "calls_from": [
+      "web/src.postHelper"
+     ],
+     "calls": [
+      "POST /helper"
+     ]
+    }
+   ],
+   "stopped_at": "model"
+  }
+ }
+]

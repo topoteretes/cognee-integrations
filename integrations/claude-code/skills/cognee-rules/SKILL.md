@@ -8,8 +8,8 @@ when_to_use: >-
   E.g. "propose architecture rules for this repo", "which conventions does this
   codebase almost follow?", "mine constraints from the code graph", "accept that rule",
   "don't suggest that rule again". Not for reviewing a change or an overview
-  (cognee-architecture), exact lookups or indexing (cognee-code), lint or formatter
-  settings, or writing CLAUDE.md.
+  (cognee-architecture), exact lookups or indexing (cognee-code), test plans
+  (cognee-test-plan), lint or formatter settings, or writing CLAUDE.md.
 ---
 
 # Propose architecture rules

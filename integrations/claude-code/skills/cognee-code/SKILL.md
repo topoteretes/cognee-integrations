@@ -7,9 +7,9 @@ description: >-
 when_to_use: >-
   E.g. "index this repo", "what calls or uses X?", "what breaks if I change X?", "how
   does A reach B?", "list all API endpoints", "what did the last re-index change?". Not
-  for overviews, hotspots, diagrams or reviewing a change (cognee-architecture),
-  proposing rules (cognee-rules), questions naming no symbol (cognee-search),
-  storing a file (cognee-remember), or ordinary edits.
+  for overviews, hotspots, diagrams or change reviews (cognee-architecture),
+  rules (cognee-rules), test plans (cognee-test-plan), questions with no symbol
+  (cognee-search), storing a file (cognee-remember), or edits.
 ---
 
 # Cognee Code Graph
