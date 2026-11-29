@@ -108,6 +108,8 @@ def wire(fc, repo, monkeypatch, isolated_modules, suite):
         return [{"source": "graph", "text": "We decided Widget.run must stay idempotent."}]
 
     monkeypatch.setattr(fc, "recall_via_http", fake_recall)
+    # The lessons lane has its own tests below; here it finds nothing.
+    monkeypatch.setattr(fc, "lessons_block", lambda *a, **k: "")
     monkeypatch.setattr(
         fc,
         "load_resolved",
@@ -386,3 +388,59 @@ def test_coding_memory_keeps_file_context(fc, repo, wire, capsys, monkeypatch):
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert "Widget:10" in context
+
+
+# ── lessons lane ─────────────────────────────────────────────────────────────
+
+
+def test_lessons_about_the_file_come_with_its_symbol_map(fc, repo, wire, capsys, monkeypatch):
+    """Coding lessons that name the file are printed with the code-graph map."""
+    asked = []
+
+    def lessons_block(session_key, cwd, file_path, deadline):
+        asked.append((session_key, cwd, file_path))
+        return (
+            "Lessons from earlier sessions about this file:\n"
+            "  - [run] Widget.run must stay idempotent. (session 2026-11-28, commit abc1234)\n"
+            "  … 2 more lessons name this file"
+        )
+
+    monkeypatch.setattr(fc, "lessons_block", lessons_block)
+    path = repo / "pkg" / "mod.py"
+    _run(fc, monkeypatch, _payload(path, cwd=repo))
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert asked == [(_SESSION, str(repo), fc.os.path.normpath(str(path)))]
+    assert "Widget:10" in context  # the code lane is still there
+    assert "Lessons from earlier sessions about this file:" in context
+    assert "  - [run] Widget.run must stay idempotent." in context
+    assert "… 2 more lessons name this file" in context
+
+
+def test_lessons_reach_a_file_outside_an_indexed_repo(fc, tmp_path, wire, capsys, monkeypatch):
+    """The lessons lane needs no code graph."""
+    other = tmp_path / "elsewhere" / "x.py"
+    other.parent.mkdir()
+    other.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        fc,
+        "lessons_block",
+        lambda *a, **k: "Lessons from earlier sessions about this file:\n  - Keep x small.",
+    )
+    _run(fc, monkeypatch, _payload(other))
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert "Keep x small." in context and wire == []
+    # Served once: the second read of the file asks for nothing.
+    _run(fc, monkeypatch, _payload(other))
+    assert capsys.readouterr().out == ""
+
+
+def test_lessons_lane_can_be_left_out(fc, repo, wire, capsys, monkeypatch):
+    monkeypatch.setenv("COGNEE_FILE_CONTEXT_SCOPES", "code")
+    monkeypatch.setattr(fc, "lessons_block", lambda *a, **k: 1 / 0)
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    assert "Widget:10" in capsys.readouterr().out
+
+
+def test_lessons_lane_is_silent_when_coding_memory_is_off(fc, monkeypatch):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "false")
+    assert fc.lessons_block(_SESSION, "/repo", "/repo/x.py", 0.0) == ""

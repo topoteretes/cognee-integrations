@@ -1069,6 +1069,21 @@ Imports: base64, cognee.modules.observability.observers, cognee.root_dir, ...
 (Cognee file context — from the code graph; for callers or impact use `cognee-search.sh "<symbol>" --code`.)
 ```
 
+With [coding memory](#coding-memory-on-by-default) on, the lessons earlier sessions left about the
+file are printed with the map. A lesson belongs to a file when it names the file or
+has a stamped symbol in it; its line opens with those symbols, so it reads against
+the symbol list above it:
+
+```
+Lessons from earlier sessions about this file:
+  - [restock_report] restock_report lists items below the threshold; its docstring is stale. (session 2026-11-28, commit fdd16f4; inventory/store.py changed since)
+```
+
+At most five lessons are listed and the rest are counted. A lesson the session
+already holds in full is one "shown earlier" line. The lessons come from the local
+lesson cache (one dataset listing, no text is fetched), and this lane also answers
+for files outside an indexed repository.
+
 It is purely additive (never blocks or alters the read), deterministic (a
 `query_facts` lookup filtered to the file — no LLM, no embedding call), and cheap: one
 request against the repo's own dataset, typically ~100 ms warm, bounded by a budget.
@@ -1081,7 +1096,7 @@ logged as `file_context_skipped` with its reason.
 | Variable | Default | Effect |
 |---|---|---|
 | `COGNEE_FILE_CONTEXT` | `true` | `false` turns the hook off. |
-| `COGNEE_FILE_CONTEXT_SCOPES` | `code` | Lanes to run. Add `graph` (`code,graph`) to also inject up to 3 knowledge-graph hits about the file (notes, decisions, prior-session facts) — a HYBRID_COMPLETION search over the session dataset, so it costs a graph round trip on every first read of a file. |
+| `COGNEE_FILE_CONTEXT_SCOPES` | `code,lessons` | Lanes to run. `lessons` needs coding memory. Add `graph` (`code,lessons,graph`) to also inject up to 3 knowledge-graph hits about the file (notes, decisions, prior-session facts) — a HYBRID_COMPLETION search over the session dataset, so it costs a graph round trip on every first read of a file. |
 | `COGNEE_FILE_CONTEXT_BUDGET` | `3.0` | Seconds for the whole hook; a lane that cannot finish inside it is dropped. |
 | `COGNEE_FILE_CONTEXT_TTL` | `1800` | Seconds before the same file is served again in the same session. |
 | `COGNEE_FILE_CONTEXT_MAX_SYMBOLS` | `40` | Cap on listed symbols (the rest is summarised as a count). |
