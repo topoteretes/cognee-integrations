@@ -29,7 +29,7 @@ Lanes (``COGNEE_FILE_CONTEXT_SCOPES``, default ``code,lessons``):
 * ``code`` — deterministic ``query_facts`` filtered to the file, against the
   indexed repo's own dataset (``/code-index`` must have run for the repo);
 * ``lessons`` — coding memory's lessons that name the file or a symbol in it
-  (``_coding_lessons.for_file``), from the lesson cache; each line opens with
+  (``_coding_lessons.for_file``), from what the session already read; each line opens with
   the symbols it is about, so it reads against the code lane's symbol map.
   Needs coding memory on; works without an indexed repo;
 * ``graph`` — a HYBRID_COMPLETION recall over the session dataset with the

@@ -7,10 +7,7 @@ ranking (``_coding_memory.select_lessons``):
 
 * ``at_session_start``: up to ten lessons of the project with no query, so the
   newest ``test-baseline``, the two newest pitfalls, then the newest lessons.
-  Only lessons whose text is already in the lesson cache are used and nothing
-  is fetched: with a cold cache there is no list, and the first prompt's block
-  covers the session.
-  The project's open items (``_worklist``) follow the list.
+  The project's open items (``_worklist``) follow the list, from the same read.
 * ``for_prompt``: up to five lessons relevant to one prompt. A lesson is
   relevant when the server's lesson recall for the prompt returns it (the
   recall ``build_block`` uses) and it shares a word with the prompt
@@ -19,8 +16,16 @@ ranking (``_coding_memory.select_lessons``):
   every prompt.
 
 * ``for_file``: the lessons that name one file (in their files or stamped
-  symbols), for the Read hook to print with the file's code-graph map. Cache
-  only, like the session-start list.
+  symbols), for the Read hook to print with the file's code-graph map. No
+  request once the session has read the project's lessons.
+
+Where the lessons come from (``_project_lessons``): a server with
+``coding_memory_v1`` gives them in one request (``_coding_read``), which the
+session start and each prompt refresh and a file read reuses. A server without
+it is read through the dataset listing, where the session-start list and a
+file's lessons use only lessons whose text is already in the lesson cache
+(with a cold cache there is no list, and the first prompt's block covers the
+session).
 
 A lesson is printed in full once per session (the injection ledger remembers
 which, and forgets with the context at a compaction or ``/clear``). When it is
@@ -36,6 +41,7 @@ import re
 import time
 
 import _coding_memory
+import _coding_read
 from _plugin_common import hook_log
 
 MAX_LESSONS = 5
@@ -44,7 +50,7 @@ MAX_LESSONS = 5
 #: it is longer than a prompt's list.
 START_MAX_LESSONS = 10
 START_LINES_CAP = 3600
-#: Seconds SessionStart may spend on its list (one dataset listing, no fetch).
+#: Seconds SessionStart may spend on its list and the open items (one request).
 START_BUDGET_SECONDS = 3.0
 #: Characters of a lesson's first sentence in a "shown earlier" line.
 REFERENCE_CHARS = 100
@@ -161,11 +167,19 @@ def mark_shown(session_key: str, lessons=(), block: str = "", at_start: bool = F
         hook_log("coding_lessons_mark_failed", {"error": str(exc)[:200]})
 
 
-def _project_lessons(cwd: str, deadline: float, max_fetches: int | None) -> tuple:
+def _project_lessons(
+    cwd: str, deadline: float, max_fetches: int | None, *, kept: bool = False
+) -> tuple:
+    """``(dataset, dataset id, lessons)`` of the session's project. ``kept`` takes
+    the answer this session already read, without a request, when there is one.
+    ``max_fetches`` bounds the downloads of the listing path (0: the cache only)."""
     session_id, dataset = _coding_memory._session()
     if not dataset:
         return "", "", []
     project = _coding_memory.project_scope(dataset, session_id, cwd)
+    held = _coding_read.stored(dataset, project) if kept else None
+    if held is not None:
+        return dataset, held["dataset_id"], held["lessons"]
     kwargs = {} if max_fetches is None else {"max_fetches": max_fetches}
     dataset_id, lessons = _coding_memory.list_lessons(dataset, project, deadline, **kwargs)
     return dataset, dataset_id, lessons
@@ -185,8 +199,8 @@ def _line_for(cwd: str, lessons: list, deadline: float):
 
 def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SECONDS) -> dict:
     """``{"context", "message", "shown", "total", "open_items"}`` for SessionStart,
-    or {} when there is nothing to say (no lessons and no open items, a cold
-    cache, a server that did not answer).
+    or {} when there is nothing to say (no lessons and no open items, a server
+    that did not answer).
 
     ``context`` is for the model: whole statements with their git tags, then the
     project's open items (``_worklist``). ``message`` is the user's copy: one
@@ -260,6 +274,8 @@ def _start_lessons(session_key: str, cwd: str, deadline: float) -> dict:
             "shown": len(lines),
             "total": len(lessons),
         }
+    except _coding_read.ReadFailed:
+        return {}
     except Exception as exc:
         hook_log("coding_start_lessons_failed", {"error": str(exc)[:200]})
         return {}
@@ -299,7 +315,7 @@ def for_prompt(session_key: str, prompt: str, cwd: str, deadline: float) -> list
         line_for = _line_for(cwd, new, deadline) if new else None
         if chosen:
             # Ids only, like the session-start list: a log line names which lessons
-            # were offered, and their text stays in the lesson cache.
+            # were offered, never their text.
             hook_log(
                 "coding_prompt_lessons",
                 {"shown": len(chosen), "full": len(new), "lessons": _ids(chosen)},
@@ -310,6 +326,8 @@ def for_prompt(session_key: str, prompt: str, cwd: str, deadline: float) -> list
             else {"lesson": lesson, "line": reference_line(lesson), "full": False}
             for lesson in chosen
         ]
+    except _coding_read.ReadFailed:
+        return []
     except Exception as exc:
         hook_log("coding_prompt_lessons_failed", {"error": str(exc)[:200]})
         return []
@@ -346,8 +364,9 @@ def for_file(session_key: str, cwd: str, file_path: str, deadline: float) -> dic
     ``MAX_LESSONS`` lines (``more`` counts the rest), each opened with the
     symbols it is about. A lesson the session already holds is a reference line.
 
-    Lessons come from the lesson cache only (one dataset listing, no fetch).
-    {} when the file is outside a git repository or no lesson names it. The
+    The lessons are the ones this session already read (no request); a session
+    that has read none yet reads them here. The file rule is applied here, on
+    all of them. {} when the file is outside a git repository or no lesson names it. The
     caller checks that coding memory is on.
     """
     if not _coding_memory.server_supported():
@@ -360,7 +379,7 @@ def for_file(session_key: str, cwd: str, file_path: str, deadline: float) -> dic
         rel = rel.replace(os.sep, "/")
         if rel.startswith(".."):
             return {}
-        _, _, lessons = _project_lessons(root, deadline, 0)
+        _, _, lessons = _project_lessons(root, deadline, 0, kept=True)
         about = []
         for lesson in ranked(lessons, [lesson["body"] for lesson in lessons]):
             names = symbols_in_file(lesson, rel)
@@ -389,6 +408,8 @@ def for_file(session_key: str, cwd: str, file_path: str, deadline: float) -> dic
             },
         )
         return {"lines": lines, "more": len(about) - len(chosen)}
+    except _coding_read.ReadFailed:
+        return {}
     except Exception as exc:
         hook_log("coding_file_lessons_failed", {"error": str(exc)[:200]})
         return {}

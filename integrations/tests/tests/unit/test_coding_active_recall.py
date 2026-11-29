@@ -4,9 +4,10 @@ and with every prompt, per-prompt recall, file context on Read.
 Coding mode keeps its one capture per request (``send-unit.py``) and reads
 again during the session:
 
-* SessionStart lists up to ten of the project's lessons from the lesson cache
-  (no query: the newest baseline, two pitfalls, then the newest lessons); with a
-  cold cache there is no list and the first prompt's block covers it;
+* SessionStart lists up to ten of the project's lessons (no query: the newest
+  baseline, two pitfalls, then the newest lessons); on a server without
+  ``coding_memory_v1`` they come from the lesson cache, and with a cold cache
+  there is no list and the first prompt's block covers it;
 * a prompt that gets no lessons block is recalled for as outside coding mode,
   plus a "Lessons for this prompt" list: the lessons the server's lesson recall
   returned that also share a word with the prompt, at most five. A lesson the
@@ -16,7 +17,8 @@ again during the session:
   anchor stay off.
 
 The server is faked at ``_coding_memory.list_lessons`` / ``recall_passages`` and
-at ``recall_via_http`` (``utils.recall.drive_recall``).
+at ``recall_via_http`` (``utils.recall.drive_recall``); the read behind
+``list_lessons`` has its own tests (test_coding_read.py).
 """
 
 from __future__ import annotations
@@ -279,7 +281,7 @@ def test_no_file_lessons_outside_git(cl, monkeypatch, tmp_path):
 # -- Session start ---------------------------------------------------------------------
 
 
-def test_session_start_lists_ten_lessons_from_a_warm_cache(cl, monkeypatch, repo):
+def test_session_start_lists_ten_lessons(cl, monkeypatch, repo):
     head = git(repo, "rev-parse", "HEAD")
     (repo / "src" / "app.py").write_text("x = 2\n")
     tagged = pricing(20, commit=head, files=["src/app.py"])
@@ -291,7 +293,7 @@ def test_session_start_lists_ten_lessons_from_a_warm_cache(cl, monkeypatch, repo
 
     listed = cl.at_session_start(SESSION_KEY, str(repo))
 
-    assert asked == [0]  # the cache only: nothing is fetched at session start
+    assert asked == [0]  # on the listing path: the cache only, nothing is fetched
     assert listed["shown"] == 10 and listed["total"] == 13
     context = listed["context"].splitlines()
     assert context[0] == (
@@ -361,9 +363,11 @@ def test_session_start_adds_the_open_items_after_the_lessons(cl, monkeypatch, re
 def test_session_start_with_a_cold_cache_lists_nothing_and_fetches_nothing(
     cl, suite, monkeypatch, tmp_path
 ):
-    """The real listing: lessons exist on the server, no body is cached."""
+    """The real listing (a server without ``coding_memory_v1``): lessons exist
+    on the server, no body is cached."""
     common = sys.modules["_plugin_common"]
     cm = cl._coding_memory
+    monkeypatch.setattr(cm, "_reader", lambda: None)
     requests: list = []
 
     def http(path, body=None, **kwargs):

@@ -62,6 +62,7 @@ ISOLATED_MODULES = (
     "_symbol_stamps",
     "_trace",
     "_coding_memory",
+    "_coding_read",
     "_coding_lessons",
     "_worklist",
     "_telemetry",

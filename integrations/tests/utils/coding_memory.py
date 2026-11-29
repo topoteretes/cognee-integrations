@@ -46,6 +46,9 @@ def _load_coding_memory(suite, isolated_modules, monkeypatch):
     common.set_session_key(SESSION_KEY)
     monkeypatch.setattr(module, "_session", lambda: ("claude_s1", "agent_sessions"))
     monkeypatch.setattr(module, "server_supported", lambda: True)
+    # The dataset listing, as on Codex and on a server without ``coding_memory_v1``;
+    # the one-request read has its own tests (test_coding_read.py).
+    monkeypatch.setattr(module, "_reader", lambda: None)
     return module
 
 

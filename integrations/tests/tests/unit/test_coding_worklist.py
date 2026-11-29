@@ -2,9 +2,11 @@
 
 The server keeps the worklist on its session summaries: each summary row lists
 the items its session left open and the ids of earlier items it resolved. The
-plugin only reads the dataset listing and prints what is still open, so these
-tests pin the reading (opened minus closed, within one project) and the two
-texts given at session start. The listing is faked at ``_worklist._rows``.
+plugin only prints what is still open. A server with ``coding_memory_v1`` returns
+the list itself (test_coding_read.py); these tests pin the reading from a server
+without it, through the dataset listing (opened minus closed, within one
+project), and the two texts given at session start. The listing is faked at
+``_worklist._rows``.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ def wl(suite, isolated_modules, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "hook_log", lambda *a: module.logged.append(a))
     monkeypatch.setattr(cm, "_session", lambda: ("claude_s1", "agent_sessions"))
     monkeypatch.setattr(cm, "project_scope", lambda *a: list(PROJECT))
+    monkeypatch.setattr(cm, "_reader", lambda: None)  # a server without coding_memory_v1
     module.cwd = str(tmp_path)
     return module
 

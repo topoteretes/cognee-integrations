@@ -77,6 +77,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **A project's lessons and open items come from one request.** On a server that lists
+  `coding_memory_v1` in `/health`, SessionStart, each prompt and the background warm read
+  the project's lessons (with their text) and open worklist from
+  `POST /api/v1/datasets/coding-memory` instead of paging through the dataset listing and
+  downloading each lesson. The last answer is kept per server, dataset and project under
+  `coding/read/` with its `revision`; a later request sends it and an unchanged project
+  downloads nothing. A file read makes no request once the session has read the lessons.
+  Per-lesson text is no longer cached for such a server: `coding/lessons/` is not read or
+  written, and files already there are left in place (safe to delete). A lesson stored
+  without a project is no longer shown in every project. A server without the capability
+  is read through the dataset listing as before. A failed read shows nothing and logs one
+  `coding_read_failed` line.
 - A server that lists `coding_distillation_v1` in its `/health` capabilities is known to run
   coding distillation, so a coding session joining a server it did not start is no longer
   told to shut it down.

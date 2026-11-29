@@ -517,7 +517,7 @@ a session:
 
 | During the session | Coding mode |
 |---|---|
-| Lessons at session start | on: up to ten, from the lesson cache |
+| Lessons at session start | on: up to ten |
 | Recall on every prompt, with the prompt's lessons | on, as outside coding mode (the first prompt gets the lessons block instead) |
 | File context on `Read` | on, as outside coding mode (`COGNEE_FILE_CONTEXT`) |
 | Automatic code review after a commit, a push or `gh pr create` | on ([below](#automatic-review)); `COGNEE_AUTO_REVIEW=false` turns it off. It fails when the change breaks a rule the repository declares; `COGNEE_AUTO_REVIEW_FAIL_ON=none` makes it report only |
@@ -533,10 +533,10 @@ In cloud mode Cognee still turns Claude's native auto memory off, as outside cod
 **Lessons at session start.** SessionStart lists up to ten of the project's lessons, for
 the model (the hook's context) and for you (the session-start message): the newest
 `test-baseline`, the two newest pitfalls, then the newest lessons, each with its date, commit
-and what changed since. They are read from the lesson cache only, in at most three seconds;
-when the cache is cold (the first session after an install, or a lesson made since the last
-session) the list is shorter or absent, the cache is filled in the background, and the first
-prompt's block below covers the session. A resumed session is not given the list again.
+and what changed since. The lessons and the open items below come from one request, in at
+most three seconds ([how they are read](#how-lessons-and-open-items-are-read)); when the server
+does not answer in time there is no list and one line in `hook.log`. A resumed session is not
+given the list again.
 
 **Open items across sessions.** After the lessons, SessionStart lists what earlier sessions
 of the project left open, newest first:
@@ -550,11 +550,33 @@ Open items from earlier sessions in this project (Cognee worklist), 2:
 The server keeps this list, the plugin only reads it. When the server summarises a session
 it records the items that session left open, and it is shown the project's open items and
 decides which of them the session finished or dropped. An item stays on the list until a
-later session's summary closes it, however many sessions that takes. The plugin reads the
-summaries' metadata from the dataset listing (one request, no text is fetched) and prints
-every item that was opened and never closed. Items that do not fit 1,800 characters are
+later session's summary closes it, however many sessions that takes. The plugin prints
+every item that was opened and never closed; the list arrives with the lessons, in the same
+request. Items that do not fit 1,800 characters are
 counted, not listed. This needs a server that advertises `session_worklist_v1` in
 `/health`; on an older server there is no list.
+
+<a id="how-lessons-and-open-items-are-read"></a>
+**How lessons and open items are read.** A server that lists `coding_memory_v1` in `/health`
+returns a project's lessons (with their text), its open items and a `revision` in one request
+(`POST /api/v1/datasets/coding-memory`, for the session's dataset and project). The plugin keeps
+the last answer of each server, dataset and project in
+`~/.cognee-plugin/claude-code/coding/read/`. SessionStart, every prompt and the background warm
+make one such request each, sending the kept `revision`; when nothing changed the server
+answers `unchanged` and the kept answer is used. A file read makes no request: it uses the
+answer the session already read (a session that has read none yet, because its start failed and
+no prompt came first, makes the one request then). No lesson text is downloaded separately. A
+lesson belongs to the project its stored row names; a lesson stored without a project is no
+longer shown in every project. A failed request shows nothing and writes one
+`coding_read_failed` line to `hook.log`; it is not retried another way. The capability is read
+from `/health` once an hour per server.
+
+A server without `coding_memory_v1` is read as before: the plugin pages through the dataset
+listing (1,000 documents per request), picks the lesson and summary rows by their metadata and
+downloads each lesson's text once into `~/.cognee-plugin/claude-code/coding/lessons/`, filled in
+the background at session start; there the session-start list and a file's lessons use only
+lessons already in that cache. With a `coding_memory_v1` server that directory is no longer
+read or written. Files already in it are left in place; you can delete the directory.
 
 **Recall and lessons on every prompt.** A prompt that gets no lessons block is recalled for
 exactly as outside coding mode (same requests, deadline and injection budget), and gets a
@@ -618,10 +640,9 @@ without duplicates. Each lesson
 is tagged with its session's date and commit and the files it names that changed or no longer
 exist since (read-only git; no tag for an unknown commit or outside git). A lesson that carries
 symbol stamps (below) is tagged by them instead: it names the stamped symbols that changed,
-moved or are gone (markers below), and a change elsewhere in the same file leaves it untagged. Lessons are read from the
-dataset listing's metadata, so only this repository's lessons are used (`project_node_sets`), and
-their bodies are cached in `~/.cognee-plugin/claude-code/coding/lessons/`, filled in the background at
-session start. A session without lessons gets no block.
+moved or are gone (markers below), and a change elsewhere in the same file leaves it untagged. Only this
+repository's lessons are used (`project_node_sets`); they are read as described under
+[how lessons and open items are read](#how-lessons-and-open-items-are-read). A session without lessons gets no block.
 
 **Symbol stamps.** In a repository indexed by path, the QA entry's context also carries
 `symbols`: the functions, methods and classes the request's `Edit`, `MultiEdit` and `Write`
@@ -1204,8 +1225,9 @@ Lessons from earlier sessions about this file:
 ```
 
 At most five lessons are listed and the rest are counted. A lesson the session
-already holds in full is one "shown earlier" line. The lessons come from the local
-lesson cache (one dataset listing, no text is fetched), and this lane also answers
+already holds in full is one "shown earlier" line. The lessons are the ones the session
+already read ([no request](#how-lessons-and-open-items-are-read); on a server without
+`coding_memory_v1`, one dataset listing and the local lesson cache), and this lane also answers
 for files outside an indexed repository.
 
 The context is additive (it never alters the read), deterministic (a

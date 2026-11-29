@@ -6,8 +6,11 @@ metadata the dataset listing exposes, the items the session left open
 (``opened_items``: ``{"id", "text"}``) and the ids of earlier sessions' items it
 resolved (``closed_items``); the server decides both when it summarises the
 session. The project's worklist is every opened item of the project's summaries
-that no summary closed. This module only reads it: one dataset listing, no
-text is fetched, and nothing is decided here.
+that no summary closed. This module only reads it, and nothing is decided here:
+a server with ``coding_memory_v1`` returns the list with the project's lessons
+(``_coding_read``, the request the session-start lessons already made); from a
+server without it, the list is worked out from one dataset listing
+(``open_items``).
 
 ``at_start`` renders the list for SessionStart. It fails quiet: no list, one
 line in ``hook.log``.
@@ -18,6 +21,7 @@ from __future__ import annotations
 import time
 
 import _coding_memory
+import _coding_read
 from _plugin_common import hook_log
 
 SUMMARY_TYPE = "session_summary"
@@ -36,8 +40,9 @@ HOW_IT_CLOSES = (
 
 
 def open_items(rows: list, project: list) -> list:
-    """The project's open items, newest first: ``{"id", "text", "session_id",
-    "updated_at"}`` for every item a summary of the project opened and none closed."""
+    """The project's open items from the dataset listing, newest first: ``{"id",
+    "text", "session_id", "updated_at"}`` for every item a summary of the project
+    opened and none closed."""
     opened: list = []
     closed: set = set()
     for row in rows:
@@ -110,7 +115,11 @@ def at_start(cwd: str, deadline: float) -> dict:
         if not dataset or time.monotonic() >= deadline:
             return {}
         project = _coding_memory.project_scope(dataset, session_id, cwd)
-        items = open_items(_rows(dataset, deadline), project)
+        reader = _coding_memory._reader()
+        if reader is not None:
+            items = reader.read(dataset, project, deadline)["worklist"]
+        else:
+            items = open_items(_rows(dataset, deadline), project)
         if not items:
             return {}
         lines, used = [], 0
@@ -140,6 +149,8 @@ def at_start(cwd: str, deadline: float) -> dict:
             {"open": len(items), "listed": len(lines), "items": [item["id"] for item in items]},
         )
         return {"context": "\n".join(context), "message": "\n".join(message), "items": len(items)}
+    except _coding_read.ReadFailed:
+        return {}
     except Exception as exc:
         hook_log("coding_worklist_failed", {"error": str(exc)[:200]})
         return {}
