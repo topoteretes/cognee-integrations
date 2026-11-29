@@ -213,7 +213,10 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
                 body = body[: MESSAGE_STATEMENT_CHARS - 1].rstrip() + "…"
             short.append(("- %s %s" % (body, tag)).rstrip())
         mark_shown(session_key, chosen, at_start=True)
-        hook_log("coding_start_lessons", {"shown": len(lines), "cached": len(lessons)})
+        hook_log(
+            "coding_start_lessons",
+            {"shown": len(lines), "cached": len(lessons), "lessons": _ids(chosen)},
+        )
         return {
             "context": "\n".join([head + ". Check them before exploring:", *lines]),
             "message": "\n".join([head + ":", *short]),
@@ -223,6 +226,11 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
     except Exception as exc:
         hook_log("coding_start_lessons_failed", {"error": str(exc)[:200]})
         return {}
+
+
+def _ids(lessons: list) -> list:
+    """The stored document ids of these lessons, for the event log."""
+    return [str(lesson.get("data_id") or "") for lesson in lessons if lesson.get("data_id")]
 
 
 def for_prompt(session_key: str, prompt: str, cwd: str, deadline: float) -> list:
@@ -243,6 +251,13 @@ def for_prompt(session_key: str, prompt: str, cwd: str, deadline: float) -> list
         shown = _shown(session_key)
         new = [lesson for lesson in chosen if not already_shown(lesson, shown)]
         line_for = _line_for(cwd, new, deadline) if new else None
+        if chosen:
+            # Ids only, like the session-start list: a log line names which lessons
+            # were offered, and their text stays in the lesson cache.
+            hook_log(
+                "coding_prompt_lessons",
+                {"shown": len(chosen), "full": len(new), "lessons": _ids(chosen)},
+            )
         return [
             {"lesson": lesson, "line": line_for(lesson), "full": True}
             if any(lesson is item for item in new)
