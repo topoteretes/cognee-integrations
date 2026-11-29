@@ -54,6 +54,7 @@ QUIET_ENV = {
     "COGNEE_LAZY_BOOTSTRAP": "0",
     "COGNEE_LLM_OBSERVER": "false",
     "COGNEE_CODING_MEMORY": "false",
+    "TELEMETRY_DISABLED": "1",
 }
 
 

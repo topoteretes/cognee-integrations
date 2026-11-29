@@ -59,7 +59,8 @@ in a venv built from a Python 3.10–3.14 already on the machine when there is n
 `uv`. Neither `uv` nor a Python is ever downloaded, and nothing fetched is piped
 into a shell. Cloud mode installs nothing. The background idle watcher fetches this
 repository's `marketplace.json` from `raw.githubusercontent.com` at most hourly to
-offer updates (`COGNEE_UPDATE_CHECK=off`). No telemetry, no analytics: nothing is sent to
+offer updates (`COGNEE_UPDATE_CHECK=off`). The plugin sends anonymous usage
+[telemetry](#telemetry) to Cognee unless you turn it off; nothing else is sent to
 Anthropic, Cognee or any third party beyond the calls above.
 
 **Claude settings.** In cloud mode the plugin disables native auto-memory unless
@@ -2046,6 +2047,35 @@ version number guarantees deployment. Current 1.6.3 tenants fall back to distill
 and measured session statistics. After deployment, manually review ten sessions for
 usefulness; the extractor keeps its five-lesson per-batch cap. The seven useful entries per session
 criterion is measured across batches and remains a manual rollout acceptance check.
+
+### Telemetry
+
+The plugin sends anonymous usage telemetry, the same way the cognee SDK does: on by
+default, to the same endpoint, and off with the same switch.
+
+**Turn it off:** set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or in your shell. It is also
+off when `ENV` is `test` or `dev`. The local cognee server the plugin starts reads the same
+variable, so one setting covers both.
+
+**What is sent.** Two events, `Plugin Session Started` and `Plugin Session Ended`, each with:
+
+- the plugin version, the host (`claude-code`), the operating system and the Python version;
+- a random machine id (`~/.cognee/.persistent_id`, shared with the SDK) and a random plugin
+  id (`~/.cognee-plugin/.anon_id`), neither derived from anything about you;
+- at start: how the session began (`startup`, `resume`, `clear`, `compact`), whether the
+  server is `local` or `cloud`, and whether coding memory is on;
+- at end: the session's counters (recalls, hits, entries injected, saves, improves landed
+  and the others in `_session_stats.COUNTERS`). Numbers only.
+
+**What is never sent:** prompts, answers, tool calls, file paths, repository, dataset or
+session names, memory text, API keys. The code accepts only numbers, booleans and a fixed
+list of words as event values (`scripts/_telemetry.py`), so a new event cannot carry text
+by accident.
+
+**How.** A hook never waits on the network: it appends the event to
+`~/.cognee-plugin/claude-code/telemetry/queue.jsonl` and starts a detached process that
+posts the queue. Events that could not be posted are tried again at the next session start
+or end; they are dropped after seven days or when the queue passes 256 KB, oldest first.
 
 ### Evaluating memory delivery
 
