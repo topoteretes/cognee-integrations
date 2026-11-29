@@ -500,7 +500,7 @@ def main_seams(lookup, monkeypatch):
         }
 
     monkeypatch.setattr(lookup, "_run", fake_run)
-    monkeypatch.setattr(lookup, "_with_review_notice", lambda output, cwd: output)
+    monkeypatch.setattr(lookup, "_with_review_notice", lambda output, cwd, _pending=None: output)
     monkeypatch.setattr(lookup, "with_base_url_notice", lambda *a, **k: None)
     monkeypatch.setattr(lookup, "_coding_server_supported", lambda: True)
     monkeypatch.setitem(
@@ -555,7 +555,9 @@ def test_a_short_prompt_still_gets_a_pending_review_notice(lookup, main_seams, m
     notice = {
         "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "REVIEW"}
     }
-    monkeypatch.setattr(lookup, "_with_review_notice", lambda output, cwd: output or notice)
+    monkeypatch.setattr(
+        lookup, "_with_review_notice", lambda output, cwd, _pending=None: output or notice
+    )
     assert run_main(lookup, monkeypatch, capsys, "ok") == [notice]
     assert main_seams.recalled == []
     # Outside coding mode a short prompt prints nothing, as before.
