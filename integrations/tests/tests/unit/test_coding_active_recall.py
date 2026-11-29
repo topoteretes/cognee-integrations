@@ -167,6 +167,30 @@ def test_new_lessons_are_full_lines_and_known_ones_a_reference(cl, monkeypatch):
     assert len(reference) == len("- ") + cl.REFERENCE_CHARS + len(" (shown earlier)")
 
 
+def test_the_event_log_names_the_lessons_offered_by_id_and_never_their_text(cl, monkeypatch):
+    """A log line says which lessons a prompt or a session start was given, so a
+    reader can look them up; the statements stay out of the log."""
+    logged = []
+    monkeypatch.setattr(cl, "hook_log", lambda event, detail=None: logged.append((event, detail)))
+    store(cl, monkeypatch, [pricing(3), pricing(2)])
+
+    cl.for_prompt(SESSION_KEY, "pricing totals", cl.cwd, deadline())
+    assert logged == [
+        ("coding_prompt_lessons", {"shown": 2, "full": 2, "lessons": ["id-3", "id-2"]})
+    ]
+    logged.clear()
+    cl.at_session_start(SESSION_KEY, cl.cwd)
+    assert logged == [
+        ("coding_start_lessons", {"shown": 2, "cached": 2, "lessons": ["id-3", "id-2"]})
+    ]
+    assert "rounded" not in json.dumps(logged)
+
+    logged.clear()
+    store(cl, monkeypatch, [pricing(3)], recalled=[])
+    assert cl.for_prompt(SESSION_KEY, "kubernetes ingress", cl.cwd, deadline()) == []
+    assert logged == []  # nothing offered, nothing logged
+
+
 def test_a_lesson_of_the_first_prompt_block_counts_as_shown(cl, monkeypatch):
     store(cl, monkeypatch, [pricing(3), pricing(2)])
     block = (
