@@ -1727,5 +1727,1354 @@
    }
   ]
  },
- "enola_version": "0.5.4"
+ "enola_version": "0.5.4",
+ "change_diagrams": {
+  "sdk": "5162989a9",
+  "diff": "diff --git a/app/util.py b/app/util.py\nindex baf8430..cf944b3 100644\n--- a/app/util.py\n+++ b/app/util.py\n@@ -1,6 +1,12 @@\n def clean(value):\n-    return value.strip()\n+    return value.strip().strip('-')\n \n \n def lower(value):\n     return clean(value).lower()\n+\n+\n+def reload(value):\n+    from app.service import load\n+\n+    return load(value)\ndiff --git a/native/fast.zig b/native/fast.zig\nindex 33b90d5..ddf247f 100644\n--- a/native/fast.zig\n+++ b/native/fast.zig\n@@ -1 +1,2 @@\n pub fn fast() void {}\n+pub fn faster() void {}\n",
+  "test_plan": {
+   "operation": "test_plan",
+   "max_depth": 6,
+   "source": {
+    "dependents": "cognee_graph",
+    "snapshot_ids": {
+     "shop": "sha256:ae9c975fdd6bc7168e23881a3dcc29b03c9af451b28036fd32db377513426f12"
+    }
+   },
+   "impact": {
+    "dependents": 9,
+    "direct_dependents": 2,
+    "ambiguous_dependents": 0,
+    "ambiguous_direct_dependents": 0,
+    "dependents_by": {
+     "repo": {
+      "shop": 9
+     },
+     "area": {
+      "shop": 1,
+      "shop/app": 7,
+      "shop/tests": 1
+     },
+     "kind": {
+      "route": 2,
+      "symbol": 6,
+      "test_ref": 1
+     },
+     "depth": {
+      "1": 2,
+      "2": 3,
+      "3": 3,
+      "4": 1
+     }
+    },
+    "ambiguous_dependents_by": {
+     "repo": {},
+     "area": {},
+     "kind": {},
+     "depth": {}
+    }
+   },
+   "repositories": [
+    {
+     "repo": "shop",
+     "graph_snapshot_id": "sha256:ae9c975fdd6bc7168e23881a3dcc29b03c9af451b28036fd32db377513426f12"
+    }
+   ],
+   "symbols": [
+    {
+     "id": "008d1c385fecbf4c1aa824d62a8c5279",
+     "repo": "shop",
+     "file": "app/util.py",
+     "name": "app/util.clean",
+     "kind": "function",
+     "symbol_kind": "function",
+     "line": 1,
+     "end_line": 2,
+     "body_hash": "70518e7dd9a5b98e",
+     "inner_hash": "c28505d425736122",
+     "decl_hash": null,
+     "node_id": "f6a5df9e-e59b-5a7f-9fad-438eae9c959e",
+     "changed_lines": 1,
+     "name_shared_by": 0,
+     "dependents": 10,
+     "direct_dependents": 2,
+     "ambiguous_dependents": 0,
+     "ambiguous_direct_dependents": 0,
+     "dependents_by": {
+      "repo": {
+       "shop": 10
+      },
+      "area": {
+       "shop": 1,
+       "shop/app": 8,
+       "shop/tests": 1
+      },
+      "kind": {
+       "route": 2,
+       "symbol": 7,
+       "test_ref": 1
+      },
+      "depth": {
+       "1": 2,
+       "2": 4,
+       "3": 3,
+       "4": 1
+      }
+     },
+     "ambiguous_dependents_by": {
+      "repo": {},
+      "area": {},
+      "kind": {},
+      "depth": {}
+     },
+     "tests": [
+      {
+       "file": "tests/test_service.py",
+       "depth": 2,
+       "node_id": "de4c5acb-5aeb-5273-98a2-cfe65732a9bb",
+       "ambiguous": false
+      }
+     ],
+     "endpoints": [
+      {
+       "key": "GET /items/{name}",
+       "method": "GET",
+       "path": "/items/{name}",
+       "handler": "app/api.get_item",
+       "repo": "shop",
+       "file": "app/api.py",
+       "line": 8,
+       "node_id": "7ed1f180-2212-5ec5-856a-416d7030324a",
+       "callers": [],
+       "depth": 2,
+       "ambiguous": false
+      },
+      {
+       "key": "POST /saved/{name}",
+       "method": "POST",
+       "path": "/saved/{name}",
+       "handler": "app/api.post_item",
+       "repo": "shop",
+       "file": "app/api.py",
+       "line": 13,
+       "node_id": "b6f39680-5977-5bfe-854c-923f00238a58",
+       "callers": [],
+       "depth": 3,
+       "ambiguous": false
+      }
+     ],
+     "flows": [
+      {
+       "id": "c821f288-0bde-5c06-b7f6-cc045bc41cc5",
+       "enola_id": "2697469e559dc254cd2f7176144146b8",
+       "name": "GET /items/{name}",
+       "rank": 2,
+       "mechanism": "route",
+       "entry": {
+        "name": "app/api.get_item",
+        "enola_id": "dd1fdc0a376a0943a49537d887ea4035",
+        "node_id": "1dbbf3ca-9d4f-5616-8752-b9160e3a20f3",
+        "file": "app/api.py",
+        "line": 9
+       },
+       "via": "stage",
+       "distance": 2
+      },
+      {
+       "id": "0e037e7a-5acb-5026-abb3-73ba47b7e97c",
+       "enola_id": "f3a7538fe352629af47d5ad22cc012a7",
+       "name": "POST /saved/{name}",
+       "rank": 1,
+       "mechanism": "route",
+       "entry": {
+        "name": "app/api.post_item",
+        "enola_id": "66868701423f3e0cf28fecba41daa039",
+        "node_id": "6173e9bf-a2d1-5855-a16a-1f4d923d3c84",
+        "file": "app/api.py",
+        "line": 14
+       },
+       "via": "reach",
+       "distance": 3
+      }
+     ]
+    },
+    {
+     "id": "f1bff744cf82fddf8b1d0ca6746811b6",
+     "repo": "shop",
+     "file": "app/util.py",
+     "name": "app/util.reload",
+     "kind": "function",
+     "symbol_kind": "function",
+     "line": 9,
+     "end_line": 12,
+     "body_hash": "31a64932be96c598",
+     "inner_hash": "d0840f83bf5f3c02",
+     "decl_hash": null,
+     "node_id": "eec31514-639b-570e-bf85-dd00b7811ef7",
+     "changed_lines": 4,
+     "name_shared_by": 0,
+     "dependents": 0,
+     "direct_dependents": 0,
+     "ambiguous_dependents": 0,
+     "ambiguous_direct_dependents": 0,
+     "dependents_by": {
+      "repo": {},
+      "area": {},
+      "kind": {},
+      "depth": {}
+     },
+     "ambiguous_dependents_by": {
+      "repo": {},
+      "area": {},
+      "kind": {},
+      "depth": {}
+     },
+     "tests": [],
+     "endpoints": [],
+     "flows": []
+    }
+   ],
+   "untested": [
+    {
+     "name": "app/util.reload",
+     "repo": "shop",
+     "file": "app/util.py",
+     "line": 9,
+     "node_id": "eec31514-639b-570e-bf85-dd00b7811ef7"
+    }
+   ],
+   "endpoints": [
+    {
+     "key": "GET /items/{name}",
+     "method": "GET",
+     "path": "/items/{name}",
+     "handler": "app/api.get_item",
+     "repo": "shop",
+     "file": "app/api.py",
+     "line": 8,
+     "node_id": "7ed1f180-2212-5ec5-856a-416d7030324a",
+     "callers": [],
+     "depth": 2,
+     "ambiguous": false,
+     "through": [
+      {
+       "name": "app/util.clean",
+       "file": "app/util.py",
+       "depth": 2
+      }
+     ]
+    },
+    {
+     "key": "POST /saved/{name}",
+     "method": "POST",
+     "path": "/saved/{name}",
+     "handler": "app/api.post_item",
+     "repo": "shop",
+     "file": "app/api.py",
+     "line": 13,
+     "node_id": "b6f39680-5977-5bfe-854c-923f00238a58",
+     "callers": [],
+     "depth": 3,
+     "ambiguous": false,
+     "through": [
+      {
+       "name": "app/util.clean",
+       "file": "app/util.py",
+       "depth": 3
+      }
+     ]
+    }
+   ],
+   "flows": [
+    {
+     "id": "0e037e7a-5acb-5026-abb3-73ba47b7e97c",
+     "enola_id": "f3a7538fe352629af47d5ad22cc012a7",
+     "name": "POST /saved/{name}",
+     "rank": 1,
+     "mechanism": "route",
+     "entry": {
+      "name": "app/api.post_item",
+      "enola_id": "66868701423f3e0cf28fecba41daa039",
+      "node_id": "6173e9bf-a2d1-5855-a16a-1f4d923d3c84",
+      "file": "app/api.py",
+      "line": 14
+     },
+     "through": [
+      "app/util.clean"
+     ]
+    },
+    {
+     "id": "c821f288-0bde-5c06-b7f6-cc045bc41cc5",
+     "enola_id": "2697469e559dc254cd2f7176144146b8",
+     "name": "GET /items/{name}",
+     "rank": 2,
+     "mechanism": "route",
+     "entry": {
+      "name": "app/api.get_item",
+      "enola_id": "dd1fdc0a376a0943a49537d887ea4035",
+      "node_id": "1dbbf3ca-9d4f-5616-8752-b9160e3a20f3",
+      "file": "app/api.py",
+      "line": 9
+     },
+     "through": [
+      "app/util.clean"
+     ]
+    }
+   ],
+   "run_first": [
+    {
+     "file": "tests/test_service.py",
+     "depth": 2,
+     "symbols": [
+      "app/util.clean"
+     ],
+     "ambiguous": false
+    }
+   ],
+   "files_without_symbols": [
+    {
+     "file": "native/fast.zig",
+     "reason": "not_in_graph"
+    }
+   ],
+   "not_determined": [],
+   "blind_spots": {
+    "repositories": [
+     {
+      "repo": "shop",
+      "files": {
+       "seen": 7,
+       "parsed": 5,
+       "not_parsed": 2
+      },
+      "skip_causes": [
+       {
+        "cause": "claimed by python, no facts emitted",
+        "count": 1
+       }
+      ],
+      "excluded_kinds": {
+       ".zig": 1
+      },
+      "relations": {
+       "unresolved": {
+        "calls": 1,
+        "imports": 5
+       }
+      }
+     }
+    ],
+    "files": [
+     {
+      "file": "native/fast.zig",
+      "repo": "shop",
+      "cause": "no_extractor",
+      "detail": "enola has no extractor for .zig files (1 in this repository)",
+      "statement": "native/fast.zig has no symbols in the graph because enola did not parse it: enola has no extractor for .zig files (1 in this repository)."
+     }
+    ]
+   },
+   "diagram": {
+    "format": "mermaid",
+    "view": "change",
+    "source": "---\ntitle: \"test plan: 2 changed symbol(s), dependents within 1 of 6 hop(s)\"\n---\nflowchart LR\n    subgraph repo0[\"shop\"]\n        n8[\"+1 more in shop\"]\n    end\n    subgraph repo1[\"shop/app\"]\n        n0([\"app/util.clean (changed)\"])\n        n1([\"app/util.reload (changed, no test)\"])\n        n2>\"GET /items/{name}\"]\n        n3>\"POST /saved/{name}\"]\n        n5([\"app/service.load\"])\n        n6([\"app/util.lower\"])\n        n7[\"+3 more in shop/app\"]\n    end\n    subgraph repo2[\"shop/tests\"]\n        n4[\"tests/test_service.py\"]\n    end\n    n9[\"Not drawn: 4 dependent(s) more than 1 hop(s) away\"]\n    n5 -- \"calls\" --> n0\n    n6 -- \"calls\" --> n0\n    n1 -- \"calls\" --> n5\n    n2 -- \"2 hops\" --> n5\n    n3 -- \"3 hops\" --> n5\n    n4 -- \"calls\" --> n5\n    n5 -- \"calls\" --> n6\n    classDef dependent fill:#eef2f7,stroke:#6b7a8f\n    class n5,n6 dependent\n    classDef changed fill:#ffe8b3,stroke:#b36b00,stroke-width:3px\n    class n0 changed\n    classDef untested fill:#ffd6d6,stroke:#c0392b,stroke-width:3px\n    class n1 untested\n    classDef test fill:#d9f2d9,stroke:#2e7d32\n    class n4 test\n    classDef endpoint fill:#d6e9ff,stroke:#1f5fa8\n    class n2,n3 endpoint\n    classDef collapsed fill:#f5f5f5,stroke:#999999,stroke-dasharray:2 2\n    class n7,n8 collapsed\n    classDef note fill:#fffbe6,stroke:#999999\n    class n9 note\n",
+    "nodes": 10,
+    "edges": 7,
+    "bound": {
+     "diagram_depth": 1,
+     "diagram_max_nodes": 40,
+     "diagram_max_edges": 120
+    },
+    "drawn": {
+     "changed": 2,
+     "endpoints": 2,
+     "tests": 1,
+     "dependents": 2
+    },
+    "not_drawn": {
+     "nodes": 4,
+     "beyond_diagram_depth": 4,
+     "over_diagram_max_nodes": 0,
+     "edges": 0
+    },
+    "collapsed": [
+     {
+      "group": "shop/app",
+      "count": 3,
+      "changed": 0,
+      "endpoints": 0,
+      "tests": 0,
+      "dependents": 3
+     },
+     {
+      "group": "shop",
+      "count": 1,
+      "changed": 0,
+      "endpoints": 0,
+      "tests": 0,
+      "dependents": 1
+     }
+    ],
+    "legend": {
+     "changed": "a changed symbol that a test file references",
+     "untested": "a changed symbol no test file references within max_depth hops",
+     "part": "a method or constructor of a changed type, which the walk also starts from",
+     "dependent": "a symbol or fact that depends on the change",
+     "test": "a test file that references the change",
+     "endpoint": "a served route whose handler is or reaches the change",
+     "ambiguous": "dashed: reached only through a reference to a name several symbols carry",
+     "finding": "red border: a failure or new finding of the stored check verdict names it",
+     "collapsed": "what the bound keeps out of the picture, counted per package"
+    }
+   }
+  },
+  "review": {
+   "operation": "review",
+   "reviews": [
+    {
+     "id": "95f05f0c-07f0-5fae-a3be-71edc960e3a7",
+     "repo": "shop",
+     "base": "HEAD",
+     "base_commit": "d174f4c61d1985846fe61cda78aabf9fd4370e4f",
+     "reviewed_at": "2026-11-29T21:35:51.860753+00:00",
+     "enola_version": "0.5.4",
+     "exit_code": 0,
+     "graph_snapshot_id": "sha256:ae9c975fdd6bc7168e23881a3dcc29b03c9af451b28036fd32db377513426f12",
+     "current_graph_snapshot_id": "sha256:ae9c975fdd6bc7168e23881a3dcc29b03c9af451b28036fd32db377513426f12",
+     "rule_files_changed": [],
+     "verdict": {
+      "status": "clean",
+      "policy": {
+       "fail_explainers": null,
+       "min_confidence": 1,
+       "warn_only": false
+      },
+      "census": {
+       "recorded": true,
+       "files_excluded_by_ignore": 1,
+       "dirs_excluded_by_ignore": 1,
+       "outside_graph": {
+        "imports": 1
+       },
+       "dead_exemptions": 0,
+       "unused_suppressions": 0,
+       "dynamic_feature_classes": 0
+      },
+      "law": {
+       "rules": 2,
+       "by_mode": {
+        "ratchet": 2
+       },
+       "breaches": 1,
+       "suppressed": 0,
+       "exempted": 0,
+       "excused": 0
+      },
+      "advisories": [
+       {
+        "title": "Constraint util-stays-leaf violated: app/util.reload -> app/service.load via calls",
+        "source": "constraints",
+        "description": "util must not reach service via calls, and the graph measures exactly this edge. The rule is declared, both memberships are exact, so this is a decided-rule breach, not a heuristic. Because: helpers must not know the service layer",
+        "confidence": 1,
+        "evidence": [
+         {
+          "file": "app/util.py",
+          "symbol": "app/util.reload",
+          "fact": "app/service.load",
+          "detail": "forbidden calls edge",
+          "line": 9,
+          "end_line": 12
+         }
+        ],
+        "suggested_actions": [
+         "No cut the graph can see: the far part declares no public surface and the offender's other edges name no part to move it to",
+         "Remove or reroute the edge if the rule stands",
+         "Amend the rule on its declaring page if the decision behind it changed"
+        ]
+       },
+       {
+        "title": "Dead code candidate: function app/util.reload",
+        "source": "dead-code",
+        "description": "function \"app/util.reload\" is unreferenced \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+        "confidence": 0.8,
+        "evidence": [
+         {
+          "file": "app/util.py",
+          "symbol": "app/util.reload",
+          "detail": "function \u00b7 unreferenced \u00b7 app/util.py:9",
+          "line": 9,
+          "end_line": 12
+         },
+         {
+          "symbol": "app/util.reload",
+          "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+         }
+        ],
+        "suggested_actions": [
+         "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+        ]
+       }
+      ],
+      "package_metrics": {
+       "before": {
+        "analyzed": 0,
+        "avg_instability": 0,
+        "avg_distance": 0,
+        "off_main_sequence": 0
+       },
+       "after": {
+        "analyzed": 0,
+        "avg_instability": 0,
+        "avg_distance": 0,
+        "off_main_sequence": 0
+       },
+       "worsened": 0,
+       "improved": 0
+      },
+      "edges_added": 3,
+      "edges_removed": 0,
+      "facts_added": 2,
+      "facts_removed": 0,
+      "facts_changed": 0,
+      "added_by_kind": {
+       "dependency": 1,
+       "symbol": 1
+      },
+      "edge_kinds_added": {
+       "calls": 1,
+       "declares": 1,
+       "imports": 1
+      },
+      "diff": {
+       "baseline_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/enola-base-320409919/shop",
+       "current_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/tmpqswps5ul/shop",
+       "baseline_generated_at": "2026-11-29T21:35:51Z",
+       "current_generated_at": "2026-11-29T21:35:51Z",
+       "comparability": {
+        "comparable": true
+       },
+       "facts_added": [
+        {
+         "kind": "dependency",
+         "name": "app/util -> app.service",
+         "file": "app/util.py",
+         "line": 10,
+         "repo": "shop",
+         "props": {
+          "deferred": true,
+          "from": true,
+          "language": "python",
+          "source": "internal"
+         },
+         "relations": [
+          {
+           "kind": "imports",
+           "target": "app/service"
+          }
+         ]
+        },
+        {
+         "kind": "symbol",
+         "name": "app/util.reload",
+         "file": "app/util.py",
+         "line": 9,
+         "end_line": 12,
+         "repo": "shop",
+         "props": {
+          "body_hash": "31a64932be96c598",
+          "cyclomatic": 1,
+          "exported": true,
+          "inner_hash": "d0840f83bf5f3c02",
+          "language": "python",
+          "orphan_class": "unreferenced",
+          "symbol_kind": "function"
+         },
+         "relations": [
+          {
+           "kind": "calls",
+           "target": "app/service.load"
+          },
+          {
+           "kind": "declares",
+           "target": "app"
+          }
+         ]
+        }
+       ],
+       "edges_added": [
+        {
+         "source": "app/util -> app.service",
+         "kind": "imports",
+         "target": "app/service",
+         "repo": "shop"
+        },
+        {
+         "source": "app/util.reload",
+         "kind": "calls",
+         "target": "app/service.load",
+         "repo": "shop"
+        },
+        {
+         "source": "app/util.reload",
+         "kind": "declares",
+         "target": "app",
+         "repo": "shop"
+        }
+       ],
+       "findings_new": [
+        {
+         "title": "Constraint util-stays-leaf violated: app/util.reload -> app/service.load via calls",
+         "source": "constraints",
+         "description": "util must not reach service via calls, and the graph measures exactly this edge. The rule is declared, both memberships are exact, so this is a decided-rule breach, not a heuristic. Because: helpers must not know the service layer",
+         "confidence": 1,
+         "evidence": [
+          {
+           "file": "app/util.py",
+           "symbol": "app/util.reload",
+           "fact": "app/service.load",
+           "detail": "forbidden calls edge",
+           "line": 9,
+           "end_line": 12
+          }
+         ],
+         "suggested_actions": [
+          "No cut the graph can see: the far part declares no public surface and the offender's other edges name no part to move it to",
+          "Remove or reroute the edge if the rule stands",
+          "Amend the rule on its declaring page if the decision behind it changed"
+         ]
+        },
+        {
+         "title": "Dead code candidate: function app/util.reload",
+         "source": "dead-code",
+         "description": "function \"app/util.reload\" is unreferenced \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+         "confidence": 0.8,
+         "evidence": [
+          {
+           "file": "app/util.py",
+           "symbol": "app/util.reload",
+           "detail": "function \u00b7 unreferenced \u00b7 app/util.py:9",
+           "line": 9,
+           "end_line": 12
+          },
+          {
+           "symbol": "app/util.reload",
+           "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+          }
+         ],
+         "suggested_actions": [
+          "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "where_to_look": {
+    "max_depth": 3,
+    "source": {
+     "dependents": "cognee_graph",
+     "snapshot_ids": {
+      "shop": "sha256:ae9c975fdd6bc7168e23881a3dcc29b03c9af451b28036fd32db377513426f12"
+     }
+    },
+    "impact": {
+     "dependents": 8,
+     "direct_dependents": 2,
+     "ambiguous_dependents": 0,
+     "ambiguous_direct_dependents": 0,
+     "dependents_by": {
+      "repo": {
+       "shop": 8
+      },
+      "area": {
+       "shop": 1,
+       "shop/app": 6,
+       "shop/tests": 1
+      },
+      "kind": {
+       "route": 1,
+       "symbol": 6,
+       "test_ref": 1
+      },
+      "depth": {
+       "1": 2,
+       "2": 3,
+       "3": 3
+      }
+     },
+     "ambiguous_dependents_by": {
+      "repo": {},
+      "area": {},
+      "kind": {},
+      "depth": {}
+     }
+    },
+    "changed_symbols": [
+     {
+      "id": "008d1c385fecbf4c1aa824d62a8c5279",
+      "repo": "shop",
+      "file": "app/util.py",
+      "name": "app/util.clean",
+      "kind": "function",
+      "symbol_kind": "function",
+      "line": 1,
+      "end_line": 2,
+      "body_hash": "70518e7dd9a5b98e",
+      "inner_hash": "c28505d425736122",
+      "decl_hash": null,
+      "node_id": "f6a5df9e-e59b-5a7f-9fad-438eae9c959e",
+      "changed_lines": 1,
+      "name_shared_by": 0,
+      "dependents": 9,
+      "direct_dependents": 2,
+      "ambiguous_dependents": 0,
+      "ambiguous_direct_dependents": 0,
+      "dependents_by": {
+       "repo": {
+        "shop": 9
+       },
+       "area": {
+        "shop": 1,
+        "shop/app": 7,
+        "shop/tests": 1
+       },
+       "kind": {
+        "route": 1,
+        "symbol": 7,
+        "test_ref": 1
+       },
+       "depth": {
+        "1": 2,
+        "2": 4,
+        "3": 3
+       }
+      },
+      "ambiguous_dependents_by": {
+       "repo": {},
+       "area": {},
+       "kind": {},
+       "depth": {}
+      },
+      "findings": []
+     },
+     {
+      "id": "f1bff744cf82fddf8b1d0ca6746811b6",
+      "repo": "shop",
+      "file": "app/util.py",
+      "name": "app/util.reload",
+      "kind": "function",
+      "symbol_kind": "function",
+      "line": 9,
+      "end_line": 12,
+      "body_hash": "31a64932be96c598",
+      "inner_hash": "d0840f83bf5f3c02",
+      "decl_hash": null,
+      "node_id": "eec31514-639b-570e-bf85-dd00b7811ef7",
+      "changed_lines": 4,
+      "name_shared_by": 0,
+      "dependents": 0,
+      "direct_dependents": 0,
+      "ambiguous_dependents": 0,
+      "ambiguous_direct_dependents": 0,
+      "dependents_by": {
+       "repo": {},
+       "area": {},
+       "kind": {},
+       "depth": {}
+      },
+      "ambiguous_dependents_by": {
+       "repo": {},
+       "area": {},
+       "kind": {},
+       "depth": {}
+      },
+      "findings": [
+       {
+        "list": "findings_new",
+        "index": 0,
+        "source": "constraints",
+        "title": "Constraint util-stays-leaf violated: app/util.reload -> app/service.load via calls"
+       },
+       {
+        "list": "findings_new",
+        "index": 1,
+        "source": "dead-code",
+        "title": "Dead code candidate: function app/util.reload"
+       }
+      ]
+     }
+    ],
+    "places": [
+     {
+      "symbol": "app/util.clean",
+      "repo": "shop",
+      "file": "app/util.py",
+      "line": 1,
+      "changed": true,
+      "removed": false,
+      "dependents": 9,
+      "direct_dependents": 2,
+      "ambiguous_dependents": 0,
+      "dependents_by": {
+       "repo": {
+        "shop": 9
+       },
+       "area": {
+        "shop": 1,
+        "shop/app": 7,
+        "shop/tests": 1
+       },
+       "kind": {
+        "route": 1,
+        "symbol": 7,
+        "test_ref": 1
+       },
+       "depth": {
+        "1": 2,
+        "2": 4,
+        "3": 3
+       }
+      },
+      "ambiguous_dependents_by": {
+       "repo": {},
+       "area": {},
+       "kind": {},
+       "depth": {}
+      },
+      "findings": []
+     },
+     {
+      "symbol": "app/util.reload",
+      "repo": "shop",
+      "file": "app/util.py",
+      "line": 9,
+      "changed": true,
+      "removed": false,
+      "dependents": 0,
+      "direct_dependents": 0,
+      "ambiguous_dependents": 0,
+      "dependents_by": {
+       "repo": {},
+       "area": {},
+       "kind": {},
+       "depth": {}
+      },
+      "ambiguous_dependents_by": {
+       "repo": {},
+       "area": {},
+       "kind": {},
+       "depth": {}
+      },
+      "findings": [
+       {
+        "list": "findings_new",
+        "index": 0,
+        "source": "constraints",
+        "title": "Constraint util-stays-leaf violated: app/util.reload -> app/service.load via calls"
+       },
+       {
+        "list": "findings_new",
+        "index": 1,
+        "source": "dead-code",
+        "title": "Dead code candidate: function app/util.reload"
+       }
+      ]
+     }
+    ],
+    "files_without_symbols": [
+     {
+      "file": "native/fast.zig",
+      "reason": "not_in_graph"
+     }
+    ],
+    "not_determined": [],
+    "blind_spots": {
+     "repositories": [
+      {
+       "repo": "shop",
+       "files": {
+        "seen": 7,
+        "parsed": 5,
+        "not_parsed": 2
+       },
+       "skip_causes": [
+        {
+         "cause": "claimed by python, no facts emitted",
+         "count": 1
+        }
+       ],
+       "excluded_kinds": {
+        ".zig": 1
+       },
+       "relations": {
+        "unresolved": {
+         "calls": 1,
+         "imports": 5
+        }
+       }
+      }
+     ],
+     "files": [
+      {
+       "file": "native/fast.zig",
+       "repo": "shop",
+       "cause": "no_extractor",
+       "detail": "enola has no extractor for .zig files (1 in this repository)",
+       "statement": "native/fast.zig has no symbols in the graph because enola did not parse it: enola has no extractor for .zig files (1 in this repository)."
+      }
+     ]
+    }
+   },
+   "diagram": {
+    "format": "mermaid",
+    "view": "change",
+    "source": "---\ntitle: \"review: 2 changed symbol(s), dependents within 1 of 3 hop(s)\"\n---\nflowchart LR\n    subgraph repo0[\"shop\"]\n        n8[\"+1 more in shop\"]\n    end\n    subgraph repo1[\"shop/app\"]\n        n0([\"app/util.clean (changed)\"])\n        n1([\"app/util.reload (changed, no test, 2 finding(s))\"])\n        n2>\"GET /items/{name}\"]\n        n3>\"POST /saved/{name}\"]\n        n5([\"app/service.load\"])\n        n6([\"app/util.lower\"])\n        n7[\"+3 more in shop/app\"]\n    end\n    subgraph repo2[\"shop/tests\"]\n        n4[\"tests/test_service.py\"]\n    end\n    n9[\"Not drawn: 4 dependent(s) more than 1 hop(s) away\"]\n    n5 -- \"calls\" --> n0\n    n6 -- \"calls\" --> n0\n    n1 -- \"calls\" --> n5\n    n2 -- \"2 hops\" --> n5\n    n3 -- \"3 hops\" --> n5\n    n4 -- \"calls\" --> n5\n    n5 -- \"calls\" --> n6\n    classDef dependent fill:#eef2f7,stroke:#6b7a8f\n    class n5,n6 dependent\n    classDef changed fill:#ffe8b3,stroke:#b36b00,stroke-width:3px\n    class n0 changed\n    classDef untested fill:#ffd6d6,stroke:#c0392b,stroke-width:3px\n    class n1 untested\n    classDef test fill:#d9f2d9,stroke:#2e7d32\n    class n4 test\n    classDef endpoint fill:#d6e9ff,stroke:#1f5fa8\n    class n2,n3 endpoint\n    classDef collapsed fill:#f5f5f5,stroke:#999999,stroke-dasharray:2 2\n    class n7,n8 collapsed\n    classDef note fill:#fffbe6,stroke:#999999\n    class n9 note\n    classDef finding stroke:#d64545,stroke-width:4px\n    class n1 finding\n",
+    "nodes": 10,
+    "edges": 7,
+    "bound": {
+     "diagram_depth": 1,
+     "diagram_max_nodes": 40,
+     "diagram_max_edges": 120
+    },
+    "drawn": {
+     "changed": 2,
+     "endpoints": 2,
+     "tests": 1,
+     "dependents": 2
+    },
+    "not_drawn": {
+     "nodes": 4,
+     "beyond_diagram_depth": 4,
+     "over_diagram_max_nodes": 0,
+     "edges": 0
+    },
+    "collapsed": [
+     {
+      "group": "shop/app",
+      "count": 3,
+      "changed": 0,
+      "endpoints": 0,
+      "tests": 0,
+      "dependents": 3
+     },
+     {
+      "group": "shop",
+      "count": 1,
+      "changed": 0,
+      "endpoints": 0,
+      "tests": 0,
+      "dependents": 1
+     }
+    ],
+    "legend": {
+     "changed": "a changed symbol that a test file references",
+     "untested": "a changed symbol no test file references within max_depth hops",
+     "part": "a method or constructor of a changed type, which the walk also starts from",
+     "dependent": "a symbol or fact that depends on the change",
+     "test": "a test file that references the change",
+     "endpoint": "a served route whose handler is or reaches the change",
+     "ambiguous": "dashed: reached only through a reference to a name several symbols carry",
+     "finding": "red border: a failure or new finding of the stored check verdict names it",
+     "collapsed": "what the bound keeps out of the picture, counted per package"
+    }
+   }
+  },
+  "rules": {
+   "operation": "review",
+   "reviews": [
+    {
+     "id": "95f05f0c-07f0-5fae-a3be-71edc960e3a7",
+     "repo": "shop",
+     "base": "HEAD",
+     "base_commit": "d174f4c61d1985846fe61cda78aabf9fd4370e4f",
+     "reviewed_at": "2026-11-29T21:35:51.860753+00:00",
+     "enola_version": "0.5.4",
+     "exit_code": 0,
+     "graph_snapshot_id": "sha256:ae9c975fdd6bc7168e23881a3dcc29b03c9af451b28036fd32db377513426f12",
+     "current_graph_snapshot_id": "sha256:ae9c975fdd6bc7168e23881a3dcc29b03c9af451b28036fd32db377513426f12",
+     "rule_files_changed": [],
+     "verdict": {
+      "status": "clean",
+      "policy": {
+       "fail_explainers": null,
+       "min_confidence": 1,
+       "warn_only": false
+      },
+      "census": {
+       "recorded": true,
+       "files_excluded_by_ignore": 1,
+       "dirs_excluded_by_ignore": 1,
+       "outside_graph": {
+        "imports": 1
+       },
+       "dead_exemptions": 0,
+       "unused_suppressions": 0,
+       "dynamic_feature_classes": 0
+      },
+      "law": {
+       "rules": 2,
+       "by_mode": {
+        "ratchet": 2
+       },
+       "breaches": 1,
+       "suppressed": 0,
+       "exempted": 0,
+       "excused": 0
+      },
+      "advisories": [
+       {
+        "title": "Constraint util-stays-leaf violated: app/util.reload -> app/service.load via calls",
+        "source": "constraints",
+        "description": "util must not reach service via calls, and the graph measures exactly this edge. The rule is declared, both memberships are exact, so this is a decided-rule breach, not a heuristic. Because: helpers must not know the service layer",
+        "confidence": 1,
+        "evidence": [
+         {
+          "file": "app/util.py",
+          "symbol": "app/util.reload",
+          "fact": "app/service.load",
+          "detail": "forbidden calls edge",
+          "line": 9,
+          "end_line": 12
+         }
+        ],
+        "suggested_actions": [
+         "No cut the graph can see: the far part declares no public surface and the offender's other edges name no part to move it to",
+         "Remove or reroute the edge if the rule stands",
+         "Amend the rule on its declaring page if the decision behind it changed"
+        ]
+       },
+       {
+        "title": "Dead code candidate: function app/util.reload",
+        "source": "dead-code",
+        "description": "function \"app/util.reload\" is unreferenced \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+        "confidence": 0.8,
+        "evidence": [
+         {
+          "file": "app/util.py",
+          "symbol": "app/util.reload",
+          "detail": "function \u00b7 unreferenced \u00b7 app/util.py:9",
+          "line": 9,
+          "end_line": 12
+         },
+         {
+          "symbol": "app/util.reload",
+          "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+         }
+        ],
+        "suggested_actions": [
+         "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+        ]
+       }
+      ],
+      "package_metrics": {
+       "before": {
+        "analyzed": 0,
+        "avg_instability": 0,
+        "avg_distance": 0,
+        "off_main_sequence": 0
+       },
+       "after": {
+        "analyzed": 0,
+        "avg_instability": 0,
+        "avg_distance": 0,
+        "off_main_sequence": 0
+       },
+       "worsened": 0,
+       "improved": 0
+      },
+      "edges_added": 3,
+      "edges_removed": 0,
+      "facts_added": 2,
+      "facts_removed": 0,
+      "facts_changed": 0,
+      "added_by_kind": {
+       "dependency": 1,
+       "symbol": 1
+      },
+      "edge_kinds_added": {
+       "calls": 1,
+       "declares": 1,
+       "imports": 1
+      },
+      "diff": {
+       "baseline_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/enola-base-320409919/shop",
+       "current_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/tmpqswps5ul/shop",
+       "baseline_generated_at": "2026-11-29T21:35:51Z",
+       "current_generated_at": "2026-11-29T21:35:51Z",
+       "comparability": {
+        "comparable": true
+       },
+       "facts_added": [
+        {
+         "kind": "dependency",
+         "name": "app/util -> app.service",
+         "file": "app/util.py",
+         "line": 10,
+         "repo": "shop",
+         "props": {
+          "deferred": true,
+          "from": true,
+          "language": "python",
+          "source": "internal"
+         },
+         "relations": [
+          {
+           "kind": "imports",
+           "target": "app/service"
+          }
+         ]
+        },
+        {
+         "kind": "symbol",
+         "name": "app/util.reload",
+         "file": "app/util.py",
+         "line": 9,
+         "end_line": 12,
+         "repo": "shop",
+         "props": {
+          "body_hash": "31a64932be96c598",
+          "cyclomatic": 1,
+          "exported": true,
+          "inner_hash": "d0840f83bf5f3c02",
+          "language": "python",
+          "orphan_class": "unreferenced",
+          "symbol_kind": "function"
+         },
+         "relations": [
+          {
+           "kind": "calls",
+           "target": "app/service.load"
+          },
+          {
+           "kind": "declares",
+           "target": "app"
+          }
+         ]
+        }
+       ],
+       "edges_added": [
+        {
+         "source": "app/util -> app.service",
+         "kind": "imports",
+         "target": "app/service",
+         "repo": "shop"
+        },
+        {
+         "source": "app/util.reload",
+         "kind": "calls",
+         "target": "app/service.load",
+         "repo": "shop"
+        },
+        {
+         "source": "app/util.reload",
+         "kind": "declares",
+         "target": "app",
+         "repo": "shop"
+        }
+       ],
+       "findings_new": [
+        {
+         "title": "Constraint util-stays-leaf violated: app/util.reload -> app/service.load via calls",
+         "source": "constraints",
+         "description": "util must not reach service via calls, and the graph measures exactly this edge. The rule is declared, both memberships are exact, so this is a decided-rule breach, not a heuristic. Because: helpers must not know the service layer",
+         "confidence": 1,
+         "evidence": [
+          {
+           "file": "app/util.py",
+           "symbol": "app/util.reload",
+           "fact": "app/service.load",
+           "detail": "forbidden calls edge",
+           "line": 9,
+           "end_line": 12
+          }
+         ],
+         "suggested_actions": [
+          "No cut the graph can see: the far part declares no public surface and the offender's other edges name no part to move it to",
+          "Remove or reroute the edge if the rule stands",
+          "Amend the rule on its declaring page if the decision behind it changed"
+         ]
+        },
+        {
+         "title": "Dead code candidate: function app/util.reload",
+         "source": "dead-code",
+         "description": "function \"app/util.reload\" is unreferenced \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+         "confidence": 0.8,
+         "evidence": [
+          {
+           "file": "app/util.py",
+           "symbol": "app/util.reload",
+           "detail": "function \u00b7 unreferenced \u00b7 app/util.py:9",
+           "line": 9,
+           "end_line": 12
+          },
+          {
+           "symbol": "app/util.reload",
+           "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+          }
+         ],
+         "suggested_actions": [
+          "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "diagram": {
+    "format": "mermaid",
+    "view": "rules",
+    "source": "---\ntitle: \"declared rules\"\n---\nflowchart LR\n    n0[/\"util\"\\]\n    n1[/\"service\"\\]\n    n2[/\"api\"\\]\n    n0 == \"util-stays-leaf: must not reach via calls VIOLATED: app/util.reload -#gt; app/service.load via calls\" ==x n1\n    n1 -- \"service-below-api: must not reach via calls\" --x n2\n    classDef component fill:#eef2f7,stroke:#6b7a8f\n    class n0,n1,n2 component\n    classDef finding stroke:#d64545,stroke-width:4px\n    class n0,n1 finding\n    linkStyle 0 stroke:#d64545,stroke-width:3px\n",
+    "nodes": 3,
+    "edges": 2,
+    "bound": {
+     "diagram_max_nodes": 40,
+     "diagram_max_edges": 120
+    },
+    "components": 3,
+    "rules": 2,
+    "violated": [
+     {
+      "repo": "shop",
+      "rule": "util-stays-leaf",
+      "relations": [
+       "app/util.reload -> app/service.load via calls"
+      ]
+     }
+    ],
+    "violations_without_rule": [],
+    "not_drawn": {
+     "components": 0,
+     "rules": 0
+    },
+    "legend": {
+     "component": "a declared component",
+     "finding": "red: the stored check verdict reports the rule as violated",
+     "collapsed": "what the bound keeps out of the picture, counted"
+    }
+   }
+  },
+  "capabilities": {
+   "operation": "capabilities",
+   "version": 1,
+   "operations": [
+    "architecture",
+    "ask",
+    "blame",
+    "capabilities",
+    "delta",
+    "explore",
+    "find_path",
+    "flows",
+    "history",
+    "hubs",
+    "impact_analysis",
+    "insights",
+    "locate",
+    "neighbors",
+    "query_facts",
+    "review",
+    "revision",
+    "rule_proposals",
+    "rules_for_file",
+    "search",
+    "subgraph",
+    "test_plan",
+    "traverse"
+   ],
+   "features": {
+    "docs": false,
+    "flows": true
+   },
+   "counts": {
+    "nodes": 27,
+    "edges": 22,
+    "symbols": 8,
+    "symbols_with_docs": 0,
+    "flows": 2,
+    "repositories": 1
+   },
+   "enola_versions": [
+    "0.5.4"
+   ],
+   "limits": {
+    "search": {
+     "limit": {
+      "default": 10,
+      "max": 50
+     }
+    },
+    "neighbors": {
+     "limit": {
+      "default": 50,
+      "max": 200
+     }
+    },
+    "subgraph": {
+     "seeds": 20,
+     "depth": {
+      "default": 1,
+      "max": 3
+     },
+     "max_nodes": {
+      "default": 100,
+      "max": 500
+     },
+     "max_edges": {
+      "default": 300,
+      "max": 1000
+     }
+    },
+    "flows": {
+     "limit": {
+      "default": 20,
+      "max": 50
+     }
+    },
+    "hubs": {
+     "limit": {
+      "default": 20,
+      "max": 100
+     }
+    },
+    "ask": {
+     "max_seeds": {
+      "default": 5,
+      "max": 10
+     },
+     "max_nodes": {
+      "default": 60,
+      "max": 200
+     },
+     "max_citations": {
+      "default": 25,
+      "max": 60
+     }
+    }
+   },
+   "diagram_views": {
+    "review": [
+     "change",
+     "rules"
+    ],
+    "test_plan": [
+     "change"
+    ]
+   },
+   "diagram_bounds": {
+    "diagram_depth": {
+     "default": 1,
+     "max": 10
+    },
+    "diagram_max_nodes": {
+     "default": 40,
+     "max": 200
+    },
+    "diagram_max_edges": {
+     "default": 120,
+     "max": 500
+    }
+   }
+  }
+ }
 }

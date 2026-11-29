@@ -27,7 +27,7 @@ accurately. Do not claim Cognee improved the answer merely because a search ran.
 ## Build the plan
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--json]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--report [<path>.md]] [--json]
 ```
 
 The change is the working tree (uncommitted edits included) against its merge-base
@@ -41,7 +41,10 @@ the plan off the stored code graph (dependents up to 6 hops). The report has, in
 this order:
 
 1. **Changed symbols and the tests that reference them**: each symbol with its file
-   and line, how many dependents it has, and the test files that reach it. `directly`
+   and line, how many dependents it has and in which areas (`across 3 area(s): app 8,
+   (root) 1, tests 1`; an area is a top-level directory of the repository), and the
+   test files that reach it. A line under the heading counts the dependents of the
+   change as a whole the same way. `directly`
    means the test names the symbol; `3 hops` means it reaches it through two other
    symbols, so a failure there says less about this symbol.
 2. **No test references**: the changed symbols no test file reaches within 6 hops.
@@ -75,7 +78,25 @@ repository, and say that the command is yours.
   configuration or deleted files, each with the reason. A changed test file is
   itself a test to run.
 - Untracked files are not in the diff; the report counts and names them.
+- Relay the **Blind spots** section when the plan ends with one: files enola did not
+  parse, relations it could not resolve, and each changed file that has no symbols
+  because it was not parsed. Code the graph did not see has no tests in this plan:
+  say so for a changed file named there, and do not give a cause the section does not.
 - Separate what the graph says from your own judgement of what is risky.
+
+## A report with a diagram
+
+When the user wants a picture of the change, something to post on a pull request or a
+file to keep, add `--report`. The script prints `Report: <path>`: a Markdown file with
+the plan and one Mermaid diagram the server draws (changed symbols by test coverage,
+what depends on them one hop away, the test files, the endpoints). Give the user the
+path; a terminal does not render Mermaid. The default place is the plugin's state
+directory, never the working tree; a path ending in `.md` after `--report` writes
+there instead. The server bounds the picture: relay what the report says was left out
+(`Not drawn: ...`) and do not redraw or extend it yourself. `Diagrams: this Cognee
+server draws none ...` means a newer server draws it. Nothing is posted: the report
+ends with the command to post it (`gh pr comment <n> --body-file <path>`); run it only
+when the user asks you to and names the pull request.
 
 The plan needs a local Cognee server that has the `test_plan` code operation and a
 repository indexed by path (`cognee-index-repo.sh <path>`, see the `cognee-code` skill). When

@@ -371,3 +371,113 @@ def test_the_wrapper_and_the_skill_name_the_script(suite):
     assert 'exec python3 "${SELF_DIR}/cognee-test-plan.py" "$@"' in wrapper.read_text("utf-8")
     skill = suite.scripts_dir.parent / "skills" / "cognee-test-plan" / "SKILL.md"
     assert '"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh"' in skill.read_text("utf-8")
+
+
+# -- Areas, blind spots and the report file -----------------------------------------
+
+#: What cognee 5162989a9 answered for a change to a small layered repository with two
+#: declared rules (enola 0.5.4): ``change_diagrams`` of the fixture, the ``test_plan``
+#: and ``review`` CODE operations asked for a Mermaid diagram.
+DRAWN = json.loads(FIXTURE.read_text(encoding="utf-8"))["change_diagrams"]
+
+
+@pytest.fixture
+def drawing(env):
+    """A server that groups dependents by area, reports blind spots and draws."""
+    env.draws = True
+    plan = DRAWN["test_plan"]
+
+    def recall(body):
+        query = body["code_query"]
+        if query["operation"] == "capabilities":
+            raw = {"operation": "capabilities", "operations": ["test_plan"]}
+            if env.draws:
+                raw["diagram_views"] = DRAWN["capabilities"]["diagram_views"]
+            return 200, code_rows(raw)
+        env.answer.order.append("test_plan")
+        raw = copy.deepcopy(plan)
+        if "diagram" not in query:
+            raw.pop("diagram")
+        return 200, code_rows(raw)
+
+    env.server.on("POST", RECALL, recall)
+    return env
+
+
+def test_the_plan_groups_dependents_by_area_and_lists_blind_spots(drawing, capsys):
+    assert drawing.tp.main(["main"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == (
+        "The change as a whole has 9 dependent(s) (2 directly) across 3 area(s): "
+        "app 7, (root) 1, tests 1."
+    )
+    assert out[4:7] == [
+        "- app/util.clean (function, app/util.py:1): 1 test file(s), 10 dependent(s) "
+        "across 3 area(s): app 8, (root) 1, tests 1",
+        "    tests/test_service.py (2 hops)",
+        "- app/util.reload (function, app/util.py:9): no test references it, 0 dependent(s)",
+    ]
+    start = out.index(
+        "Blind spots (what the code graph did not see, so an empty answer is not proof):"
+    )
+    assert out[start - 1] == "" and out[start + 1 :] == [
+        "  - shop: enola parsed 5 of 7 source file(s), 2 not (claimed by python, no facts "
+        "emitted: 1; no extractor for .zig: 1)",
+        "  - shop: relations to a target the graph has no fact for (a package outside the "
+        "repository, or code that was not parsed): 5 imports, 1 calls",
+        "  - native/fast.zig has no symbols in the graph because enola did not parse it: "
+        "enola has no extractor for .zig files (1 in this repository).",
+    ]
+    # No report was asked for: the server is not asked what it draws, nor for a diagram.
+    assert [body["code_query"]["operation"] for body in drawing.server.bodies(RECALL)] == [
+        "test_plan"
+    ]
+    assert "diagram" not in drawing.server.bodies(RECALL)[0]["code_query"]
+
+
+def test_report_writes_the_plan_and_the_change_diagram(drawing, capsys, tmp_path):
+    env = drawing
+    assert env.tp.main(["main", "--report"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    path = Path(out[-1][len("Report: ") :])
+    assert path == env.tp._code_report.default_path("test-plan", os.path.realpath(str(env.repo)))
+    assert path.name.startswith("test-plan-shop-")
+    assert os.path.realpath(str(env.repo)) not in os.path.realpath(str(path))
+    queries = [body["code_query"] for body in env.server.bodies(RECALL)]
+    assert [query["operation"] for query in queries] == ["capabilities", "test_plan"]
+    assert queries[1]["diagram"] == "mermaid" and "view" not in queries[1]
+    report = path.read_text(encoding="utf-8")
+    assert report.startswith(
+        "# Cognee test plan: shop against main\n\n```text\n" + "\n".join(out[:-1]) + "\n```\n"
+    )
+    assert report.count("```mermaid") == 1
+    assert "```mermaid\n" + DRAWN["test_plan"]["diagram"]["source"] + "```\n" in report
+    assert "Not drawn: 4 dependent(s) more than 1 hop(s) from the change" in report
+    assert report.rstrip("\n").endswith("    gh pr comment <n> --body-file " + str(path))
+
+    target = tmp_path / "plan.md"
+    assert env.tp.main(["--report", str(target), "main", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["diagram"]["view"] == "change"
+    assert captured.err.strip() == "Report: " + str(target)
+    assert target.read_text(encoding="utf-8").count("```mermaid") == 1
+
+
+def test_an_older_server_gets_the_plan_without_a_diagram_and_one_line(drawing, capsys):
+    env = drawing
+    env.draws = False
+    assert env.tp.main(["main", "--report"]) == 0
+    path = Path(capsys.readouterr().out.splitlines()[-1][len("Report: ") :])
+    assert "diagram" not in env.server.bodies(RECALL)[1]["code_query"]
+    report = path.read_text(encoding="utf-8")
+    assert "```mermaid" not in report
+    assert report.count("Diagrams: this Cognee server draws none") == 1
+    assert "Changed symbols and the tests that reference them" in report
+
+
+def test_a_server_without_the_new_fields_prints_the_plan_as_before(env, capsys):
+    """The recorded answer of an older server has no areas and no blind spots."""
+    assert env.tp.main(["main"]) == 0
+    out = capsys.readouterr().out
+    assert "area(s)" not in out and "Blind spots" not in out
+    assert "The change as a whole" not in out

@@ -8,7 +8,10 @@ detached copy of this script (``--run``) runs the review the way
 ``cognee-review.sh`` does (the server's ``check``, then one ``review`` search
 with the change's diff for the "Where to look" places and one ``touched``
 analysis for earlier fixes) and leaves the places for the next prompt's
-review notice. The hook itself returns at once.
+review notice. It also writes the review as a Markdown file with the server's
+diagrams of the change and of the declared rules (``cognee-review.sh
+--report``), under the plugin's state directory, and the notice names the
+path; nothing is posted. The hook itself returns at once.
 
 The review fails (a regression verdict, shown at the next prompt) when the
 change breaks a rule the repository declares: ``_review_gate.fail_on`` is its
@@ -89,7 +92,8 @@ class _CountingOpener:
 def review(repo_root: str, base: str, head: str, trigger: str, *, opener=None) -> dict:
     """Run the review and leave its places for the next prompt. Returns the
     outcome that is logged: ``{"ok", "status", "fail_on", "failures", "places",
-    "requests", "elapsed_ms"}``."""
+    "report", "diagrams", "requests", "elapsed_ms"}`` (``report``: the file was
+    written; ``diagrams``: the server draws them, None when it could not be asked)."""
     import _code_review
     import _review_gate
 
@@ -116,6 +120,9 @@ def review(repo_root: str, base: str, head: str, trigger: str, *, opener=None) -
         stored = result.get("review") or {}
         places = 0
         if result.get("exit_code") != 3:
+            import _code_analysis
+
+            draws = _code_analysis.draws_changes(rt, answer["state"]["dataset"], opener=opener)
             where = _code_review.where_to_look(
                 answer["state"],
                 rt,
@@ -123,10 +130,16 @@ def review(repo_root: str, base: str, head: str, trigger: str, *, opener=None) -
                 verdict,
                 graph_lag=answer.get("graph_lag", ""),
                 opener=opener,
+                diagram=bool(draws),
             )
-            _code_review.note_where(repo_root, stored, where)
+            written = _code_review.write_report(
+                answer["state"], rt, result, where, draws, opener=opener
+            )
+            _code_review.note_where(repo_root, stored, where, written.get("path", ""))
             places = len(_code_review.place_lines(where))
             outcome["unavailable"] = len(where["unavailable"])
+            outcome["report"] = bool(written["ok"])
+            outcome["diagrams"] = draws
         outcome.update(
             ok=True,
             status=str(verdict.get("status") or ""),

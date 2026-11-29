@@ -11,6 +11,8 @@ session is connected to:
 * ``code_operation`` runs one deterministic CODE operation (``review``,
   ``locate``, ``test_plan``, ``rule_proposals``) through ``/api/v1/recall``, as
   ``cognee-search.sh --code`` does.
+* ``draws_changes`` asks the server's ``capabilities`` whether ``review`` and
+  ``test_plan`` draw a diagram of a change (cached like the route).
 
 A server without the feature gets one message, never a traceback and never a
 silent no-op: ``supports_analyze`` reads ``/openapi.json`` for the route (a
@@ -396,3 +398,25 @@ def operation_unsupported(rt: dict, operation: str) -> None:
 def operation_known(rt: dict, operation: str) -> bool:
     """False only while the server is remembered as lacking the operation."""
     return _cached_capability(rt["service_url"], "op:" + operation) is not False
+
+
+def draws_changes(rt: dict, dataset: str, *, timeout=5.0, opener=None):
+    """Whether the server's ``review`` and ``test_plan`` draw a diagram on request.
+
+    True / False as its ``capabilities`` CODE operation says (``diagram_views``
+    names the operations that draw a view of their answer; a server older than
+    them lists none, or has no ``capabilities``), None when it could not be
+    asked. A definite answer is cached an hour per server, as ``supports_analyze``.
+    """
+    cached = _cached_capability(rt["service_url"], "diagram_views")
+    if cached is not None:
+        return bool(cached)
+    answer = code_operation(
+        rt, dataset, {"operation": "capabilities"}, timeout=timeout, opener=opener
+    )
+    if not answer["ok"] and answer["code"] != "unknown_operation":
+        return None
+    views = answer["raw"].get("diagram_views") if answer["ok"] else None
+    ok = isinstance(views, dict) and "review" in views and "test_plan" in views
+    _store_capability(rt["service_url"], "diagram_views", ok)
+    return ok

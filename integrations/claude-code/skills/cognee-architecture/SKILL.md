@@ -70,7 +70,7 @@ To review what the working tree (uncommitted edits included) did to the
 architecture since it left a base ref, run:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>] [--max-spillover <n>] [--target <symbol-or-package>]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>] [--max-spillover <n>] [--target <symbol-or-package>] [--report [<path>.md]]
 "${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" --stored
 ```
 
@@ -99,11 +99,41 @@ as it is (that part of the section could not be computed or the graph cannot say
 the verdict stands). The dependent counts are read off the stored code graph, up to
 3 hops; relay a note that other symbols share a symbol's name (its count may be
 incomplete) as written, and a line saying the section needs a newer Cognee server.
+A place line may end with the areas its dependents are in (`across 3 area(s): app 7,
+(root) 1, tests 1`; an area is a top-level directory of the repository): say which
+parts of the codebase a change reaches, not only how many symbols. Relay the "Blind
+spots" section when the report has one: it is what the code graph did not see (files
+enola did not parse, relations it could not resolve, a changed file with no symbols
+because it was not parsed). Treat an empty or short "Where to look" as weaker when
+blind spots are listed, and never say a changed file is unaffected when it is named
+there. Do not add causes the section does not give.
 Relay the "Suggested reviewers" lines when the report ends with them; when it has
 none, do not name a reviewer yourself. Lead with the line about
 changed rule files when it appears: the change then alters the rules it is graded
 by, and those edits need the user's eyes first. When the report says the graph was
 reloaded since the review, run it again before relying on it.
+
+### A report with diagrams
+
+When the user wants a picture of the change or of the rules, something to post on a
+pull request, or a file to read later, add `--report`. The script prints
+`Report: <path>`: a Markdown file with the report and two Mermaid diagrams the server
+draws, the change (changed symbols, what depends on them, the test files, the
+endpoints) and the declared rules (components and rules, a violated rule in red with
+the offending relation). A terminal does not render Mermaid, so give the user the
+path instead of pasting the diagram source, and quote a diagram only when asked. The
+default place is the plugin's state directory, never the working tree; a path ending
+in `.md` after `--report` writes there instead.
+
+The pictures are bounded by the server. Relay what the report says was left out
+(`Not drawn: ...`, `+N more in <package>`) and do not describe a bounded picture as
+the whole change. Do not redraw, extend or invent a diagram yourself. When the report
+has `Diagrams: this Cognee server draws none ...`, say a newer server draws them and
+stop there.
+
+The plugin posts nothing. The report ends with the command to post it
+(`gh pr comment <n> --body-file <path>`): show it to the user, and run it only when
+the user asks you to post the report and names the pull request.
 
 The review needs a local Cognee server with the code analysis API and a
 repository indexed by path; the script says so in one line when the server is
@@ -113,7 +143,9 @@ rule files are also shown once at the next prompt. In coding mode the plugin run
 this review by itself after a commit, a push or `gh pr create`, with the declared
 rules as its policy (`--fail-on constraints,layers,intent`;
 `COGNEE_AUTO_REVIEW_FAIL_ON` changes it), and shows its "Where to look" lines and
-suggested reviewers at the next prompt. A prompt that opens with
+suggested reviewers at the next prompt, with one line on the graph's blind spots and
+one naming the report file it wrote (`Report with diagrams ...: <path>`). Tell the
+user that path when they ask for the diagrams or the full review. A prompt that opens with
 `!! Cognee code review FAILED:` means the change broke a declared rule: tell the
 user which one before anything else, then fix the change or, when the user decides
 the rule should change, edit the rule file.

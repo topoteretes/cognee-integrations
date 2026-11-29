@@ -2,18 +2,31 @@
 """Build a test plan for the current change from the repository's code graph.
 
 Usage:
-  cognee-test-plan.py [<base-ref>] [--json]
+  cognee-test-plan.py [<base-ref>] [--report [<path>.md]] [--json]
 
 <base-ref>:  what the change is measured against (a branch, tag or commit).
              Default: the remote default branch (refs/remotes/origin/HEAD);
              required when git names none. The change is the working tree,
              uncommitted edits included, against the merge-base with it.
 --json:      print the plan as data instead of the report.
+--report:    also write the plan as a Markdown file with the server's diagram
+             of the change (Mermaid, which GitHub renders: changed symbols by
+             test coverage, what depends on them, the test files, the
+             endpoints), and print the file's path. Without a path (an
+             argument ending in .md) the file goes to the plugin's state
+             directory, one per repository and head commit, never into the
+             working tree. Nothing is posted: the file ends with the `gh pr
+             comment <n> --body-file <path>` command you can run. The server
+             bounds the diagram and the report says what the bound left out.
+             A server older than the diagrams gets the plan with one line
+             saying so.
 
 The plan lists, in this order: the symbols the change touched and, for each,
-the test files that reference it (nearest first, with the hop count); the
-changed symbols no test references; the endpoints and the flows that pass
-through the change; and what to run first.
+the test files that reference it (nearest first, with the hop count) and what
+depends on it, grouped by area (a repository's first directory); the changed
+symbols no test references; the endpoints and the flows that pass through the
+change; what to run first; and the blind spots of the code graph (files enola
+did not parse, relations it could not resolve), when the server reports any.
 
 The Cognee server computes the plan from the stored code graph: this script
 runs no enola and calls no LLM. It makes the graph current first (a working
@@ -43,6 +56,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _code_analysis
 import _code_graph
+import _code_report
 import _code_review
 
 FEATURE = "test plan"
@@ -70,6 +84,8 @@ def of_this_repository(raw: dict, repo: str) -> dict:
     lists that carry ``repo`` are filtered by it; a flow is kept when a kept
     symbol lists it, and ``run_first``, which merges the test files of every
     symbol, is put together again from the kept symbols in the server's order.
+    ``impact`` (the dependents of the whole change, grouped) and ``diagram``
+    are the server's as given, None from a server older than them.
     """
     symbols = _code_analysis.of_repo(raw.get("symbols"), repo)
     flow_ids = {flow.get("id") for symbol in symbols for flow in symbol.get("flows") or []}
@@ -83,6 +99,9 @@ def of_this_repository(raw: dict, repo: str) -> dict:
             entry["symbols"].append(symbol["name"])
     return {
         "max_depth": raw.get("max_depth"),
+        "impact": raw.get("impact") if isinstance(raw.get("impact"), dict) else None,
+        "blind_spots": _code_report.of_repo(raw.get("blind_spots"), repo),
+        "diagram": raw.get("diagram") if isinstance(raw.get("diagram"), dict) else None,
         "repositories": _code_analysis.of_repo(raw.get("repositories"), repo),
         "symbols": symbols,
         "untested": _code_analysis.of_repo(raw.get("untested"), repo),
@@ -106,8 +125,13 @@ def of_this_repository(raw: dict, repo: str) -> dict:
     }
 
 
-def build_plan(cwd: str, base: str, rt: dict, *, opener=None) -> dict:
-    """``{"ok": True, ...the plan}`` or ``{"ok": False, "code", "message"}``."""
+def build_plan(cwd: str, base: str, rt: dict, *, opener=None, diagram: bool = False) -> dict:
+    """``{"ok": True, ...the plan}`` or ``{"ok": False, "code", "message"}``.
+
+    With ``diagram`` the plan has ``draws`` (whether the server draws a change:
+    ``_code_analysis.draws_changes``) and, from a server that does, the
+    server's ``diagram`` of it, asked for in the same search.
+    """
     state, message = _code_analysis.indexed_repo(cwd, FEATURE, rt)
     if not state:
         return {"ok": False, "code": "not_indexed_by_path", "message": message}
@@ -150,8 +174,11 @@ def build_plan(cwd: str, base: str, rt: dict, *, opener=None) -> dict:
         "merge_base": merge_base,
         "untracked_files": untracked,
         "graph_lag": "",
+        "draws": None,
         **of_this_repository({}, repo),
     }
+    if diagram:
+        plan["draws"] = _code_analysis.draws_changes(rt, state["dataset"], opener=opener)
     change = _code_review.change_diff(root, merge_base)
     if not change.strip():
         return plan
@@ -164,7 +191,12 @@ def build_plan(cwd: str, base: str, rt: dict, *, opener=None) -> dict:
     answer = _code_analysis.code_operation(
         rt,
         state["dataset"],
-        {"operation": "test_plan", "repo": repo, "diff": change},
+        {
+            "operation": "test_plan",
+            "repo": repo,
+            "diff": change,
+            **({"diagram": "mermaid"} if plan["draws"] else {}),
+        },
         timeout=PLAN_TIMEOUT_SECONDS,
         opener=opener,
     )
@@ -227,6 +259,18 @@ def report(plan: dict) -> str:
             "Cognee test plan for %s: %d changed symbol(s) in %d file(s), against %s."
             % (plan["repo"], len(symbols), len(files), against)
         )
+        impact = plan.get("impact") or {}
+        areas = _code_report.area_text(impact.get("dependents_by"), plan["repo"])
+        if areas:
+            # Each dependent once, whichever changed symbols it reaches.
+            lines.append(
+                "The change as a whole has %d dependent(s) (%d directly) %s."
+                % (
+                    int(impact.get("dependents") or 0),
+                    int(impact.get("direct_dependents") or 0),
+                    areas,
+                )
+            )
         lines += ["", "Changed symbols and the tests that reference them"]
         undetermined = 0
         for symbol in symbols:
@@ -248,12 +292,14 @@ def report(plan: dict) -> str:
                 undetermined += 1
                 lines.append(head + ": tests not determined")
                 continue
+            areas = _code_report.area_text(symbol.get("dependents_by"), plan["repo"])
             lines.append(
-                "%s: %s, %d dependent(s)%s"
+                "%s: %s, %d dependent(s)%s%s"
                 % (
                     head,
                     "%d test file(s)" % len(tests) if tests else "no test references it",
                     int(symbol.get("dependents") or 0),
+                    " " + areas if areas else "",
                     " (may be incomplete, see Not determined)" if shared else "",
                 )
             )
@@ -347,37 +393,77 @@ def report(plan: dict) -> str:
     if notes:
         lines += ["", "Not determined (%d)" % len(notes)]
         lines += ["- " + note for note in notes]
+    blind = _code_report.blind_spot_lines(plan.get("blind_spots") or {})
+    if blind:
+        lines += ["", *blind]
     return "\n".join(lines)
 
 
+def write_report(plan: dict, repo_root: str, path: str = "") -> dict:
+    """Write the plan as Markdown with the server's diagram of the change:
+    ``{"ok": True, "path", "chars"}`` or ``{"ok": False, "message"}``."""
+    if plan["draws"]:
+        sections = [
+            _code_report.diagram_section("Change diagram", plan.get("diagram"))
+            or ["Change diagram: none (no change was read from the graph).", ""]
+        ]
+    elif plan["draws"] is False:
+        sections = [[_code_report.OLDER_SERVER_LINE, ""]]
+    else:
+        sections = [["Diagrams: not available (the server could not be asked).", ""]]
+    return _code_report.write_report(
+        path or _code_report.default_path("test-plan", repo_root),
+        "Cognee test plan: %s against %s" % (plan["repo"], plan["base"]),
+        report(plan),
+        sections,
+    )
+
+
 def _parse(argv: list) -> tuple:
-    base, flags = "", set()
-    for arg in argv:
+    base, flags, report_path = "", set(), ""
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
         if arg == "--json":
             flags.add(arg)
+        elif arg == "--report":
+            flags.add(arg)
+            report_path, read = _code_report.report_argument(argv, index)
+            index += read - 1
         elif arg in ("-h", "--help"):
             flags.add("--help")
         elif not arg.startswith("-") and not base:
             base = arg
         else:
             raise ValueError("unknown argument: " + arg)
-    return base, flags
+        index += 1
+    return base, flags, report_path
 
 
 def main(argv: list) -> int:
     try:
-        base, flags = _parse(argv)
+        base, flags, report_path = _parse(argv)
     except ValueError as exc:
         print("Cognee test plan: %s (see --help)" % exc, file=sys.stderr)
         return 1
     if "--help" in flags:
         print(__doc__.strip())
         return 0
-    plan = build_plan(os.getcwd(), base, _code_analysis.runtime())
+    plan = build_plan(os.getcwd(), base, _code_analysis.runtime(), diagram="--report" in flags)
     if not plan["ok"]:
         print(plan["message"])
         return 2
     print(json.dumps(plan) if "--json" in flags else report(plan))
+    if "--report" in flags:
+        root = _code_graph.git_repo_root(os.getcwd()) or os.getcwd()
+        written = write_report(plan, root, report_path)
+        # With --json the plan is the only thing on stdout.
+        print(
+            ("Report: " + written["path"])
+            if written["ok"]
+            else "Cognee test plan: " + written["message"],
+            file=sys.stderr if "--json" in flags else sys.stdout,
+        )
     return 0
 
 

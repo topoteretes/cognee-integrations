@@ -1253,3 +1253,291 @@ def test_a_regression_notice_carries_the_places_too(looking):
     text, _ = notice(env)
     assert ": REGRESSION" in text.splitlines()[0]
     assert text.endswith("Where to look:\n- a.b: new finding [cycles]")
+
+
+# -- Areas, blind spots and the report file -----------------------------------------
+
+DRAWN = RECORDED["change_diagrams"]
+
+
+def drawn_where(repo: str = "proj") -> dict:
+    """``where_to_look`` of a server that groups dependents by area and reports
+    blind spots (``change_diagrams`` of the fixture: cognee 5162989a9, enola
+    0.5.4), under this checkout's name."""
+    return json.loads(json.dumps(DRAWN["review"]["where_to_look"]).replace('"shop', '"%s' % repo))
+
+
+def test_a_place_names_the_areas_its_dependents_are_in(looking):
+    env = looking
+    env.where = drawn_where()
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    where = look(env)
+    assert env.cr.where_lines(where)[:3] == [
+        "Where to look:",
+        # The first directory of each dependent's file; (root) is the top level.
+        "  1. app/util.clean (app/util.py:1): 9 symbol(s) depend on it (2 directly) "
+        "across 3 area(s): app 7, (root) 1, tests 1",
+        "  2. app/util.reload (app/util.py:9): new finding [constraints]; new finding [dead-code]",
+    ]
+    assert where["impact"]["dependents_by"]["area"] == {"proj": 1, "proj/app": 6, "proj/tests": 1}
+
+
+def test_more_areas_than_a_line_names_are_counted(env):
+    report = env.cr._code_report
+    grouping = {"area": {"proj/a": 5, "proj/b": 4, "proj/c": 3, "proj/d": 2, "proj/e": 1, "lib": 1}}
+    assert report.area_text(grouping, "proj") == "across 6 area(s): a 5, b 4, c 3, d 2, +2 more"
+    # Another repository's area keeps its full name; a server without the grouping adds nothing.
+    assert report.area_text({"area": {"lib/core": 2, "proj": 1}}, "proj") == (
+        "across 2 area(s): lib/core 2, (root) 1"
+    )
+    assert report.area_text(None, "proj") == "" and report.area_text({"area": {}}, "proj") == ""
+
+
+def test_blind_spots_are_a_section_of_the_report(looking):
+    env = looking
+    env.where = drawn_where()
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    lines = env.cr.where_lines(look(env))
+    start = lines.index(
+        "Blind spots (what the code graph did not see, so an empty answer is not proof):"
+    )
+    assert lines[start + 1 :] == [
+        "  - proj: enola parsed 5 of 7 source file(s), 2 not (claimed by python, no facts "
+        "emitted: 1; no extractor for .zig: 1)",
+        "  - proj: relations to a target the graph has no fact for (a package outside the "
+        "repository, or code that was not parsed): 5 imports, 1 calls",
+        "  - native/fast.zig has no symbols in the graph because enola did not parse it: "
+        "enola has no extractor for .zig files (1 in this repository).",
+    ]
+
+
+def test_a_repository_the_graph_saw_whole_has_no_blind_spot_section(looking):
+    env = looking
+    env.where["blind_spots"] = {"repositories": [], "files": []}
+    assert not any(line.startswith("Blind spots") for line in env.cr.where_lines(look(env)))
+    # Another repository's blind spots are not this one's.
+    env.where["blind_spots"] = drawn_where("other")["blind_spots"]
+    assert not any(line.startswith("Blind spots") for line in env.cr.where_lines(look(env)))
+    assert env.cr._code_report.blind_spot_notice(look(env)["blind_spots"]) == ""
+
+
+def test_every_kind_of_blind_spot_has_a_line(env):
+    report = env.cr._code_report
+    spots = {
+        "repositories": [
+            {
+                "repo": "proj",
+                "parse_errors": 2,
+                "relations": {
+                    "ambiguous": {"calls": 3},
+                    "ambiguous_kept": {"calls": 1},
+                    "malformed": 4,
+                },
+                "cross_repo": {"coverage_gaps": 1, "unresolved_edges": 5},
+                "extraction": [
+                    {"name": "ruby:calls", "unresolved_calls": 7, "parsed_with_errors": ["a.rb"]}
+                ],
+            },
+            {"repo": "old", "not_recorded": ["quality", "relations"]},
+        ],
+        "files": [
+            {"file": "f%d.zig" % index, "statement": "f%d.zig was not parsed." % index}
+            for index in range(10)
+        ],
+    }
+    assert report.blind_spot_lines(spots)[1:] == [
+        "  - proj: 2 parse error(s)",
+        "  - proj: relations left out because several facts carry the target's name: 3 calls",
+        "  - proj: relations kept for each of several same-named symbols, marked ambiguous: "
+        "1 calls",
+        "  - proj: 4 relation(s) enola wrote that could not be read",
+        "  - proj: across repositories: 1 coverage gap(s), 5 unresolved edge(s)",
+        "  - proj: extractor ruby:calls: 7 unresolved_calls; 1 file(s) read only in part",
+        "  - old: not recorded at the last index, so unknown (index again to have it): "
+        "quality, relations",
+        *["  - f%d.zig was not parsed." % index for index in range(8)],
+        "  (2 more changed file(s) not parsed; --json lists all)",
+    ]
+    assert report.blind_spot_notice(spots) == (
+        "Blind spots of the code graph: 10 changed file(s) not parsed (f0.zig, f1.zig, +8 "
+        "more); 3 relation(s) not resolved; extraction quality not recorded for 1 "
+        "repository(ies). The report lists them."
+    )
+    assert report.blind_spot_lines({}) == [] and report.blind_spot_lines(None) == []
+
+
+@pytest.fixture
+def drawing(looking, script, monkeypatch):
+    """A server that draws: its ``capabilities`` list the views, its ``review``
+    answers with the fixture's diagram for the view asked."""
+    env = looking
+    monkeypatch.setattr(script._code_review, "_refresh_graph", lambda *a, **k: "")
+    env.answers["check"] = (200, check_reply(CLEAN, base_commit=env.review["base_commit"]))
+    env.where = drawn_where()
+    env.draws = True
+
+    def recall(body):
+        query = body["code_query"]
+        if query["operation"] == "capabilities":
+            views = DRAWN["capabilities"]["diagram_views"] if env.draws else None
+            raw = {"operation": "capabilities", "operations": ["review"]}
+            return 200, code_rows({**raw, "diagram_views": views} if views else raw)
+        if "diagram" in query and not env.draws:
+            return 422, {"detail": "no graph to draw", "code": "invalid_argument"}
+        raw = dict(stored(CLEAN))
+        if "diff" in query:
+            raw["where_to_look"] = env.where
+        if "diagram" in query:
+            raw["diagram"] = DRAWN["rules" if query["view"] == "rules" else "review"]["diagram"]
+        return 200, code_rows(raw)
+
+    env.recall = recall
+    return env
+
+
+def test_report_writes_the_review_and_both_diagrams_outside_the_repository(drawing, script, capsys):
+    env = drawing
+    assert script.main(["main", "--report"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1].startswith("Report: ")
+    path = Path(out[-1][len("Report: ") :])
+    head = env.cg._run_git(["rev-parse", "HEAD"], str(env.repo)).strip()
+    assert path == script._code_report.default_path("review", os.path.realpath(str(env.repo)))
+    assert path.name.startswith("review-proj-") and path.name.endswith("-%s.md" % head[:12])
+    assert os.path.realpath(str(env.repo)) not in os.path.realpath(str(path))
+    assert asked(env) == ["check", "code:capabilities", "code:review", "touched", "code:review"]
+    queries = [body["code_query"] for body in env.server.bodies(RECALL)]
+    assert (queries[1]["diagram"], queries[1]["view"]) == ("mermaid", "change")
+    assert queries[2] == {
+        "operation": "review",
+        "repo": "proj",
+        "diagram": "mermaid",
+        "view": "rules",
+    }
+
+    report = path.read_text(encoding="utf-8")
+    # The text the terminal got, then the two pictures, then how to post it.
+    printed = "\n".join(out[:-1])
+    assert report.startswith(
+        "# Cognee review: proj against main\n\n```text\n" + printed + "\n```\n"
+    )
+    assert report.index("## Change diagram") < report.index("## Rules diagram")
+    for view in ("review", "rules"):
+        assert "```mermaid\n" + DRAWN[view]["diagram"]["source"] + "```\n" in report
+    assert (
+        "10 node(s), 7 edge(s). Not drawn: 4 dependent(s) more than 1 hop(s) from the "
+        "change (per package: shop/app 3, shop 1)." in report
+    )
+    assert "Legend: changed: a changed symbol that a test file references; " in report
+    assert report.rstrip("\n").endswith("    gh pr comment <n> --body-file " + str(path))
+    assert "nothing was posted anywhere" in report and len(report) < 65536
+    assert not list(env.repo.glob("*.md"))
+
+    # Asked again within the hour, the server is not asked what it draws.
+    env.server.calls.clear()
+    assert script.main(["main", "--report"]) == 0
+    assert asked(env) == ["check", "code:review", "touched", "code:review"]
+    capsys.readouterr()
+
+
+def test_report_takes_a_path_and_keeps_json_alone_on_stdout(drawing, script, capsys, tmp_path):
+    target = tmp_path / "out" / "review.md"
+    assert script.main(["--report", str(target), "main", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["where_to_look"]["diagram"]["view"] == "change"
+    assert captured.err.strip() == "Report: " + str(target)
+    assert "gh pr comment <n> --body-file " + str(target) in target.read_text(encoding="utf-8")
+    # A base ref after --report is the base, not a path.
+    assert script.main(["--report", "main"]) == 0
+    assert capsys.readouterr().out.splitlines()[0].startswith("Cognee review: proj against main")
+    # It is a report of a review that just ran, with its places.
+    for flags in (["--stored", "--report"], ["main", "--report", "--no-where"]):
+        assert script.main(flags) == 2
+        assert "--report writes a review" in capsys.readouterr().out
+
+
+def test_an_older_server_gets_the_report_without_diagrams_and_one_line(drawing, script, capsys):
+    env = drawing
+    env.draws = False
+    assert script.main(["main", "--report"]) == 0
+    path = Path(capsys.readouterr().out.splitlines()[-1][len("Report: ") :])
+    # It is asked what it draws, and then for nothing it cannot do.
+    assert asked(env) == ["check", "code:capabilities", "code:review", "touched"]
+    assert "diagram" not in env.server.bodies(RECALL)[1]["code_query"]
+    report = path.read_text(encoding="utf-8")
+    assert "```mermaid" not in report and "## " not in report
+    assert report.count("Diagrams: this Cognee server draws none") == 1
+    assert "Where to look:" in report and "gh pr comment <n> --body-file" in report
+
+    # A server without the capabilities operation is the same, and remembered.
+    env.ca.write_json(env.ca._capabilities_path(), {})
+    env.recall = lambda body: (
+        (422, {"detail": "Unsupported", "code": "unknown_operation"})
+        if body["code_query"]["operation"] == "capabilities"
+        else (200, code_rows({**stored(CLEAN), "where_to_look": env.where}))
+    )
+    assert env.ca.draws_changes(env.rt, env.state["dataset"]) is False
+    env.server.calls.clear()
+    assert env.ca.draws_changes(env.rt, env.state["dataset"]) is False
+    assert env.server.calls == []
+
+
+def test_a_server_that_cannot_be_asked_is_not_remembered_as_old(drawing):
+    env = drawing
+    env.recall = (500, {"detail": "boom"})
+    assert env.ca.draws_changes(env.rt, env.state["dataset"]) is None
+    env.recall = None
+    env.server.on(
+        "POST",
+        RECALL,
+        (200, code_rows({"operation": "capabilities", **DRAWN["capabilities"]})),
+    )
+    assert env.ca.draws_changes(env.rt, env.state["dataset"]) is True
+
+
+def test_a_report_over_the_comment_limit_says_so(env, tmp_path):
+    report = env.cr._code_report
+    big = {"format": "mermaid", "view": "change", "source": "flowchart LR\n" + "x" * 70000}
+    written = report.write_report(
+        tmp_path / "big.md", "T", "text", [report.diagram_section("Change diagram", big)]
+    )
+    assert written["ok"] and written["chars"] > report.GITHUB_COMMENT_MAX_CHARS
+    text = (tmp_path / "big.md").read_text(encoding="utf-8")
+    assert "over GitHub's limit of 65536 for one comment" in text
+    # A path that cannot be written is a message, never an exception.
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    failed = report.write_report(tmp_path / "file" / "r.md", "T", "text", [])
+    assert not failed["ok"] and "could not write the report" in failed["message"]
+    # A block the server could not fill gives its note; no block gives nothing.
+    empty = {"format": "mermaid", "view": "rules", "source": None, "note": "No rules declared."}
+    assert report.diagram_section("Rules diagram", empty) == [
+        "## Rules diagram",
+        "",
+        "No rules declared.",
+        "",
+    ]
+    assert report.diagram_section("Rules diagram", None) == []
+
+
+def test_the_notice_names_blind_spots_and_the_report_in_one_line_each(looking):
+    env = looking
+    env.answers["check"] = (200, check_reply(CLEAN))
+    assert run(env)["ok"]
+    where = {
+        "places": [
+            {"symbol": "a.b", "file": "a.py", "line": 3, "reasons": ["new finding [cycles]"]}
+        ],
+        "blind_spots": drawn_where()["blind_spots"],
+    }
+    env.cr.note_where(str(env.repo), REVIEW, where, "/state/reports/review-proj.md")
+    env.server.on("POST", RECALL, (200, code_rows(stored(CLEAN))))
+    text, mark_shown = notice(env)
+    assert text.splitlines()[-3:] == [
+        "- a.b (a.py:3): new finding [cycles]",
+        "Blind spots of the code graph: 1 changed file(s) not parsed (native/fast.zig); "
+        "2 source file(s) not parsed; 6 relation(s) not resolved. The report lists them.",
+        "Report with diagrams (Markdown, nothing was posted): /state/reports/review-proj.md",
+    ]
+    mark_shown()
+    marker = env.ca.read_json(env.cr._marker_path(str(env.repo)))
+    assert (marker["blind"], marker["report"], marker["where"]) == ("", "", [])
