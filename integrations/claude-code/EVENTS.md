@@ -390,6 +390,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_start_lessons_failed` | `coding.start_lessons_failed` |
 | `hook:coding_file_lessons` | `coding.file_lessons` |
 | `hook:coding_file_lessons_failed` | `coding.file_lessons_failed` |
+| `hook:read_gate_refused` | `read_gate.refused` |
+| `hook:read_gate_error` | `read_gate.error` |
 | `hook:code_review_notice_deferred` | `code_review.notice_deferred` |
 | `hook:code_review_notice_failed` | `code_review.notice_failed` |
 | `hook:code_review_notice_shown` | `code_review.notice_shown` |

@@ -444,3 +444,76 @@ def test_lessons_lane_can_be_left_out(fc, repo, wire, capsys, monkeypatch):
 def test_lessons_lane_is_silent_when_coding_memory_is_off(fc, monkeypatch):
     monkeypatch.setenv("COGNEE_CODING_MEMORY", "false")
     assert fc.lessons_block(_SESSION, "/repo", "/repo/x.py", 0.0) == ""
+
+
+# ── read gate ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def big(repo):
+    path = repo / "pkg" / "big.py"
+    path.write_text("x = 1\n" * 8000, encoding="utf-8")  # 48 KB
+    return path
+
+
+def _decision(capsys) -> dict:
+    out = capsys.readouterr().out
+    return json.loads(out)["hookSpecificOutput"] if out else {}
+
+
+def test_second_whole_read_of_a_large_unchanged_file_is_refused_once(
+    fc, repo, big, wire, capsys, monkeypatch
+):
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    assert _decision(capsys).get("permissionDecision") is None  # first read goes through
+
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    refused = _decision(capsys)
+    assert refused["permissionDecision"] == "deny"
+    assert "big.py (46 KB)" in refused["permissionDecisionReason"]
+    assert "offset and limit" in refused["permissionDecisionReason"]
+
+    # Never twice in a row: the model that repeats the Read gets the file.
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    assert _decision(capsys).get("permissionDecision") is None
+
+
+def test_read_gate_lets_other_reads_through(fc, repo, big, wire, capsys, monkeypatch):
+    small = repo / "pkg" / "mod.py"
+    ranged = _payload(big, cwd=repo)
+    ranged["tool_input"]["offset"] = 100
+    ranged["tool_input"]["limit"] = 50
+    subagent = _payload(big, cwd=repo) | {"agent_id": "agent-7"}
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    capsys.readouterr()
+    for payload in (ranged, ranged, _payload(small, cwd=repo), _payload(small, cwd=repo), subagent):
+        _run(fc, monkeypatch, payload)
+        assert _decision(capsys).get("permissionDecision") is None
+
+    # A changed file is a new read.
+    big.write_text("x = 2\n" * 8000, encoding="utf-8")
+    fc.os.utime(big, ns=(1, 1))
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    assert _decision(capsys).get("permissionDecision") is None
+
+
+def test_read_gate_forgets_with_the_context_and_can_be_turned_off(
+    fc, repo, big, wire, capsys, monkeypatch, isolated_modules, suite
+):
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    capsys.readouterr()
+    # A compaction or /clear resets the ledger: the file is no longer in context.
+    sys.modules["_injection_ledger"].reset(_SESSION)
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    assert _decision(capsys).get("permissionDecision") is None
+
+    monkeypatch.setenv("COGNEE_READ_GATE", "false")
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    assert _decision(capsys).get("permissionDecision") is None
+
+
+def test_read_gate_fails_open(fc, repo, big, wire, capsys, monkeypatch):
+    _run(fc, monkeypatch, _payload(big, cwd=repo))
+    capsys.readouterr()
+    monkeypatch.setattr(fc, "resolve_session_key_from_payload", lambda payload: 1 / 0)
+    assert fc.read_gate(_payload(big, cwd=repo)) == ""

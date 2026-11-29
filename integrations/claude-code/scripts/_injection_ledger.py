@@ -122,6 +122,28 @@ def mark_lessons_shown(session_id: str, ids=(), lines=(), at_start: bool = False
         atomic_json(directory / "injected.json", data)
 
 
+def repeats_whole_read(session_id: str, key: str, signature: str) -> bool:
+    """Record a whole-file read and say whether it repeats one already in context.
+
+    True when the last recorded read of ``key`` had the same ``signature`` (the
+    file is unchanged) and was let through; that read is then marked refused,
+    so the next one is let through again. Cleared with the ledger (``reset``):
+    after a compaction or ``/clear`` the first read of a file is new.
+    """
+    directory = session_dir(session_id)
+    with file_lock(directory / "injected.lock", timeout=0.2) as acquired:
+        if not acquired:
+            raise OSError("injection ledger is busy")
+        data = _read(directory / "injected.json")
+        reads = data.get("whole_reads") if isinstance(data.get("whole_reads"), dict) else {}
+        last = reads.get(key) if isinstance(reads.get(key), dict) else {}
+        repeat = last.get("signature") == signature and not last.get("refused")
+        reads[key] = {"signature": signature, "refused": repeat}
+        data["whole_reads"] = reads
+        atomic_json(directory / "injected.json", data)
+        return repeat
+
+
 def is_guidance_section(section: dict) -> bool:
     """Active agent guidance, deduplicated by its whole current set rather than per entry."""
     return section.get("source") == "session_context"
