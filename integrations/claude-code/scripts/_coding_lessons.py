@@ -37,8 +37,6 @@ MAX_LESSONS = 5
 START_BUDGET_SECONDS = 3.0
 #: Characters of a lesson's first sentence in a "shown earlier" line.
 REFERENCE_CHARS = 100
-#: Characters of a lesson's statement in the user-visible session-start message.
-MESSAGE_STATEMENT_CHARS = 160
 PROMPT_TITLE = "=== Lessons for this prompt (Cognee) ==="
 SHOWN_EARLIER = "(shown earlier)"
 _UNBOUNDED = 10**9
@@ -178,7 +176,8 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
     """``{"context", "message", "shown", "total"}`` for SessionStart, or {} when
     there is nothing to list (no lessons, a cold cache, a server that did not answer).
 
-    ``context`` is for the model, ``message`` the compact list for the user.
+    ``context`` is for the model: whole statements with their git tags.
+    ``message`` is the user's list: one short line per lesson.
     """
     if not _coding_memory.server_supported():
         return {}
@@ -199,19 +198,18 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
             return {}
         head = (
             "Cognee lessons for this project (%d of %d, from earlier sessions in the %s dataset)"
-            % (
-                len(lines),
-                len(lessons),
-                dataset,
-            )
+            % (len(lines), len(lessons), dataset)
         )
-        short = []
-        for lesson, line in zip(chosen, lines):
-            body = _flat(lesson.get("body"))
-            tag = line[len("- " + body) :].strip()
-            if len(body) > MESSAGE_STATEMENT_CHARS:
-                body = body[: MESSAGE_STATEMENT_CHARS - 1].rstrip() + "…"
-            short.append(("- %s %s" % (body, tag)).rstrip())
+        count = (
+            "%d" % len(lines)
+            if len(lines) == len(lessons)
+            else "%d of %d" % (len(lines), len(lessons))
+        )
+        title = "Cognee: %s %s for this project" % (
+            count,
+            "lesson" if len(lessons) == 1 else "lessons",
+        )
+        short = [_message_line(lesson, line) for lesson, line in zip(chosen, lines)]
         mark_shown(session_key, chosen, at_start=True)
         hook_log(
             "coding_start_lessons",
@@ -219,13 +217,22 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
         )
         return {
             "context": "\n".join([head + ". Check them before exploring:", *lines]),
-            "message": "\n".join([head + ":", *short]),
+            "message": "\n".join([title, *short]),
             "shown": len(lines),
             "total": len(lessons),
         }
     except Exception as exc:
         hook_log("coding_start_lessons_failed", {"error": str(exc)[:200]})
         return {}
+
+
+def _message_line(lesson: dict, line: str) -> str:
+    """The user's line for a lesson: its first sentence, and the tag's markers
+    (``changed since``, ``no longer exists``) without the session and commit."""
+    tag = line[len("- " + _flat(lesson.get("body"))) :].strip()
+    markers = "; ".join(tag.strip("()").split("; ")[1:])
+    text = "- " + first_sentence(lesson.get("body"))
+    return "%s (%s)" % (text, markers) if markers else text
 
 
 def _ids(lessons: list) -> list:
