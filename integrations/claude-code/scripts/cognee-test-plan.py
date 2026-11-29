@@ -38,6 +38,7 @@ arguments, 2 the plan could not be built.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -202,10 +203,13 @@ def build_plan(
             "code": "no_merge_base",
             "message": "Cognee test plan: git finds no merge-base of %s and HEAD." % base,
         }
+    # enola writes its snapshot into the indexed repository (.enola/); it is
+    # the index's own output, never part of the change.
+    own_output = _code_graph._FINGERPRINT_PATHSPEC
     untracked = [
         path
         for path in _code_graph._run_git(
-            ["ls-files", "--others", "--exclude-standard", "-z"], root
+            ["ls-files", "--others", "--exclude-standard", "-z", *own_output], root
         ).split("\0")
         if path
     ]
@@ -222,7 +226,7 @@ def build_plan(
         "flows": [],
         "not_determined": [],
     }
-    change = _code_graph._run_git(["diff", merge_base], root)
+    change = _code_graph._run_git(["diff", merge_base, *own_output], root)
     if not change.strip():
         return plan
 
@@ -489,8 +493,8 @@ def _parse(argv: list) -> tuple:
         if arg == "--budget":
             index += 1
             budget = float(argv[index] if index < len(argv) else "")
-            if budget <= 0:
-                raise ValueError("--budget must be above 0")
+            if not math.isfinite(budget) or budget <= 0:
+                raise ValueError("--budget must be a number of seconds above 0")
         elif arg == "--json":
             flags.add(arg)
         elif arg in ("-h", "--help"):

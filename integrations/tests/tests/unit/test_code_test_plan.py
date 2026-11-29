@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -303,6 +304,21 @@ def test_no_change_says_so_and_asks_nothing(env, capsys):
     assert env.server.bodies(ANALYZE) == []
 
 
+def test_the_snapshot_enola_writes_into_the_repository_is_not_part_of_the_change(env, capsys):
+    # Untracked in one directory, committed and then rewritten in the other.
+    for directory in (".enola", ".enola-1234"):
+        (env.repo / directory).mkdir()
+        (env.repo / directory / "facts.jsonl").write_text("{}\n", encoding="utf-8")
+    git = ["git", "-C", str(env.repo)]
+    subprocess.run([*git, "add", ".enola-1234"], check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "snapshot"], check=True, capture_output=True)
+    (env.repo / ".enola-1234" / "facts.jsonl").write_text('{"a": 1}\n', encoding="utf-8")
+    plan = build(env, base="main~1")
+    assert plan["untracked_files"] == []
+    assert ".enola" not in env.server.bodies(ANALYZE)[0]["params"]["diff"]
+    assert "pricing.py" in env.server.bodies(ANALYZE)[0]["params"]["diff"]
+
+
 def test_a_change_outside_the_graph_says_so(env, capsys):
     env.recorded.outputs[0]["output"] = {
         "diff": {"side": "new", "files": [{"path": "pricing.py", "match": "no_file"}]}
@@ -356,6 +372,8 @@ def test_an_unreachable_server_fails_the_plan(env, capsys):
 
 def test_bad_arguments(env, capsys):
     assert env.tp.main(["--budget", "0"]) == 1
+    assert env.tp.main(["--budget", "nan"]) == 1
+    assert env.tp.main(["--budget", "inf"]) == 1
     assert env.tp.main(["--nope"]) == 1
     assert env.tp.main(["a", "b"]) == 1
     assert "see --help" in capsys.readouterr().err
