@@ -3416,6 +3416,9 @@ def main():
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
     print(json.dumps(output or {}))
+    import _telemetry
+
+    _telemetry.session_started(str(payload.get("source") or ""))
 
 
 def _coding_session_start(output: dict, payload: dict) -> dict:
