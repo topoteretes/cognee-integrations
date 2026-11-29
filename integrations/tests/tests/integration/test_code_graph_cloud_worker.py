@@ -182,7 +182,11 @@ def test_removing_always_takes_effect_from_the_next_session(claude, temp_home, r
     _write_env_file(temp_home, cloud.remote_url)
     _session_start(claude, temp_home, repo, cloud.remote_url)
     record = json.loads(_record_path(temp_home).read_text(encoding="utf-8"))
-    assert record["code_settings"] == dict.fromkeys(SETTINGS, "")
+    # The test environment turns coding memory off (isolation.DETERMINISTIC_ENV).
+    assert record["code_settings"] == {
+        **dict.fromkeys(SETTINGS, ""),
+        "COGNEE_CODING_MEMORY": "false",
+    }
 
     env = _run_worker(
         claude, temp_home, repo, cloud.remote_url, {"COGNEE_CODE_AUTOINDEX": "always"}
