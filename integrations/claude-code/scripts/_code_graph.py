@@ -338,8 +338,24 @@ def git_repo_root(cwd: str, timeout: float = _GIT_TIMEOUT_SECONDS, deadline=None
 # turn, forever, for every locally indexed repo (verified: two enola runs with
 # no source edit produce two different fingerprints). Excluded at the git level
 # so neither the dirty-path set nor the untracked stats can see it.
+#
+# A repository that shares its dataset with others gets the cluster snapshot in
+# <repo>/.enola-<dataset id>/ instead (cognee writes extractor_cache.json
+# there), which changes the fingerprint the same way: excluded as well.
 _ENOLA_SNAPSHOT_DIR = ".enola"
-_FINGERPRINT_PATHSPEC = ["--", ".", f":(exclude){_ENOLA_SNAPSHOT_DIR}"]
+_ENOLA_CLUSTER_PREFIX = _ENOLA_SNAPSHOT_DIR + "-"
+_FINGERPRINT_PATHSPEC = [
+    "--",
+    ".",
+    f":(exclude){_ENOLA_SNAPSHOT_DIR}",
+    f":(exclude){_ENOLA_CLUSTER_PREFIX}*",
+]
+
+
+def _is_enola_output(rel: str) -> bool:
+    """True for a path inside ``.enola/`` or a ``.enola-<dataset id>/`` directory."""
+    top = rel.split("/", 1)[0]
+    return top == _ENOLA_SNAPSHOT_DIR or top.startswith(_ENOLA_CLUSTER_PREFIX)
 
 
 def git_fingerprint(root: str) -> str:
@@ -347,8 +363,9 @@ def git_fingerprint(root: str) -> str:
 
     Covers HEAD, the dirty-path set, tracked content changes (``git diff
     HEAD``), and untracked files by (path, size, mtime) — porcelain alone
-    would miss a re-edit of an already-dirty file. The enola snapshot dir the
-    indexer itself writes is excluded (see ``_FINGERPRINT_PATHSPEC``). Returns
+    would miss a re-edit of an already-dirty file. The enola snapshot dirs the
+    indexer itself writes (``.enola``, ``.enola-<dataset id>``) are excluded
+    (see ``_FINGERPRINT_PATHSPEC``). Returns
     "" when the root is not a usable git repo; callers treat "" as "cannot
     fingerprint" and skip the freshness gate (the server-side hashes still
     dedupe).
@@ -371,7 +388,7 @@ def git_fingerprint(root: str) -> str:
         rel = line[3:].strip().strip('"')
         # Belt and braces: an older git that ignores the exclude pathspec must
         # still never let the snapshot dir drive the fingerprint.
-        if rel.rstrip("/") == _ENOLA_SNAPSHOT_DIR or rel.startswith(_ENOLA_SNAPSHOT_DIR + "/"):
+        if _is_enola_output(rel):
             continue
         path = os.path.join(root, rel)
         try:
@@ -1328,13 +1345,22 @@ def _delete_repo_state(state: dict) -> None:
 
 
 def reingest_if_changed(
-    cwd, service_url, api_key, *, opener=urllib.request.urlopen, is_local_server=None
+    cwd,
+    service_url,
+    api_key,
+    *,
+    opener=urllib.request.urlopen,
+    is_local_server=None,
+    run_in_background=True,
+    timeout=120.0,
 ) -> dict:
     """Freshness pass: re-submit the cwd's indexed repo if it changed.
 
     Returns a small outcome dict for logging; {} when there is nothing to do
     (no indexed repo for this cwd, a graph built on the other kind of server,
     or nothing new to index). Never raises — this runs on the (async) Stop hook.
+    With ``run_in_background=False`` the server answers once the graph is loaded
+    (the symbol stamps need the turn's edits in the graph before they read it).
 
     What "changed" means follows how the server reads the repo. A path is read
     in place, so the working tree is the gate. A URL is cloned, and a clone only
@@ -1383,7 +1409,9 @@ def reingest_if_changed(
             # content changed since the last load, and skips an unchanged
             # snapshot outright.
             index_vectors=bool(state.get("index_vectors")),
+            run_in_background=run_in_background,
             opener=opener,
+            timeout=timeout,
         )
         outcome = {"changed": True, "repo_root": root, "dataset": state.get("dataset")}
         if isinstance(result, dict) and result.get("ok"):
@@ -1414,6 +1442,11 @@ def reingest_if_changed(
                 if result == UNREACHABLE
                 else str(result.get("error") if isinstance(result, dict) else result)[:200]
             )
+            if isinstance(result, dict) and result.get("transient"):
+                # A timeout waiting for the answer: the run may well land, so it
+                # is not a failure and starts no backoff (do_index_repo).
+                outcome["transient"] = True
+                return outcome
             _record_retry_failure(state, outcome["error"], now)
             outcome["retry_in"] = round(retry_backoff_seconds(state["error_count"]))
         return outcome
@@ -1719,6 +1752,95 @@ def confirm_pending_index(
     state["fingerprint"] = ""
     _record_retry_failure(state, "the server's run errored", time.time())
     return {"refresh_failed": True, "dataset": state.get("dataset")}
+
+
+def graph_state(cwd, service_url, is_local_server=None) -> str:
+    """Whether the server's graph of ``cwd``'s path-indexed checkout holds the
+    working tree, without asking the server.
+
+    ``"current"``: the tree is what was last submitted and that run is
+    confirmed. ``"pending"``: it was submitted and the run is not confirmed
+    yet. ``"stale"``: the tree changed since. ``""``: no path-indexed state
+    here, or the checkout cannot be fingerprinted.
+    """
+    state = find_indexed_repo(cwd, service_url, is_local_server)
+    if not state or state.get("spec_kind") != "path":
+        return ""
+    fingerprint = _state_fingerprint(str(state.get("repo_root") or ""), False)
+    if not fingerprint:
+        return ""
+    if fingerprint != str(state.get("fingerprint") or ""):
+        return "stale"
+    return "pending" if _pending_run(state) else "current"
+
+
+def wait_for_graph(
+    cwd,
+    service_url,
+    api_key,
+    budget_seconds: float,
+    *,
+    submit: bool = True,
+    opener=urllib.request.urlopen,
+) -> bool:
+    """Make the graph of ``cwd``'s checkout hold the working tree, within
+    ``budget_seconds``; True when it does.
+
+    A changed tree is submitted in the background (``submit``), as the Stop
+    hook's refresh does, which records the run as pending; a pending run is
+    then polled until it is confirmed or the budget runs out. A run still
+    going when the budget ends is no failure: it stays pending and a later
+    call picks it up, without submitting it again. With ``submit=False`` (the
+    prompt path) nothing is submitted, and a pending run is asked about once.
+    """
+    deadline = time.monotonic() + max(0.0, budget_seconds)
+    state_now = graph_state(cwd, service_url)
+    if state_now == "current":
+        return True
+    if state_now == "stale":
+        if not submit:
+            return False
+        outcome = reingest_if_changed(
+            cwd,
+            service_url,
+            api_key,
+            opener=opener,
+            run_in_background=True,
+            timeout=max(1.0, min(10.0, deadline - time.monotonic())),
+        )
+        if not outcome.get("submitted"):
+            return False
+    state = find_indexed_repo(cwd, service_url)
+    pending = _pending_run(state)
+    if not pending:
+        return graph_state(cwd, service_url) == "current"
+    left = deadline - time.monotonic()
+    if left <= 0.5:
+        return False
+    outcome = poll_code_graph_status(
+        service_url,
+        api_key,
+        pending["dataset_id"],
+        # The prompt path asks once; the Stop path waits for the run.
+        max(0.0, left - 1.0) if submit else 0.0,
+        opener=opener,
+        interval_seconds=1.0,
+        request_timeout=max(0.5, min(5.0, left)),
+    )
+    if outcome == "errored":
+        # Settled as a failed refresh (backoff, fingerprint cleared).
+        confirm_pending_index(state, service_url, api_key, opener=opener)
+        return False
+    if outcome != "completed":
+        return False
+    state.pop("pending", None)
+    save_repo_state(state)
+    _clear_index_failure(
+        str(state.get("repo_root") or ""),
+        str(state.get("server") or ""),
+        str(state.get("spec_kind") or ""),
+    )
+    return graph_state(cwd, service_url) == "current"
 
 
 def autoindex_on_session_start(
