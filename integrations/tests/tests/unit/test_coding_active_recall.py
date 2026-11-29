@@ -48,6 +48,9 @@ def cl(suite, isolated_modules, monkeypatch, tmp_path):
     monkeypatch.setattr(cm, "server_supported", lambda: True)
     monkeypatch.setattr(cm, "project_scope", lambda *a: [])
     monkeypatch.setattr(cm, "_stamps", lambda: None)
+    # The open items have their own tests (test_coding_worklist.py).
+    module.worklist = types.SimpleNamespace(at_start=lambda cwd, deadline: {})
+    monkeypatch.setitem(sys.modules, "_worklist", module.worklist)
     module.cwd = str(tmp_path)
     return module
 
@@ -335,6 +338,24 @@ def test_session_start_leaves_out_a_lesson_that_does_not_fit(cl, monkeypatch, re
         "- Pricing rule 10",
         "- Pricing rule 8:",
     ]
+
+
+def test_session_start_adds_the_open_items_after_the_lessons(cl, monkeypatch, repo):
+    work = {"context": "OPEN ITEMS FOR MODEL", "message": "OPEN ITEMS FOR USER", "items": 2}
+    cl.worklist.at_start = lambda cwd, deadline: dict(work)
+    store(cl, monkeypatch, [pricing(9)])
+    listed = cl.at_session_start(SESSION_KEY, str(repo))
+    assert listed["context"].endswith(
+        "- Pricing rule 9: totals are rounded.\n\nOPEN ITEMS FOR MODEL"
+    )
+    assert listed["message"].endswith("\n\nOPEN ITEMS FOR USER")
+    assert listed["shown"] == 1 and listed["open_items"] == 2
+
+    # With no lesson the items are the whole start, and are not given again on resume.
+    store(cl, monkeypatch, [])
+    alone = cl.at_session_start("other-session", str(repo))
+    assert alone["context"] == "OPEN ITEMS FOR MODEL" and alone["message"] == "OPEN ITEMS FOR USER"
+    assert cl.start_list_shown("other-session")
 
 
 def test_session_start_with_a_cold_cache_lists_nothing_and_fetches_nothing(
