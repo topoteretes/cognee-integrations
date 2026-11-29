@@ -537,6 +537,24 @@ when the cache is cold (the first session after an install, or a lesson made sin
 session) the list is shorter or absent, the cache is filled in the background, and the first
 prompt's block below covers the session. A resumed session is not given the list again.
 
+**Open items across sessions.** After the lessons, SessionStart lists what earlier sessions
+of the project left open, newest first:
+
+```
+Open items from earlier sessions in this project (Cognee worklist), 2:
+- Fix the stale restock_report docstring (open since the session of 2026-11-28)
+- Merge add-restock-report into main (open since the session of 2026-11-27)
+```
+
+The server keeps this list, the plugin only reads it. When the server summarises a session
+it records the items that session left open, and it is shown the project's open items and
+decides which of them the session finished or dropped. An item stays on the list until a
+later session's summary closes it, however many sessions that takes. The plugin reads the
+summaries' metadata from the dataset listing (one request, no text is fetched) and prints
+every item that was opened and never closed. Items that do not fit 1,800 characters are
+counted, not listed. This needs a server that advertises `session_worklist_v1` in
+`/health`; on an older server there is no list.
+
 **Recall and lessons on every prompt.** A prompt that gets no lessons block is recalled for
 exactly as outside coding mode (same requests, deadline and injection budget), and gets a
 `Lessons for this prompt` list above the recall: at most five lessons, most relevant first.

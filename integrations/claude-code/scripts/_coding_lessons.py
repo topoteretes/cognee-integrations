@@ -10,6 +10,7 @@ ranking (``_coding_memory.select_lessons``):
   Only lessons whose text is already in the lesson cache are used and nothing
   is fetched: with a cold cache there is no list, and the first prompt's block
   covers the session.
+  The project's open items (``_worklist``) follow the list.
 * ``for_prompt``: up to five lessons relevant to one prompt. A lesson is
   relevant when the server's lesson recall for the prompt returns it (the
   recall ``build_block`` uses) and it shares a word with the prompt
@@ -183,15 +184,37 @@ def _line_for(cwd: str, lessons: list, deadline: float):
 
 
 def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SECONDS) -> dict:
-    """``{"context", "message", "shown", "total"}`` for SessionStart, or {} when
-    there is nothing to list (no lessons, a cold cache, a server that did not answer).
+    """``{"context", "message", "shown", "total", "open_items"}`` for SessionStart,
+    or {} when there is nothing to say (no lessons and no open items, a cold
+    cache, a server that did not answer).
 
-    ``context`` is for the model: whole statements with their git tags.
-    ``message`` is the user's list: one short line per lesson.
+    ``context`` is for the model: whole statements with their git tags, then the
+    project's open items (``_worklist``). ``message`` is the user's copy: one
+    short line per lesson and per item.
     """
     if not _coding_memory.server_supported():
         return {}
     deadline = time.monotonic() + budget
+    listed = _start_lessons(session_key, cwd, deadline)
+    import _worklist
+
+    work = _worklist.at_start(cwd, deadline)
+    if not work:
+        return listed
+    # Once per context, like the lessons: a resumed session still holds the items.
+    mark_shown(session_key, at_start=True)
+    return {
+        "context": "\n\n".join(part for part in (listed.get("context"), work["context"]) if part),
+        "message": "\n\n".join(part for part in (listed.get("message"), work["message"]) if part),
+        "shown": listed.get("shown", 0),
+        "total": listed.get("total", 0),
+        "open_items": work["items"],
+    }
+
+
+def _start_lessons(session_key: str, cwd: str, deadline: float) -> dict:
+    """The lessons part of ``at_session_start``: ``{"context", "message", "shown",
+    "total"}``, or {} without lessons."""
     try:
         dataset, _, lessons = _project_lessons(cwd, deadline, 0)
         if not lessons:
