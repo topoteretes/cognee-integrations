@@ -437,6 +437,8 @@ EVENT_NAMES = {
     "hook:coding_memory_support_check_failed": "coding.memory_support_check_failed",
     "hook:coding_payload_unreadable": "coding.payload_unreadable",
     "hook:coding_permission_check_failed": "coding.permission_check_failed",
+    "hook:coding_read": "coding.read",
+    "hook:coding_read_failed": "coding.read_failed",
     "hook:coding_recall_failed": "coding.recall_failed",
     "hook:coding_session_end_flush_failed": "coding.session_end_flush_failed",
     "hook:coding_server_mode_mismatch": "coding.server_mode_mismatch",

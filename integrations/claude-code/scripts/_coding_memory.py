@@ -1588,18 +1588,34 @@ def _fetch_order(missing: list) -> list:
     return baseline + pitfalls + later
 
 
+def _reader():
+    """The plugin's one-call read of a project's lessons (``_coding_read``), where
+    the plugin ships one and the server has the endpoint; else None, and
+    ``list_lessons`` reads the dataset listing."""
+    try:
+        import _coding_read
+    except ImportError:
+        return None
+    return _coding_read if _coding_read.available() else None
+
+
 def list_lessons(
     dataset: str, project: list, deadline: float, *, max_fetches: int = MAX_BODY_FETCHES_ON_PROMPT
 ) -> tuple:
-    """(dataset id, lessons) of this project, newest first, bodies from the cache.
+    """(dataset id, lessons) of this project, newest first.
 
-    A row is a lesson when its ``external_metadata`` has ``lesson_type`` (cognee
-    #6568). Bodies missing from the cache are fetched until ``max_fetches`` or the
-    deadline, those the block always shows first (``_fetch_order``); lessons
-    still without a body are left out this time.
+    With a reader (``_reader``) they are its one answer, statements included, and
+    ``max_fetches`` does not apply. Otherwise they come from the dataset listing,
+    bodies from the cache: a row is a lesson when its ``external_metadata`` has
+    ``lesson_type`` (cognee #6568). Bodies missing from the cache are fetched until
+    ``max_fetches`` or the deadline, those the block always shows first
+    (``_fetch_order``); lessons still without a body are left out this time.
     """
     from _plugin_common import _json_http_request
 
+    reader = _reader()
+    if reader is not None:
+        return reader.list_lessons(dataset, project, deadline)
     dataset_id = resolve_dataset_id(dataset, deadline)
     if not dataset_id:
         return "", []
@@ -2113,8 +2129,9 @@ def warm_code_graph(project_cwd: str):
 
 
 def warm_lessons(project_cwd: str) -> int:
-    """Fill the lesson cache in the background (SessionStart), so the first prompt
-    only lists the dataset and fetches nothing. Returns the lessons cached."""
+    """Read the project's lessons in the background (SessionStart). Reading the
+    dataset listing, this fills the lesson cache, so the first prompt only lists
+    the dataset and fetches nothing. Returns the lessons read."""
     deadline = time.monotonic() + 60.0
     session_id, dataset = _session()
     if not dataset:
