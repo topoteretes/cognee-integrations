@@ -126,6 +126,84 @@ def test_replace_all_covers_every_occurrence(env):
     ] == [(1, 1), (3, 3)]
 
 
+def hunk(old_start, old_lines, new_start, new_lines, *markers) -> dict:
+    return {
+        "oldStart": old_start,
+        "oldLines": old_lines,
+        "newStart": new_start,
+        "newLines": new_lines,
+        "lines": list(markers),
+    }
+
+
+def test_a_recorded_patch_places_an_edit_whose_new_text_occurs_earlier(env):
+    """The new text also sits at line 2, inside line_total; the patch says the
+    edit replaced line 8, inside discount."""
+    path = env.repo / "src" / "pricing.py"
+    path.write_text(
+        "def line_total(price, qty):\n    return price * qty\n\n\n"
+        "def discount(price, pct):\n    if pct <= 0:\n        return price\n"
+        "    return price * qty\n"
+    )
+    call = {
+        **edit(path, "    return price * qty\n", old_string="    return price * (1 - pct)\n"),
+        "patch": [hunk(5, 4, 5, 4, " ", " ", " ", "-", "+")],
+    }
+    real = os.path.realpath(path)
+    assert env.stamps.edit_locations([call], env.root) == [{"file": real, "start": 8, "end": 8}]
+    # Without a patch the duplicated text is not guessed at.
+    del call["patch"]
+    assert env.stamps.edit_locations([call], env.root) == []
+    assert env.logged == [("symbol_stamps_skipped", {"reason": "ambiguous_new_string"})]
+
+
+def test_a_later_edit_moves_an_earlier_range(env):
+    path = env.repo / "src" / "old.py"
+    path.write_text("a = 0\nb = 0\nc = 0\nd = 9\n")
+    first = {**edit(path, "d = 9"), "patch": [hunk(4, 1, 4, 1, "-", "+")]}
+    # Two lines inserted at the top push d = 9 from line 4 to line 6.
+    second = {**edit(path, "x = 1\ny = 2\na = 0"), "patch": [hunk(1, 1, 1, 3, "+", "+", " ")]}
+    real = os.path.realpath(path)
+    assert env.stamps.edit_locations([first, second], env.root) == [
+        {"file": real, "start": 1, "end": 2},
+        {"file": real, "start": 6, "end": 6},
+    ]
+
+
+def test_a_write_over_an_existing_file_covers_only_its_hunks(env):
+    path = env.repo / "src" / "old.py"
+    path.write_text("a = 1\nb = 3\nc = 1\n")
+    real = os.path.realpath(path)
+    rewrite = {
+        "name": "Write",
+        "input": {"file_path": str(path), "content": "a = 1\nb = 3\nc = 1\n"},
+        "patch": [hunk(1, 3, 1, 3, " ", "-", "+", " ")],
+        "patch_kind": "update",
+    }
+    assert env.stamps.edit_locations([rewrite], env.root) == [{"file": real, "start": 2, "end": 2}]
+    created = {**rewrite, "patch": [], "patch_kind": "create"}
+    assert env.stamps.edit_locations([created], env.root) == [{"file": real, "start": 1, "end": 3}]
+
+
+def test_the_transcript_keeps_each_edit_s_recorded_patch(env, tmp_path):
+    app = str(env.repo / "src" / "app.py")
+    records = [
+        user("ua", "Fix it", "2026-11-05T10:00:00.000Z"),
+        *tool("t1", "c1", "Edit", {"file_path": app}, "ok", "2026-11-05T10:00:10.000Z"),
+        said("aa", "Fixed.", "2026-11-05T10:01:00.000Z"),
+    ]
+    records[2]["toolUseResult"] = {
+        "type": "update",
+        "structuredPatch": [
+            {"oldStart": 2, "oldLines": 1, "newStart": 2, "newLines": 1, "lines": ["-a", "+b"]}
+        ],
+    }
+    parsed = env.cm.parse_claude(str(write_records(tmp_path / "p.jsonl", records)))
+    (call,) = parsed["calls"]
+    assert call["patch"] == [hunk(2, 1, 2, 1, "-", "+")]
+    assert call["patch_kind"] == "update"
+
+
 # -- Stamping a turn -----------------------------------------------------------------
 
 
@@ -157,16 +235,87 @@ def test_a_malformed_symbol_is_left_out_not_sent(env):
     assert out == {"u": [LINE_TOTAL]}
 
 
-def test_a_changed_tree_is_reindexed_and_waited_for_before_locate(env):
+def test_a_changed_tree_is_reindexed_in_the_background_before_locate(env):
     (env.repo / "src" / "app.py").write_text("def line_total(price, qty):\n    return 0\n")
     env.server.on("POST", RECALL, located(LINE_TOTAL))
     out = env.stamps.stamp_turns({"u": [edit(env.repo / "src" / "app.py", "return 0")]}, env.root)
     assert out == {"u": [LINE_TOTAL]}
-    assert len(env.reindexed) == 1 and env.reindexed[0]["run_in_background"] is False
-    assert env.reindexed[0]["timeout"] < env.stamps.STAMP_BUDGET_SECONDS
+    assert len(env.reindexed) == 1 and env.reindexed[0]["run_in_background"] is True
     # The fingerprint advanced: the next turn does not index again.
     env.stamps.stamp_turns({"u": [edit(env.repo / "src" / "app.py", "return 0")]}, env.root)
     assert len(env.reindexed) == 1
+
+
+def status_reply(*states):
+    """A /api/v1/datasets/status answer per call: ``states`` in turn, then the last."""
+    seen = []
+
+    def answer(_body):
+        seen.append(1)
+        state = states[min(len(seen), len(states)) - 1]
+        return 200, {"ds-1": {"code_graph_pipeline": state}}
+
+    return answer
+
+
+def test_a_run_still_loading_is_waited_for_then_stamped(env, monkeypatch):
+    """A background run is polled until it loads; no second submit and no backoff."""
+    monkeypatch.setattr(
+        env.stamps._code_graph,
+        "do_index_repo",
+        lambda *a, **k: env.reindexed.append(k) or {"ok": True, "dataset_id": "ds-1"},
+    )
+    monkeypatch.setattr(env.stamps._code_graph.time, "sleep", lambda s: None)
+    env.server.on(
+        "GET",
+        "/api/v1/datasets/status",
+        status_reply("DATASET_PROCESSING_STARTED", "DATASET_PROCESSING_COMPLETED"),
+    )
+    env.server.on("POST", RECALL, located(LINE_TOTAL))
+    (env.repo / "src" / "app.py").write_text("def line_total(price, qty):\n    return 0\n")
+    out = env.stamps.stamp_turns(
+        {"u": [edit(env.repo / "src" / "app.py", "return 0")]}, env.root, opener=env.server
+    )
+    assert out == {"u": [LINE_TOTAL]}
+    assert len(env.reindexed) == 1
+    assert env.stamps._code_graph.graph_state(env.root, env.server.url) == "current"
+    state = env.stamps._code_graph.find_indexed_repo(env.root)
+    assert not state.get("error_count")
+
+
+def test_a_run_not_loaded_within_the_budget_stays_pending_without_a_backoff(env, monkeypatch):
+    monkeypatch.setattr(
+        env.stamps._code_graph,
+        "do_index_repo",
+        lambda *a, **k: env.reindexed.append(k) or {"ok": True, "dataset_id": "ds-1"},
+    )
+    monkeypatch.setattr(env.stamps._code_graph.time, "sleep", lambda s: None)
+    env.server.on("GET", "/api/v1/datasets/status", status_reply("DATASET_PROCESSING_STARTED"))
+    (env.repo / "src" / "app.py").write_text("def line_total(price, qty):\n    return 0\n")
+    calls = {"u": [edit(env.repo / "src" / "app.py", "return 0")]}
+    assert env.stamps.stamp_turns(calls, env.root, budget=2.0, opener=env.server) == {}
+    graph = env.stamps._code_graph
+    assert graph.graph_state(env.root, env.server.url) == "pending"
+    assert not graph.find_indexed_repo(env.root).get("error_count")
+    # The next turn waits for the same run; it is not submitted again.
+    env.server.on("GET", "/api/v1/datasets/status", status_reply("DATASET_PROCESSING_COMPLETED"))
+    env.server.on("POST", RECALL, located(LINE_TOTAL))
+    assert env.stamps.stamp_turns(calls, env.root, opener=env.server) == {"u": [LINE_TOTAL]}
+    assert len(env.reindexed) == 1
+
+
+def test_a_timed_out_submit_is_no_failure(env, monkeypatch):
+    """A timeout waiting for the server's answer starts no retry backoff."""
+    graph = env.stamps._code_graph
+    monkeypatch.setattr(
+        graph,
+        "do_index_repo",
+        lambda *a, **k: {"error": "index submitted; timed out", "status": 0, "transient": True},
+    )
+    (env.repo / "src" / "app.py").write_text("x = 9\n")
+    outcome = graph.reingest_if_changed(env.root, env.server.url, "key")
+    assert outcome.get("transient") is True
+    assert not graph.find_indexed_repo(env.root).get("error_count")
 
 
 def test_a_graph_that_cannot_be_refreshed_gives_no_stamps(env, monkeypatch):
@@ -285,6 +434,14 @@ def test_any_failure_sends_the_turn_without_stamps(env, sent, transcript):
     ]
 
 
+def test_the_final_capture_at_session_end_stamps_nothing(env, sent, transcript):
+    """SessionEnd only queues: no server call, and the request goes out unstamped."""
+    env.server.on("POST", RECALL, located(LINE_TOTAL))
+    env.cm.capture(transcript, final=True)
+    assert env.server.calls == []
+    assert all("symbols" not in context for context in contexts(sent))
+
+
 def test_a_request_already_sent_is_not_stamped_again(env, sent, transcript):
     env.server.on("POST", RECALL, located(LINE_TOTAL))
     env.cm.capture(transcript)
@@ -309,10 +466,17 @@ def stamped(body, *symbols, commit, files=("src/app.py",)) -> dict:
     return {**lesson(body, commit=commit, files=files), "symbols": list(symbols)}
 
 
+def loaded(env) -> None:
+    """The graph holds the working tree (as the Stop hook or the session-start
+    warm-up leaves it): the prompt compares stamps only then."""
+    index_by_path(env.stamps._code_graph, env.repo)
+
+
 def test_a_lesson_is_marked_by_its_stamped_symbols(env):
     commit = git(env.repo, "rev-parse", "HEAD")
     (env.repo / "src" / "app.py").write_text("changed = True\n")
     git(env.repo, "commit", "-qam", "change app")
+    loaded(env)
     lessons = [
         stamped("line_total multiplies.", LINE_TOTAL, HELPER, commit=commit),
         stamped("No stamps on this one.", commit=commit),
@@ -320,7 +484,11 @@ def test_a_lesson_is_marked_by_its_stamped_symbols(env):
     gone = {k: HELPER[k] for k in ("repo", "file", "name", "kind")}
     env.server.on("POST", RECALL, located({**LINE_TOTAL, "body_hash": "cccc3333"}, missing=[gone]))
     assert env.stamps.mark_changed(lessons, env.root) is True
-    assert lessons[0]["symbol_state"] == {"changed": ["line_total"], "gone": ["Store.helper"]}
+    assert lessons[0]["symbol_state"] == {
+        "changed": ["line_total"],
+        "gone": ["Store.helper"],
+        "reverted": [],
+    }
     assert "symbol_state" not in lessons[1]
     short = git(env.repo, "rev-parse", "--short", commit)
     assert env.cm.lesson_line(lessons[0], env.root, True) == (
@@ -339,34 +507,106 @@ def test_a_lesson_is_marked_by_its_stamped_symbols(env):
     }
 
 
-def test_lessons_are_compared_with_a_graph_that_holds_the_working_tree(env, monkeypatch):
-    """A tree edited since the last index is loaded before the stamps are compared;
-    a graph that cannot be brought up to date marks nothing."""
+def test_lessons_are_compared_only_with_a_graph_that_holds_the_working_tree(env):
+    """The prompt never submits or waits for a load: a tree edited since the
+    last index marks nothing, and the lessons keep their file tags."""
     commit = git(env.repo, "rev-parse", "HEAD")
     (env.repo / "src" / "app.py").write_text("def line_total(price, qty):\n    return 1\n")
     env.server.on("POST", RECALL, located({**LINE_TOTAL, "body_hash": "cccc3333"}))
-    lessons = [stamped("line_total multiplies.", LINE_TOTAL, commit=commit)]
-    assert env.stamps.mark_changed(lessons, env.root) is True
-    assert len(env.reindexed) == 1 and env.reindexed[0]["run_in_background"] is False
-    assert lessons[0]["symbol_state"] == {"changed": ["line_total"], "gone": []}
-
-    (env.repo / "src" / "app.py").write_text("def line_total(price, qty):\n    return 2\n")
-    monkeypatch.setattr(
-        env.stamps._code_graph,
-        "do_index_repo",
-        lambda *a, **k: {"error": "HTTP 403", "status": 403},
-    )
     stale = [stamped("line_total multiplies.", LINE_TOTAL, commit=commit)]
-    env.logged.clear()
     assert env.stamps.mark_changed(stale, env.root) is False
     assert "symbol_state" not in stale[0]
+    assert env.reindexed == [] and env.server.bodies(RECALL) == []
     assert env.logged == [("symbol_marks_skipped", {"reason": "graph_not_current", "stamps": 1})]
+
+    loaded(env)
+    lessons = [stamped("line_total multiplies.", LINE_TOTAL, commit=commit)]
+    assert env.stamps.mark_changed(lessons, env.root) is True
+    assert lessons[0]["symbol_state"] == {"changed": ["line_total"], "gone": [], "reverted": []}
+
+
+def test_a_pending_run_is_asked_about_once_on_the_prompt(env):
+    graph = env.stamps._code_graph
+    state = graph.find_indexed_repo(env.root)
+    state["pending"] = {"dataset_id": "ds-1", "first": False}
+    graph.save_repo_state(state)
+    env.server.on("GET", "/api/v1/datasets/status", status_reply("DATASET_PROCESSING_STARTED"))
+    lessons = [stamped("line_total multiplies.", LINE_TOTAL, commit="abc1234")]
+    assert env.stamps.mark_changed(lessons, env.root, opener=env.server) is False
+    assert len(env.server.bodies("/api/v1/datasets/status")) == 1
+    env.server.on("GET", "/api/v1/datasets/status", status_reply("DATASET_PROCESSING_COMPLETED"))
+    env.server.on("POST", RECALL, located(LINE_TOTAL))
+    assert env.stamps.mark_changed(lessons, env.root, opener=env.server) is True
+    assert graph.graph_state(env.root, env.server.url) == "current"
+
+
+def test_a_symbol_is_compared_with_its_newest_state(env):
+    """Every state a symbol went through in the lesson's turns is kept; only a
+    change from the newest one is reported, and a return to an earlier one is
+    reported as such."""
+    a, b = {**LINE_TOTAL, "body_hash": "aaaa"}, {**LINE_TOTAL, "body_hash": "bbbb"}
+    commit = git(env.repo, "rev-parse", "HEAD")
+    loaded(env)
+    for now, expected in [
+        ("bbbb", {"changed": [], "gone": [], "reverted": []}),
+        ("aaaa", {"changed": [], "gone": [], "reverted": ["line_total"]}),
+        ("cccc", {"changed": ["line_total"], "gone": [], "reverted": []}),
+    ]:
+        env.server.on("POST", RECALL, located({**LINE_TOTAL, "body_hash": now}))
+        lessons = [stamped("line_total rounds to 2 decimals.", a, b, commit=commit)]
+        assert env.stamps.mark_changed(lessons, env.root) is True
+        assert lessons[0]["symbol_state"] == expected
+        assert len(lessons[0]["symbols"]) == 2
+    short = git(env.repo, "rev-parse", "--short", commit)
+    assert env.cm.lesson_line(
+        {**lessons[0], "symbol_state": {"changed": [], "gone": [], "reverted": ["line_total"]}},
+        env.root,
+        True,
+    ) == (
+        f"- line_total rounds to 2 decimals. (session 2026-11-01, commit {short}; "
+        "line_total reverted to an earlier version)"
+    )
+
+
+def test_a_file_without_a_stamp_keeps_its_file_tag(env):
+    """A change elsewhere in a stamped file is not reported; a file the lesson
+    names without a stamp keeps the file-level check."""
+    (env.repo / "config.yaml").write_text("tax: 0.2\n")
+    git(env.repo, "add", "-A")
+    git(env.repo, "commit", "-qm", "config")
+    commit = git(env.repo, "rev-parse", "HEAD")
+    (env.repo / "config.yaml").write_text("tax: 0.25\n")
+    with open(env.repo / "src" / "app.py", "a") as handle:
+        handle.write("\nOTHER = 1\n")
+    git(env.repo, "commit", "-qam", "tax")
+    files = ("src/app.py", "config.yaml")
+    unchanged = {"changed": [], "gone": [], "reverted": []}
+    line = env.cm.lesson_line(
+        {
+            **stamped("Tax lives in config.yaml.", LINE_TOTAL, commit=commit, files=files),
+            "symbol_state": unchanged,
+        },
+        env.root,
+        True,
+    )
+    assert line.endswith("; config.yaml changed since)")
+    assert "src/app.py" not in line
+    both = env.cm.lesson_line(
+        {
+            **stamped("Tax lives in config.yaml.", LINE_TOTAL, commit=commit, files=files),
+            "symbol_state": {**unchanged, "changed": ["line_total"]},
+        },
+        env.root,
+        True,
+    )
+    assert both.endswith("; line_total, config.yaml changed since)")
 
 
 def test_an_unchanged_stamped_symbol_leaves_the_lesson_unmarked(env):
     commit = git(env.repo, "rev-parse", "HEAD")
     (env.repo / "src" / "app.py").write_text("# a comment elsewhere in the file\n")
     git(env.repo, "commit", "-qam", "touch app")
+    loaded(env)
     lessons = [stamped("line_total multiplies.", LINE_TOTAL, commit=commit)]
     env.server.on("POST", RECALL, located(LINE_TOTAL))
     assert env.stamps.mark_changed(lessons, env.root)
@@ -383,7 +623,9 @@ def test_a_null_hash_on_either_side_cannot_tell(env):
         "POST", RECALL, located({**LINE_TOTAL, "body_hash": "x"}, {**HELPER, "body_hash": None})
     )
     assert env.stamps.mark_changed(lessons, env.root)
-    assert [item["symbol_state"] for item in lessons] == [{"changed": [], "gone": []}] * 2
+    assert [item["symbol_state"] for item in lessons] == [
+        {"changed": [], "gone": [], "reverted": []}
+    ] * 2
 
 
 @pytest.mark.parametrize(
@@ -402,6 +644,7 @@ def test_a_failed_comparison_keeps_the_file_level_marker(env, answer, reason):
     commit = git(env.repo, "rev-parse", "HEAD")
     (env.repo / "src" / "app.py").write_text("changed = True\n")
     git(env.repo, "commit", "-qam", "change app")
+    loaded(env)
     lessons = [stamped("line_total multiplies.", LINE_TOTAL, commit=commit)]
     env.server.on("POST", RECALL, answer)
     assert env.stamps.mark_changed(lessons, env.root) is False
@@ -423,6 +666,7 @@ def test_the_block_marks_the_lessons_it_shows_with_one_call(env, monkeypatch):
     commit = git(env.repo, "rev-parse", "HEAD")
     (env.repo / "src" / "app.py").write_text("changed = True\n")
     git(env.repo, "commit", "-qam", "change app")
+    loaded(env)
     lessons = [
         {
             **stamped("Run the suite first.", LINE_TOTAL, commit=commit),
