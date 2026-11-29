@@ -266,12 +266,15 @@ def test_session_start_lists_five_lessons_from_a_warm_cache(cl, monkeypatch, rep
         "src/app.py changed since)"
     )
     assert len(context) == 6
+    # The user's list is short: a count, then one sentence per lesson with the
+    # marker but no session or commit. The model's list keeps whole statements.
     message = listed["message"].splitlines()
-    assert message[0].endswith("agent_sessions dataset):")
-    assert message[2] == context[2]  # date, commit and the marker reach the user too
-    # The user's list is compact: a long statement is cut, the model's is whole.
+    assert message[0] == "Cognee: 5 of 7 lessons for this project"
+    assert message[1] == "- Tests: 12 pass."
+    assert message[2] == "- Pricing rule 9: totals are rounded. (src/app.py changed since)"
     assert wordy["body"] in listed["context"]
-    assert "word w…\n" in listed["message"] and wordy["body"] not in listed["message"]
+    assert all(len(line) <= cl.REFERENCE_CHARS + 2 for line in message[3:])
+    assert "…" in listed["message"] and wordy["body"] not in listed["message"]
 
     assert cl.start_list_shown(SESSION_KEY)
     items = cl.for_prompt(SESSION_KEY, "pricing rule", str(repo), deadline())
