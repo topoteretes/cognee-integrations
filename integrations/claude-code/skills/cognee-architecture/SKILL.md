@@ -7,9 +7,9 @@ description: >-
 when_to_use: >-
   E.g. "explain the architecture of this repo", "how is this codebase structured?",
   "where are the hotspots?", "which parts are riskiest to change?", "draw a diagram of
-  the code graph", "review my change's impact before I merge". Not for exact lookups
-  or indexing (cognee-code); proposing rules (cognee-rules); FigJam diagrams; a bug or
-  security review of a diff; or writing CLAUDE.md.
+  the code graph", "review my change's impact before I merge". Not for lookups or
+  indexing (cognee-code); rules (cognee-rules); test plans (cognee-test-plan);
+  FigJam diagrams; a bug or security review; or writing CLAUDE.md.
 ---
 
 # Explain architecture from code facts
