@@ -7,12 +7,17 @@ over the checkout's path-indexed code graph:
 
 * **At the end of a turn** (``stamp_turns``): the code graph is brought up to
   the working tree, the line ranges the turn's edit calls changed are mapped to
-  symbols, and the turn's ``context`` carries them
-  as ``symbols`` (repo, file, name, kind, body_hash). The server stores them on
-  the turn's lessons.
+  symbols, and the turn's ``context`` carries them as ``symbols``: enola's stamp
+  as the server returns it (id, repo, file, name, kind, symbol_kind, body_hash,
+  inner_hash, decl_hash). The server stores them on the turn's lessons.
 * **In the first-prompt lessons block** (``mark_changed``): one ``locate`` call
-  with the stamps of the lessons shown. A lesson is marked for a stamped symbol
-  whose body hash differs now, or that no longer exists.
+  with the stamps of the lessons shown. The server answers what became of each
+  (``current``, ``rewritten``, ``present``, ``moved``, ``gone``, ``ambiguous``)
+  and the lesson is marked for a stamped symbol that was rewritten, moved, is
+  ambiguous or is gone. A stamp stored before the id and the extra hashes
+  existed (repo, file, name, kind, body_hash) is sent as it is. A server that
+  answers no statuses is read as before: a lesson is marked for a stamped
+  symbol whose body hash differs now, or that no longer exists.
 
 Line ranges come from the edit tools' own inputs (``Edit`` / ``MultiEdit`` /
 ``Write``), not from a git diff: the range is where the edit's new text sits in
@@ -25,7 +30,9 @@ file-level marker, and one line goes to ``hook.log``.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 
 import _code_analysis
 import _code_graph
@@ -39,6 +46,12 @@ STAMP_BUDGET_SECONDS = 20.0
 #: Stamps kept per turn: the context is one JSON string on the QA entry.
 MAX_STAMPS_PER_TURN = 200
 _STAMP_KEYS = ("repo", "file", "name", "kind")
+#: Enola's fields of a stamp, kept when the server gave them. A stamp stored
+#: before they existed has none.
+_ENOLA_KEYS = ("id", "symbol_kind", "inner_hash", "decl_hash")
+_ENOLA_ID = re.compile(r"[0-9a-f]{32}")
+#: Symbols named per marker; the rest is counted ("+N more").
+MARKER_NAMES = 2
 
 
 def _runtime() -> dict:
@@ -195,7 +208,31 @@ def _well_formed(symbol) -> bool:
         return False
     if not all(isinstance(symbol.get(k), str) and symbol[k] for k in _STAMP_KEYS):
         return False
-    return symbol.get("body_hash") is None or isinstance(symbol["body_hash"], str)
+    if any(
+        symbol.get(k) is not None and not isinstance(symbol[k], str)
+        for k in ("body_hash", *_ENOLA_KEYS)
+    ):
+        return False
+    return symbol.get("id") is None or bool(_ENOLA_ID.fullmatch(symbol["id"]))
+
+
+def _stamp(symbol: dict) -> dict:
+    """A well-formed symbol as the stamp that is stored: the four naming keys and
+    ``body_hash`` always, enola's fields when the symbol has them."""
+    return {
+        **{k: symbol[k] for k in _STAMP_KEYS},
+        "body_hash": symbol.get("body_hash"),
+        **{k: symbol[k] for k in _ENOLA_KEYS if symbol.get(k) is not None},
+    }
+
+
+def _sent(stamp: dict) -> dict:
+    """A stored stamp as ``locate`` takes it: no null value (a null ``id`` is refused)."""
+    return {k: v for k, v in _stamp(stamp).items() if v is not None}
+
+
+def _key(stamp) -> str:
+    return json.dumps(stamp, sort_keys=True, default=str)
 
 
 def turn_symbols(calls: list, root: str, timeout: float = LOCATE_TIMEOUT_SECONDS, opener=None):
@@ -209,11 +246,7 @@ def turn_symbols(calls: list, root: str, timeout: float = LOCATE_TIMEOUT_SECONDS
             hook_log("symbol_stamps_skipped", {"reason": reason, "locations": len(locations)})
             return []
         # The server drops a whole list over one malformed entry: send clean ones only.
-        symbols = [
-            {**{k: s[k] for k in _STAMP_KEYS}, "body_hash": s.get("body_hash")}
-            for s in raw["symbols"]
-            if _well_formed(s)
-        ]
+        symbols = [_stamp(s) for s in raw["symbols"] if _well_formed(s)]
         return symbols[:MAX_STAMPS_PER_TURN]
     except Exception as exc:
         hook_log("symbol_stamps_skipped", {"reason": "error", "error": str(exc)[:200]})
@@ -226,10 +259,78 @@ def _short(name: str) -> str:
     return tail.split(".", 1)[1] if "." in tail else tail
 
 
+def _names(names: list, label: str) -> str:
+    """``a, b +N more <label>``; "" without names."""
+    names = list(dict.fromkeys(names))
+    if not names:
+        return ""
+    shown = ", ".join(names[:MARKER_NAMES])
+    more = len(names) - MARKER_NAMES
+    return f"{shown} +{more} more {label}" if more > 0 else f"{shown} {label}"
+
+
+def _moves(moves: list) -> list:
+    """``<name> moved to <where>`` per moved symbol, then ``+N more moved``."""
+    moves = list(dict.fromkeys(moves))
+    out = [f"{name} moved to {where}" for name, where in moves[:MARKER_NAMES]]
+    if len(moves) > MARKER_NAMES:
+        out.append(f"+{len(moves) - MARKER_NAMES} more moved")
+    return out
+
+
+def _moved_to(stamp: dict, symbol) -> str:
+    """Where a moved symbol is now: its file, or its name when the file is the same."""
+    if not isinstance(symbol, dict):
+        return ""
+    for key in ("file", "name"):
+        value = symbol.get(key)
+        if isinstance(value, str) and value and value != stamp[key]:
+            return value
+    return ""
+
+
+def _state_by_status(stamps: list, checks: dict) -> dict:
+    """``symbol_state`` of one lesson from the server's answer per stamp.
+
+    ``current`` and ``present`` (no hash to compare) mark nothing, like a stamp
+    the server did not answer for or a status this plugin does not know.
+    """
+    changed, gone, signature, body, ambiguous, moves = [], [], [], [], [], []
+    for stamp in stamps:
+        check = checks.get(_key(_sent(stamp))) or {}
+        status, name = check.get("status"), _short(stamp["name"])
+        if status == "rewritten":
+            change = check.get("change")
+            # No ``change``: one side had no inner hash to tell the two apart.
+            (signature if change == "signature" else body if change == "body" else changed).append(
+                name
+            )
+        elif status == "gone":
+            gone.append(name)
+        elif status == "ambiguous":
+            ambiguous.append(name)
+        elif status == "moved" and _moved_to(stamp, check.get("symbol")):
+            moves.append((name, _moved_to(stamp, check.get("symbol"))))
+    markers = [
+        _names(signature, "signature changed"),
+        _names(body, "body changed"),
+        *_moves(moves),
+        _names(ambiguous, "ambiguous now"),
+    ]
+    return {
+        "changed": list(dict.fromkeys(changed)),
+        "gone": list(dict.fromkeys(gone)),
+        "markers": [marker for marker in markers if marker],
+    }
+
+
 def mark_changed(lessons: list, root: str, timeout: float = LOCATE_TIMEOUT_SECONDS, opener=None):
-    """Set ``symbol_state`` (``{"changed": [...], "gone": [...]}``, short names) on
-    every lesson that has stamps. True when the stamps were compared; on any
-    failure nothing is set and False is returned."""
+    """Set ``symbol_state`` on every lesson that has stamps: ``changed`` and
+    ``gone`` (short names, tagged "changed since" and "no longer exists") and
+    ``markers``, whole phrases for the tag ("<name> signature changed", "<name>
+    body changed", "<name> moved to <file>", "<name> ambiguous now"). A server
+    without statuses gives ``changed`` and ``gone`` only. True when the stamps
+    were compared; on any failure nothing is set and False is returned."""
     try:
         stamped = [
             (lesson, [s for s in lesson.get("symbols") or [] if _well_formed(s)])
@@ -241,7 +342,7 @@ def mark_changed(lessons: list, root: str, timeout: float = LOCATE_TIMEOUT_SECON
         wanted: dict = {}
         for _, stamps in stamped:
             for stamp in stamps:
-                wanted[tuple(stamp[k] for k in _STAMP_KEYS)] = {k: stamp[k] for k in _STAMP_KEYS}
+                wanted[_key(_sent(stamp))] = _sent(stamp)
         import time
 
         # The stamps are compared with the graph, so the graph has to hold the
@@ -262,6 +363,24 @@ def mark_changed(lessons: list, root: str, timeout: float = LOCATE_TIMEOUT_SECON
         if raw is None:
             hook_log("symbol_marks_skipped", {"reason": reason, "stamps": len(wanted)})
             return False
+        if isinstance(raw.get("stamps"), list):
+            checks = {
+                _key(check["stamp"]): check
+                for check in raw["stamps"]
+                if isinstance(check, dict) and isinstance(check.get("stamp"), dict)
+            }
+            if all(check.get("status") == "gone" for check in checks.values()):
+                # A graph not mapped for locate yet reports every stamp gone:
+                # that is "cannot tell", not "every symbol is gone".
+                hook_log(
+                    "symbol_marks_skipped", {"reason": "nothing_matched", "stamps": len(wanted)}
+                )
+                return False
+            for lesson, stamps in stamped:
+                lesson["symbol_state"] = _state_by_status(stamps, checks)
+            return True
+        # A server that answers no statuses: the stamp's four naming keys and
+        # its body hash are compared with the symbols returned.
         current = {
             tuple(s[k] for k in _STAMP_KEYS): s.get("body_hash")
             for s in raw["symbols"]

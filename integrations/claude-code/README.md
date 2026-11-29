@@ -610,22 +610,40 @@ request: 1,500 characters of whole lessons not counting their git tags (at most 
 without duplicates. Each lesson
 is tagged with its session's date and commit and the files it names that changed or no longer
 exist since (read-only git; no tag for an unknown commit or outside git). A lesson that carries
-symbol stamps (below) is tagged by them instead: it names the stamped symbols whose body changed
-or that are gone, and a change elsewhere in the same file leaves it untagged. Lessons are read from the
+symbol stamps (below) is tagged by them instead: it names the stamped symbols that changed,
+moved or are gone (markers below), and a change elsewhere in the same file leaves it untagged. Lessons are read from the
 dataset listing's metadata, so only this repository's lessons are used (`project_node_sets`), and
 their bodies are cached in `~/.cognee-plugin/claude-code/coding/lessons/`, filled in the background at
 session start. A session without lessons gets no block.
 
 **Symbol stamps.** In a repository indexed by path, the QA entry's context also carries
 `symbols`: the functions, methods and classes the request's `Edit`, `MultiEdit` and `Write`
-calls changed, each with the hash of its body, from the server's `locate` code operation. The
+calls changed, from the server's `locate` code operation. A stamp is enola's own: the symbol's
+`id`, `repo`, `file`, `name`, `kind`, `symbol_kind`, and the hashes `body_hash`, `inner_hash`
+(the code after the signature) and `decl_hash` when the server has them. The
 line ranges come from the calls' own inputs (where the new text sits in the file when the
 request ends), so a deletion, an edit a later edit replaced and a change made through the shell
 add none. Before asking, the plugin re-indexes the repository if the working tree changed and
 waits for it, so the hashes are those of the edited code; the whole step has 20 seconds. The
 server stores the stamps on the request's lessons, and the memory block compares the stamps of
 the lessons it shows with the code graph in one call. The comparison reads the graph as last
-indexed. On a server without `locate`, a repository that is not indexed by path, or any failure,
+indexed. The server answers what became of each stamped symbol, and the tag says it:
+
+| Marker in the tag | Meaning |
+|---|---|
+| `restock_report moved to inventory/reports.py` | Same code under the same name in another file (or, in the same file, under the full name shown). |
+| `restock_report signature changed` | Rewritten; the code after the signature is the same. |
+| `restock_report body changed` | Rewritten; the code after the signature differs. |
+| `restock_report changed since` | Rewritten; the stamp has no `inner_hash` to tell signature from body. |
+| `restock_report ambiguous now` | Cannot be tied to one symbol (for example copied to two places and the original deleted). |
+| `restock_report no longer exists` | Not in the graph and not found elsewhere. |
+
+A marker names two symbols and counts the rest (`+1 more`). A symbol that is unchanged, or whose
+stamp has no hash to compare, gets no marker. A lesson stored before stamps carried an `id` keeps
+working: its stamp (`repo`, `file`, `name`, `kind`, `body_hash`) is sent as it is, so a move is
+still found by the body hash, and a rewrite reads `changed since`. A server that answers no
+statuses gives only `changed since` and `no longer exists`, where a moved symbol reads
+`no longer exists`. On a server without `locate`, a repository that is not indexed by path, or any failure,
 the request is sent without stamps and the lessons keep their file tags; `hook.log` gets one
 `coding.symbol_stamps_skipped` or `coding.symbol_marks_skipped` line.
 
