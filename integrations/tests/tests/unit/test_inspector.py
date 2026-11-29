@@ -28,6 +28,7 @@ def inspector(tmp_path, monkeypatch):
     module.HOOK_LOG = tmp_path / "hook.log"
     module.SERVER_LOG = tmp_path / "server.log"
     module.HOOK_TRACE_LOG = tmp_path / "hook-trace.log"
+    module.LESSON_CACHE = tmp_path / "lessons"
     module.HOOK_TRACE_SWITCH = tmp_path / "hook-trace.on"
     module.KEY_FILE = tmp_path / "api_key.json"
     return module
@@ -179,3 +180,26 @@ def test_hook_runs_are_rows_and_name_the_hook_of_each_plugin_event(inspector):
 
     inspector.HOOK_TRACE_SWITCH.write_text("")
     assert inspector.snapshot()["hook_tracing"] is True
+
+
+def test_an_event_that_names_lessons_shows_their_text_from_the_cache(inspector):
+    """The plugin logs lesson ids only; the page reads the statements from the
+    plugin's lesson cache and says so when one is not there."""
+    inspector.LESSON_CACHE.mkdir()
+    (inspector.LESSON_CACHE / "id-1.txt").write_text(
+        "Lesson-Type: state\nState-Key: footprint:pricing\n"
+        "# Session learning (session claude_x)\n\nTotals are rounded to two decimals.\n"
+    )
+    inspector.HOOK_LOG.write_text(
+        _hook("coding_start_lessons", {"shown": 2, "cached": 2, "lessons": ["id-1", "../x"]})
+        + "\n"
+        + _hook("coding_unit_captured", {"traces": 1})
+        + "\n"
+    )
+    rows = {row["title"]: row for row in inspector.hook_events()}
+    assert rows["coding_start_lessons"]["lessons"] == [
+        {"id": "id-1", "type": "state", "text": "Totals are rounded to two decimals."},
+        # An id is only ever a file name inside the cache directory.
+        {"id": "x", "type": "", "text": "(not in the plugin's lesson cache)"},
+    ]
+    assert rows["coding_unit_captured"]["lessons"] == []

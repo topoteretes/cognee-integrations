@@ -20,7 +20,9 @@ It merges five sources:
 
 Every row shows the session it belongs to. The hook filter narrows the page to one hook
 (for example `Stop`): its runs and the events those runs logged. Click a session id to show only that
-session, click a row to expand its details. "Hide routine events" drops the plugin's
+session, click a row to expand its details. An event that names lessons (the lists a
+session start and a prompt are given) shows their text under the row, read from the
+plugin's lesson cache. "Hide routine events" drops the plugin's
 bookkeeping events; "Errors only" keeps failures.
 
 ## Hook tracing
