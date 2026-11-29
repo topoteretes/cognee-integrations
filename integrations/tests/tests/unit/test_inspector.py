@@ -195,6 +195,9 @@ def test_an_event_that_names_lessons_shows_their_text_from_the_cache(inspector):
         + "\n"
         + _hook("coding_unit_captured", {"traces": 1})
         + "\n"
+        # Another event uses the same key for a count: it names no lessons.
+        + _hook("coding_lessons_warmed", {"lessons": 2, "graph_current": True})
+        + "\n"
     )
     rows = {row["title"]: row for row in inspector.hook_events()}
     assert rows["coding_start_lessons"]["lessons"] == [
@@ -203,3 +206,4 @@ def test_an_event_that_names_lessons_shows_their_text_from_the_cache(inspector):
         {"id": "x", "type": "", "text": "(not in the plugin's lesson cache)"},
     ]
     assert rows["coding_unit_captured"]["lessons"] == []
+    assert rows["coding_lessons_warmed"]["lessons"] == []

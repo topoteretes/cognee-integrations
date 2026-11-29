@@ -198,6 +198,15 @@ def _lesson(data_id: str) -> dict:
     return {"id": safe, "type": kind, "text": " ".join(body)}
 
 
+def _lessons_of(detail) -> list[dict]:
+    """The lessons an event names: a ``lessons`` list of ids. Other events use the
+    same key for a count (``coding_lessons_warmed``), which names none."""
+    ids = detail.get("lessons") if isinstance(detail, dict) else None
+    if not isinstance(ids, list):
+        return []
+    return [_lesson(data_id) for data_id in ids if isinstance(data_id, str)]
+
+
 def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
     rows, session_by_pid = [], {}
     for line in _tail(HOOK_LOG):
@@ -227,12 +236,7 @@ def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
                 "hook": _hook_of(hook_by_pid or {}, pid, str(event.get("ts") or "")[:19]),
                 "session": session,
                 "detail": detail,
-                "lessons": [
-                    _lesson(data_id)
-                    for data_id in (detail.get("lessons") if isinstance(detail, dict) else None)
-                    or []
-                    if isinstance(data_id, str)
-                ],
+                "lessons": _lessons_of(detail),
             }
         )
     # A hook process logs several lines and names its session in one of them.
