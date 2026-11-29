@@ -645,7 +645,7 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
-| `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
+| `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts and lessons about the file about to be read, injected as `additionalContext`; the [read gate](#read-gate) refuses a repeated whole read of a large unchanged file |
 | `PostToolUse` | async trace write (off in coding memory); for `Bash` in coding memory, the gate of the [automatic review](#automatic-review) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-on-by-default), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
@@ -1084,7 +1084,7 @@ already holds in full is one "shown earlier" line. The lessons come from the loc
 lesson cache (one dataset listing, no text is fetched), and this lane also answers
 for files outside an indexed repository.
 
-It is purely additive (never blocks or alters the read), deterministic (a
+The context is additive (it never alters the read), deterministic (a
 `query_facts` lookup filtered to the file — no LLM, no embedding call), and cheap: one
 request against the repo's own dataset, typically ~100 ms warm, bounded by a budget.
 Each file is served **once per session** (per `COGNEE_FILE_CONTEXT_TTL`) — the model
@@ -1100,6 +1100,24 @@ logged as `file_context_skipped` with its reason.
 | `COGNEE_FILE_CONTEXT_BUDGET` | `3.0` | Seconds for the whole hook; a lane that cannot finish inside it is dropped. |
 | `COGNEE_FILE_CONTEXT_TTL` | `1800` | Seconds before the same file is served again in the same session. |
 | `COGNEE_FILE_CONTEXT_MAX_SYMBOLS` | `40` | Cap on listed symbols (the rest is summarised as a count). |
+
+#### Read gate
+
+The same hook refuses one kind of Read: reading a large file in full a second time.
+A whole-file read (no `offset` or `limit`) of a file of 32 KB or more is refused when
+this session already read the whole file, the file has not changed since (size and
+modification time), and the context was not compacted or cleared in between. The
+model is told to read the part it needs, and that repeating the Read goes through.
+
+- A refusal is never given twice in a row for a file: the second try reads it.
+- A changed file, a read with a range, an image, a PDF and a notebook are never refused.
+- Reads are kept per agent when the hook payload names one, since a subagent has its own context.
+- Any failure lets the read through. Each refusal is logged as `read_gate_refused`.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `COGNEE_READ_GATE` | `true` | `false` turns the gate off. |
+| `COGNEE_READ_GATE_BYTES` | `32768` | Smallest file size, in bytes, the gate applies to. |
 
 ## Forget (delete) behavior
 

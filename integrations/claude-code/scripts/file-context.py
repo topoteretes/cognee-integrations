@@ -8,8 +8,8 @@ what the knowledge graph remembers about it. The
 model sees the map before the territory: it can jump to the right line
 instead of scrolling, and it knows which other files the read one leans on.
 
-Purely additive: never blocks or modifies the read (no ``permissionDecision``),
-never raises, and prints nothing when there is nothing to say. Bounded by
+The context is additive: it never modifies the read, never raises, and prints
+nothing when there is nothing to say. Bounded by
 ``COGNEE_FILE_CONTEXT_BUDGET`` (seconds) so a slow server cannot stall the
 read; a Read the model does dozens of times per turn cannot afford more.
 
@@ -37,8 +37,20 @@ Lanes (``COGNEE_FILE_CONTEXT_SCOPES``, default ``code,lessons``):
   Off by default: it is an LLM-free vector+graph search, but it costs a graph
   round trip on every first read of a file.
 
+Read gate (``COGNEE_READ_GATE``, on by default): the one case where the hook
+refuses a Read. A whole-file read (no ``offset``/``limit``) of a file of
+``COGNEE_READ_GATE_BYTES`` (32 KB) or more is refused when the same session
+already read the whole file, the file has not changed since (size and
+modification time), and the context was not compacted or cleared in between.
+The refusal tells the model to read a range, and that repeating the Read goes
+through: a refusal is never given twice in a row for a file, so a model that
+does need the file again gets it on the second try. Reads are kept per agent
+when the payload names one (a subagent has its own context). Images, PDFs and
+notebooks are left alone. Any failure lets the read through.
+
 Output: ``{"hookSpecificOutput": {"hookEventName": "PreToolUse",
-"additionalContext": ...}}`` — the documented PreToolUse shape.
+"additionalContext": ...}}`` — the documented PreToolUse shape; a refusal is
+``permissionDecision: "deny"`` with its reason.
 """
 
 from __future__ import annotations
@@ -73,6 +85,12 @@ ENV_BUDGET = "COGNEE_FILE_CONTEXT_BUDGET"
 ENV_TTL = "COGNEE_FILE_CONTEXT_TTL"
 ENV_MAX_SYMBOLS = "COGNEE_FILE_CONTEXT_MAX_SYMBOLS"
 
+ENV_READ_GATE = "COGNEE_READ_GATE"
+ENV_READ_GATE_BYTES = "COGNEE_READ_GATE_BYTES"
+
+DEFAULT_READ_GATE_BYTES = 32 * 1024
+# Read returns these as pictures, pages or cells: a range does not apply.
+_UNGATED_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".pdf", ".ipynb")
 DEFAULT_BUDGET = 3.0
 DEFAULT_TTL = 1800.0
 DEFAULT_MAX_SYMBOLS = 40
@@ -565,6 +583,60 @@ def build_context(
     return fitted if budget_stats["entries_kept"] else "", stats
 
 
+# ---------------------------------------------------------------------------
+# Read gate: a large file the context already holds, unchanged
+# ---------------------------------------------------------------------------
+
+
+def read_gate(payload: dict) -> str:
+    """The reason to refuse this Read, or "" to let it through (see the module docstring)."""
+    if os.environ.get(ENV_READ_GATE, "true").strip().lower() in ("0", "false", "no", "off"):
+        return ""
+    try:
+        tool_input = payload.get("tool_input")
+        if not isinstance(tool_input, dict):
+            return ""
+        if any(tool_input.get(name) not in (None, "") for name in ("offset", "limit", "pages")):
+            return ""
+        file_path = file_path_from(payload)
+        if not file_path or file_path.lower().endswith(_UNGATED_SUFFIXES):
+            return ""
+        if not os.path.isfile(file_path):
+            return ""
+        stat = os.stat(file_path)
+        if stat.st_size < _int_env(ENV_READ_GATE_BYTES, DEFAULT_READ_GATE_BYTES):
+            return ""
+        session_key, _source = resolve_session_key_from_payload(payload)
+        if not session_key or not _session_key_path_safe(session_key):
+            return ""
+        from _injection_ledger import repeats_whole_read
+
+        agent = str(payload.get("agent_id") or "")
+        signature = "%d:%d" % (stat.st_mtime_ns, stat.st_size)
+        if not repeats_whole_read(session_key, agent + "|" + file_path, signature):
+            return ""
+        hook_log("read_gate_refused", {"bytes": stat.st_size, "subagent": bool(agent)})
+        return (
+            "Cognee: %s (%d KB) was already read in full in this session and has not changed "
+            "since. Read the part you need with offset and limit (Grep gives the line "
+            "numbers). If you need the whole file again, repeat this Read and it goes through."
+            % (os.path.basename(file_path), stat.st_size // 1024)
+        )
+    except Exception as exc:
+        hook_log("read_gate_error", {"error": str(exc)[:200]})
+        return ""
+
+
+def _refusal(reason: str) -> dict:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
 def _int_env(name: str, default: int) -> int:
     try:
         return max(1, int(os.environ.get(name, "") or default))
@@ -660,6 +732,11 @@ def main() -> None:
     if not isinstance(payload, dict):
         return
     if str(payload.get("tool_name") or "Read") != "Read":
+        return
+    with quiet_hook_output("file-context"):
+        reason = read_gate(payload)
+    if reason:
+        print(json.dumps(_refusal(reason)))
         return
     context = ""
     try:
