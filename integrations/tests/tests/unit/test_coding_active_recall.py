@@ -4,7 +4,7 @@ and with every prompt, per-prompt recall, file context on Read.
 Coding mode keeps its one capture per request (``send-unit.py``) and reads
 again during the session:
 
-* SessionStart lists up to five of the project's lessons from the lesson cache
+* SessionStart lists up to ten of the project's lessons from the lesson cache
   (no query: the newest baseline, two pitfalls, then the newest lessons); with a
   cold cache there is no list and the first prompt's block covers it;
 * a prompt that gets no lessons block is recalled for as outside coding mode,
@@ -276,47 +276,65 @@ def test_no_file_lessons_outside_git(cl, monkeypatch, tmp_path):
 # -- Session start ---------------------------------------------------------------------
 
 
-def test_session_start_lists_five_lessons_from_a_warm_cache(cl, monkeypatch, repo):
+def test_session_start_lists_ten_lessons_from_a_warm_cache(cl, monkeypatch, repo):
     head = git(repo, "rev-parse", "HEAD")
     (repo / "src" / "app.py").write_text("x = 2\n")
-    tagged = pricing(9, commit=head, files=["src/app.py"])
-    wordy = pricing(8)
+    tagged = pricing(20, commit=head, files=["src/app.py"])
+    wordy = pricing(19)
     wordy["body"] = "Pricing " + "word " * 80 + "end."
     baseline = lesson("Tests: 12 pass.", kind="state", key="test-baseline", date="2026-11-01")
-    lessons = [tagged, wordy, *(pricing(n) for n in (7, 6, 5, 4)), baseline]
+    lessons = [tagged, wordy, *(pricing(n) for n in range(18, 8, -1)), baseline]
     asked = store(cl, monkeypatch, lessons)
 
     listed = cl.at_session_start(SESSION_KEY, str(repo))
 
     assert asked == [0]  # the cache only: nothing is fetched at session start
-    assert listed["shown"] == 5 and listed["total"] == 7
+    assert listed["shown"] == 10 and listed["total"] == 13
     context = listed["context"].splitlines()
     assert context[0] == (
-        "Cognee lessons for this project (5 of 7, from earlier sessions in the "
+        "Cognee lessons for this project (10 of 13, from earlier sessions in the "
         "agent_sessions dataset). Check them before exploring:"
     )
     # No query: the baseline first, then the newest lessons.
     assert context[1] == "- Tests: 12 pass."
     short = git(repo, "rev-parse", "--short", head)
     assert context[2] == (
-        f"- Pricing rule 9: totals are rounded. (session 2026-11-09, commit {short}; "
+        f"- Pricing rule 20: totals are rounded. (session 2026-11-20, commit {short}; "
         "src/app.py changed since)"
     )
-    assert len(context) == 6
+    assert len(context) == 11
+    assert context[-1].startswith("- Pricing rule 12:")  # 11, 10 and 9 are not listed
     # The user's list is short: a count, then one sentence per lesson with the
     # marker but no session or commit. The model's list keeps whole statements.
     message = listed["message"].splitlines()
-    assert message[0] == "Cognee: 5 of 7 lessons for this project"
+    assert message[0] == "Cognee: 10 of 13 lessons for this project"
     assert message[1] == "- Tests: 12 pass."
-    assert message[2] == "- Pricing rule 9: totals are rounded. (src/app.py changed since)"
+    assert message[2] == "- Pricing rule 20: totals are rounded. (src/app.py changed since)"
     assert wordy["body"] in listed["context"]
     assert all(len(line) <= cl.REFERENCE_CHARS + 2 for line in message[3:])
     assert "…" in listed["message"] and wordy["body"] not in listed["message"]
 
     assert cl.start_list_shown(SESSION_KEY)
+    # A listed lesson is a reference line on a later prompt; one that was not is full.
+    store(cl, monkeypatch, lessons, recalled=[tagged["body"], lessons[-2]["body"]])
     items = cl.for_prompt(SESSION_KEY, "pricing rule", str(repo), deadline())
-    assert [item["full"] for item in items if item["lesson"]["data_id"] == "id-9"] == [False]
-    assert any(item["full"] for item in items)  # id-5 and id-4 were not listed
+    assert {item["lesson"]["data_id"]: item["full"] for item in items} == {
+        "id-20": False,
+        "id-9": True,
+    }
+
+
+def test_session_start_leaves_out_a_lesson_that_does_not_fit(cl, monkeypatch, repo):
+    """The model's list has a size cap; a lesson left out takes its line with it."""
+    huge = pricing(9)
+    huge["body"] = "Pricing " + "word " * 900 + "end."
+    store(cl, monkeypatch, [pricing(10), huge, pricing(8)])
+    listed = cl.at_session_start(SESSION_KEY, str(repo))
+    assert listed["shown"] == 2 and huge["body"] not in listed["context"]
+    assert [line[:17] for line in listed["message"].splitlines()[1:]] == [
+        "- Pricing rule 10",
+        "- Pricing rule 8:",
+    ]
 
 
 def test_session_start_with_a_cold_cache_lists_nothing_and_fetches_nothing(

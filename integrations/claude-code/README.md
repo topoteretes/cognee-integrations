@@ -516,7 +516,7 @@ a session:
 
 | During the session | Coding mode |
 |---|---|
-| Lessons at session start | on: up to five, from the lesson cache |
+| Lessons at session start | on: up to ten, from the lesson cache |
 | Recall on every prompt, with the prompt's lessons | on, as outside coding mode (the first prompt gets the lessons block instead) |
 | File context on `Read` | on, as outside coding mode (`COGNEE_FILE_CONTEXT`) |
 | Automatic code review after a commit, a push or `gh pr create` | on ([below](#automatic-review)); `COGNEE_AUTO_REVIEW=false` turns it off |
@@ -529,7 +529,7 @@ a session:
 In cloud mode Cognee still turns Claude's native auto memory off, as outside coding mode; set
 `COGNEE_DISABLE_AUTO_MEMORY=false` to keep it.
 
-**Lessons at session start.** SessionStart lists up to five of the project's lessons, for
+**Lessons at session start.** SessionStart lists up to ten of the project's lessons, for
 the model (the hook's context) and for you (the session-start message): the newest
 `test-baseline`, the two newest pitfalls, then the newest lessons, each with its date, commit
 and what changed since. They are read from the lesson cache only, in at most three seconds;
