@@ -130,6 +130,9 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:drain_backoff_write_failed` | `drain.backoff_write_failed` |
 | `hook:drain_lock_error` | `drain.lock_error` |
 | `hook:drain_lock_release_failed` | `drain.lock_release_failed` |
+| `hook:edit_guidance_error` | `edit_guidance.error` |
+| `hook:edit_guidance_injected` | `edit_guidance.injected` |
+| `hook:edit_guidance_skipped` | `edit_guidance.skipped` |
 | `hook:endpoint_mode_selected` | `endpoint.mode_selected` |
 | `hook:env_file_template_created` | `env.file_template_created` |
 | `hook:exit_watcher_already_running` | `exit.watcher_already_running` |

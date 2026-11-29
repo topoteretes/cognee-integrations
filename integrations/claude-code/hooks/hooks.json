@@ -44,6 +44,17 @@
             "statusMessage": "Cognee: file context..."
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/edit-guidance.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/edit-guidance.py\"",
+            "timeout": 10,
+            "statusMessage": "Cognee: rules for this file..."
+          }
+        ]
       }
     ],
     "PostToolUse": [
