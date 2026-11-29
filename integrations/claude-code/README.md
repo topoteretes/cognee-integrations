@@ -592,6 +592,13 @@ to leave (the server was unreachable, or refused the writes) is logged as `deliv
 stays counted as "awaiting replay" in the prompt header, and is delivered and improved by a
 background worker at the next session start on the same server.
 
+**A server that stays down is retried for five minutes.** While a local server does not
+answer, each write hook checks it again (at most every ten seconds) and buffers the entry.
+After five minutes without an answer the session stops checking: hooks buffer at once and
+wait on nothing, and one `delivery_retry_stopped` line is logged. Nothing buffered is
+dropped. The next session start tries the server again. `COGNEE_DELIVERY_RETRY_SECONDS`
+changes the five minutes.
+
 **One memory block per session.** The first prompt of a session that got no list at session
 start, and the first one after a compaction, gets a block of about 2,000 characters instead
 of a recall:

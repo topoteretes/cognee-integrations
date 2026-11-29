@@ -4365,6 +4365,23 @@ def server_ready_hint(service_url: str = "") -> bool:
 # one probe per backoff window across all hooks, not one per tool call.
 _PROBE_FAIL_MEMO = _PLUGIN_DIR / "probe-fail.json"
 _PROBE_FAIL_BACKOFF_SECONDS = 10.0
+#: How long a session keeps trying a local server that does not answer. After
+#: that the hooks stop probing it: writes go straight to the replay buffer and
+#: nothing is retried until the next session start, which tries again
+#: (``reset_delivery_retries``). Nothing queued is dropped.
+_DELIVERY_RETRY_SECONDS = 300.0
+
+
+def delivery_retry_seconds() -> float:
+    return _float_env("COGNEE_DELIVERY_RETRY_SECONDS", _DELIVERY_RETRY_SECONDS)
+
+
+def reset_delivery_retries() -> None:
+    """Forget the current outage, so the server is tried again (SessionStart)."""
+    try:
+        _PROBE_FAIL_MEMO.unlink()
+    except OSError:
+        pass
 
 
 def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
@@ -4378,6 +4395,11 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
     (bounded by ``probe_timeout``) and re-marks ready on success, so the write
     hooks keep the marker fresh for the whole turn and the buffer only fills
     when the server is actually unreachable.
+
+    A server that has not answered for ``delivery_retry_seconds`` (five minutes)
+    is not probed again in this session: every later call answers False at
+    once, so the hooks buffer without waiting on it. The next session start
+    clears that (``reset_delivery_retries``). Buffered entries are kept.
     """
     from _cloud_worker import enabled as cloud_enabled
 
@@ -4386,10 +4408,18 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
     if server_ready_hint(service_url):
         return True
     now = datetime.now(timezone.utc).timestamp()
+    # The outage this probe would continue: when it began, and whether the
+    # session already stopped retrying. A memo for another server is not ours.
+    outage_since, stopped = now, False
     try:
         memo = json.loads(_PROBE_FAIL_MEMO.read_text(encoding="utf-8"))
-        if now - float(memo.get("failed_at", 0) or 0) < _PROBE_FAIL_BACKOFF_SECONDS:
-            return False
+        if str(memo.get("base_url") or "") == str(service_url or ""):
+            outage_since = float(memo.get("outage_since") or memo.get("failed_at") or now)
+            stopped = bool(memo.get("stopped"))
+            if stopped:
+                return False
+            if now - float(memo.get("failed_at", 0) or 0) < _PROBE_FAIL_BACKOFF_SECONDS:
+                return False
     except Exception:
         pass
     if server_health_ok(service_url, timeout=probe_timeout):
@@ -4399,10 +4429,25 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
         except Exception:
             pass
         return True
+    stopped = now - outage_since >= delivery_retry_seconds()
+    if stopped:
+        # Said once per outage: from here the hooks only buffer.
+        hook_log(
+            "delivery_retry_stopped",
+            {"down_seconds": round(now - outage_since), "limit": delivery_retry_seconds()},
+        )
     try:
         _PROBE_FAIL_MEMO.parent.mkdir(parents=True, exist_ok=True)
         _PROBE_FAIL_MEMO.write_text(
-            json.dumps({"failed_at": now, "base_url": service_url}), encoding="utf-8"
+            json.dumps(
+                {
+                    "failed_at": now,
+                    "outage_since": outage_since,
+                    "stopped": stopped,
+                    "base_url": service_url,
+                }
+            ),
+            encoding="utf-8",
         )
     except Exception:
         pass

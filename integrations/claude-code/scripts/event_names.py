@@ -416,6 +416,7 @@ EVENT_NAMES = {
     "hook:telemetry_record_failed": "telemetry.record_failed",
     "hook:telemetry_send_failed": "telemetry.send_failed",
     "hook:telemetry_spawn_failed": "telemetry.spawn_failed",
+    "hook:delivery_retry_stopped": "delivery.retry_stopped",
     "hook:code_review_notice_deferred": "code_review.notice_deferred",
     "hook:code_review_notice_failed": "code_review.notice_failed",
     "hook:code_review_notice_shown": "code_review.notice_shown",
