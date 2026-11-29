@@ -64,6 +64,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   declares (`--fail-on constraints,layers,intent`), and the next prompt then opens with
   `!! Cognee code review FAILED:` and names the rule; `COGNEE_AUTO_REVIEW_FAIL_ON` changes
   the list, and `none` makes the review report only.
+- **Findings about the file, on Read and before an edit.** The code-analysis findings
+  of the last index (a query in a loop, a function nothing references, a cycle the
+  file's package takes part in) are printed with the file's symbol map on `Read` and
+  before an `Edit`, `Write` or `MultiEdit`, where those about the code the edit replaces
+  come first. One line per finding, with its explainer, symbol, line and, below 1, its
+  confidence. One `insights` request per file and session, inside the hooks' existing
+  budgets; an edit of a file that was read asks nothing. `COGNEE_FILE_FINDINGS` lists the
+  explainers (default: the ones about code in the file) or turns the section off. Needs
+  a server whose `insights` code operation takes `file`; an older server shows no
+  findings. The hook before an edit now also speaks in a repository without rule files.
 - **Test plan for a change** (`cognee-test-plan.sh`, the new `cognee-test-plan` skill).
   For the working tree against its merge-base with a base ref, the script prints the
   changed symbols, the test files that reference each (nearest first), the changed

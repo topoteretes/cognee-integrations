@@ -710,8 +710,8 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
-| `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts and lessons about the file about to be read, injected as `additionalContext`; the [read gate](#read-gate) refuses a repeated whole read of a large unchanged file |
-| `PreToolUse` (`Edit`, `Write`, `MultiEdit`) | [rules before an edit](#rules-before-an-edit): the declared architecture rules that govern the file about to be edited, each with its reason, injected as `additionalContext`; it never blocks or changes the edit |
+| `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts, lessons and [code-analysis findings](#findings-about-the-file) about the file about to be read, injected as `additionalContext`; the [read gate](#read-gate) refuses a repeated whole read of a large unchanged file |
+| `PreToolUse` (`Edit`, `Write`, `MultiEdit`) | [rules before an edit](#rules-before-an-edit): the declared architecture rules that govern the file about to be edited, each with its reason, and the [code-analysis findings](#findings-about-the-file) about the code the edit changes, injected as `additionalContext`; it never blocks or changes the edit |
 | `PostToolUse` | async trace write (off in coding memory); for `Bash` in coding memory, the gate of the [automatic review](#automatic-review) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-on-by-default), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
@@ -1230,9 +1230,20 @@ already read ([no request](#how-lessons-and-open-items-are-read); on a server wi
 `coding_memory_v1`, one dataset listing and the local lesson cache), and this lane also answers
 for files outside an indexed repository.
 
+The [findings](#findings-about-the-file) of the last index about the file come under
+the lessons:
+
+```
+Findings about this file (code analysis, enola):
+  - [cycles] Cyclic dependency detected (2 modules): shop/models, shop/services
+  - [dead-code] Dead code candidate: function legacy_total:35 (confidence 0.8, may be wrong)
+  - [performance] Performance risk (call-in-loop, O(n)): OrderService.list_orders:11 (confidence 0.6, may be wrong)
+```
+
 The context is additive (it never alters the read), deterministic (a
-`query_facts` lookup filtered to the file — no LLM, no embedding call), and cheap: one
-request against the repo's own dataset, typically ~100 ms warm, bounded by a budget.
+`query_facts` lookup filtered to the file and an `insights` lookup for its findings —
+no LLM, no embedding call), and cheap: two requests against the repo's own dataset,
+each typically ~100 ms warm, bounded by one budget.
 Each file is served **once per session** (per `COGNEE_FILE_CONTEXT_TTL`) — the model
 already has the map after the first read. It stays silent for files outside every
 indexed repo, non-code files, sensitive paths (the capture deny list: `.env`, keys,
@@ -1249,6 +1260,51 @@ prints the declared rules for the file: see [Rules before an edit](#rules-before
 | `COGNEE_FILE_CONTEXT_BUDGET` | `3.0` | Seconds for the whole hook; a lane that cannot finish inside it is dropped. |
 | `COGNEE_FILE_CONTEXT_TTL` | `1800` | Seconds before the same file is served again in the same session. |
 | `COGNEE_FILE_CONTEXT_MAX_SYMBOLS` | `40` | Cap on listed symbols (the rest is summarised as a count). |
+| `COGNEE_FILE_FINDINGS` | the [default explainers](#findings-about-the-file) | Comma list of the enola explainers whose findings are shown on `Read` and before an edit. `off` shows none. |
+
+#### Findings about the file
+
+When a repository is indexed, enola's explainers write findings: a database query in a
+loop, a function nothing references, a cycle between packages. The `Read` hook and the
+[hook before an edit](#rules-before-an-edit) print the ones about the file at hand, each
+as one line: the explainer, the finding with the symbol and its line, and the
+confidence when enola is not certain.
+
+- **Which findings.** Those citing the file, a symbol declared in it, or the module that
+  declares its symbols (a cycle cites modules). By default the explainers that are about
+  code in the file and can be acted on while reading or changing it:
+  `query-loops`, `performance`, `complexity-outliers`, `god-class`, `hotspots`,
+  `dead-code`, `dead-methods`, `cycles`, `final-inheritance`, and the ones that report a
+  broken architecture rule: `constraints`, `intent`, `layers`, `packwerk`. Left out by
+  default: the repository-wide summaries (`package-metrics`, `exported-surface`,
+  `coverage`, `import-closure`, `dependency-depth`, `domain`, `vendored-candidates`),
+  the cross-repository reports (`crossrepo`, `unused-routes`, `messaging-coverage`) and
+  `entry-points`, which marks symbols and reports no problem. `COGNEE_FILE_FINDINGS`
+  takes any list of explainer names. Findings that only name the architecture
+  (`informational`) are never shown.
+- **Confidence.** A finding below 1 ends with `(confidence 0.8, may be wrong)`: it is an
+  estimate (`dead-code` matches references by name). There is no confidence floor;
+  nothing is hidden for being uncertain.
+- **Once.** On `Read`, the findings come whenever the file gets its context (once per
+  `COGNEE_FILE_CONTEXT_TTL`). Before an edit, a finding the session was already shown
+  for the file is not repeated, except a finding about the code the edit replaces, which
+  is shown once more before the first edit that touches it. The record is cleared by a
+  compaction or `/clear`.
+- **Order and limit.** Most confident first. Under the injection limit
+  (`COGNEE_INJECT_MAX_CHARS`) the graph hits are cut first, then the symbol map, then
+  the findings, and last the lessons and the findings about a broken rule (their own
+  heading, `Architecture rule findings about this file`). Findings the limit cut are counted
+  (`… 3 more finding(s) not shown (injection limit)`) and are shown before the next edit
+  of the file. The server returns the first 50; more are counted too.
+- **Age.** Findings and their line numbers are those of the last index. When the file
+  changed since, the note under the symbol map says so.
+- **Cost.** One `insights` request per file and session, inside what the hook's budget
+  has left after the symbol map and the lessons. The answer is kept for the session, so
+  an edit of a file that was read asks nothing. With no time left, or when the request
+  fails, the section is left out and `hook.log` gets one `file_findings_skipped` line.
+- **Older server.** The `file` filter of `insights` needs a cognee server that has it. A
+  server without it shows no findings section: its first answer is recognised (it lacks
+  the `file` key), discarded, and the server is not asked again for an hour.
 
 #### Read gate
 
@@ -1287,9 +1343,28 @@ Used from 3 place(s) outside this file: app/api/routes.get_item, app/api/routes.
 (From the code graph's last index; changed since: 1 modified (e.g. app/api/routes.py).)
 ```
 
-The hook never blocks or changes the edit. It makes one request: the server's `plan`
-analysis (`POST /api/v1/code/analyze`) for the one path, without the radius
-re-evaluation. A file is asked about once per session.
+The [findings](#findings-about-the-file) about the file follow the rules, the ones about
+the code the edit replaces first. That code is found by locating the edit's `old_string`
+in the file and comparing its lines with the lines of the symbols each finding cites; a
+`Write`, or text the file does not hold, lists the file's findings as on `Read`:
+
+```
+## Cognee: findings for orders.py
+
+Findings about the code this edit changes (code analysis, enola):
+  - [performance] Performance risk (call-in-loop, O(n)): OrderService.list_orders:11 (confidence 0.6, may be wrong)
+… 7 other finding(s) about this file were shown earlier in this session
+```
+
+Findings need no rule file: a repository that declares no rules gets them too, under
+`## Cognee: findings for <file>`. Under the injection limit, what uses the file is cut
+first, then the other findings, then those about the edited code, and last the rules
+and the findings about a broken rule.
+
+The hook never blocks or changes the edit. For the rules it makes one request: the
+server's `plan` analysis (`POST /api/v1/code/analyze`) for the one path, without the
+radius re-evaluation. A file is asked about once per session. The findings cost one
+`insights` request only when the session has not read the file; both fit in one budget.
 
 What the answer is read from:
 
@@ -1303,9 +1378,11 @@ What the answer is read from:
   The hook does not re-index first: a re-index reads the whole repository and does not
   fit the hook's time budget.
 
-The hook is silent, and logs `edit_guidance_skipped` with the reason, when:
+The hook prints no rules when (and, with no finding to show either, is silent and logs
+`edit_guidance_skipped` with the reason):
 
-- the repository has neither rule file (no request is made), or no rule governs the file;
+- the repository has neither rule file (no `plan` request is made), or no rule governs
+  the file;
 - the file is not source code, is outside every repository indexed by path, or is a
   sensitive path;
 - the server is down, or does not answer inside the budget (the next edit of the file
@@ -1318,6 +1395,7 @@ The hook is silent, and logs `edit_guidance_skipped` with the reason, when:
 |---|---|---|
 | `COGNEE_EDIT_GUIDANCE` | `true` | `false` turns the hook off. |
 | `COGNEE_EDIT_GUIDANCE_BUDGET` | `2.0` | Seconds for the whole hook; with no answer inside it the edit goes ahead without the rules. |
+| `COGNEE_FILE_FINDINGS` | the [default explainers](#findings-about-the-file) | Comma list of the enola explainers whose findings are shown; `off` shows none. Shared with the `Read` hook. |
 
 ## Forget (delete) behavior
 

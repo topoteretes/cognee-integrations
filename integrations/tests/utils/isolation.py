@@ -60,6 +60,7 @@ ISOLATED_MODULES = (
     "_code_analysis",
     "_code_review",
     "_symbol_stamps",
+    "_file_findings",
     "_trace",
     "_coding_memory",
     "_coding_read",

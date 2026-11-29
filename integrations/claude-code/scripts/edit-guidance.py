@@ -4,13 +4,23 @@
 Fires before an edit of a source file inside a repository indexed by path and
 returns ``additionalContext``: the architecture rules that govern the file
 (``enola-intent.yaml`` and ``enola/constraints/*.yaml``), each with its reason,
-and the places elsewhere that use the file. A rule is cheapest to keep before
-the edit is made; the review after a commit only reports the breach.
+the places elsewhere that use the file, and the code-analysis findings about
+it. A rule is cheapest to keep before the edit is made; the review after a
+commit only reports the breach.
 
 The hook never blocks or alters the edit, never raises, and prints nothing
 when there is nothing to say.
 
-One request: the server's ``plan`` analysis (``POST /api/v1/code/analyze``,
+The findings (``_file_findings``, ``COGNEE_FILE_FINDINGS``) are the ones
+``file-context.py`` prints on a Read, and are read from the session's copy
+when the file was read before: no request then, else one ``insights`` request
+inside what the rules left of the budget. Those about the code the edit
+replaces (``old_string`` located in the file, against the line spans the
+findings cite) come first under their own heading, also when a Read showed
+them; the others only when the session has not been shown them. They need no
+rule files, so a repository that declares none gets them too.
+
+The rules, one request: the server's ``plan`` analysis (``POST /api/v1/code/analyze``,
 enola's ``plan -json -no-radius -paths=<file>``), bounded by
 ``COGNEE_EDIT_GUIDANCE_BUDGET`` seconds in all. ``plan`` and not
 ``constraints_explain``: for a file, ``constraints explain`` names its
@@ -39,16 +49,21 @@ so this hook's own request would wait behind it.
 appear or vanish if the file left every component: a question about moving a
 file, not about editing it, and it costs a re-evaluation of every rule.
 
-Gates, in order (each logs ``edit_guidance_skipped`` with its reason):
+Gates, in order (``edit_guidance_skipped`` carries the reason when nothing is
+printed):
 
 * off: ``COGNEE_EDIT_GUIDANCE`` is false;
 * no file path, or a sensitive path (the capture deny list);
 * not a source file of a repository indexed by path;
-* the repository declares no rules (no request is made);
+
+then, for the rules only (the findings are still looked up):
+
+* the repository declares no rules (no ``plan`` request is made);
 * seen: this session already asked about the file and was answered;
 * unavailable: the server refused the analysis earlier in this session (no
   analyze route, no ``plan`` analysis, path refused, ...);
-* the server is known to be down, or the circuit breaker is open.
+* the server is known to be down, or the circuit breaker is open (no request
+  of either kind).
 
 A timeout or a server error leaves the file unmarked: the next edit of it asks
 again.
@@ -180,7 +195,12 @@ def indexed_file(file_path: str) -> dict:
     rel = os.path.relpath(real, root).replace(os.sep, "/")
     if rel.startswith(".."):
         return {}
-    return {"dataset": str(state["dataset"]), "repo_root": root, "rel": rel}
+    return {
+        "dataset": str(state["dataset"]),
+        "repo_root": root,
+        "rel": rel,
+        "last_index_at": state.get("last_index_at"),
+    }
 
 
 def declares_rules(repo_root: str) -> bool:
@@ -324,42 +344,59 @@ def users_block(target: dict, snapshot) -> str:
     return line + "\n" + note
 
 
-def build_context(rel: str, output) -> tuple:
-    """``(context, stats)`` for a ``plan`` output; "" when no rule governs the file."""
+def build_context(
+    rel: str, output, findings=None, session_key: str = "", file_path: str = ""
+) -> tuple:
+    """``(context, stats)`` for a ``plan`` output (None when the rules were not
+    asked for) and the findings view of ``_file_findings.for_edit``; "" when
+    no rule governs the file and no finding is to be shown."""
     target = plan_target(output, rel)
     rules = governing_rules(target)
     stats = {"rules": len(rules), "shown": 0, "users": 0}
-    if not rules:
+    found = findings["sections"] if findings else []
+    if not rules and not found:
         return "", stats
     components = list(dict.fromkeys(c for rule in rules for c in rule["components"]))
-    users = users_block(target, output.get("snapshot"))
+    users = users_block(target, output.get("snapshot")) if rules else ""
     title = "Declared architecture rules that govern %s%s. Keep this edit inside them:" % (
         rel,
         " (component %s)" % ", ".join(components) if components else "",
     )
+    lines = [rule_line(rule) for rule in rules]
+    subject = " and ".join(name for name, on in (("rules", rules), ("findings", found)) if on)
+    reserve = _NOT_SHOWN_RESERVE
+    if found:
+        import _file_findings
+
+        reserve += _file_findings.NOT_SHOWN_RESERVE
     fitted, budget = fit_sections(
         [
-            {"entries": ["## Cognee: rules for %s" % os.path.basename(rel)], "required": True},
             {
-                "title": title,
-                "entries": [rule_line(rule) for rule in rules],
-                "priority": 2,
-                "separator": "\n",
+                "entries": ["## Cognee: %s for %s" % (subject, os.path.basename(rel))],
+                "required": True,
             },
+            # Above the findings: 4, with the findings about a broken rule.
+            {"title": title, "entries": lines, "priority": 4, "separator": "\n"},
+            *found,
             {"entries": [users], "priority": 1, "counted": False},
         ],
-        injection_limit() - _NOT_SHOWN_RESERVE,
+        injection_limit() - reserve,
         measure=lambda text: len(json.dumps(_output(text))) + 1,
     )
-    stats["shown"] = budget["entries_kept"]
-    if not stats["shown"]:
+    stats["shown"] = len(set(lines) & set(budget["entries"]))
+    if not budget["entries_kept"]:
         return "", stats
-    if budget["entries_dropped"]:
-        fitted += "\n… %d more rule(s) not shown (injection limit)" % budget["entries_dropped"]
+    if len(lines) > stats["shown"]:
+        fitted += "\n… %d more rule(s) not shown (injection limit)" % (len(lines) - stats["shown"])
     if users and users in fitted:
         stats["users"] = int(target["blast_radius"]["fan_in"])
     elif users:
         fitted += "\n… what uses this file is not shown (injection limit)"
+    if found:
+        fitted, shown = _file_findings.close(
+            findings, fitted, budget, session_key, file_path, "edit"
+        )
+        stats.update(shown, findings_edited=findings["edited"])
     return fitted, stats
 
 
@@ -375,6 +412,59 @@ def _output(context: str) -> dict:
 # ---------------------------------------------------------------------------
 # The hook
 # ---------------------------------------------------------------------------
+
+
+def _rules(session_key: str, file_path: str, target: dict, deadline: float, opener) -> tuple:
+    """``(plan output, "", {})`` for the file, or ``(None, reason, detail)``
+    when the rules are not asked for or were not answered."""
+    if not declares_rules(target["repo_root"]):
+        return None, "no_rules", {}
+    state = _read_state(session_key)
+    if file_path in state["seen"]:
+        return None, "seen", {}
+    if target["dataset"] in state["unavailable"]:
+        return None, "unavailable", {"code": state["unavailable"][target["dataset"]]}
+    bad = server_known_bad()
+    if bad:
+        return None, bad, {}
+    started = time.monotonic()
+    answer = ask_plan(target, deadline - started, opener)
+    if not answer["ok"]:
+        code = str(answer.get("code") or "")
+        if code in _UNAVAILABLE_CODES:
+            _remember(session_key, "unavailable", target["dataset"], code)
+        elif code == "invalid_argument":
+            # The server will not take this path: the same answer every time.
+            _remember(session_key, "seen", file_path, time.time())
+        return None, "request_failed", {"code": code, "elapsed_ms": elapsed_ms(started)}
+    result = answer["result"]
+    output = result.get("output")
+    if result.get("exit_code") != 0 or not isinstance(output, dict):
+        return None, "no_report", {"exit_code": result.get("exit_code")}
+    _remember(session_key, "seen", file_path, time.time())
+    if not governing_rules(plan_target(output, target["rel"])):
+        reason = "no_rule_governs" if output.get("constraints_declared") else "no_rules"
+        return None, reason, {"elapsed_ms": elapsed_ms(started)}
+    return output, "", {}
+
+
+def _findings(payload: dict, session_key: str, file_path: str, target: dict, deadline, opener):
+    """The findings view for this edit (``_file_findings.for_edit``), or None."""
+    import _file_findings
+
+    if not _file_findings.explainers():
+        return None
+    if server_known_bad():
+        return None
+    found = _file_findings.load(session_key, file_path, target, deadline, opener)
+    if found is None:
+        return None
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    ranges = _file_findings.edit_ranges(str(payload.get("tool_name") or ""), tool_input, file_path)
+    stale = _file_findings.edited_since_index(file_path, target.get("last_index_at"))
+    return _file_findings.for_edit(
+        found, ranges, session_key, file_path, _file_findings.STALE_NOTE if stale else ""
+    )
 
 
 def run(payload: dict, opener=None) -> str:
@@ -398,38 +488,17 @@ def run(payload: dict, opener=None) -> str:
     target = indexed_file(file_path)
     if not target:
         return skipped("not_indexed")
-    if not declares_rules(target["repo_root"]):
-        return skipped("no_rules")
 
-    state = _read_state(session_key)
-    if file_path in state["seen"]:
-        return skipped("seen")
-    if target["dataset"] in state["unavailable"]:
-        return skipped("unavailable", code=state["unavailable"][target["dataset"]])
-    bad = server_known_bad()
-    if bad:
-        return skipped(bad)
-
-    budget = _float_env(ENV_BUDGET, DEFAULT_BUDGET)
-    answer = ask_plan(target, budget - (time.monotonic() - started), opener)
-    if not answer["ok"]:
-        code = str(answer.get("code") or "")
-        if code in _UNAVAILABLE_CODES:
-            _remember(session_key, "unavailable", target["dataset"], code)
-        elif code == "invalid_argument":
-            # The server will not take this path: the same answer every time.
-            _remember(session_key, "seen", file_path, time.time())
-        return skipped("request_failed", code=code, elapsed_ms=elapsed_ms(started))
-
-    result = answer["result"]
-    output = result.get("output")
-    if result.get("exit_code") != 0 or not isinstance(output, dict):
-        return skipped("no_report", exit_code=result.get("exit_code"))
-    _remember(session_key, "seen", file_path, time.time())
-    context, stats = build_context(target["rel"], output)
+    deadline = started + _float_env(ENV_BUDGET, DEFAULT_BUDGET)
+    output, reason, detail = _rules(session_key, file_path, target, deadline, opener)
+    findings = None
+    try:
+        findings = _findings(payload, session_key, file_path, target, deadline, opener)
+    except Exception as exc:
+        hook_log("edit_guidance_error", {"stage": "findings", "error": str(exc)[:200]})
+    context, stats = build_context(target["rel"], output or {}, findings, session_key, file_path)
     if not context:
-        reason = "no_rule_governs" if output.get("constraints_declared") else "no_rules"
-        return skipped(reason, elapsed_ms=elapsed_ms(started))
+        return skipped(reason or "empty", **detail)
     hook_log(
         "edit_guidance_injected",
         {**stats, "chars": len(context), "elapsed_ms": elapsed_ms(started)},

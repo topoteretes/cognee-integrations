@@ -134,6 +134,8 @@ def env(suite, hook_module, isolated_modules, monkeypatch, tmp_path):
     repo = type(repo)(state["repo_root"])
     monkeypatch.setattr(eg, "_runtime", lambda: server.rt)
     monkeypatch.setattr(eg, "read_connection_state", lambda: {})
+    # The findings section has its own tests (test_file_findings.py).
+    monkeypatch.setenv("COGNEE_FILE_FINDINGS", "off")
     server.on("POST", ANALYZE, reply(STORE))
     return _Env(eg, cg, server, repo, state, monkeypatch)
 

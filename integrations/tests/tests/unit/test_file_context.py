@@ -110,6 +110,8 @@ def wire(fc, repo, monkeypatch, isolated_modules, suite):
     monkeypatch.setattr(fc, "recall_via_http", fake_recall)
     # The lessons lane has its own tests below; here it finds nothing.
     monkeypatch.setattr(fc, "lessons_block", lambda *a, **k: "")
+    # The findings section has its own tests (test_file_findings.py).
+    monkeypatch.setenv("COGNEE_FILE_FINDINGS", "off")
     monkeypatch.setattr(
         fc,
         "load_resolved",

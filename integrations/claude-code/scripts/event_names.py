@@ -159,6 +159,7 @@ EVENT_NAMES = {
     "hook:file_context_error": "file_context.error",
     "hook:file_context_injected": "file_context.injected",
     "hook:file_context_skipped": "file_context.skipped",
+    "hook:file_findings_skipped": "file_findings.skipped",
     "hook:final_sync_once_already_claimed": "sync.sync_once_already_claimed",
     "hook:final_sync_once_claim_failed": "sync.sync_once_claim_failed",
     "hook:final_sync_once_claimed": "sync.sync_once_claimed",
