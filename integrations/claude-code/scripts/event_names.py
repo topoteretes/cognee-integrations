@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 EVENT_NAMES = {
+    "hook:context_lookup_machine_prompt_skipped": "recall.lookup_machine_prompt_skipped",
     "hook:auto_memory_setup_failed": "cloud.auto_memory_setup_failed",
     "hook:injection_ledger_failed": "cloud.injection_ledger_failed",
     "hook:users_me_lookup_failed": "config.users_me_lookup_failed",
@@ -94,10 +95,14 @@ EVENT_NAMES = {
     "hook:capture_tools_invalid": "capture.tools_invalid",
     "hook:code_autoindex": "code.autoindex",
     "hook:code_autoindex_error": "code.autoindex_error",
+    "hook:code_index_offer_failed": "code.index_offer_failed",
+    "hook:code_index_offer_skipped": "code.index_offer_skipped",
+    "hook:code_index_offered": "code.index_offered",
     "hook:code_lane_armed": "code.lane_armed",
     "hook:code_lane_gate_error": "code.lane_gate_error",
     "hook:code_reingest_error": "code.reingest_error",
     "hook:code_reingest_failed": "code.reingest_failed",
+    "hook:code_reingest_skipped": "code.reingest_skipped",
     "hook:code_reingest_skipped_server": "code.reingest_skipped_server",
     "hook:code_reingest_submitted": "code.reingest_submitted",
     "hook:code_reingest_unchanged": "code.reingest_unchanged",
