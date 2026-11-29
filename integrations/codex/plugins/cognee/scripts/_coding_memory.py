@@ -553,6 +553,32 @@ def _interrupt(unit: dict | None, record: dict, stamp: str) -> None:
     unit["interrupted"] = True
 
 
+def _edit_patch(record: dict) -> dict:
+    """The hunks Claude Code recorded for an Edit / MultiEdit / Write result
+    (``toolUseResult.structuredPatch``) and the result's kind (``create`` for a
+    new file), or {} when the record carries none."""
+    result = record.get("toolUseResult")
+    if not isinstance(result, dict) or not isinstance(result.get("structuredPatch"), list):
+        return {}
+    try:
+        # Only each line's marker (" ", "+", "-") is kept: the positions are
+        # what the stamps need, and the file's text stays out of memory.
+        hunks = [
+            {
+                "oldStart": int(h.get("oldStart") or 0),
+                "oldLines": int(h.get("oldLines") or 0),
+                "newStart": int(h.get("newStart") or 0),
+                "newLines": int(h.get("newLines") or 0),
+                "lines": [str(line)[:1] for line in h.get("lines") or []],
+            }
+            for h in result["structuredPatch"]
+            if isinstance(h, dict)
+        ]
+    except (TypeError, ValueError):
+        return {}
+    return {"patch": hunks, "patch_kind": str(result.get("type") or "")}
+
+
 def _empty_parse() -> dict:
     return {
         "calls": [],
@@ -618,17 +644,21 @@ def parse_claude(transcript_path: str) -> dict:
                 if isinstance(content, list) and any(
                     isinstance(b, dict) and b.get("type") == "tool_result" for b in content
                 ):
-                    for block in content:
-                        if isinstance(block, dict) and block.get("type") == "tool_result":
-                            tool_id = str(block.get("tool_use_id") or "")
-                            if tool_id:
-                                results[tool_id] = {
-                                    "output": _block_text(block.get("content"))
-                                    if not isinstance(block.get("content"), str)
-                                    else block.get("content"),
-                                    "is_error": bool(block.get("is_error")),
-                                    "time": stamp,
-                                }
+                    result_blocks = [
+                        b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"
+                    ]
+                    for block in result_blocks:
+                        tool_id = str(block.get("tool_use_id") or "")
+                        if tool_id:
+                            results[tool_id] = {
+                                "output": _block_text(block.get("content"))
+                                if not isinstance(block.get("content"), str)
+                                else block.get("content"),
+                                "is_error": bool(block.get("is_error")),
+                                "time": stamp,
+                            }
+                            if len(result_blocks) == 1:
+                                results[tool_id].update(_edit_patch(record))
                     continue
                 if not main or record.get("isMeta") or record.get("isSidechain"):
                     continue
@@ -653,6 +683,11 @@ def parse_claude(transcript_path: str) -> dict:
             "is_error": result["is_error"],
             "time": result["time"],
         }
+        # Where an edit landed, as Claude Code recorded it (symbol stamps read
+        # it; it is never sent).
+        for key in ("patch", "patch_kind"):
+            if key in result:
+                call[key] = result[key]
         # A failed Bash result starts with "Exit code N": move it to exit_code,
         # so call_error treats Claude and Codex commands alike.
         output = call["output"]
@@ -1302,7 +1337,10 @@ def capture(payload: dict, *, final: bool = False) -> dict:
         return {"skipped": "no_session"}
     parsed = parse_transcript(str(payload.get("transcript_path") or ""))
     cwd = str(payload.get("cwd") or "") or os.getcwd()
-    symbols = _turn_symbols(parsed, read_state(session_key), git_root(cwd) or cwd)
+    # SessionEnd (final) only queues: it runs in a short foreground window, and
+    # waiting on the server there could cost the session's last request. A
+    # request first sent there goes out without stamps and keeps file tags.
+    symbols = {} if final else _turn_symbols(parsed, read_state(session_key), git_root(cwd) or cwd)
 
     entries: list = []
     summary = {"traces": 0, "dropped": 0, "qa": False, "continuation": False}
@@ -1861,7 +1899,8 @@ class _GitView:
 
 
 def lesson_tag(lesson: dict, cwd: str, view: _GitView | None = None) -> str:
-    """``(session <date>, commit <short>; <files> changed since; <files> no longer exists)``.
+    """``(session <date>, commit <short>; <names> changed since; <names> reverted to an
+    earlier version; <names> no longer exists)``.
 
     Empty outside git, without a commit, or when the commit is unknown here.
     ``view`` shares git answers across the lessons of one block.
@@ -1873,17 +1912,30 @@ def lesson_tag(lesson: dict, cwd: str, view: _GitView | None = None) -> str:
     short = view.short(commit)
     if not short:
         return ""
+    changed, gone, reverted = [], [], []
+    state = lesson.get("symbol_state")
+    files = [str(f) for f in lesson.get("files") or [] if f]
+    if isinstance(state, dict):
+        # Stamped symbols were compared with the code graph: in a file that has
+        # stamps they say what changed, and a change elsewhere in that file is
+        # not reported. A file the lesson names without a stamp (config, a file
+        # only read or changed through the shell) keeps the file-level check.
+        changed = list(state.get("changed") or [])
+        gone = list(state.get("gone") or [])
+        reverted = list(state.get("reverted") or [])
+        stamp_files = [
+            str(s.get("file") or "") for s in lesson.get("symbols") or [] if isinstance(s, dict)
+        ]
+        files = [
+            name
+            for name in files
+            if not _match(name, stamp_files) and not any(_match(f, [name]) for f in stamp_files)
+        ]
     changed_paths, then_paths, now_paths = [], [], []
-    if lesson.get("files") and not isinstance(lesson.get("symbol_state"), dict):
+    if files:
         changed_paths, then_paths = view.changes(commit)
         now_paths = view.now_paths()
-    changed, gone = [], []
-    state = lesson.get("symbol_state")
-    if isinstance(state, dict):
-        # Stamped symbols were compared with the code graph: they say what
-        # changed, the lesson's files do not.
-        changed, gone = list(state.get("changed") or []), list(state.get("gone") or [])
-    for name in [] if isinstance(state, dict) else lesson.get("files") or []:
+    for name in files:
         in_now = _match(name, now_paths)
         in_then = _match(name, then_paths)
         if not in_now and not in_then:
@@ -1895,7 +1947,15 @@ def lesson_tag(lesson: dict, cwd: str, view: _GitView | None = None) -> str:
     parts = []
     date = str(lesson.get("session_date") or "")[:10]
     parts.append(f"session {date}, commit {short}" if date else f"commit {short}")
-    detail = [p for p in (_kind(changed, "changed since"), _kind(gone, "no longer exists")) if p]
+    detail = [
+        p
+        for p in (
+            _kind(changed, "changed since"),
+            _kind(reverted, "reverted to an earlier version"),
+            _kind(gone, "no longer exists"),
+        )
+        if p
+    ]
     return "(" + "; ".join([parts[0]] + detail) + ")"
 
 
@@ -2103,7 +2163,9 @@ def warm_code_graph(project_cwd: str):
         state = _code_graph.find_indexed_repo(root)
         if state.get("spec_kind") != "path":
             return None
-        return stamps._graph_current(str(state["repo_root"]), 60.0)
+        # Submitted in the background and polled, so the first prompt finds
+        # the run pending (or loaded) instead of submitting it again.
+        return stamps._graph_current(str(state["repo_root"]), 60.0, submit=True)
     except Exception as exc:
         hook_log("coding_graph_warm_failed", {"error": str(exc)[:200]})
         return False

@@ -36,7 +36,8 @@ import _code_graph
 FEATURE = "review"
 #: Seconds the prompt hook waits for the stored verdict.
 NOTICE_TIMEOUT_SECONDS = 2.0
-#: Prompts that may fail to read the verdict before the marker is dropped.
+#: Prompts that may fail to read the verdict, or fail to fit the notice, before
+#: the marker is settled.
 NOTICE_MAX_ATTEMPTS = 3
 NOTICE_MAX_CHARS = 900
 _MAX_LISTED = 8
@@ -626,6 +627,19 @@ def _notice_text(review: dict, where: list = ()) -> str:
     if where:
         text += "\nWhere to look:\n" + "\n".join("- " + line for line in where)
     return text
+
+
+def notice_deferred(cwd: str) -> int:
+    """Count one prompt that could not fit the pending notice; returns the
+    attempts so far (the prompt hook shows only its first line at the last)."""
+    state = _code_graph.find_indexed_repo(cwd)
+    if not state.get("repo_root"):
+        return NOTICE_MAX_ATTEMPTS
+    path = _marker_path(state["repo_root"])
+    marker = _code_analysis.read_json(path)
+    marker["attempts"] = int(marker.get("attempts") or 0) + 1
+    _code_analysis.write_json(path, marker)
+    return marker["attempts"]
 
 
 def prompt_notice(cwd: str, rt: dict, *, timeout=NOTICE_TIMEOUT_SECONDS, opener=None) -> tuple:

@@ -6,6 +6,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 
 | Logger and legacy name | Canonical name |
 |---|---|
+| `hook:context_lookup_machine_prompt_skipped` | `recall.lookup_machine_prompt_skipped` |
 | `claude-observer:completion` | `observer.completion` |
 | `claude-observer:completion_failed` | `observer.completion_failed` |
 | `claude-observer:handler_exception` | `observer.handler_exception` |
@@ -83,10 +84,14 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:capture_tools_invalid` | `capture.tools_invalid` |
 | `hook:code_autoindex` | `code.autoindex` |
 | `hook:code_autoindex_error` | `code.autoindex_error` |
+| `hook:code_index_offer_failed` | `code.index_offer_failed` |
+| `hook:code_index_offer_skipped` | `code.index_offer_skipped` |
+| `hook:code_index_offered` | `code.index_offered` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
 | `hook:code_reingest_failed` | `code.reingest_failed` |
+| `hook:code_reingest_skipped` | `code.reingest_skipped` |
 | `hook:code_reingest_skipped_server` | `code.reingest_skipped_server` |
 | `hook:code_reingest_submitted` | `code.reingest_submitted` |
 | `hook:code_reingest_unchanged` | `code.reingest_unchanged` |
@@ -388,6 +393,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_start_lessons` | `coding.start_lessons` |
 | `hook:coding_start_lessons_failed` | `coding.start_lessons_failed` |
 | `hook:code_review_notice_deferred` | `code_review.notice_deferred` |
+| `hook:code_review_notice_dropped` | `code_review.notice_dropped` |
 | `hook:code_review_notice_failed` | `code_review.notice_failed` |
 | `hook:code_review_notice_shown` | `code_review.notice_shown` |
 | `hook:symbol_marks_skipped` | `coding.symbol_marks_skipped` |
@@ -444,3 +450,5 @@ not server acknowledgement. Self skips log an allowlisted `first_token` and
 and allowlisted first token; neither event includes command text.
 
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
+
+`recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
