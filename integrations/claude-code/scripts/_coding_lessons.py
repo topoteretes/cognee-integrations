@@ -17,6 +17,10 @@ ranking (``_coding_memory.select_lessons``):
   distance and reports no score, so on its own it would list a lesson for
   every prompt.
 
+* ``for_file``: the lessons that name one file (in their files or stamped
+  symbols), for the Read hook to print with the file's code-graph map. Cache
+  only, like the session-start list.
+
 A lesson is printed in full once per session (the injection ledger remembers
 which, and forgets with the context at a compaction or ``/clear``). When it is
 relevant again it is one reference line: its first sentence and "shown earlier".
@@ -26,6 +30,7 @@ Every function fails quiet: no list, one line in ``hook.log``.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 
@@ -274,6 +279,85 @@ def for_prompt(session_key: str, prompt: str, cwd: str, deadline: float) -> list
     except Exception as exc:
         hook_log("coding_prompt_lessons_failed", {"error": str(exc)[:200]})
         return []
+
+
+def _names_file(name: str, rel: str) -> bool:
+    """Whether a lesson's file name means ``rel`` (a path from the repository
+    root): the path or its tail (``store.py``), or the module form the
+    distillation also writes (``inventory.store``)."""
+    name = str(name or "").strip()
+    if not name:
+        return False
+    if _coding_memory._match(name, [rel]):
+        return True
+    module = rel.rsplit(".", 1)[0].replace("/", ".").lower()
+    lowered = name.lower()
+    return "/" not in lowered and (module == lowered or module.endswith("." + lowered))
+
+
+def symbols_in_file(lesson: dict, rel: str):
+    """The names of the lesson's stamped symbols that live in ``rel``; None when
+    the lesson names neither the file nor a symbol in it."""
+    names = []
+    for symbol in lesson.get("symbols") or []:
+        if _names_file(symbol.get("file"), rel) and symbol.get("name"):
+            names.append(str(symbol["name"]).rsplit(".", 1)[-1])
+    if names or any(_names_file(name, rel) for name in lesson.get("files") or []):
+        return sorted(set(names))
+    return None
+
+
+def for_file(session_key: str, cwd: str, file_path: str, deadline: float) -> dict:
+    """``{"lines", "more"}`` for a file about to be read: its lessons, at most
+    ``MAX_LESSONS`` lines (``more`` counts the rest), each opened with the
+    symbols it is about. A lesson the session already holds is a reference line.
+
+    Lessons come from the lesson cache only (one dataset listing, no fetch).
+    {} when the file is outside a git repository or no lesson names it. The
+    caller checks that coding memory is on.
+    """
+    if not _coding_memory.server_supported():
+        return {}
+    try:
+        root = _coding_memory.git_root(cwd) or _coding_memory.git_root(os.path.dirname(file_path))
+        if not root:
+            return {}
+        rel = os.path.relpath(os.path.realpath(file_path), os.path.realpath(root))
+        rel = rel.replace(os.sep, "/")
+        if rel.startswith(".."):
+            return {}
+        _, _, lessons = _project_lessons(root, deadline, 0)
+        about = []
+        for lesson in ranked(lessons, [lesson["body"] for lesson in lessons]):
+            names = symbols_in_file(lesson, rel)
+            if names is not None:
+                about.append((lesson, names))
+        if not about:
+            return {}
+        chosen = about[:MAX_LESSONS]
+        shown = _shown(session_key)
+        new = [lesson for lesson, _ in chosen if not already_shown(lesson, shown)]
+        line_for = _line_for(root, new, deadline) if new else None
+        lines = []
+        for lesson, names in chosen:
+            full = any(lesson is item for item in new)
+            line = line_for(lesson) if full else reference_line(lesson)
+            lines.append("- [%s] %s" % (", ".join(names), line[2:]) if names else line)
+        mark_shown(session_key, new)
+        hook_log(
+            "coding_file_lessons",
+            {
+                "file": rel,
+                "shown": len(chosen),
+                "full": len(new),
+                "more": len(about) - len(chosen),
+                "lessons": _ids([lesson for lesson, _ in chosen]),
+            },
+        )
+        return {"lines": lines, "more": len(about) - len(chosen)}
+    except Exception as exc:
+        hook_log("coding_file_lessons_failed", {"error": str(exc)[:200]})
+        return {}
 
 
 def is_lesson_passage(passage: str) -> bool:

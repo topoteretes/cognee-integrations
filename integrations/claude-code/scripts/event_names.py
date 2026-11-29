@@ -402,6 +402,8 @@ EVENT_NAMES = {
     "hook:coding_start_lessons": "coding.start_lessons",
     "hook:coding_prompt_lessons": "coding.prompt_lessons",
     "hook:coding_start_lessons_failed": "coding.start_lessons_failed",
+    "hook:coding_file_lessons": "coding.file_lessons",
+    "hook:coding_file_lessons_failed": "coding.file_lessons_failed",
     "hook:code_review_notice_deferred": "code_review.notice_deferred",
     "hook:code_review_notice_failed": "code_review.notice_failed",
     "hook:code_review_notice_shown": "code_review.notice_shown",

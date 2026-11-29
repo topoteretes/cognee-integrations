@@ -236,6 +236,43 @@ def test_only_lesson_documents_are_lesson_passages(cl):
     assert not cl.is_lesson_passage("Session ID: claude_1\n\nQuestion: Lesson-Type: what is it?")
 
 
+# -- Lessons for a file ----------------------------------------------------------------
+
+
+def test_a_file_gets_the_lessons_that_name_it_or_a_symbol_in_it(cl, monkeypatch, repo):
+    by_path = pricing(9, files=["src/app.py"])
+    by_module = pricing(8, files=["src.app"])
+    by_symbol = pricing(7) | {
+        "symbols": [{"name": "src/app.Cart.total", "file": "src/app.py", "kind": "method"}]
+    }
+    elsewhere = pricing(6, files=["src/other.py"])
+    store(cl, monkeypatch, [by_path, by_module, by_symbol, elsewhere])
+
+    found = cl.for_file(SESSION_KEY, str(repo), str(repo / "src" / "app.py"), deadline())
+
+    assert found["more"] == 0 and len(found["lines"]) == 3
+    assert found["lines"][0].startswith("- Pricing rule 9: totals are rounded.")
+    assert found["lines"][2].startswith("- [total] Pricing rule 7: totals are rounded.")
+    # Printed in full once: a second read of the file refers back to them.
+    again = cl.for_file(SESSION_KEY, str(repo), str(repo / "src" / "app.py"), deadline())
+    assert all(cl.SHOWN_EARLIER in line for line in again["lines"])
+    assert cl.for_file(SESSION_KEY, str(repo), str(repo / "README.md"), deadline()) == {}
+
+
+def test_a_file_with_many_lessons_lists_five_and_counts_the_rest(cl, monkeypatch, repo):
+    store(cl, monkeypatch, [pricing(n, files=["src/app.py"]) for n in range(9, 2, -1)])
+    found = cl.for_file(SESSION_KEY, str(repo), str(repo / "src" / "app.py"), deadline())
+    assert len(found["lines"]) == 5 and found["more"] == 2
+
+
+def test_no_file_lessons_outside_git(cl, monkeypatch, tmp_path):
+    store(cl, monkeypatch, [pricing(9, files=["x.py"])])
+    outside = tmp_path / "plain"
+    outside.mkdir()
+    (outside / "x.py").write_text("")
+    assert cl.for_file(SESSION_KEY, str(outside), str(outside / "x.py"), deadline()) == {}
+
+
 # -- Session start ---------------------------------------------------------------------
 
 

@@ -3,7 +3,8 @@
 
 Fires on Claude Code's ``Read`` tool and returns ``additionalContext`` — what the
 code graph knows about that file (symbols with line numbers, what they call,
-imports) and, optionally, what the knowledge graph remembers about it. The
+imports), the coding lessons earlier sessions left about it, and, optionally,
+what the knowledge graph remembers about it. The
 model sees the map before the territory: it can jump to the right line
 instead of scrolling, and it knows which other files the read one leans on.
 
@@ -23,10 +24,14 @@ Gates, in order (each logs ``file_context_skipped`` with its reason):
   shared circuit breaker is open;
 * no lane — the file is outside every indexed repo AND the graph lane is off.
 
-Lanes (``COGNEE_FILE_CONTEXT_SCOPES``, default ``code``):
+Lanes (``COGNEE_FILE_CONTEXT_SCOPES``, default ``code,lessons``):
 
 * ``code`` — deterministic ``query_facts`` filtered to the file, against the
   indexed repo's own dataset (``/code-index`` must have run for the repo);
+* ``lessons`` — coding memory's lessons that name the file or a symbol in it
+  (``_coding_lessons.for_file``), from the lesson cache; each line opens with
+  the symbols it is about, so it reads against the code lane's symbol map.
+  Needs coding memory on; works without an indexed repo;
 * ``graph`` — a HYBRID_COMPLETION recall over the session dataset with the
   path as the query: notes, decisions and prior-session facts about the file.
   Off by default: it is an LLM-free vector+graph search, but it costs a graph
@@ -94,11 +99,12 @@ def enabled() -> bool:
 
 
 def scopes() -> list[str]:
-    """The lanes to run: a subset of {"code", "graph"}, ``["code"]`` by default."""
-    raw = os.environ.get(ENV_SCOPES, "code")
+    """The lanes to run: a subset of {"code", "lessons", "graph"}, code and
+    lessons by default."""
+    raw = os.environ.get(ENV_SCOPES, "code,lessons")
     wanted = [p.strip().lower() for p in raw.split(",") if p.strip()]
-    out = [s for s in ("code", "graph") if s in wanted]
-    return out or ["code"]
+    out = [s for s in ("code", "lessons", "graph") if s in wanted]
+    return out or ["code", "lessons"]
 
 
 def file_path_from(payload: dict) -> str:
@@ -405,7 +411,32 @@ def _block_section(block: str, source: str, priority: int) -> dict:
     }
 
 
-def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -> tuple[str, dict]:
+def lessons_block(session_key: str, cwd: str, file_path: str, deadline: float) -> str:
+    """The file's coding lessons as a block, or "" (coding memory off, none, or any failure)."""
+    from config import coding_memory_enabled
+
+    if not coding_memory_enabled():
+        return ""
+    import _coding_lessons
+
+    found = _coding_lessons.for_file(session_key, cwd, file_path, deadline)
+    if not found or not found.get("lines"):
+        return ""
+    lines = ["Lessons from earlier sessions about this file:"]
+    lines.extend("  " + line for line in found["lines"])
+    if found.get("more"):
+        lines.append("  … %d more lessons name this file" % found["more"])
+    return "\n".join(lines)
+
+
+def build_context(
+    file_path: str,
+    lane: dict,
+    resolved: dict,
+    deadline: float,
+    session_key: str = "",
+    cwd: str = "",
+) -> tuple[str, dict]:
     """Run the enabled lanes inside the deadline; returns (context, stats).
 
     ``lane`` is ``code_lane_for(file_path)`` computed once by the caller ({}
@@ -413,7 +444,7 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
     when at least one lane got a server response — empty or not — as opposed
     to every lane erroring, timing out, or being skipped for lack of budget.
     """
-    stats: dict = {"code": 0, "graph": 0, "lanes": [], "answered": False}
+    stats: dict = {"code": 0, "lessons": 0, "graph": 0, "lanes": [], "answered": False}
     sections: list[dict] = []
     lanes = scopes()
     session_id = str(resolved.get("session_id") or "")
@@ -457,6 +488,27 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
                     {"stage": "code", "error": str(exc)[:200], "elapsed_ms": elapsed_ms(t0)},
                 )
             stats["code_ms"] = elapsed_ms(t0)
+
+    if "lessons" in lanes and session_key:
+        if deadline - time.monotonic() >= MIN_LANE_TIMEOUT:
+            stats["lanes"].append("lessons")
+            t0 = time.monotonic()
+            try:
+                block = lessons_block(session_key, cwd, file_path, deadline)
+                if not ("code" in lanes and lane):
+                    # With no code lane to wait for, "no lesson" is the answer:
+                    # do not ask again within the TTL. A failed code lookup
+                    # still leaves the file unmarked.
+                    stats["answered"] = True
+                stats["lessons"] = block.count("\n  - ") if block else 0
+                if block:
+                    sections.append(_block_section(block, "lessons", 3))
+            except Exception as exc:
+                hook_log(
+                    "file_context_error",
+                    {"stage": "lessons", "error": str(exc)[:200], "elapsed_ms": elapsed_ms(t0)},
+                )
+            stats["lessons_ms"] = elapsed_ms(t0)
 
     if "graph" in lanes and str(resolved.get("dataset") or ""):
         remaining = deadline - time.monotonic()
@@ -502,9 +554,13 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
         injection_limit(),
         measure=lambda text: len(json.dumps(_output(text))) + 1,
     )
-    stats.update(retrieved_code=stats["code"], retrieved_graph=stats["graph"])
+    stats.update(
+        retrieved_code=stats["code"],
+        retrieved_lessons=stats["lessons"],
+        retrieved_graph=stats["graph"],
+    )
     stats.update({k: v for k, v in budget_stats.items() if k not in {"entries", "source_hits"}})
-    for source in ("code", "graph"):
+    for source in ("code", "lessons", "graph"):
         stats[source] = budget_stats["source_hits"].get(source, 0)
     return fitted if budget_stats["entries_kept"] else "", stats
 
@@ -565,13 +621,15 @@ def run(payload: dict) -> str:
     # Resolved once: the graph lane reuses it for its query, and each call
     # re-reads every repo index state from disk.
     lane = code_lane_for(file_path)
-    if not ("code" in lanes and lane) and "graph" not in lanes:
+    if not ("code" in lanes and lane) and "graph" not in lanes and "lessons" not in lanes:
         hook_log("file_context_skipped", {"reason": "no_lane"})
         return ""
 
     resolved = load_resolved(session_key, identity=False)
     deadline = started + _float_env(ENV_BUDGET, DEFAULT_BUDGET)
-    context, stats = build_context(file_path, lane, resolved, deadline)
+    context, stats = build_context(
+        file_path, lane, resolved, deadline, session_key, str(payload.get("cwd") or "")
+    )
     # Mark only when the server answered: an empty answer is still an answer
     # (no point asking again within the TTL), but a timeout or error is not —
     # a cold first call must not cost the file its context for the whole TTL.
