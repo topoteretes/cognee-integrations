@@ -14,6 +14,7 @@ import json
 import os
 import socket
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -754,90 +755,115 @@ def test_the_hook_survives_a_broken_review_module(env, hook, monkeypatch):
 
 # -- Where to look -----------------------------------------------------------------
 
+RECORDED = json.loads(
+    (Path(__file__).resolve().parents[2] / "fixtures" / "code_search_native.json").read_text(
+        encoding="utf-8"
+    )
+)
 
-def symbol(name: str, line: int, lines: int = 3) -> dict:
+
+def recorded_where(repo: str = "proj") -> dict:
+    """``where_to_look`` as a real server answered it (cognee f2b6de507, enola
+    0.5.4) for the change of the fixture's repository, under this checkout's name."""
+    return json.loads(
+        json.dumps(RECORDED["review"]["where_to_look"]).replace('"shop"', '"%s"' % repo)
+    )
+
+
+def changed(name: str, line: int, dependents: int = 0, direct: int = 0, **extra) -> dict:
+    """A changed symbol as the ``review`` operation returns it."""
     return {
         "id": (name.encode().hex() + "0" * 32)[:32],
-        "name": "pricing." + name,
-        "symbol_kind": "function",
+        "repo": "proj",
         "file": "pricing.py",
+        "name": "pricing." + name,
+        "kind": "function",
+        "symbol_kind": "function",
         "line": line,
-        "end_line": line + lines - 1,
-        "lines": lines,
+        "end_line": line + 2,
+        "node_id": "node-" + name,
+        "changed_lines": 1,
+        "name_shared_by": 0,
+        "dependents": dependents,
+        "direct_dependents": direct,
+        "findings": [],
+        **extra,
     }
 
 
-#: Seven changed symbols; ``impact`` is asked for the five largest.
+def place(symbol: dict, **extra) -> dict:
+    return {
+        "symbol": symbol["name"],
+        "repo": symbol["repo"],
+        "file": symbol["file"],
+        "line": symbol["line"],
+        "changed": True,
+        "removed": False,
+        "dependents": symbol["dependents"],
+        "direct_dependents": symbol["direct_dependents"],
+        "findings": symbol["findings"],
+        **extra,
+    }
+
+
+def other_place(name: str, line, repo: str = "proj", **extra) -> dict:
+    """A place that is no changed symbol: a finding names it, or the change removed it."""
+    return {
+        "symbol": name,
+        "repo": repo,
+        "file": "pricing.py",
+        "line": line,
+        "changed": False,
+        "removed": False,
+        "dependents": None,
+        "direct_dependents": None,
+        "findings": [],
+        **extra,
+    }
+
+
+def where_reply(symbols: list, others=(), not_determined=()) -> dict:
+    """The server's ``where_to_look``: the changed symbols with a dependent or a
+    finding are places, most depended-on first, then ``others``."""
+    places = [place(s) for s in symbols if s["dependents"] or s["findings"]]
+    places.sort(key=lambda p: (-p["dependents"], -p["direct_dependents"], -len(p["findings"])))
+    return {
+        "max_depth": 3,
+        "changed_symbols": symbols,
+        "places": [*places, *others],
+        "files_without_symbols": [],
+        "not_determined": list(not_determined),
+    }
+
+
+#: Seven changed symbols; five have dependents.
 SYMBOLS = [
-    symbol(name, 10 * n, lines)
-    for n, (name, lines) in enumerate(
-        [
-            ("tiny", 1),
-            ("line_total", 9),
-            ("total", 8),
-            ("discount", 7),
-            ("tax", 6),
-            ("fmt", 5),
-            ("nit", 2),
-        ],
-        start=1,
-    )
+    changed("tiny", 10),
+    changed("line_total", 20, 2, 1),
+    changed("total", 30, 4, 3),
+    changed("discount", 40),
+    changed("tax", 50, 4, 1),
+    changed("fmt", 60, 1, 1),
+    changed("nit", 70),
 ]
-DEPENDENTS = {
-    "pricing.line_total": (2, 1),
-    "pricing.total": (4, 3),
-    "pricing.discount": (0, 0),
-    "pricing.tax": (4, 1),
-    "pricing.fmt": (1, 1),
-}
 
 
 def analysis_reply(output, exit_code: int = 0) -> dict:
     return {"analysis": "x", "exit_code": exit_code, "output": output, "review": None}
 
 
-def asked_name(target: str) -> str:
-    """The fact name of a scoped impact target (``kind:symbol file:<file> <name>``)."""
-    return target.rsplit(" ", 1)[-1]
-
-
-def impact_reply(name: str, total: int, direct: int, listed=None, **extra) -> dict:
-    """``enola impact --json`` (0.5.4): ``total_dependents`` and ``tally`` count the
-    whole walk; the ``by_depth`` lists hold at most ``--max-nodes`` nodes (``listed``)."""
-    listed = total if listed is None else listed
-    by_depth, tally = {}, {}
-    if direct:
-        tally["1"] = direct
-        by_depth["1"] = [{"name": f"d{n}", "depth": 1} for n in range(min(direct, listed))]
-    if total - direct:
-        tally["2"] = total - direct
-        by_depth["2"] = [{"name": f"t{n}", "depth": 2} for n in range(max(0, listed - direct))]
-    return {
-        "target": name,
-        "by_depth": {depth: nodes for depth, nodes in by_depth.items() if nodes},
-        "total_dependents": total,
-        "stats": {"nodes_visited": total + 1, "truncated": listed < total},
-        "tally": {"by_depth": tally},
-        **extra,
-    }
-
-
-def impact_output(target: str) -> dict:
-    name = asked_name(target)
-    return impact_reply(name, *DEPENDENTS[name])
-
-
 @pytest.fixture
 def looking(env, monkeypatch):
     """A change in the checkout's working tree and a server that answers the
-    extra analyses. ``env.answers[analysis]`` is a reply, a callable or a failure."""
+    ``review`` search (``env.where`` is its ``where_to_look``, ``env.recall`` a
+    reply that replaces it) and the analyses (``env.answers[analysis]``)."""
     (env.repo / "pricing.py").write_text("def line_total(price, qty):\n    return 0\n")
     env.review = dict(
         REVIEW, base_commit=env.cg._run_git(["rev-parse", "HEAD"], str(env.repo)).strip()
     )
+    env.where = where_reply(json.loads(json.dumps(SYMBOLS)))
+    env.recall = None
     env.answers = {
-        "locate": lambda p: (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS}]}})),
-        "impact": lambda p: (200, analysis_reply(impact_output(p["target"]))),
         "touched": lambda p: (
             200,
             analysis_reply(
@@ -855,7 +881,16 @@ def looking(env, monkeypatch):
         reply = env.answers[body["analysis"]]
         return reply(body["params"]) if callable(reply) else reply
 
+    def recall(body):
+        if env.recall is not None:
+            return env.recall(body) if callable(env.recall) else env.recall
+        raw = dict(stored(CLEAN))
+        if "diff" in body["code_query"]:
+            raw["where_to_look"] = env.where
+        return 200, code_rows(raw)
+
     env.server.on("POST", ANALYZE, answer)
+    env.server.on("POST", RECALL, recall)
     env.refreshed = []
     monkeypatch.setattr(env.cr, "_refresh_graph", lambda *a, **k: env.refreshed.append(1) or "")
     return env
@@ -866,30 +901,29 @@ def look(env, verdict=CLEAN, **kwargs) -> dict:
 
 
 def asked(env) -> list:
-    return [body["analysis"] for body in env.server.bodies(ANALYZE)]
+    """The server calls in order: an analysis by name, a CODE operation as ``code:<name>``."""
+    return [
+        body["analysis"] if path == ANALYZE else "code:" + body["code_query"]["operation"]
+        for _method, path, body in env.server.calls
+        if path in (ANALYZE, RECALL)
+    ]
 
 
-def test_where_to_look_ranks_the_changed_symbols_by_what_depends_on_them(looking):
+def test_where_to_look_is_one_review_search_with_the_diff_and_the_fix_history(looking):
     env = looking
     where = look(env)
-    # One call after another: the diff's symbols, impact of the five largest, the fix history.
-    assert asked(env) == ["locate", *["impact"] * 5, "touched"]
-    bodies = env.server.bodies(ANALYZE)
-    assert "+    return 0" in bodies[0]["params"]["diff"]
-    # Each by its name, kind and file: enola matches a bare name as a substring.
-    assert [b["params"]["target"] for b in bodies[1:6]] == [
-        "kind:symbol file:pricing.py pricing.line_total",
-        "kind:symbol file:pricing.py pricing.total",
-        "kind:symbol file:pricing.py pricing.discount",
-        "kind:symbol file:pricing.py pricing.tax",
-        "kind:symbol file:pricing.py pricing.fmt",
-    ]
-    assert bodies[6]["params"] == {
+    assert asked(env) == ["code:review", "touched"]
+    search = env.server.bodies(RECALL)[0]
+    assert search["datasets"] == [env.state["dataset"]] and search["scope"] == ["code"]
+    assert search["code_query"]["operation"] == "review"
+    # The checkout's own repository, by the name the server gives it.
+    assert search["code_query"]["repo"] == "proj"
+    assert "+    return 0" in search["code_query"]["diff"]
+    assert env.server.bodies(ANALYZE)[0]["params"] == {
         "rev": env.review["base_commit"],
         "subject": env.cr.FIX_SUBJECT,
         "top": 0,
     }
-    assert (where["impact_asked"], where["impact_left_out"]) == (5, 2)
     assert len(where["changed_symbols"]) == 7
     assert env.cr.where_lines(where) == [
         "Where to look:",
@@ -898,158 +932,94 @@ def test_where_to_look_ranks_the_changed_symbols_by_what_depends_on_them(looking
         "changed by 2 fix commit(s) before",
         "  3. pricing.line_total (pricing.py:20): 2 symbol(s) depend on it (1 directly)",
         "  4. pricing.fmt (pricing.py:60): 1 symbol(s) depend on it (1 directly)",
-        # Impact was not asked for it, but a fix changed it before.
+        # Nothing depends on it, so the server lists no place, but a fix changed it before.
         "  5. pricing.tiny (pricing.py:10): changed by 1 fix commit(s) before",
-        "  (impact was asked for the 5 largest of 7 changed symbols)",
     ]
     # pricing.discount and pricing.nit: nothing depends on them, no fix: not places.
-    assert where["more_places"] == 0 and where["unavailable"] == []
+    assert len(where["places"]) == 5 and where["unavailable"] == []
 
 
-def test_impact_counts_are_the_totals_of_the_walk_not_the_capped_list(looking):
-    """enola lists at most ``--max-nodes`` (200) dependents; its totals stay exact."""
+def test_a_real_servers_answer_is_rendered(looking):
+    """What cognee f2b6de507 answered for the fixture's change (enola 0.5.4)."""
     env = looking
-    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:3]}]}}))
+    env.where = recorded_where()
     env.answers["touched"] = (200, analysis_reply({"ranking": []}))
-    walks = {"pricing.line_total": (450, 230, 200), "pricing.total": (3, 2, 3)}
-    env.answers["impact"] = lambda p: (
-        200,
-        analysis_reply(impact_reply(asked_name(p["target"]), *walks[asked_name(p["target"])])),
-    )
-    where = look(env)
-    big = where["changed_symbols"][0]
-    assert (big["dependents"], big["direct_dependents"]) == (450, 230)
-    assert big["impact_listing_cut"] is True
-    assert where["changed_symbols"][1]["impact_listing_cut"] is False
-    assert env.cr.where_lines(where)[1:3] == [
-        "  1. pricing.line_total (pricing.py:20): 450 symbol(s) depend on it "
-        "(230 directly; whole-walk counts, enola's list of them was truncated)",
-        "  2. pricing.total (pricing.py:30): 3 symbol(s) depend on it (2 directly)",
+    assert env.cr.where_lines(look(env)) == [
+        "Where to look:",
+        "  1. app/util.normalize (app/util.py:1): 7 symbol(s) depend on it (1 directly)",
+        "  2. app/service.price_order (app/service.py:12): 5 symbol(s) depend on it (3 directly)",
+        "  3. app/api.get_order (app/api.py:9): 1 symbol(s) depend on it (1 directly)",
+        "  4. app/util.fresh (app/util.py:9): new finding [dead-code]",
+        "  5. app/service.orphan (app/service.py:18): removed by this change; "
+        "check what still refers to it",
+        "Removed symbols: app/service.orphan",
+        # web.format is changed and has no place: the graph cannot count what uses it.
+        "Not available: references of web.format: 1 other symbol(s) of this repository are "
+        "named the same; a reference enola could not tie to one of them is not in the graph, "
+        "so its dependents, tests, endpoints and flows may be incomplete",
     ]
 
 
-def test_a_name_two_files_share_is_two_symbols(looking):
+def test_a_dataset_with_a_repository_of_a_longer_name_answers_for_this_one_only(looking):
+    """The server matches ``repo`` as a substring: ``proj`` also selects ``proj-origin``."""
     env = looking
-    one = dict(symbol("helper", 4), name="lib.helper", file="storage/lib.py")
-    two = dict(symbol("helper", 9), name="lib.helper", file="notify/lib.py", id="b" * 32)
-    files = [
-        {"file": "storage/lib.py", "symbols": [one, dict(one)]},
-        {"file": "notify/lib.py", "symbols": [two]},
-    ]
-    env.answers["locate"] = (200, analysis_reply({"diff": {"files": files}}))
-    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
-    walks = {"storage/lib.py": (4, 3), "notify/lib.py": (2, 1)}
-
-    def impact(params):
-        file = params["target"].split(" ")[1].removeprefix("file:")
-        return 200, analysis_reply(impact_reply("lib.helper", *walks[file]))
-
-    env.answers["impact"] = impact
-    where = look(env)
-    assert [b["params"]["target"] for b in env.server.bodies(ANALYZE)[1:3]] == [
-        "kind:symbol file:storage/lib.py lib.helper",
-        "kind:symbol file:notify/lib.py lib.helper",
-    ]
-    assert [(s["file"], s["dependents"]) for s in where["changed_symbols"]] == [
-        ("storage/lib.py", 4),
-        ("notify/lib.py", 2),
-    ]
-    assert env.cr.where_lines(where)[1:3] == [
-        "  1. lib.helper (storage/lib.py:4): 4 symbol(s) depend on it (3 directly)",
-        "  2. lib.helper (notify/lib.py:9): 2 symbol(s) depend on it (1 directly)",
-    ]
-
-
-def test_an_answer_about_another_node_is_not_used(looking):
-    """enola resolves a target that matches a few nodes to the best of them."""
-    env = looking
-    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:3]}]}}))
-    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
-
-    def impact(params):
-        name = asked_name(params["target"])
-        resolved = "pricing.total_with_tax" if name == "pricing.total" else name
-        return 200, analysis_reply(impact_reply(resolved, 9, 9))
-
-    env.answers["impact"] = impact
-    where = look(env)
-    assert "dependents" not in where["changed_symbols"][1]
-    assert where["unavailable"] == [
-        "impact of pricing.total: enola resolved it to pricing.total_with_tax"
-    ]
-    assert [place["symbol"] for place in where["places"]] == ["pricing.line_total"]
-
-
-def test_a_choice_between_symbols_of_one_name_is_said(looking):
-    """Overloads share a name and a file: no scope tells them apart."""
-    env = looking
-    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:2]}]}}))
-    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
-    resolution = {
-        "matched": "pricing.line_total",
-        "ambiguous": True,
-        "candidates": [
-            {"name": "pricing.line_total", "kind": "symbol", "file": "pricing.py"},
-            {"name": "pricing.line_total", "kind": "symbol", "file": "pricing.py"},
-            # A longer name the substring also matched: not the same symbol.
-            {"name": "pricing.line_total_net", "kind": "symbol", "file": "pricing.py"},
+    twins = json.loads(json.dumps(SYMBOLS[1:3]))
+    theirs = [dict(s, repo="proj-origin", dependents=9, direct_dependents=9) for s in twins]
+    env.where = where_reply(
+        [*twins, *theirs],
+        others=[other_place("pricing.gone", 80, repo="proj-origin", removed=True)],
+        not_determined=[
+            {"what": "references", "symbol": "pricing.x", "repo": "proj-origin", "reason": "r"}
         ],
-    }
-    env.answers["impact"] = (
-        200,
-        analysis_reply(impact_reply("pricing.line_total", 2, 1, resolution=resolution)),
     )
-    assert env.cr.where_lines(look(env))[1] == (
-        "  1. pricing.line_total (pricing.py:20): 2 symbol(s) depend on it "
-        "(1 directly; enola chose 1 of 2 symbols with this name)"
-    )
-
-
-def test_a_file_path_with_a_space_cannot_be_a_scope(looking):
-    """enola ends a scope at whitespace (0.5.4 answers "no facts matching")."""
-    env = looking
-    spaced = dict(symbol("helper", 1), name="my dir/c.helper", file="my dir/c.py")
-    assert env.cr.impact_target(spaced) == "kind:symbol my dir/c.helper"
-    assert env.cr.impact_target(SYMBOLS[0]) == "kind:symbol file:pricing.py pricing.tiny"
-
-
-def test_an_impact_answer_without_the_totals_is_not_counted_from_the_list(looking):
-    env = looking
-    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:2]}]}}))
     env.answers["touched"] = (200, analysis_reply({"ranking": []}))
-    old = {"target": "pricing.line_total", "by_depth": {"1": [{"name": "a"}, {"name": "b"}]}}
-    env.answers["impact"] = (200, analysis_reply(old))
     where = look(env)
-    assert "dependents" not in where["changed_symbols"][0]
-    assert where["unavailable"] == [
-        "impact of pricing.line_total: the answer has no total_dependents / tally.by_depth "
-        "(enola 0.5.4 or later has)"
+    assert {s["repo"] for s in where["changed_symbols"]} == {"proj"}
+    assert env.cr.where_lines(where) == [
+        "Where to look:",
+        "  1. pricing.total (pricing.py:30): 4 symbol(s) depend on it (3 directly)",
+        "  2. pricing.line_total (pricing.py:20): 2 symbol(s) depend on it (1 directly)",
     ]
 
 
-def test_findings_removed_symbols_and_the_scope_come_from_the_verdict(looking):
+def test_a_name_other_symbols_share_is_said_not_counted_as_certain(looking):
+    """The graph holds no reference enola could not tie to one of several same-named symbols."""
     env = looking
-    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[1:3]}]}}))
-    finding = {
-        "title": "Dead code candidate: function pricing.unused",
-        "source": "dead-code",
-        "evidence": [{"file": "pricing.py", "symbol": "pricing.unused", "line": 70}],
+    one = changed("helper", 4, 4, 3, name_shared_by=1)
+    note = {
+        "what": "references",
+        "symbol": "pricing.helper",
+        "repo": "proj",
+        "file": "pricing.py",
+        "reason": "1 other symbol(s) of this repository are named the same",
     }
-    on_changed = dict(
-        CYCLE, evidence=[{"file": "pricing.py", "symbol": "pricing.total", "line": 30}]
+    env.where = where_reply([one], not_determined=[note])
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    assert env.cr.where_lines(look(env)) == [
+        "Where to look:",
+        "  1. pricing.helper (pricing.py:4): 4 symbol(s) depend on it (3 directly; "
+        "1 other symbol(s) share its name, so the count may be incomplete)",
+        "Not available: references of pricing.helper: 1 other symbol(s) of this repository "
+        "are named the same",
+    ]
+
+
+def test_findings_removed_symbols_and_the_scope(looking):
+    env = looking
+    cycle = {"list": "failures", "index": 0, "source": "cycles", "title": CYCLE["title"]}
+    again = dict(cycle, list="findings_new")
+    dead = {"list": "findings_new", "index": 1, "source": "dead-code", "title": "Dead code"}
+    symbols = json.loads(json.dumps(SYMBOLS[1:3]))
+    symbols[1]["findings"] = [cycle, again]
+    env.where = where_reply(
+        symbols,
+        others=[
+            other_place("pricing.unused", 70, findings=[dead]),
+            other_place("pricing.legacy", 80, removed=True),
+        ],
     )
-    verdict = dict(
-        REGRESSION,
-        failures=[on_changed],
-        diff={
-            "findings_new": [on_changed, finding],
-            "findings_resolved": [DEAD],
-            "facts_removed": [
-                {"kind": "symbol", "name": "pricing.legacy", "file": "pricing.py", "line": 80},
-                {"kind": "dependency", "name": "pricing -> os"},
-            ],
-        },
-    )
+    env.answers["touched"] = (200, analysis_reply({"ranking": []}))
+    verdict = dict(REGRESSION, diff={"findings_resolved": [DEAD]})
     where = look(env, verdict, target="pricing")
     assert env.cr.where_lines(where) == [
         "Where to look:",
@@ -1071,99 +1041,94 @@ def test_findings_removed_symbols_and_the_scope_come_from_the_verdict(looking):
     )
 
 
-def test_at_most_five_places_and_the_rest_is_counted(looking):
+def test_at_most_five_places_are_shown_and_the_rest_is_counted(looking):
+    """The server lists every place; the report and the notice keep five."""
     env = looking
-    many = [symbol(f"f{n}", n + 1, 9 - n) for n in range(5)]
-    env.answers["locate"] = (200, analysis_reply({"diff": {"files": [{"symbols": many}]}}))
-    env.answers["impact"] = lambda p: (
-        200,
-        analysis_reply(impact_reply(asked_name(p["target"]), 1, 1)),
-    )
+    many = [changed(f"f{n}", n + 1, 1, 1) for n in range(5)]
+    gone = [other_place(f"pricing.gone{n}", None, removed=True) for n in (1, 2)]
+    env.where = where_reply(many, others=gone)
     env.answers["touched"] = (200, analysis_reply({"ranking": []}))
-    removed = [{"kind": "symbol", "name": f"pricing.gone{n}", "file": "pricing.py"} for n in (1, 2)]
-    where = look(env, dict(CLEAN, diff={"facts_removed": removed}))
+    where = look(env)
     lines = env.cr.where_lines(where)
-    assert len(where["places"]) == env.cr.MAX_PLACES == 5 and where["more_places"] == 2
-    assert "  (2 more place(s) had a reason; --json lists all the pieces)" in lines
+    assert len(where["places"]) == 7 and env.cr.MAX_PLACES == 5
+    assert len(env.cr.place_lines(where)) == 5
+    assert [line for line in lines if line.startswith("  ")][-1] == (
+        "  (2 more place(s) had a reason; --json lists all the pieces)"
+    )
+    # Both removed symbols are named although their places were cut.
+    assert "Removed symbols: pricing.gone1, pricing.gone2" in lines
+    env.cr.note_where(str(env.repo), REVIEW, where)
+    assert len(env.ca.read_json(env.cr._marker_path(str(env.repo)))["where"]) == 5
 
 
 def test_nothing_to_look_at_says_so(looking):
     env = looking
-    env.answers["impact"] = lambda p: (
-        200,
-        analysis_reply(impact_reply(asked_name(p["target"]), 0, 0)),
-    )
+    env.where = where_reply([changed("a", 1), changed("b", 9)])
     env.answers["touched"] = (200, analysis_reply({"ranking": []}))
     where = look(env)
     assert where["places"] == [] and where["unavailable"] == []
-    assert env.cr.where_lines(where)[1].startswith("  nothing stands out: 7 changed symbol(s)")
+    assert env.cr.where_lines(where)[1].startswith("  nothing stands out: 2 changed symbol(s)")
 
 
-@pytest.mark.parametrize(
-    ("failing", "calls", "line"),
-    [
-        (
-            "locate",
-            ["locate"],
-            "Not available: changed symbols: Cognee review: the server could not run locate "
-            "(HTTP 500): enola crashed",
-        ),
-        (
-            "touched",
-            ["locate", *["impact"] * 5, "touched"],
-            "Not available: fix history: Cognee review: the server could not run touched "
-            "(HTTP 500): enola crashed",
-        ),
-    ],
-)
-def test_a_part_that_fails_costs_one_line_and_nothing_else(looking, failing, calls, line):
+def test_a_failing_search_costs_one_line_and_asks_nothing_more(looking):
     env = looking
-    env.answers[failing] = (500, {"detail": "enola crashed"})
+    env.recall = (500, {"detail": "graph unavailable"})
     where = look(env)
-    assert asked(env) == calls
-    lines = env.cr.where_lines(where)
-    assert [text for text in lines if text.startswith("Not available")] == [line]
-    if failing == "touched":  # the ranking by dependents is still there
-        assert lines[1].startswith("  1. pricing.total (pricing.py:30): 4 symbol(s)")
-        assert "fix commit" not in "\n".join(lines)
+    assert asked(env) == ["code:review"]
+    assert env.cr.where_lines(where)[1:] == [
+        "  nothing stands out: 0 changed symbol(s), none with dependents, earlier fixes, "
+        "a new finding or removed",
+        "Not available: changed symbols: HTTP 500: graph unavailable",
+    ]
 
 
-def test_impact_failing_for_some_symbols_is_one_line(looking):
+def test_a_failing_fix_history_costs_one_line_and_nothing_else(looking):
     env = looking
-
-    def impact(params):
-        if asked_name(params["target"]) in ("pricing.total", "pricing.fmt"):
-            return 500, {"detail": "boom"}
-        return 200, analysis_reply(impact_output(params["target"]))
-
-    env.answers["impact"] = impact
+    env.answers["touched"] = (500, {"detail": "enola crashed"})
     lines = env.cr.where_lines(look(env))
-    assert lines[1].startswith("  1. pricing.tax (pricing.py:50): 4 symbol(s) depend on it")
-    unavailable = [text for text in lines if text.startswith("Not available")]
-    assert len(unavailable) == 1 and unavailable[0].startswith(
-        "Not available: impact of pricing.total, pricing.fmt: "
-    )
+    assert asked(env) == ["code:review", "touched"]
+    assert [text for text in lines if text.startswith("Not available")] == [
+        "Not available: fix history: Cognee review: the server could not run touched "
+        "(HTTP 500): enola crashed"
+    ]
+    # The server's order is still there.
+    assert lines[1].startswith("  1. pricing.total (pricing.py:30): 4 symbol(s)")
+    assert "fix commit" not in "\n".join(lines)
 
 
-def test_the_extra_calls_share_one_time_budget(looking):
+def test_a_server_whose_review_search_takes_no_change_says_it_needs_a_newer_one(looking):
+    """An older server ignores the diff and answers the stored verdicts only."""
+    env = looking
+    env.recall = (200, code_rows(stored(CLEAN)))
+    where = look(env)
+    assert asked(env) == ["code:review"]  # no chain of analyses in its place
+    assert where["places"] == []
+    assert where["unavailable"] == [
+        "where to look: Cognee review needs a newer Cognee server: this one has no "
+        "`where_to_look` in its review CODE operation. Connected to http://127.0.0.1:1."
+    ]
+
+
+def test_the_two_calls_share_one_time_budget(looking):
     env = looking
     where = look(env, budget=0.0)
     assert asked(env) == []  # no time left: nothing is asked, the verdict stands
     assert where["places"] == []
     assert where["unavailable"] == ["changed symbols: no time left in the review's budget"]
 
-    def slow(params):
+    def slow(body):
         time.sleep(0.3)
-        return 200, analysis_reply({"diff": {"files": [{"symbols": SYMBOLS[:2]}]}})
+        return 200, code_rows({**stored(CLEAN), "where_to_look": env.where})
 
-    env.answers["locate"] = slow
+    env.recall = slow
     where = look(env, budget=0.2)
-    assert asked(env) == ["locate"]  # the budget ran out during it: impact is not started
-    assert any(line.startswith("impact of ") for line in where["unavailable"])
+    assert asked(env) == ["code:review"]  # the budget ran out during it: no fix history
+    assert where["unavailable"] == ["fix history: no time left in the review's budget"]
+    assert len(where["places"]) == 4
 
 
 def test_the_graph_is_refreshed_before_the_review_when_asked(looking):
-    """Before, so the stored verdict and the analyses after it describe one graph."""
+    """Before, so the stored verdict and the places read after it describe one graph."""
     env = looking
     order: list = []
     env.answers["check"] = lambda p: order.append("check") or (200, check_reply(CLEAN))
@@ -1194,6 +1159,16 @@ def test_no_diff_against_the_merge_base_asks_nothing(looking):
     assert where["unavailable"][0].startswith("changed symbols: git shows no diff")
 
 
+def test_the_snapshot_enola_writes_into_the_repository_is_not_in_the_diff(looking):
+    env = looking
+    (env.repo / ".enola").mkdir()
+    (env.repo / ".enola" / "facts.jsonl").write_text("{}\n", encoding="utf-8")
+    env.cg._run_git(["add", "-N", ".enola"], str(env.repo))
+    look(env)
+    diff = env.server.bodies(RECALL)[0]["code_query"]["diff"]
+    assert "pricing.py" in diff and ".enola" not in diff
+
+
 def test_the_script_prints_where_to_look_after_the_verdict(looking, script, capsys, monkeypatch):
     env = looking
     # ``script`` loaded the modules again: the refresh of its own copy is the one to fake.
@@ -1205,6 +1180,8 @@ def test_the_script_prints_where_to_look_after_the_verdict(looking, script, caps
     report_end = out.index("Outside the expected scope: nothing reported")
     assert out[report_end + 1] == "Where to look:"
     assert out[report_end + 2].startswith("  1. pricing.total (pricing.py:30)")
+    # The verdict is stored before the search that reads its findings.
+    assert asked(env) == ["check", "code:review", "touched"]
 
     assert script.main(["main", "--json"]) == 0
     reply = json.loads(capsys.readouterr().out)
@@ -1212,18 +1189,10 @@ def test_the_script_prints_where_to_look_after_the_verdict(looking, script, caps
     where = reply["where_to_look"]
     assert [place["symbol"] for place in where["places"]][:2] == ["pricing.total", "pricing.tax"]
     assert where["places"][0] == {
-        "symbol": "pricing.total",
-        "file": "pricing.py",
-        "line": 30,
+        **place(SYMBOLS[2]),
         "reasons": ["4 symbol(s) depend on it (3 directly)"],
     }
-    assert {
-        "changed_symbols",
-        "resolved_findings",
-        "removed_symbols",
-        "outside_scope",
-        "unavailable",
-    } <= set(where)
+    assert {"changed_symbols", "resolved_findings", "outside_scope", "unavailable"} <= set(where)
 
     env.server.calls.clear()
     assert script.main(["main", "--no-where"]) == 0

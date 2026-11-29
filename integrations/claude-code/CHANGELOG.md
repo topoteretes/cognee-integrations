@@ -26,7 +26,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   reports a regression or changed rule files. A repository with no pending review costs
   no request.
 - **Rule proposals** (`cognee-rules.sh`, the new `cognee-rules` skill). The server mines
-  candidate rules and lints each one as a draft; candidates are shown with their
+  candidate rules, returns them ranked (the `rule_proposals` code operation, which takes
+  the rejected ids and the stored lessons) and lints each one as a draft; candidates are
+  shown with their
   support, exceptions and lint result, those matching stored `constraint` or
   `convention` lessons first. `accept` writes `enola/constraints/<name>.yaml` in the
   working tree and commits nothing; `reject` keeps a candidate from being proposed again.
@@ -43,14 +45,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   end-of-request capture sends every call), the `improve` every 150 entries, the
   pre-compact anchor and the session-start steer and recap.
 - **Where to look, in a review.** After the verdict, `cognee-review.sh` lists at most five
-  symbols the change touched, with file, line and reason: how much depends on each
-  (`impact`), earlier fix commits that changed it (`touched`), a new finding, or that the
-  change removed it; then resolved findings, removed symbols and, with `--target`, what was
-  reached outside it. The extra analyses run one after another within 60 seconds, and one
-  that fails costs its part and a line saying so. `--json` carries the pieces under
-  `where_to_look`; `--no-where` skips them. The dependent counts are enola's totals of
-  the whole walk (not its list, which stops at 200 nodes), asked for each symbol by name,
-  kind and file. The report ends with the reviewers enola suggests (`check --reviewers`),
+  symbols the change touched, with file, line and reason: how much depends on each,
+  earlier fix commits that changed it (`touched`), a new finding, or that the change
+  removed it; then resolved findings, removed symbols and, with `--target`, what was
+  reached outside it. The places are one `review` code search with the change's diff
+  (the server counts dependents over the stored graph and lists every place; the report
+  shows five and counts the rest), and the fix history one `touched` analysis, within 60
+  seconds; one that fails costs its part and a line saying so. `--json` carries the
+  pieces under `where_to_look`; `--no-where` skips them. A symbol whose name others share
+  is said to have a count that may be incomplete. The report ends with the reviewers enola suggests (`check --reviewers`),
   when it suggests any.
 - **Automatic review** (coding mode, `COGNEE_AUTO_REVIEW`, on by default). After a Bash
   call that ran `git commit`, `git push` or `gh pr create` in a repository indexed by
@@ -65,8 +68,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   For the working tree against its merge-base with a base ref, the script prints the
   changed symbols, the test files that reference each (nearest first), the changed
   symbols no test references, the endpoints and flows through the change, and what to
-  run first. No LLM; the server runs enola's `locate`, `impact`, `flows` and `endpoint`.
-  What could not be determined is listed, never shown as "no test".
+  run first. No LLM and no enola run: the working tree is re-indexed when it changed and
+  the server computes the plan in one `test_plan` code search with the diff. What the
+  graph cannot say is listed, never shown as "no test".
 - **`cognee-plugin trace [--follow] [--session <id>]`** prints a session's hook events
   and the server's pipeline runs for it in time order, with one line per improve stage
   when the server reports them.
@@ -96,6 +100,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Reviews and rule proposals need a local Cognee server with `POST /api/v1/code/analyze`
   (cognee 1.6.11 or later) and a repository indexed by path. An older server, Cognee
   Cloud and a repository indexed from a git URL get one line saying so.
+- "Where to look", the rule proposals and the test plan need a server with the `review`
+  (with a change), `rule_proposals` and `test_plan` code operations. A server without
+  them gets one line saying it needs a newer Cognee server; nothing is composed on the
+  client in their place. Rule proposals need the repository in a code dataset of its own.
 
 ### Fixed
 

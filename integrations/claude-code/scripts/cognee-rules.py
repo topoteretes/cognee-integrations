@@ -7,21 +7,24 @@ Usage:
   cognee-rules.py reject <id> [<id> ...]
 
 list:    the server mines candidate rules (enola `constraints mine`) from the
-         repository's snapshot and lints each one shown as a draft (enola
-         `constraints lint`). Every candidate is printed with its id, its
-         support (how many facts follow it), its exceptions, the lint result
-         (a candidate that fails lint is shown as failing, with the reason),
-         and the stored `constraint` / `convention` lessons that mention the
-         same files or symbols; candidates with such lessons come first.
-         --limit (default 20) bounds how many are linted and shown; the rest
-         are counted. Candidates rejected earlier are not proposed again.
+         repository's snapshot and stores them; one `rule_proposals` search
+         then returns them ranked, without the ones rejected earlier and each
+         with the stored `constraint` / `convention` lessons that mention the
+         same files or symbols (candidates with such lessons come first).
+         Each one shown is linted as a draft (enola `constraints lint`) and
+         printed with its id, its support (how many facts follow it), its
+         exceptions, the lint result (a candidate that fails lint is shown as
+         failing, with the reason) and those lessons. --limit (default 20)
+         bounds how many are returned, linted and shown; the rest are counted.
 accept:  write the candidate's rule to enola/constraints/<name>.yaml in the
          working tree. Nothing is committed and nothing is sent to the server.
          Only after the person said yes to that candidate.
 reject:  remember the candidate so `list` does not propose it again.
 
 The Cognee server runs enola; this script never does. It needs a local server
-with the code analysis API and a repository indexed by path.
+with the code analysis API and the `rule_proposals` search, and a repository
+indexed by path in a code dataset of its own (the server stores no candidates
+for a dataset that holds several repositories).
 
 Exit status: 0 done, 1 bad arguments or an unknown id, 2 the server could not
 do it.
@@ -29,7 +32,6 @@ do it.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -43,24 +45,19 @@ FEATURE = "rules"
 DEFAULT_LIMIT = 20
 RULES_DIRECTORY = "enola/constraints"
 LESSON_TYPES = ("constraint", "convention")
+#: What of a stored lesson the server matches against a candidate and gives back.
+_LESSON_KEYS = ("id", "lesson_type", "body", "files", "symbols")
 _LINT_TIMEOUT = 120.0
-
-
-def candidate_id(candidate: dict) -> str:
-    """A short stable id of a mined candidate (enola's own ``identity``, hashed)."""
-    identity = str(candidate.get("identity") or candidate.get("yaml") or "")
-    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:10]
+_PROPOSALS_TIMEOUT = 60.0
 
 
 def _state_path(repo_root: str):
     return _code_analysis.repo_state_path(repo_root, "rules-")
 
 
-def rule_name(candidate: dict) -> str:
-    """The file name of a candidate's rule: its first rule id, made path-safe."""
-    match = re.search(r'^\s*-\s*id:\s*"?([^"\n]+)"?\s*$', str(candidate.get("yaml") or ""), re.M)
-    name = match.group(1) if match else "mined-" + candidate_id(candidate)
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "mined-" + candidate_id(candidate)
+def _file_name(text: str) -> str:
+    """``text`` as a rule file's name: nothing that could leave the rules directory."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(text)).strip("-.")
 
 
 def lint_problems(text: str) -> list:
@@ -77,46 +74,6 @@ def lint_problems(text: str) -> list:
     if not problems:
         problems = [line.strip() for line in str(text or "").splitlines() if "FAIL" in line]
     return problems or ["lint reported problems (no detail)"]
-
-
-def _candidate_terms(candidate: dict) -> tuple:
-    """(files, symbol names) a candidate is about: its exceptions and witnesses."""
-    files, names = set(), set()
-    for item in (candidate.get("exceptions") or []) + (candidate.get("witnesses") or []):
-        if not isinstance(item, dict):
-            continue
-        if item.get("file"):
-            files.add(str(item["file"]).lower())
-        name = str(item.get("name") or "")
-        short = name.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
-        if len(short) >= 4:
-            names.add(short.lower())
-    return files, names
-
-
-def related_lessons(candidate: dict, lessons: list) -> list:
-    """The constraint / convention lessons that mention the candidate's files or symbols."""
-    files, names = _candidate_terms(candidate)
-    out = []
-    for lesson in lessons:
-        lesson_files = {str(f).lower() for f in lesson.get("files") or []}
-        lesson_names = {
-            str(s.get("name") or "").rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()
-            for s in lesson.get("symbols") or []
-            if isinstance(s, dict)
-        }
-        body = str(lesson.get("body") or "").lower()
-        same_file = any(
-            f == lf or f.endswith("/" + lf) or lf.endswith("/" + f)
-            for f in files
-            for lf in lesson_files
-        )
-        same_name = bool(names & lesson_names) or any(
-            re.search(r"(?<![a-z0-9_])" + re.escape(n) + r"(?![a-z0-9_])", body) for n in names
-        )
-        if same_file or same_name:
-            out.append(lesson)
-    return out
 
 
 def stored_lessons(cwd: str) -> tuple:
@@ -145,23 +102,51 @@ def stored_lessons(cwd: str) -> tuple:
     return kept, "" if kept else "no stored constraint or convention lessons for this project"
 
 
-def mine(rt: dict, state: dict, params: dict, *, opener=None) -> dict:
+def proposals(
+    rt: dict, state: dict, params: dict, exclude: list, lessons: list, limit: int, *, opener=None
+) -> dict:
+    """Mine, then read the stored candidates back ranked: ``{"ok": True,
+    "proposals": <this repository's entry of ``rule_proposals``>}`` or a failure."""
     answer = _code_analysis.analyze(
         rt, FEATURE, "constraints_mine", params, state["dataset"], opener=opener
     )
     if not answer["ok"]:
         return answer
-    records = answer["result"].get("output")
-    records = records if isinstance(records, list) else []
-    return {
-        "ok": True,
-        "candidates": [
-            r
-            for r in records
-            if isinstance(r, dict) and r.get("type") == "candidate" and r.get("yaml")
-        ],
-        "suppressed": [r for r in records if isinstance(r, dict) and r.get("type") == "suppressed"],
-    }
+    repo = _code_analysis.repo_name(state)
+    read = _code_analysis.code_operation(
+        rt,
+        state["dataset"],
+        {
+            "operation": "rule_proposals",
+            "repo": repo,
+            "exclude": exclude,
+            "lessons": [{k: lesson[k] for k in _LESSON_KEYS if k in lesson} for lesson in lessons],
+            "limit": limit,
+        },
+        timeout=_PROPOSALS_TIMEOUT,
+        opener=opener,
+    )
+    if not read["ok"]:
+        if read["code"] == "unknown_operation":
+            read["message"] = _code_analysis.newer_server_message(
+                FEATURE, rt, "rule_proposals CODE operation"
+            )
+        else:
+            read["message"] = "Cognee rules: could not read the mined candidates: " + str(
+                read["message"]
+            )
+        return read
+    found = _code_analysis.of_repo(read["raw"].get("proposals"), repo)
+    # Candidates of an earlier run are not this run's: the analysis says when it stored.
+    if answer["result"].get("stored_as") != "rule_proposals" or not found:
+        return {
+            "ok": False,
+            "code": "not_stored",
+            "message": "Cognee rules: the server mined %s but stored no candidates to read "
+            "back. It stores them for a code dataset that holds one repository; %s may hold "
+            "several (index this repository into a dataset of its own)." % (repo, state["dataset"]),
+        }
+    return {"ok": True, "proposals": found[0]}
 
 
 def lint(rt: dict, state: dict, candidate: dict, *, opener=None) -> dict:
@@ -184,33 +169,28 @@ def lint(rt: dict, state: dict, candidate: dict, *, opener=None) -> dict:
 
 
 def propose(cwd: str, rt: dict, params: dict, limit: int, lessons: list, *, opener=None) -> dict:
-    """Mine, rank (candidates with related lessons first), lint the ones shown,
-    and remember them so ``accept`` needs no second mining run."""
+    """The candidates to show (mined, ranked and matched with ``lessons`` by the
+    server), each linted, and remembered so ``accept`` needs no second run."""
     state, message = _code_analysis.indexed_repo(cwd, FEATURE, rt)
     if not state:
         return {"ok": False, "code": "not_indexed_by_path", "message": message}
-    mined = mine(rt, state, params, opener=opener)
-    if not mined["ok"]:
-        return mined
     saved = _code_analysis.read_json(_state_path(state["repo_root"]))
-    rejected = set(saved.get("rejected") or [])
-    entries = []
-    for candidate in mined["candidates"]:
-        if candidate_id(candidate) in rejected:
-            continue
-        entries.append(
-            {
-                "id": candidate_id(candidate),
-                "candidate": candidate,
-                "lessons": related_lessons(candidate, lessons),
-            }
-        )
-    # Stable: enola's own rank decides inside each group.
-    entries.sort(key=lambda entry: (not entry["lessons"], entry["candidate"].get("rank") or 0))
-    shown = entries[: max(1, limit)]
-    for entry in shown:
-        entry["lint"] = lint(rt, state, entry["candidate"], opener=opener)
-    saved["rejected"] = sorted(rejected)
+    rejected = sorted(set(saved.get("rejected") or []))
+    answer = proposals(rt, state, params, rejected, lessons, max(1, limit), opener=opener)
+    if not answer["ok"]:
+        return answer
+    found = answer["proposals"]
+    shown = [
+        {
+            "id": candidate["id"],
+            "candidate": candidate,
+            "lessons": candidate.get("lessons") or [],
+            "lint": lint(rt, state, candidate, opener=opener),
+        }
+        for candidate in found.get("candidates") or []
+        if isinstance(candidate, dict) and candidate.get("id") and candidate.get("yaml")
+    ]
+    saved["rejected"] = rejected
     saved["candidates"] = {
         entry["id"]: {"candidate": entry["candidate"], "lint": entry["lint"]} for entry in shown
     }
@@ -219,9 +199,9 @@ def propose(cwd: str, rt: dict, params: dict, limit: int, lessons: list, *, open
         "ok": True,
         "repo_root": state["repo_root"],
         "shown": shown,
-        "not_shown": len(entries) - len(shown),
-        "rejected": len(mined["candidates"]) - len(entries),
-        "suppressed": mined["suppressed"],
+        "not_shown": int(found.get("not_shown") or 0),
+        "rejected": int(found.get("excluded") or 0),
+        "suppressed": found.get("suppressed") or [],
     }
 
 
@@ -243,7 +223,7 @@ def _print(result: dict, note: str) -> None:
     for entry in shown:
         candidate, verdict = entry["candidate"], entry["lint"]
         print()
-        print("[%s] %s" % (entry["id"], candidate.get("statement") or rule_name(candidate)))
+        print("[%s] %s" % (entry["id"], candidate.get("statement") or candidate["rule_name"]))
         print(
             "  support: %s/%s (confidence %.2f), family %s"
             % (
@@ -266,7 +246,7 @@ def _print(result: dict, note: str) -> None:
         for lesson in entry["lessons"]:
             body = " ".join(str(lesson.get("body") or "").split())
             print("  lesson (%s): %s" % (lesson.get("lesson_type"), body[:300]))
-        print("  rule file: %s/%s.yaml" % (RULES_DIRECTORY, rule_name(candidate)))
+        print("  rule file: %s" % candidate["rule_file"])
     if shown:
         print()
         print(
@@ -281,7 +261,8 @@ def accept(cwd: str, rt: dict, wanted: str, name: str = "") -> tuple:
         return 2, message
     saved = _code_analysis.read_json(_state_path(state["repo_root"]))
     entry = (saved.get("candidates") or {}).get(wanted)
-    if not isinstance(entry, dict):
+    # A list made before the server named the rule files has no ``rule_name``.
+    if not isinstance(entry, dict) or not (entry.get("candidate") or {}).get("rule_name"):
         return (
             1,
             "Cognee rules: no candidate %s in the last list; run `cognee-rules.sh list`." % wanted,
@@ -293,8 +274,8 @@ def accept(cwd: str, rt: dict, wanted: str, name: str = "") -> tuple:
             problems,
         )
     candidate = entry["candidate"]
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or rule_name(candidate)
     name = name[: -len(".yaml")] if name.endswith(".yaml") else name
+    name = _file_name(name) or _file_name(candidate["rule_name"])
     path = os.path.join(state["repo_root"], *RULES_DIRECTORY.split("/"), name + ".yaml")
     if os.path.exists(path):
         return 1, "Cognee rules: %s already exists; pass --name <other-name>." % path

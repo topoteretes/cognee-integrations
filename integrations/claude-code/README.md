@@ -1013,22 +1013,24 @@ Where to look:
   2. inventory/pricing.store_total (inventory/pricing.py:38): new finding [dead-code]
 ```
 
-A symbol is listed when something depends on it (`impact`), a commit whose subject matches
-`fix` changed it before the merge-base (`touched`), a new finding names it, or the change
-removed it. The symbols are the ones the diff since the merge-base touches (`locate`); a
-changed symbol with none of those reasons is not listed. Resolved findings and removed
-symbols follow when the verdict has them, and with `--target` what the change reached
-outside it. The extra analyses are asked one after another (each takes the dataset lock on
-the server) within 60 seconds in all: one `locate`, one `impact` for each of the five
-largest changed symbols (the report says when more were left out) and one `touched`. One
-that fails or runs out of time costs its part and a `Not available:` line, never the
-review. `impact` is asked for each symbol by its name, kind and file, so a name that two
-files share is two symbols with their own counts, and an answer enola gave about another
-symbol is not used (a `Not available:` line names what it resolved to). The counts are
-enola's totals of the whole walk; enola lists at most 200 of the dependents, and the line
-says when that list was truncated or when enola chose between symbols of one name in one
-file. A working tree edited since the last index is re-indexed first, so the symbols are
-those of the code under review. `--json` carries the pieces under `where_to_look`;
+A symbol is listed when something depends on it, a commit whose subject matches `fix`
+changed it before the merge-base, a new finding names it, or the change removed it. The
+symbols are the ones the diff since the merge-base touches; a changed symbol with none of
+those reasons is not listed. Resolved findings and removed symbols follow when the verdict
+has them, and with `--target` what the change reached outside it. The places come from the
+server in one `review` code search that carries the diff, made after the verdict was
+stored: the server reads the changed symbols, what depends on each (up to 3 hops) and the
+verdict's findings off the stored code graph, and lists every place, most depended-on
+first. The report shows five and counts the rest. Earlier fix commits are git history,
+which the graph does not hold: one `touched` analysis, and a symbol only a fix points at
+is listed after the server's places. The two calls share 60 seconds; one that fails or
+runs out of time costs its part and a `Not available:` line, never the review. A name that
+two files share is two symbols with their own counts; when other symbols of the repository
+share a changed symbol's name, the graph holds no reference that could not be tied to one
+of them, so the line says the count may be incomplete and a `Not available:` line names
+the symbol. A server whose `review` search does not take a change gets one `Not
+available:` line saying it needs a newer Cognee server. A working tree edited since the
+last index is re-indexed first, so the symbols are those of the code under review. `--json` carries the pieces under `where_to_look`;
 `--no-where` skips the section and its calls.
 
 The server stores the verdict on the repository's code graph. After a review, the next
@@ -1082,9 +1084,11 @@ policy (`fail_on`) and the number of failing findings (`failures`).
 
 Reviews, the rule proposals and the test plan below need a local Cognee server with the code analysis
 API (`POST /api/v1/code/analyze`, cognee 1.6.11 or later) and a repository indexed by
-path. On an older server, on Cognee Cloud, or for a repository indexed from a git URL
-(the server then holds a shallow clone of pushed commits), the scripts answer with one
-line that says so. The plugin's own local server is pinned to an earlier cognee, so
+path. "Where to look", the rule proposals and the test plan also need the server's
+`review` (with a change), `rule_proposals` and `test_plan` code operations, which are
+newer than that route. On an older server, on Cognee Cloud, or for a repository indexed
+from a git URL (the server then holds a shallow clone of pushed commits), the scripts
+answer with one line that says so. The plugin's own local server is pinned to an earlier cognee, so
 today this needs a newer server at `COGNEE_BASE_URL`, started with
 `ACCEPT_LOCAL_FILE_PATH=true`.
 
@@ -1097,19 +1101,22 @@ today this needs a newer server at `COGNEE_BASE_URL`, started with
 ```
 
 `list` has the server mine candidate rules from the repository's snapshot (regularities
-most facts follow, with their exceptions) and lint each candidate shown as a draft. A
+most facts follow, with their exceptions) and store them, reads them back ranked in one
+`rule_proposals` code search, and has each candidate shown linted as a draft. A
 candidate that fails lint is shown as failing, with the reason; none is dropped. With
-coding memory on, a candidate is annotated with the stored `constraint` and
-`convention` lessons that mention the same files or symbols, and annotated candidates
-come first. `accept` writes the rule to `enola/constraints/<name>.yaml` in the working
+coding memory on, the search carries the project's stored `constraint` and `convention`
+lessons: the server annotates a candidate with those that mention the same files or
+symbols, and annotated candidates come first. The server stores candidates for a code
+dataset that holds one repository; for a dataset of several the script says so. `accept` writes the rule to `enola/constraints/<name>.yaml` in the working
 tree: it commits nothing and sends nothing to the server. `reject` records the candidate
-in `~/.cognee-plugin/claude-code/code-review/` so it is not proposed again. The
+in `~/.cognee-plugin/claude-code/code-review/` and its id is sent with the next `list`, so
+it is not proposed again. The
 `cognee-rules` skill accepts or rejects only on your say-so.
 
 ### Test plan for a change
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--budget <seconds>] [--json]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--json]
 ```
 
 Prints what to test for the working tree (uncommitted edits included) against its
@@ -1118,18 +1125,21 @@ merge-base with the base ref (default: the remote default branch), without an LL
 1. the changed symbols and, for each, the test files that reference it, nearest first
    (`directly`, or the number of hops);
 2. the changed symbols no test file references within 6 hops;
-3. the endpoints that reach the change, with the client files that call each and the
-   models and tables behind it when the graph has them;
+3. the endpoints that reach the change, with the client call sites of each when the
+   graph has them;
 4. the flows through the change (a route, a `main`, a framework hook);
 5. what to run first: every referencing test file once, nearest first.
 
-The server runs one `locate` over the diff, one `impact` and one `flows` for each changed
-symbol and one `endpoint` for each affected endpoint, one after another, within 90 seconds
-in all (`--budget` changes that). A call that failed or was not asked in that time is a
-line under `Not determined`, and its symbol reads `tests not determined`: it is never
-reported as having no test. Lists the server caps at 500 entries end with a count of what
-was not listed. Changed files the graph has no symbol for (test files, documents,
-configuration) and untracked files are listed and counted. A test references code by
+The script re-indexes a working tree edited since the last index (the graph's line
+numbers are those of the last index), then sends the diff in one `test_plan` code search:
+the server computes the plan from the stored code graph, with no enola run. What the graph
+cannot say is a line under `Not determined`, never "no test": a changed symbol whose name
+another symbol of the repository shares reads `tests not determined` (or `may be
+incomplete` when some tests were found), and a route whose handler the graph does not
+resolve, a graph without flows and a working tree that could not be re-indexed are named
+there too. No list is cut. Changed files the graph has no symbol for (test files,
+documents, configuration), each with the reason, and untracked files are listed and
+counted. A test references code by
 name, so a test that reaches it through a router, a subprocess or a browser is not seen:
 "no test references it" is not "untested". The script runs no tests. `--json` prints the
 plan as data, with the order under `run_first`. Exit status: `0` printed, `1` bad

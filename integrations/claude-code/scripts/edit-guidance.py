@@ -16,7 +16,10 @@ enola's ``plan -json -no-radius -paths=<file>``), bounded by
 ``constraints_explain``: for a file, ``constraints explain`` names its
 components but not their rules (those need one more call per component), and
 it knows nothing about a file that is not in the snapshot yet, such as one a
-``Write`` is about to create. ``plan`` answers both in one call.
+``Write`` is about to create. ``plan`` answers both in one call. And not the
+``rules_for_file`` CODE operation: that reads the set a ``plan`` run stored,
+which the next ``plan`` run replaces, so a hook that plans one file at a time
+would read back only what its own call just answered.
 
 What the answer is read from (checked with enola 0.5.4):
 

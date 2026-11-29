@@ -90,9 +90,10 @@ the `constraints`, `layers` or `intent` explainer is a rule the repository decla
 named by its id. Do not call such a change clean or ready. Then relay the "Where to
 look" section: at most five symbols with file, line and the reason (how much depends
 on each, earlier fix commits, a new finding, removed), and any `Not available:` line
-as it is (that part of the section could not be computed; the verdict stands). The
-dependent counts are enola's totals for that symbol in that file; relay a note that
-its list was truncated or that it chose between symbols of one name as written.
+as it is (that part of the section could not be computed or the graph cannot say;
+the verdict stands). The dependent counts are read off the stored code graph, up to
+3 hops; relay a note that other symbols share a symbol's name (its count may be
+incomplete) as written, and a line saying the section needs a newer Cognee server.
 Relay the "Suggested reviewers" lines when the report ends with them; when it has
 none, do not name a reviewer yourself. Lead with the line about
 changed rule files when it appears: the change then alters the rules it is graded

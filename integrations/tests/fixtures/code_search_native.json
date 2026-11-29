@@ -1,0 +1,1731 @@
+{
+ "diff": "diff --git a/NOTES.md b/NOTES.md\nnew file mode 100644\nindex 0000000..bfa6551\n--- /dev/null\n+++ b/NOTES.md\n@@ -0,0 +1 @@\n+notes\ndiff --git a/app/api.py b/app/api.py\nindex 4de2e45..1732307 100644\n--- a/app/api.py\n+++ b/app/api.py\n@@ -5,7 +5,7 @@ from app.service import load_order, price_order\n app = FastAPI()\n \n \n-@app.get(\"/orders/{order_id}\")\n+@app.get(\"/order/{order_id}\")\n def get_order(order_id: int):\n     return load_order(order_id)\n \ndiff --git a/app/service.py b/app/service.py\nindex 427bb1c..797a1f9 100644\n--- a/app/service.py\n+++ b/app/service.py\n@@ -11,9 +11,4 @@ def load_order(order_id):\n \n def price_order(order_id):\n     order = load_order(order_id)\n-    total = order[\"total\"]\n-    return round_price(total)\n-\n-\n-def orphan(value):\n-    return value * 2\n+    return round_price(order[\"total\"])\ndiff --git a/app/util.py b/app/util.py\nindex aff8a61..38182b6 100644\n--- a/app/util.py\n+++ b/app/util.py\n@@ -1,6 +1,10 @@\n def normalize(order):\n-    return {key.lower(): value for key, value in order.items()}\n+    return {key.strip().lower(): value for key, value in order.items()}\n \n \n def round_price(value):\n     return round(value, 2)\n+\n+\n+def fresh(value):\n+    return value\ndiff --git a/tests/test_util.py b/tests/test_util.py\nindex 0d7bcc9..f5bc3f8 100644\n--- a/tests/test_util.py\n+++ b/tests/test_util.py\n@@ -3,3 +3,7 @@ from app.util import round_price\n \n def test_round_price():\n     assert round_price(1.234) == 1.23\n+\n+\n+def test_more():\n+    assert True\ndiff --git a/web/a.ts b/web/a.ts\nindex dba51f5..5c50021 100644\n--- a/web/a.ts\n+++ b/web/a.ts\n@@ -1,5 +1,5 @@\n export function format(value: number): string {\n-  return value.toFixed(2);\n+  return value.toFixed(3);\n }\n \n export function showPrice(value: number): string {\n",
+ "check": {
+  "exit_code": 0,
+  "output": {
+   "status": "partial_clean",
+   "policy": {
+    "fail_explainers": null,
+    "min_confidence": 1,
+    "warn_only": false
+   },
+   "census": {
+    "recorded": true,
+    "files_excluded_by_ignore": 4,
+    "dirs_excluded_by_ignore": 1,
+    "outside_graph": {
+     "imports": 1
+    },
+    "dead_exemptions": 0,
+    "unused_suppressions": 0,
+    "dynamic_feature_classes": 0
+   },
+   "advisories": [
+    {
+     "title": "Dead code candidate: function app/util.fresh",
+     "source": "dead-code",
+     "description": "function \"app/util.fresh\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "confidence": 0.8,
+     "evidence": [
+      {
+       "file": "app/util.py",
+       "symbol": "app/util.fresh",
+       "detail": "function \u00b7 isolated \u00b7 app/util.py:9",
+       "line": 9,
+       "end_line": 10
+      },
+      {
+       "symbol": "app/util.fresh",
+       "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+      }
+     ],
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    }
+   ],
+   "resolved": [
+    {
+     "title": "Dead code candidate: function app/service.orphan",
+     "source": "dead-code",
+     "description": "function \"app/service.orphan\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+     "confidence": 0.8,
+     "evidence": [
+      {
+       "file": "app/service.py",
+       "symbol": "app/service.orphan",
+       "detail": "function \u00b7 isolated \u00b7 app/service.py:18",
+       "line": 18,
+       "end_line": 19
+      },
+      {
+       "symbol": "app/service.orphan",
+       "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+      }
+     ],
+     "suggested_actions": [
+      "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+     ]
+    }
+   ],
+   "intersection_grading": {
+    "shared_extractors": [
+     "python",
+     "typescript"
+    ],
+    "excluded": [
+     {
+      "name": "mdintent",
+      "kind": "extractor",
+      "lacked_by": "baseline",
+      "baseline_facts_excluded": 0,
+      "current_facts_excluded": 1,
+      "baseline_findings_excluded": 0,
+      "current_findings_excluded": 0
+     }
+    ]
+   },
+   "reviewers": {
+    "window": 500,
+    "routes": [
+     {
+      "module": "app",
+      "minor": 0,
+      "total": 1,
+      "commits": 1
+     }
+    ]
+   },
+   "package_metrics": {
+    "before": {
+     "analyzed": 1,
+     "avg_instability": 0,
+     "avg_distance": 1,
+     "off_main_sequence": 0
+    },
+    "after": {
+     "analyzed": 1,
+     "avg_instability": 0,
+     "avg_distance": 1,
+     "off_main_sequence": 0
+    },
+    "worsened": 0,
+    "improved": 0
+   },
+   "edges_added": 2,
+   "edges_removed": 2,
+   "facts_added": 2,
+   "facts_removed": 2,
+   "facts_changed": 0,
+   "added_by_kind": {
+    "route": 1,
+    "symbol": 1
+   },
+   "removed_by_kind": {
+    "route": 1,
+    "symbol": 1
+   },
+   "edge_kinds_added": {
+    "declares": 1,
+    "handled_by": 1
+   },
+   "edge_kinds_removed": {
+    "declares": 1,
+    "handled_by": 1
+   },
+   "diff": {
+    "baseline_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/enola-base-4146330849/shop",
+    "current_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/tmpdhia3gh0/shop",
+    "baseline_generated_at": "2026-11-29T18:50:24Z",
+    "current_generated_at": "2026-11-29T18:50:24Z",
+    "comparability": {
+     "comparable": true
+    },
+    "facts_added": [
+     {
+      "kind": "route",
+      "name": "/order/{order_id}",
+      "file": "app/api.py",
+      "line": 8,
+      "repo": "shop",
+      "props": {
+       "framework": "fastapi",
+       "handler": "app/api.get_order",
+       "language": "python",
+       "method": "GET",
+       "path": "/order/{order_id}",
+       "role": "server"
+      },
+      "relations": [
+       {
+        "kind": "handled_by",
+        "target": "app/api.get_order"
+       }
+      ]
+     },
+     {
+      "kind": "symbol",
+      "name": "app/util.fresh",
+      "file": "app/util.py",
+      "line": 9,
+      "end_line": 10,
+      "repo": "shop",
+      "props": {
+       "body_hash": "33ec18db07116795",
+       "cyclomatic": 1,
+       "exported": true,
+       "inner_hash": "9d96e172832dcb71",
+       "language": "python",
+       "orphan_class": "isolated",
+       "symbol_kind": "function"
+      },
+      "relations": [
+       {
+        "kind": "declares",
+        "target": "app"
+       }
+      ]
+     }
+    ],
+    "facts_removed": [
+     {
+      "kind": "route",
+      "name": "/orders/{order_id}",
+      "file": "app/api.py",
+      "line": 8,
+      "repo": "shop",
+      "props": {
+       "framework": "fastapi",
+       "handler": "app/api.get_order",
+       "language": "python",
+       "method": "GET",
+       "path": "/orders/{order_id}",
+       "role": "server"
+      },
+      "relations": [
+       {
+        "kind": "handled_by",
+        "target": "app/api.get_order"
+       }
+      ]
+     },
+     {
+      "kind": "symbol",
+      "name": "app/service.orphan",
+      "file": "app/service.py",
+      "line": 18,
+      "end_line": 19,
+      "repo": "shop",
+      "props": {
+       "body_hash": "e38ce3b4daf1435d",
+       "cyclomatic": 1,
+       "exported": true,
+       "inner_hash": "68160684ccbd0469",
+       "language": "python",
+       "orphan_class": "isolated",
+       "symbol_kind": "function"
+      },
+      "relations": [
+       {
+        "kind": "declares",
+        "target": "app"
+       }
+      ]
+     }
+    ],
+    "edges_added": [
+     {
+      "source": "/order/{order_id}",
+      "kind": "handled_by",
+      "target": "app/api.get_order",
+      "repo": "shop"
+     },
+     {
+      "source": "app/util.fresh",
+      "kind": "declares",
+      "target": "app",
+      "repo": "shop"
+     }
+    ],
+    "edges_removed": [
+     {
+      "source": "/orders/{order_id}",
+      "kind": "handled_by",
+      "target": "app/api.get_order",
+      "repo": "shop"
+     },
+     {
+      "source": "app/service.orphan",
+      "kind": "declares",
+      "target": "app",
+      "repo": "shop"
+     }
+    ],
+    "findings_new": [
+     {
+      "title": "Dead code candidate: function app/util.fresh",
+      "source": "dead-code",
+      "description": "function \"app/util.fresh\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+      "confidence": 0.8,
+      "evidence": [
+       {
+        "file": "app/util.py",
+        "symbol": "app/util.fresh",
+        "detail": "function \u00b7 isolated \u00b7 app/util.py:9",
+        "line": 9,
+        "end_line": 10
+       },
+       {
+        "symbol": "app/util.fresh",
+        "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+       }
+      ],
+      "suggested_actions": [
+       "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+      ]
+     }
+    ],
+    "findings_resolved": [
+     {
+      "title": "Dead code candidate: function app/service.orphan",
+      "source": "dead-code",
+      "description": "function \"app/service.orphan\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+      "confidence": 0.8,
+      "evidence": [
+       {
+        "file": "app/service.py",
+        "symbol": "app/service.orphan",
+        "detail": "function \u00b7 isolated \u00b7 app/service.py:18",
+        "line": 18,
+        "end_line": 19
+       },
+       {
+        "symbol": "app/service.orphan",
+        "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+       }
+      ],
+      "suggested_actions": [
+       "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+      ]
+     }
+    ]
+   }
+  },
+  "review": {
+   "id": "95f05f0c-07f0-5fae-a3be-71edc960e3a7",
+   "created_at": 1795978224585,
+   "updated_at": 1795978224585,
+   "ontology_valid": false,
+   "ontology_uri": null,
+   "version": 1,
+   "topological_rank": 0,
+   "metadata": {
+    "index_fields": []
+   },
+   "type": "CodeReview",
+   "belongs_to_set": null,
+   "source_pipeline": null,
+   "source_task": null,
+   "source_node_set": null,
+   "source_user": null,
+   "source_content_hash": null,
+   "feedback_weight": 0.5,
+   "importance_weight": 0.5,
+   "name": "shop",
+   "repo": "shop",
+   "base": "main",
+   "base_commit": "179702bcc9434d7a487ac679bf39c0af9b706e89",
+   "reviewed_at": "2026-11-29T18:50:24.549872+00:00",
+   "enola_version": "0.5.4",
+   "exit_code": 0,
+   "graph_snapshot_id": "sha256:loaded",
+   "rule_files_changed": [],
+   "verdict": {
+    "status": "partial_clean",
+    "policy": {
+     "fail_explainers": null,
+     "min_confidence": 1,
+     "warn_only": false
+    },
+    "census": {
+     "recorded": true,
+     "files_excluded_by_ignore": 4,
+     "dirs_excluded_by_ignore": 1,
+     "outside_graph": {
+      "imports": 1
+     },
+     "dead_exemptions": 0,
+     "unused_suppressions": 0,
+     "dynamic_feature_classes": 0
+    },
+    "advisories": [
+     {
+      "title": "Dead code candidate: function app/util.fresh",
+      "source": "dead-code",
+      "description": "function \"app/util.fresh\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+      "confidence": 0.8,
+      "evidence": [
+       {
+        "file": "app/util.py",
+        "symbol": "app/util.fresh",
+        "detail": "function \u00b7 isolated \u00b7 app/util.py:9",
+        "line": 9,
+        "end_line": 10
+       },
+       {
+        "symbol": "app/util.fresh",
+        "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+       }
+      ],
+      "suggested_actions": [
+       "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+      ]
+     }
+    ],
+    "resolved": [
+     {
+      "title": "Dead code candidate: function app/service.orphan",
+      "source": "dead-code",
+      "description": "function \"app/service.orphan\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+      "confidence": 0.8,
+      "evidence": [
+       {
+        "file": "app/service.py",
+        "symbol": "app/service.orphan",
+        "detail": "function \u00b7 isolated \u00b7 app/service.py:18",
+        "line": 18,
+        "end_line": 19
+       },
+       {
+        "symbol": "app/service.orphan",
+        "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+       }
+      ],
+      "suggested_actions": [
+       "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+      ]
+     }
+    ],
+    "intersection_grading": {
+     "shared_extractors": [
+      "python",
+      "typescript"
+     ],
+     "excluded": [
+      {
+       "name": "mdintent",
+       "kind": "extractor",
+       "lacked_by": "baseline",
+       "baseline_facts_excluded": 0,
+       "current_facts_excluded": 1,
+       "baseline_findings_excluded": 0,
+       "current_findings_excluded": 0
+      }
+     ]
+    },
+    "reviewers": {
+     "window": 500,
+     "routes": [
+      {
+       "module": "app",
+       "minor": 0,
+       "total": 1,
+       "commits": 1
+      }
+     ]
+    },
+    "package_metrics": {
+     "before": {
+      "analyzed": 1,
+      "avg_instability": 0,
+      "avg_distance": 1,
+      "off_main_sequence": 0
+     },
+     "after": {
+      "analyzed": 1,
+      "avg_instability": 0,
+      "avg_distance": 1,
+      "off_main_sequence": 0
+     },
+     "worsened": 0,
+     "improved": 0
+    },
+    "edges_added": 2,
+    "edges_removed": 2,
+    "facts_added": 2,
+    "facts_removed": 2,
+    "facts_changed": 0,
+    "added_by_kind": {
+     "route": 1,
+     "symbol": 1
+    },
+    "removed_by_kind": {
+     "route": 1,
+     "symbol": 1
+    },
+    "edge_kinds_added": {
+     "declares": 1,
+     "handled_by": 1
+    },
+    "edge_kinds_removed": {
+     "declares": 1,
+     "handled_by": 1
+    },
+    "diff": {
+     "baseline_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/enola-base-4146330849/shop",
+     "current_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/tmpdhia3gh0/shop",
+     "baseline_generated_at": "2026-11-29T18:50:24Z",
+     "current_generated_at": "2026-11-29T18:50:24Z",
+     "comparability": {
+      "comparable": true
+     },
+     "facts_added": [
+      {
+       "kind": "route",
+       "name": "/order/{order_id}",
+       "file": "app/api.py",
+       "line": 8,
+       "repo": "shop",
+       "props": {
+        "framework": "fastapi",
+        "handler": "app/api.get_order",
+        "language": "python",
+        "method": "GET",
+        "path": "/order/{order_id}",
+        "role": "server"
+       },
+       "relations": [
+        {
+         "kind": "handled_by",
+         "target": "app/api.get_order"
+        }
+       ]
+      },
+      {
+       "kind": "symbol",
+       "name": "app/util.fresh",
+       "file": "app/util.py",
+       "line": 9,
+       "end_line": 10,
+       "repo": "shop",
+       "props": {
+        "body_hash": "33ec18db07116795",
+        "cyclomatic": 1,
+        "exported": true,
+        "inner_hash": "9d96e172832dcb71",
+        "language": "python",
+        "orphan_class": "isolated",
+        "symbol_kind": "function"
+       },
+       "relations": [
+        {
+         "kind": "declares",
+         "target": "app"
+        }
+       ]
+      }
+     ],
+     "facts_removed": [
+      {
+       "kind": "route",
+       "name": "/orders/{order_id}",
+       "file": "app/api.py",
+       "line": 8,
+       "repo": "shop",
+       "props": {
+        "framework": "fastapi",
+        "handler": "app/api.get_order",
+        "language": "python",
+        "method": "GET",
+        "path": "/orders/{order_id}",
+        "role": "server"
+       },
+       "relations": [
+        {
+         "kind": "handled_by",
+         "target": "app/api.get_order"
+        }
+       ]
+      },
+      {
+       "kind": "symbol",
+       "name": "app/service.orphan",
+       "file": "app/service.py",
+       "line": 18,
+       "end_line": 19,
+       "repo": "shop",
+       "props": {
+        "body_hash": "e38ce3b4daf1435d",
+        "cyclomatic": 1,
+        "exported": true,
+        "inner_hash": "68160684ccbd0469",
+        "language": "python",
+        "orphan_class": "isolated",
+        "symbol_kind": "function"
+       },
+       "relations": [
+        {
+         "kind": "declares",
+         "target": "app"
+        }
+       ]
+      }
+     ],
+     "edges_added": [
+      {
+       "source": "/order/{order_id}",
+       "kind": "handled_by",
+       "target": "app/api.get_order",
+       "repo": "shop"
+      },
+      {
+       "source": "app/util.fresh",
+       "kind": "declares",
+       "target": "app",
+       "repo": "shop"
+      }
+     ],
+     "edges_removed": [
+      {
+       "source": "/orders/{order_id}",
+       "kind": "handled_by",
+       "target": "app/api.get_order",
+       "repo": "shop"
+      },
+      {
+       "source": "app/service.orphan",
+       "kind": "declares",
+       "target": "app",
+       "repo": "shop"
+      }
+     ],
+     "findings_new": [
+      {
+       "title": "Dead code candidate: function app/util.fresh",
+       "source": "dead-code",
+       "description": "function \"app/util.fresh\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+       "confidence": 0.8,
+       "evidence": [
+        {
+         "file": "app/util.py",
+         "symbol": "app/util.fresh",
+         "detail": "function \u00b7 isolated \u00b7 app/util.py:9",
+         "line": 9,
+         "end_line": 10
+        },
+        {
+         "symbol": "app/util.fresh",
+         "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+        }
+       ],
+       "suggested_actions": [
+        "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+       ]
+      }
+     ],
+     "findings_resolved": [
+      {
+       "title": "Dead code candidate: function app/service.orphan",
+       "source": "dead-code",
+       "description": "function \"app/service.orphan\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+       "confidence": 0.8,
+       "evidence": [
+        {
+         "file": "app/service.py",
+         "symbol": "app/service.orphan",
+         "detail": "function \u00b7 isolated \u00b7 app/service.py:18",
+         "line": 18,
+         "end_line": 19
+        },
+        {
+         "symbol": "app/service.orphan",
+         "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+        }
+       ],
+       "suggested_actions": [
+        "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+       ]
+      }
+     ]
+    }
+   }
+  }
+ },
+ "test_plan": {
+  "operation": "test_plan",
+  "max_depth": 6,
+  "repositories": [
+   {
+    "repo": "shop",
+    "graph_snapshot_id": null
+   }
+  ],
+  "symbols": [
+   {
+    "id": "c5542fb72a2ef597afd83f94d804fd30",
+    "repo": "shop",
+    "file": "app/api.py",
+    "name": "app/api.get_order",
+    "kind": "function",
+    "symbol_kind": "function",
+    "line": 9,
+    "end_line": 10,
+    "body_hash": "39ced9f7c97adc1f",
+    "inner_hash": "6c0cdfce75962f19",
+    "decl_hash": null,
+    "node_id": "22b48e4b-babb-5e7f-a17f-629a4d7334ca",
+    "changed_lines": 1,
+    "name_shared_by": 0,
+    "dependents": 1,
+    "direct_dependents": 1,
+    "tests": [],
+    "endpoints": [
+     {
+      "key": "GET /order/{order_id}",
+      "method": "GET",
+      "path": "/order/{order_id}",
+      "handler": "app/api.get_order",
+      "repo": "shop",
+      "file": "app/api.py",
+      "line": 8,
+      "node_id": "ffb4d67a-2725-534b-af91-10165083b882",
+      "callers": [],
+      "depth": 0
+     }
+    ],
+    "flows": [
+     {
+      "id": "f5d86c64-df06-52ae-a7c6-2f522ecc0751",
+      "enola_id": "a7d1cc035e30da878f2b6c9b2ae763df",
+      "name": "GET /order/{order_id}",
+      "rank": 2,
+      "mechanism": "route",
+      "entry": {
+       "name": "app/api.get_order",
+       "enola_id": "c5542fb72a2ef597afd83f94d804fd30",
+       "node_id": "22b48e4b-babb-5e7f-a17f-629a4d7334ca",
+       "file": "app/api.py",
+       "line": 9
+      },
+      "via": "entry",
+      "distance": 0
+     }
+    ]
+   },
+   {
+    "id": "34c310b79f65d993a757180d07258c3d",
+    "repo": "shop",
+    "file": "app/service.py",
+    "name": "app/service.price_order",
+    "kind": "function",
+    "symbol_kind": "function",
+    "line": 12,
+    "end_line": 14,
+    "body_hash": "e036108fcddc31c3",
+    "inner_hash": "23f26937bcc96864",
+    "decl_hash": null,
+    "node_id": "48e0b282-e0a3-5496-a420-8cb8007bfaaa",
+    "changed_lines": 1,
+    "name_shared_by": 0,
+    "dependents": 5,
+    "direct_dependents": 3,
+    "tests": [
+     {
+      "file": "tests/test_service.py",
+      "depth": 1,
+      "node_id": "de4c5acb-5aeb-5273-98a2-cfe65732a9bb"
+     }
+    ],
+    "endpoints": [
+     {
+      "key": "POST /orders/{order_id}/price",
+      "method": "POST",
+      "path": "/orders/{order_id}/price",
+      "handler": "app/api.post_price",
+      "repo": "shop",
+      "file": "app/api.py",
+      "line": 13,
+      "node_id": "bd07fc60-8649-5022-9e7d-98967809b267",
+      "callers": [],
+      "depth": 1
+     }
+    ],
+    "flows": [
+     {
+      "id": "65e94686-dd36-58a3-8895-1ce9788bcc09",
+      "enola_id": "5c5c2423efb620858951540a02504cf8",
+      "name": "POST /orders/{order_id}/price",
+      "rank": 1,
+      "mechanism": "route",
+      "entry": {
+       "name": "app/api.post_price",
+       "enola_id": "d4cb18b94b28af2169a7ea793f96c5da",
+       "node_id": "ebc91ca8-c7fe-5915-9e9f-1c8f1b276216",
+       "file": "app/api.py",
+       "line": 14
+      },
+      "via": "stage",
+      "distance": 1
+     }
+    ]
+   },
+   {
+    "id": "0788f4321f690c8c8f97c4cdf9f6cf7a",
+    "repo": "shop",
+    "file": "app/util.py",
+    "name": "app/util.normalize",
+    "kind": "function",
+    "symbol_kind": "function",
+    "line": 1,
+    "end_line": 2,
+    "body_hash": "78917c2a27bd0d56",
+    "inner_hash": "38e146a556618f59",
+    "decl_hash": null,
+    "node_id": "00bcc096-c805-5090-ac58-38249b964c28",
+    "changed_lines": 1,
+    "name_shared_by": 0,
+    "dependents": 9,
+    "direct_dependents": 1,
+    "tests": [
+     {
+      "file": "tests/test_service.py",
+      "depth": 2,
+      "node_id": "de4c5acb-5aeb-5273-98a2-cfe65732a9bb"
+     }
+    ],
+    "endpoints": [
+     {
+      "key": "GET /order/{order_id}",
+      "method": "GET",
+      "path": "/order/{order_id}",
+      "handler": "app/api.get_order",
+      "repo": "shop",
+      "file": "app/api.py",
+      "line": 8,
+      "node_id": "ffb4d67a-2725-534b-af91-10165083b882",
+      "callers": [],
+      "depth": 2
+     },
+     {
+      "key": "POST /orders/{order_id}/price",
+      "method": "POST",
+      "path": "/orders/{order_id}/price",
+      "handler": "app/api.post_price",
+      "repo": "shop",
+      "file": "app/api.py",
+      "line": 13,
+      "node_id": "bd07fc60-8649-5022-9e7d-98967809b267",
+      "callers": [],
+      "depth": 3
+     }
+    ],
+    "flows": [
+     {
+      "id": "f5d86c64-df06-52ae-a7c6-2f522ecc0751",
+      "enola_id": "a7d1cc035e30da878f2b6c9b2ae763df",
+      "name": "GET /order/{order_id}",
+      "rank": 2,
+      "mechanism": "route",
+      "entry": {
+       "name": "app/api.get_order",
+       "enola_id": "c5542fb72a2ef597afd83f94d804fd30",
+       "node_id": "22b48e4b-babb-5e7f-a17f-629a4d7334ca",
+       "file": "app/api.py",
+       "line": 9
+      },
+      "via": "stage",
+      "distance": 2
+     },
+     {
+      "id": "65e94686-dd36-58a3-8895-1ce9788bcc09",
+      "enola_id": "5c5c2423efb620858951540a02504cf8",
+      "name": "POST /orders/{order_id}/price",
+      "rank": 1,
+      "mechanism": "route",
+      "entry": {
+       "name": "app/api.post_price",
+       "enola_id": "d4cb18b94b28af2169a7ea793f96c5da",
+       "node_id": "ebc91ca8-c7fe-5915-9e9f-1c8f1b276216",
+       "file": "app/api.py",
+       "line": 14
+      },
+      "via": "stage",
+      "distance": 3
+     }
+    ]
+   },
+   {
+    "id": "dcc7d4d0e16be484d61980b9fb0163c8",
+    "repo": "shop",
+    "file": "app/util.py",
+    "name": "app/util.fresh",
+    "kind": "function",
+    "symbol_kind": "function",
+    "line": 9,
+    "end_line": 10,
+    "body_hash": "33ec18db07116795",
+    "inner_hash": "9d96e172832dcb71",
+    "decl_hash": null,
+    "node_id": "a51752dc-39cb-5151-9390-ca1ef976420a",
+    "changed_lines": 2,
+    "name_shared_by": 0,
+    "dependents": 0,
+    "direct_dependents": 0,
+    "tests": [],
+    "endpoints": [],
+    "flows": []
+   },
+   {
+    "id": "8c6a4b597cb648137019472d2da5b71c",
+    "repo": "shop",
+    "file": "web/a.ts",
+    "name": "web.format",
+    "kind": "function",
+    "symbol_kind": "function",
+    "line": 1,
+    "end_line": 3,
+    "body_hash": "bc92dddf352b8058",
+    "inner_hash": "fc4e51b5bf311870",
+    "decl_hash": null,
+    "node_id": "0621651d-45b3-548c-b382-3c8ea4ab5f70",
+    "changed_lines": 1,
+    "name_shared_by": 1,
+    "dependents": 0,
+    "direct_dependents": 0,
+    "tests": [],
+    "endpoints": [],
+    "flows": []
+   }
+  ],
+  "untested": [
+   {
+    "name": "app/api.get_order",
+    "repo": "shop",
+    "file": "app/api.py",
+    "line": 9,
+    "node_id": "22b48e4b-babb-5e7f-a17f-629a4d7334ca"
+   },
+   {
+    "name": "app/util.fresh",
+    "repo": "shop",
+    "file": "app/util.py",
+    "line": 9,
+    "node_id": "a51752dc-39cb-5151-9390-ca1ef976420a"
+   }
+  ],
+  "endpoints": [
+   {
+    "key": "GET /order/{order_id}",
+    "method": "GET",
+    "path": "/order/{order_id}",
+    "handler": "app/api.get_order",
+    "repo": "shop",
+    "file": "app/api.py",
+    "line": 8,
+    "node_id": "ffb4d67a-2725-534b-af91-10165083b882",
+    "callers": [],
+    "depth": 0,
+    "through": [
+     {
+      "name": "app/api.get_order",
+      "file": "app/api.py",
+      "depth": 0
+     },
+     {
+      "name": "app/util.normalize",
+      "file": "app/util.py",
+      "depth": 2
+     }
+    ]
+   },
+   {
+    "key": "POST /orders/{order_id}/price",
+    "method": "POST",
+    "path": "/orders/{order_id}/price",
+    "handler": "app/api.post_price",
+    "repo": "shop",
+    "file": "app/api.py",
+    "line": 13,
+    "node_id": "bd07fc60-8649-5022-9e7d-98967809b267",
+    "callers": [],
+    "depth": 1,
+    "through": [
+     {
+      "name": "app/service.price_order",
+      "file": "app/service.py",
+      "depth": 1
+     },
+     {
+      "name": "app/util.normalize",
+      "file": "app/util.py",
+      "depth": 3
+     }
+    ]
+   }
+  ],
+  "flows": [
+   {
+    "id": "65e94686-dd36-58a3-8895-1ce9788bcc09",
+    "enola_id": "5c5c2423efb620858951540a02504cf8",
+    "name": "POST /orders/{order_id}/price",
+    "rank": 1,
+    "mechanism": "route",
+    "entry": {
+     "name": "app/api.post_price",
+     "enola_id": "d4cb18b94b28af2169a7ea793f96c5da",
+     "node_id": "ebc91ca8-c7fe-5915-9e9f-1c8f1b276216",
+     "file": "app/api.py",
+     "line": 14
+    },
+    "through": [
+     "app/service.price_order",
+     "app/util.normalize"
+    ]
+   },
+   {
+    "id": "f5d86c64-df06-52ae-a7c6-2f522ecc0751",
+    "enola_id": "a7d1cc035e30da878f2b6c9b2ae763df",
+    "name": "GET /order/{order_id}",
+    "rank": 2,
+    "mechanism": "route",
+    "entry": {
+     "name": "app/api.get_order",
+     "enola_id": "c5542fb72a2ef597afd83f94d804fd30",
+     "node_id": "22b48e4b-babb-5e7f-a17f-629a4d7334ca",
+     "file": "app/api.py",
+     "line": 9
+    },
+    "through": [
+     "app/api.get_order",
+     "app/util.normalize"
+    ]
+   }
+  ],
+  "run_first": [
+   {
+    "file": "tests/test_service.py",
+    "depth": 1,
+    "symbols": [
+     "app/service.price_order",
+     "app/util.normalize"
+    ]
+   }
+  ],
+  "files_without_symbols": [
+   {
+    "file": "NOTES.md",
+    "reason": "no_symbol_span"
+   },
+   {
+    "file": "tests/test_util.py",
+    "reason": "test_file"
+   }
+  ],
+  "not_determined": [
+   {
+    "what": "references",
+    "symbol": "web.format",
+    "repo": "shop",
+    "file": "web/a.ts",
+    "reason": "1 other symbol(s) of this repository are named the same; a reference enola could not tie to one of them is not in the graph, so its dependents, tests, endpoints and flows may be incomplete"
+   }
+  ]
+ },
+ "review": {
+  "operation": "review",
+  "reviews": [
+   {
+    "id": "95f05f0c-07f0-5fae-a3be-71edc960e3a7",
+    "repo": "shop",
+    "base": "main",
+    "base_commit": "179702bcc9434d7a487ac679bf39c0af9b706e89",
+    "reviewed_at": "2026-11-29T18:50:24.549872+00:00",
+    "enola_version": "0.5.4",
+    "exit_code": 0,
+    "graph_snapshot_id": "sha256:loaded",
+    "current_graph_snapshot_id": null,
+    "rule_files_changed": [],
+    "verdict": {
+     "status": "partial_clean",
+     "policy": {
+      "fail_explainers": null,
+      "min_confidence": 1,
+      "warn_only": false
+     },
+     "census": {
+      "recorded": true,
+      "files_excluded_by_ignore": 4,
+      "dirs_excluded_by_ignore": 1,
+      "outside_graph": {
+       "imports": 1
+      },
+      "dead_exemptions": 0,
+      "unused_suppressions": 0,
+      "dynamic_feature_classes": 0
+     },
+     "advisories": [
+      {
+       "title": "Dead code candidate: function app/util.fresh",
+       "source": "dead-code",
+       "description": "function \"app/util.fresh\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+       "confidence": 0.8,
+       "evidence": [
+        {
+         "file": "app/util.py",
+         "symbol": "app/util.fresh",
+         "detail": "function \u00b7 isolated \u00b7 app/util.py:9",
+         "line": 9,
+         "end_line": 10
+        },
+        {
+         "symbol": "app/util.fresh",
+         "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+        }
+       ],
+       "suggested_actions": [
+        "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+       ]
+      }
+     ],
+     "resolved": [
+      {
+       "title": "Dead code candidate: function app/service.orphan",
+       "source": "dead-code",
+       "description": "function \"app/service.orphan\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+       "confidence": 0.8,
+       "evidence": [
+        {
+         "file": "app/service.py",
+         "symbol": "app/service.orphan",
+         "detail": "function \u00b7 isolated \u00b7 app/service.py:18",
+         "line": 18,
+         "end_line": 19
+        },
+        {
+         "symbol": "app/service.orphan",
+         "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+        }
+       ],
+       "suggested_actions": [
+        "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+       ]
+      }
+     ],
+     "intersection_grading": {
+      "shared_extractors": [
+       "python",
+       "typescript"
+      ],
+      "excluded": [
+       {
+        "name": "mdintent",
+        "kind": "extractor",
+        "lacked_by": "baseline",
+        "baseline_facts_excluded": 0,
+        "current_facts_excluded": 1,
+        "baseline_findings_excluded": 0,
+        "current_findings_excluded": 0
+       }
+      ]
+     },
+     "reviewers": {
+      "window": 500,
+      "routes": [
+       {
+        "module": "app",
+        "minor": 0,
+        "total": 1,
+        "commits": 1
+       }
+      ]
+     },
+     "package_metrics": {
+      "before": {
+       "analyzed": 1,
+       "avg_instability": 0,
+       "avg_distance": 1,
+       "off_main_sequence": 0
+      },
+      "after": {
+       "analyzed": 1,
+       "avg_instability": 0,
+       "avg_distance": 1,
+       "off_main_sequence": 0
+      },
+      "worsened": 0,
+      "improved": 0
+     },
+     "edges_added": 2,
+     "edges_removed": 2,
+     "facts_added": 2,
+     "facts_removed": 2,
+     "facts_changed": 0,
+     "added_by_kind": {
+      "route": 1,
+      "symbol": 1
+     },
+     "removed_by_kind": {
+      "route": 1,
+      "symbol": 1
+     },
+     "edge_kinds_added": {
+      "declares": 1,
+      "handled_by": 1
+     },
+     "edge_kinds_removed": {
+      "declares": 1,
+      "handled_by": 1
+     },
+     "diff": {
+      "baseline_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/enola-base-4146330849/shop",
+      "current_repo": "/var/folders/rf/cglk7s0j1yvchfdgssrnd76c0000gn/T/tmpdhia3gh0/shop",
+      "baseline_generated_at": "2026-11-29T18:50:24Z",
+      "current_generated_at": "2026-11-29T18:50:24Z",
+      "comparability": {
+       "comparable": true
+      },
+      "facts_added": [
+       {
+        "kind": "route",
+        "name": "/order/{order_id}",
+        "file": "app/api.py",
+        "line": 8,
+        "repo": "shop",
+        "props": {
+         "framework": "fastapi",
+         "handler": "app/api.get_order",
+         "language": "python",
+         "method": "GET",
+         "path": "/order/{order_id}",
+         "role": "server"
+        },
+        "relations": [
+         {
+          "kind": "handled_by",
+          "target": "app/api.get_order"
+         }
+        ]
+       },
+       {
+        "kind": "symbol",
+        "name": "app/util.fresh",
+        "file": "app/util.py",
+        "line": 9,
+        "end_line": 10,
+        "repo": "shop",
+        "props": {
+         "body_hash": "33ec18db07116795",
+         "cyclomatic": 1,
+         "exported": true,
+         "inner_hash": "9d96e172832dcb71",
+         "language": "python",
+         "orphan_class": "isolated",
+         "symbol_kind": "function"
+        },
+        "relations": [
+         {
+          "kind": "declares",
+          "target": "app"
+         }
+        ]
+       }
+      ],
+      "facts_removed": [
+       {
+        "kind": "route",
+        "name": "/orders/{order_id}",
+        "file": "app/api.py",
+        "line": 8,
+        "repo": "shop",
+        "props": {
+         "framework": "fastapi",
+         "handler": "app/api.get_order",
+         "language": "python",
+         "method": "GET",
+         "path": "/orders/{order_id}",
+         "role": "server"
+        },
+        "relations": [
+         {
+          "kind": "handled_by",
+          "target": "app/api.get_order"
+         }
+        ]
+       },
+       {
+        "kind": "symbol",
+        "name": "app/service.orphan",
+        "file": "app/service.py",
+        "line": 18,
+        "end_line": 19,
+        "repo": "shop",
+        "props": {
+         "body_hash": "e38ce3b4daf1435d",
+         "cyclomatic": 1,
+         "exported": true,
+         "inner_hash": "68160684ccbd0469",
+         "language": "python",
+         "orphan_class": "isolated",
+         "symbol_kind": "function"
+        },
+        "relations": [
+         {
+          "kind": "declares",
+          "target": "app"
+         }
+        ]
+       }
+      ],
+      "edges_added": [
+       {
+        "source": "/order/{order_id}",
+        "kind": "handled_by",
+        "target": "app/api.get_order",
+        "repo": "shop"
+       },
+       {
+        "source": "app/util.fresh",
+        "kind": "declares",
+        "target": "app",
+        "repo": "shop"
+       }
+      ],
+      "edges_removed": [
+       {
+        "source": "/orders/{order_id}",
+        "kind": "handled_by",
+        "target": "app/api.get_order",
+        "repo": "shop"
+       },
+       {
+        "source": "app/service.orphan",
+        "kind": "declares",
+        "target": "app",
+        "repo": "shop"
+       }
+      ],
+      "findings_new": [
+       {
+        "title": "Dead code candidate: function app/util.fresh",
+        "source": "dead-code",
+        "description": "function \"app/util.fresh\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+        "confidence": 0.8,
+        "evidence": [
+         {
+          "file": "app/util.py",
+          "symbol": "app/util.fresh",
+          "detail": "function \u00b7 isolated \u00b7 app/util.py:9",
+          "line": 9,
+          "end_line": 10
+         },
+         {
+          "symbol": "app/util.fresh",
+          "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+         }
+        ],
+        "suggested_actions": [
+         "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+        ]
+       }
+      ],
+      "findings_resolved": [
+       {
+        "title": "Dead code candidate: function app/service.orphan",
+        "source": "dead-code",
+        "description": "function \"app/service.orphan\" is isolated \u2014 nothing in the snapshot graph references it (high confidence). References are matched by short name and biased conservative, so verify against dynamic/reflective dispatch and consumers outside the snapshot before removing.",
+        "confidence": 0.8,
+        "evidence": [
+         {
+          "file": "app/service.py",
+          "symbol": "app/service.orphan",
+          "detail": "function \u00b7 isolated \u00b7 app/service.py:18",
+          "line": 18,
+          "end_line": 19
+         },
+         {
+          "symbol": "app/service.orphan",
+          "detail": "exported \u2014 may be used outside this snapshot; verify before removal"
+         }
+        ],
+        "suggested_actions": [
+         "Confirm no dynamic/reflective or out-of-snapshot callers, then remove the symbol"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "where_to_look": {
+   "max_depth": 3,
+   "changed_symbols": [
+    {
+     "id": "c5542fb72a2ef597afd83f94d804fd30",
+     "repo": "shop",
+     "file": "app/api.py",
+     "name": "app/api.get_order",
+     "kind": "function",
+     "symbol_kind": "function",
+     "line": 9,
+     "end_line": 10,
+     "body_hash": "39ced9f7c97adc1f",
+     "inner_hash": "6c0cdfce75962f19",
+     "decl_hash": null,
+     "node_id": "22b48e4b-babb-5e7f-a17f-629a4d7334ca",
+     "changed_lines": 1,
+     "name_shared_by": 0,
+     "dependents": 1,
+     "direct_dependents": 1,
+     "findings": []
+    },
+    {
+     "id": "34c310b79f65d993a757180d07258c3d",
+     "repo": "shop",
+     "file": "app/service.py",
+     "name": "app/service.price_order",
+     "kind": "function",
+     "symbol_kind": "function",
+     "line": 12,
+     "end_line": 14,
+     "body_hash": "e036108fcddc31c3",
+     "inner_hash": "23f26937bcc96864",
+     "decl_hash": null,
+     "node_id": "48e0b282-e0a3-5496-a420-8cb8007bfaaa",
+     "changed_lines": 1,
+     "name_shared_by": 0,
+     "dependents": 5,
+     "direct_dependents": 3,
+     "findings": []
+    },
+    {
+     "id": "0788f4321f690c8c8f97c4cdf9f6cf7a",
+     "repo": "shop",
+     "file": "app/util.py",
+     "name": "app/util.normalize",
+     "kind": "function",
+     "symbol_kind": "function",
+     "line": 1,
+     "end_line": 2,
+     "body_hash": "78917c2a27bd0d56",
+     "inner_hash": "38e146a556618f59",
+     "decl_hash": null,
+     "node_id": "00bcc096-c805-5090-ac58-38249b964c28",
+     "changed_lines": 1,
+     "name_shared_by": 0,
+     "dependents": 7,
+     "direct_dependents": 1,
+     "findings": []
+    },
+    {
+     "id": "dcc7d4d0e16be484d61980b9fb0163c8",
+     "repo": "shop",
+     "file": "app/util.py",
+     "name": "app/util.fresh",
+     "kind": "function",
+     "symbol_kind": "function",
+     "line": 9,
+     "end_line": 10,
+     "body_hash": "33ec18db07116795",
+     "inner_hash": "9d96e172832dcb71",
+     "decl_hash": null,
+     "node_id": "a51752dc-39cb-5151-9390-ca1ef976420a",
+     "changed_lines": 2,
+     "name_shared_by": 0,
+     "dependents": 0,
+     "direct_dependents": 0,
+     "findings": [
+      {
+       "list": "findings_new",
+       "index": 0,
+       "source": "dead-code",
+       "title": "Dead code candidate: function app/util.fresh"
+      }
+     ]
+    },
+    {
+     "id": "8c6a4b597cb648137019472d2da5b71c",
+     "repo": "shop",
+     "file": "web/a.ts",
+     "name": "web.format",
+     "kind": "function",
+     "symbol_kind": "function",
+     "line": 1,
+     "end_line": 3,
+     "body_hash": "bc92dddf352b8058",
+     "inner_hash": "fc4e51b5bf311870",
+     "decl_hash": null,
+     "node_id": "0621651d-45b3-548c-b382-3c8ea4ab5f70",
+     "changed_lines": 1,
+     "name_shared_by": 1,
+     "dependents": 0,
+     "direct_dependents": 0,
+     "findings": []
+    }
+   ],
+   "places": [
+    {
+     "symbol": "app/util.normalize",
+     "repo": "shop",
+     "file": "app/util.py",
+     "line": 1,
+     "changed": true,
+     "removed": false,
+     "dependents": 7,
+     "direct_dependents": 1,
+     "findings": []
+    },
+    {
+     "symbol": "app/service.price_order",
+     "repo": "shop",
+     "file": "app/service.py",
+     "line": 12,
+     "changed": true,
+     "removed": false,
+     "dependents": 5,
+     "direct_dependents": 3,
+     "findings": []
+    },
+    {
+     "symbol": "app/api.get_order",
+     "repo": "shop",
+     "file": "app/api.py",
+     "line": 9,
+     "changed": true,
+     "removed": false,
+     "dependents": 1,
+     "direct_dependents": 1,
+     "findings": []
+    },
+    {
+     "symbol": "app/util.fresh",
+     "repo": "shop",
+     "file": "app/util.py",
+     "line": 9,
+     "changed": true,
+     "removed": false,
+     "dependents": 0,
+     "direct_dependents": 0,
+     "findings": [
+      {
+       "list": "findings_new",
+       "index": 0,
+       "source": "dead-code",
+       "title": "Dead code candidate: function app/util.fresh"
+      }
+     ]
+    },
+    {
+     "symbol": "app/service.orphan",
+     "repo": "shop",
+     "file": "app/service.py",
+     "line": 18,
+     "changed": false,
+     "removed": true,
+     "dependents": null,
+     "direct_dependents": null,
+     "findings": []
+    }
+   ],
+   "files_without_symbols": [
+    {
+     "file": "NOTES.md",
+     "reason": "no_symbol_span"
+    },
+    {
+     "file": "tests/test_util.py",
+     "reason": "test_file"
+    }
+   ],
+   "not_determined": [
+    {
+     "what": "references",
+     "symbol": "web.format",
+     "repo": "shop",
+     "file": "web/a.ts",
+     "reason": "1 other symbol(s) of this repository are named the same; a reference enola could not tie to one of them is not in the graph, so its dependents, tests, endpoints and flows may be incomplete"
+    }
+   ]
+  }
+ },
+ "mined": [
+  {
+   "candidates": 2,
+   "fact_count": 10,
+   "max_exceptions": 20,
+   "min_confidence": 0.9,
+   "min_support": 3,
+   "type": "mining-report"
+  },
+  {
+   "type": "candidate",
+   "rank": 1,
+   "family": "prop-implication",
+   "kind": "symbol",
+   "identity": "prop-implication||symbol|all|language|python",
+   "statement": "6/6 symbol facts have language containing python",
+   "numerator": 6,
+   "denominator": 6,
+   "confidence": 1,
+   "exceptions": null,
+   "yaml": "components:\n  - name: \"mined-symbol\"\n    kind: \"symbol\"\n    match:\n      - \"app/**\"\n      - \"main.py\"\nrules:\n  - id: \"mined-symbol-all-language-python\"\n    require: \"mined-symbol\"\n    must_prop_contain:\n      prop: \"language\"\n      value: \"python\"\n    mode: \"advisory\"\n    because: \"Mined regularity: 6/6 symbol facts have language containing python. No exceptions in the mined snapshot. Rewrite this rationale before adopting.\"\n"
+  },
+  {
+   "type": "candidate",
+   "rank": 2,
+   "family": "prop-implication",
+   "kind": "symbol",
+   "identity": "prop-implication||symbol|all|symbol_kind|function",
+   "statement": "6/6 symbol facts have symbol_kind containing function",
+   "numerator": 6,
+   "denominator": 6,
+   "confidence": 1,
+   "exceptions": null,
+   "yaml": "components:\n  - name: \"mined-symbol\"\n    kind: \"symbol\"\n    match:\n      - \"app/**\"\n      - \"main.py\"\nrules:\n  - id: \"mined-symbol-all-symbol-kind-function\"\n    require: \"mined-symbol\"\n    must_prop_contain:\n      prop: \"symbol_kind\"\n      value: \"function\"\n    mode: \"advisory\"\n    because: \"Mined regularity: 6/6 symbol facts have symbol_kind containing function. No exceptions in the mined snapshot. Rewrite this rationale before adopting.\"\n"
+  },
+  {
+   "type": "suppressed",
+   "family": "allow-only",
+   "below_support_floor": 0,
+   "over_exception_ceiling": 0,
+   "tautological": 0
+  },
+  {
+   "type": "suppressed",
+   "family": "forbid-edge",
+   "below_support_floor": 0,
+   "over_exception_ceiling": 0,
+   "tautological": 0
+  },
+  {
+   "type": "suppressed",
+   "family": "method-presence",
+   "below_support_floor": 0,
+   "over_exception_ceiling": 0,
+   "tautological": 0
+  },
+  {
+   "type": "suppressed",
+   "family": "naming",
+   "below_support_floor": 0,
+   "over_exception_ceiling": 0,
+   "tautological": 1
+  },
+  {
+   "type": "suppressed",
+   "family": "prop-implication",
+   "below_support_floor": 1,
+   "over_exception_ceiling": 0,
+   "tautological": 0
+  }
+ ],
+ "lessons": [
+  {
+   "id": "l1",
+   "lesson_type": "convention",
+   "body": "Keep clean a pure helper.",
+   "files": [
+    "app/util.py"
+   ],
+   "symbols": []
+  }
+ ],
+ "rule_proposals": {
+  "operation": "rule_proposals",
+  "proposals": [
+   {
+    "id": "123c74db-40e8-5476-99e3-29175f557c3a",
+    "repo": "shop",
+    "mined_at": "2026-11-29T18:50:24.726470+00:00",
+    "enola_version": "0.5.4",
+    "graph_snapshot_id": "sha256:loaded",
+    "current_graph_snapshot_id": null,
+    "report": {
+     "candidates": 2,
+     "fact_count": 10,
+     "max_exceptions": 20,
+     "min_confidence": 0.9,
+     "min_support": 3,
+     "type": "mining-report"
+    },
+    "total": 2,
+    "excluded": 0,
+    "below_floors": 0,
+    "not_shown": 0,
+    "candidates": [
+     {
+      "type": "candidate",
+      "rank": 1,
+      "family": "prop-implication",
+      "kind": "symbol",
+      "identity": "prop-implication||symbol|all|language|python",
+      "statement": "6/6 symbol facts have language containing python",
+      "numerator": 6,
+      "denominator": 6,
+      "confidence": 1,
+      "exceptions": null,
+      "yaml": "components:\n  - name: \"mined-symbol\"\n    kind: \"symbol\"\n    match:\n      - \"app/**\"\n      - \"main.py\"\nrules:\n  - id: \"mined-symbol-all-language-python\"\n    require: \"mined-symbol\"\n    must_prop_contain:\n      prop: \"language\"\n      value: \"python\"\n    mode: \"advisory\"\n    because: \"Mined regularity: 6/6 symbol facts have language containing python. No exceptions in the mined snapshot. Rewrite this rationale before adopting.\"\n",
+      "id": "fc9119ea59",
+      "rule_name": "mined-symbol-all-language-python",
+      "rule_file": "enola/constraints/mined-symbol-all-language-python.yaml",
+      "lessons": []
+     },
+     {
+      "type": "candidate",
+      "rank": 2,
+      "family": "prop-implication",
+      "kind": "symbol",
+      "identity": "prop-implication||symbol|all|symbol_kind|function",
+      "statement": "6/6 symbol facts have symbol_kind containing function",
+      "numerator": 6,
+      "denominator": 6,
+      "confidence": 1,
+      "exceptions": null,
+      "yaml": "components:\n  - name: \"mined-symbol\"\n    kind: \"symbol\"\n    match:\n      - \"app/**\"\n      - \"main.py\"\nrules:\n  - id: \"mined-symbol-all-symbol-kind-function\"\n    require: \"mined-symbol\"\n    must_prop_contain:\n      prop: \"symbol_kind\"\n      value: \"function\"\n    mode: \"advisory\"\n    because: \"Mined regularity: 6/6 symbol facts have symbol_kind containing function. No exceptions in the mined snapshot. Rewrite this rationale before adopting.\"\n",
+      "id": "b33ae54cbb",
+      "rule_name": "mined-symbol-all-symbol-kind-function",
+      "rule_file": "enola/constraints/mined-symbol-all-symbol-kind-function.yaml",
+      "lessons": []
+     }
+    ],
+    "suppressed": [
+     {
+      "type": "suppressed",
+      "family": "allow-only",
+      "below_support_floor": 0,
+      "over_exception_ceiling": 0,
+      "tautological": 0
+     },
+     {
+      "type": "suppressed",
+      "family": "forbid-edge",
+      "below_support_floor": 0,
+      "over_exception_ceiling": 0,
+      "tautological": 0
+     },
+     {
+      "type": "suppressed",
+      "family": "method-presence",
+      "below_support_floor": 0,
+      "over_exception_ceiling": 0,
+      "tautological": 0
+     },
+     {
+      "type": "suppressed",
+      "family": "naming",
+      "below_support_floor": 0,
+      "over_exception_ceiling": 0,
+      "tautological": 1
+     },
+     {
+      "type": "suppressed",
+      "family": "prop-implication",
+      "below_support_floor": 1,
+      "over_exception_ceiling": 0,
+      "tautological": 0
+     }
+    ]
+   }
+  ]
+ },
+ "enola_version": "0.5.4"
+}
