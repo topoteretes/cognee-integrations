@@ -453,6 +453,11 @@ EVENT_NAMES = {
     "hook:coding_state_locked": "coding.state_locked",
     "hook:coding_unit_captured": "coding.unit_captured",
     "hook:coding_unit_drained": "coding.unit_drained",
+    "hook:learning_judge_decided": "learning_judge.decided",
+    "hook:learning_judge_failed": "learning_judge.failed",
+    "hook:learning_judge_improve": "learning_judge.improve",
+    "hook:learning_judge_signals": "learning_judge.signals",
+    "hook:learning_judge_skipped": "learning_judge.skipped",
 }
 
 

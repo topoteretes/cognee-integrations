@@ -80,17 +80,18 @@ def _base_url() -> str:
 # -- Capability --------------------------------------------------------------------
 
 
-def _probe(url: str) -> bool:
+def _probe(url: str, capability: str = CAPABILITY) -> bool:
+    """Whether the server's ``/health`` lists ``capability`` (kept an hour per server)."""
     import _code_analysis
     from _plugin_common import _json_http_request
 
-    cached = _code_analysis._cached_capability(url, CAPABILITY)
+    cached = _code_analysis._cached_capability(url, capability)
     if cached is not None:
         return bool(cached)
     health = _json_http_request("/health", None, method="GET", timeout=HEALTH_TIMEOUT)
     capabilities = health.get("capabilities") if isinstance(health, dict) else None
-    ok = isinstance(capabilities, list) and CAPABILITY in capabilities
-    _code_analysis._store_capability(url, CAPABILITY, ok)
+    ok = isinstance(capabilities, list) and capability in capabilities
+    _code_analysis._store_capability(url, capability, ok)
     return ok
 
 

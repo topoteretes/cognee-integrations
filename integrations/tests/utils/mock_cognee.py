@@ -309,6 +309,7 @@ class MockCogneeServer:
         route("/api/v1/remember/entry", "POST", self._remember_entry)
         route("/api/v1/recall", "POST", self._recall)
         route("/api/v1/improve", "POST", self._improve)
+        route("/api/v1/improve/learning-judge", "POST", self._learning_judge)
         # POST serves both spellings by default; ``set_collection_redirect``
         # makes one of them 307 to the other, as real servers do (in opposite
         # directions on cloud vs local).
@@ -592,6 +593,11 @@ class MockCogneeServer:
             return _json(401, {"detail": "invalid api key"})
         _, ds = self.identity.datasets_create(dataset)
         return _json(200, {"dataset_id": ds["id"], "status": "submitted"})
+
+    def _learning_judge(self, req: Request) -> Response:
+        """A server with nothing new to judge; ``force_response`` gives another answer."""
+        self._record(req)
+        return _json(200, {"status": "no_new_turns", "decision": "skip"})
 
     def _redirect_target(self, path: str) -> str:
         """Absolute Location for a collection request in the wrong spelling, else ""."""

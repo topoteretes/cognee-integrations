@@ -32,6 +32,7 @@ from _plugin_common import (
     load_resolved,
     phase_begin,
     phase_end,
+    queued_entries,
     resolve_session_key_from_payload,
     resolved_http_endpoint_auth,
     run_session_improve_detailed,
@@ -128,21 +129,6 @@ _CLAIMED_MARKER: Path | None = None
 _LEFT_REASON = ""
 
 
-def _queued(path: Path) -> tuple[int, float]:
-    """Entries queued in one session's replay buffer and when the oldest was queued."""
-    from _plugin_common import _BUFFERED_AT_KEY, _load_json_file
-
-    count, oldest = 0, time.time()
-    for state in _load_json_file(path).values():
-        for entry in (state.get("pending_entries") or []) if isinstance(state, dict) else []:
-            count += 1
-            try:
-                oldest = min(oldest, float(entry[_BUFFERED_AT_KEY]))
-            except (KeyError, TypeError, ValueError):
-                oldest = min(oldest, path.stat().st_mtime)
-    return count, oldest
-
-
 def _stranded_queues() -> tuple[list[tuple[float, str, int]], dict]:
     """Replay buffers of ended sessions of this server, oldest first, and the rest by reason.
 
@@ -165,7 +151,7 @@ def _stranded_queues() -> tuple[list[tuple[float, str, int]], dict]:
     queues: list[tuple[float, str, int]] = []
     skipped: dict = {}
     for path in _BRIDGE_DIR.glob("*.json"):
-        count, oldest = _queued(path)
+        count, oldest = queued_entries(path)
         if not count:
             continue
         key = path.stem
@@ -726,7 +712,7 @@ def main():
     if detached_final and last_error is not None:
         from _plugin_common import _bridge_file, get_session_key
 
-        left, _ = _queued(_bridge_file())
+        left, _ = queued_entries(_bridge_file())
         if left:
             # The one line that says a session's entries are still queued and
             # why; the next session start picks the queue up again.

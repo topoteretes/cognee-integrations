@@ -537,6 +537,7 @@ a session:
 | Import of the repository's memory files at session start | on, in the background, when they changed ([below](#importing-memory-files)); `COGNEE_MEMORY_FILES=off` turns it off |
 | Trace per tool call | off: the end-of-request capture sends every call, and capturing both would store each call twice |
 | `improve` every 150 entries | off: it counts per-call entries; `improve` runs at session end and once a day |
+| `improve` when a request is worth learning from | off unless `COGNEE_LEARNING_JUDGE=on` ([below](#learning-from-a-request-right-away)) |
 | Pre-compact anchor | off: it is built from the per-call session entries, and it runs an `improve` |
 | Session-start steer and recap | off: the lessons list is what session start says |
 | Code-graph indexing at session start | off; a request that edited an indexed repository re-indexes it at its end |
@@ -622,7 +623,8 @@ one request (a background task finished, a stop hook made it continue) the secon
 only the new calls, with a QA entry marked as a continuation. Entries go through the existing
 queue (the cloud spool in cloud mode, the replay buffer otherwise), so nothing is lost while the server is
 down. `improve` runs at session end (after the queue is drained) and once a day in long sessions
-(`COGNEE_IMPROVE_COOLDOWN`). A slow server is waited out after the session ends: the detached
+(`COGNEE_IMPROVE_COOLDOWN`); with `COGNEE_LEARNING_JUDGE=on` also after a request the server's judge
+finds worth learning from ([below](#learning-from-a-request-right-away)). A slow server is waited out after the session ends: the detached
 final sync goes on draining for as long as each pass delivers something. A queue it still had
 to leave (the server was unreachable, or refused the writes) is logged as `delivery_gave_up`,
 stays counted as "awaiting replay" in the prompt header, and is delivered and improved by a
@@ -717,6 +719,100 @@ permission while coding mode is on.
 **Failures.** Every step fails open: a slow, unreachable or keyless server costs the block or
 delays the send, never the session. Events are logged as `coding.*` (see `EVENTS.md`); state is in
 `~/.cognee-plugin/claude-code/coding/`.
+
+### Learning from a request right away
+
+`improve` runs at session end and once a day, so what a session learns reaches the next
+session, not the rest of this one. A server that lists `learning_judge_v1` in the
+`capabilities` of its `/health` reply has a cheaper question to ask first
+(`POST /api/v1/improve/learning-judge`): do the session's turns since the last judgement
+hold something worth a lesson? With `COGNEE_LEARNING_JUDGE=on` the plugin asks it after
+each request and, when the answer is `learn`, runs `improve` for the session at once.
+
+**Off by default.** The judge's `probability` is the model's own estimate of its answer;
+nothing calibrates it, and an evaluation on six real sessions was inconclusive. Collect
+evidence first with `observe`:
+
+| `COGNEE_LEARNING_JUDGE` | What happens after each request |
+|---|---|
+| unset or `off` | nothing: no request, no process |
+| `observe` | the judge is asked and its decision is logged; `improve` is never started |
+| `on` | the judge is asked, and `learn` starts `improve` for the session |
+
+Any other value is off, with one `learning_judge.failed` line. `COGNEE_LEARNING_JUDGE_THRESHOLD`
+(0 to 1) is sent as the judge's `threshold`: it decides `learn` at that probability. Unset,
+the server's own applies (`IMPROVE_LEARNING_JUDGE_THRESHOLD`, default 0.5).
+
+**What is sent.** The session id and the dataset, and the threshold when set. No prompt,
+answer or tool call: the server judges the turns it already holds from the end-of-request
+capture.
+
+**What it costs.** One small model call on the server for every request with something
+new (about three seconds measured; a request with nothing new costs no model call), plus
+one `improve` each time the judge says `learn` with the setting `on`. Both are paid by the
+server's LLM, the one your local server is configured with.
+
+**How a run goes.** A second `Stop` hook (`learning-judge.py`) hands the request to a
+detached process and returns, so no hook waits on the judge. The process:
+
+1. does nothing unless coding memory is on, the setting is `on` or `observe` and the server
+   lists the capability (read from `/health` once an hour per server);
+2. runs once per session at a time. A `Stop` that finds a run still going logs `running`
+   and ends; the judge keeps its own position per session on the server, so the next run
+   covers every turn since;
+3. waits until this request has reached the server: `send-unit.py` has recorded its final
+   message as sent and the session's replay buffer is empty. It checks four times a second
+   for at most 60 seconds (the time the capture hook has). After that it asks nothing and
+   logs `capture_not_seen` or `queue_not_drained` with the number of entries left; the
+   next request's run covers these turns. A request whose final message is word for
+   word an earlier one's already passes the first check, so it can be asked about before
+   it is delivered and is then judged one request late;
+4. asks the judge (a 60-second read timeout). A judgement that fails on the server is an
+   HTTP 500 and leaves the judge's position, so the next run judges the same turns; a
+   request that times out here may still complete there, and its decision is then not
+   acted on;
+5. on `learn` with the setting `on`, submits `improve` through the same path as every
+   other improve (the replay buffer is drained, then one submit, logged as `improve_fired`
+   with `trigger: judge`).
+
+**Which limits apply to that improve.** `COGNEE_IMPROVE_COOLDOWN` does not: the once-a-day
+limit exists because that `improve` runs whatever the session held, and here the judge is
+the condition. Two others do:
+
+- One `improve` per session at a time, as for every trigger: the server answers *busy*
+  when it is already improving the session, which is logged (`outcome: busy`) and never
+  retried. The run holds the session's judge lock until its improve request returns, so
+  the judge never starts a second one itself.
+- A gap between judge-triggered improves of one session,
+  `COGNEE_LEARNING_JUDGE_IMPROVE_GAP` seconds (default `600`; `0` removes it). An improve
+  request is given 420 seconds because extraction and distillation run inside it, and its
+  cognify goes on in the background after it; ten minutes lets one finish before the next
+  starts and allows at most six an hour in a session where every request is worth
+  learning from. A `learn` inside the gap is logged (`outcome: held_back`) and counted in
+  the session's `judge_held_back`. It is not carried over to a later request, and it is not
+  lost: the session-end improve covers those turns. A *busy* or unreachable server
+  submitted nothing and does not start the gap.
+
+The session-end improve and the daily one are unchanged. A judge-triggered improve that
+landed counts as the session's last improve, so the daily one is due a day after it.
+
+**When the new lessons show.** Each prompt refreshes the project's lessons with the
+revision of the answer it holds; after an improve stored a lesson the server returns the
+new list, so the next prompt (and the file reads after it) uses it. No extra request is
+made for this.
+
+**Cloud mode is left out.** There the cloud worker owns every `improve`, with its own
+queue and throttle, and the judge is not wired through it: the hook logs one
+`learning_judge.skipped` line with `cloud_mode` and makes no request.
+
+**Where to look.** `hook.log` has one `learning_judge.decided` line per judgement
+(decision, probability, threshold, kinds, the model's one-sentence reason), one
+`learning_judge.signals` line with the judge's exact counts, and
+`learning_judge.improve`, `.skipped` and `.failed` lines (see `EVENTS.md`). The reason is
+about your own session and stays in that local log. The server keeps each judgement too
+(`GET /api/v1/activity/pipeline-runs?session_id=...`). The session's counters
+`judge_learn`, `judge_skip`, `judge_improves` and `judge_held_back` are in
+`sessions/<host id>/stats.json` and, as numbers only, in the [telemetry](#telemetry) event.
 
 ### Importing memory files
 
@@ -836,7 +932,7 @@ written); with plugin agents, coding mode already grants it to the plugin's own 
 | `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts, lessons and [code-analysis findings](#findings-about-the-file) about the file about to be read, injected as `additionalContext`; the [read gate](#read-gate) refuses a repeated whole read of a large unchanged file |
 | `PreToolUse` (`Edit`, `Write`, `MultiEdit`) | [rules before an edit](#rules-before-an-edit): the declared architecture rules that govern the file about to be edited, each with its reason, and the [code-analysis findings](#findings-about-the-file) about the code the edit changes, injected as `additionalContext`; it never blocks or changes the edit |
 | `PostToolUse` | async trace write (off in coding memory); for `Bash` in coding memory, the gate of the [automatic review](#automatic-review) |
-| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-on-by-default), `send-unit.py` sends the request instead |
+| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-on-by-default), `send-unit.py` sends the request instead, and `learning-judge.py` starts the detached [learning-value judge](#learning-from-a-request-right-away) when `COGNEE_LEARNING_JUDGE` is `on` or `observe` |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
 
@@ -975,6 +1071,9 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_AUTO_REVIEW_FAIL_ON` | unset (`constraints,layers,intent`) | What makes the [automatic review](#automatic-review) fail: a comma-separated list of enola explainers whose new findings are a regression. The default is the rules the repository declares (`enola/constraints/`, `enola-intent.yaml`). `none` turns failing off: the review then only reports |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
+| `COGNEE_LEARNING_JUDGE` | unset (`off`) | In coding mode, [ask the server's learning-value judge](#learning-from-a-request-right-away) after each request: `observe` logs its decision, `on` also runs `improve` when it says `learn`. Local mode only; needs a server with `learning_judge_v1` |
+| `COGNEE_LEARNING_JUDGE_THRESHOLD` | unset (the server's, `0.5`) | Probability from 0 to 1 at which the judge decides `learn` |
+| `COGNEE_LEARNING_JUDGE_IMPROVE_GAP` | `600` | Minimum seconds between judge-triggered improves of one session (`0` removes the gap) |
 
 Final sync on session end is triggered by the `SessionEnd` detached worker, with an exit watcher as fallback if the process exits without firing `SessionEnd`.
 
@@ -2331,6 +2430,9 @@ Keys are letters, digits, and underscores. Values are taken literally — no `$V
 | improve cooldown | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session |
 | auto-improve threshold | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | improve submit timeout | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST |
+| learning-value judge | `COGNEE_LEARNING_JUDGE` | unset (`off`) | `observe` or `on`: [ask the judge after each request](#learning-from-a-request-right-away); `on` runs `improve` when it says `learn` |
+| judge threshold | `COGNEE_LEARNING_JUDGE_THRESHOLD` | unset (the server's) | Probability from 0 to 1 at which the judge decides `learn` |
+| judge improve gap | `COGNEE_LEARNING_JUDGE_IMPROVE_GAP` | `600` | Minimum seconds between judge-triggered improves of one session |
 | recall minimum prompt length | `COGNEE_RECALL_MIN_PROMPT_CHARS` | `5` | Prompts shorter than this (surrounding whitespace not counted) skip the per-prompt recall. Values below `5` or non-numeric fall back to `5`. Capture is unaffected. |
 
 ### Per-operation timeouts

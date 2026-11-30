@@ -33,6 +33,12 @@ COUNTERS = (
     "bash_skipped_low_signal",
     "distillation_entries",
     "recall_ms",
+    # The learning-value judge (_learning_judge): its decisions, the improves
+    # it started that landed, and the "learn" decisions the gap held back.
+    "judge_learn",
+    "judge_skip",
+    "judge_improves",
+    "judge_held_back",
 )
 
 

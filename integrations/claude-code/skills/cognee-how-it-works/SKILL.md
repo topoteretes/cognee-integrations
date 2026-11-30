@@ -47,6 +47,11 @@ Explain the paths relevant to the question:
   sent once, at its end. Memory is read during the session: up to five lessons at session
   start, recall and a `Lessons for this prompt` list on every prompt, and file context on
   `Read`. `COGNEE_CODING_MEMORY=false` goes back to per-call capture.
+- `improve` turns a session into lessons at session end and once a day in a long
+  session. With `COGNEE_LEARNING_JUDGE=on` (off by default, local mode, coding mode) the
+  plugin also asks the server's learning-value judge after each request and runs `improve`
+  when it answers `learn`; `observe` only logs the answer. That request names the session
+  and the dataset and sends no text; it costs one small model call on the server.
 - In coding mode the repository's hand-written memory files (`CLAUDE.md`, `AGENTS.md`,
   `MEMORY.md`, Cursor and Copilot rules) are imported as coding lessons in the background
   at session start when they changed: their redacted text goes to the Cognee server (in

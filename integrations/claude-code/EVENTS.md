@@ -439,6 +439,11 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_state_locked` | `coding.state_locked` |
 | `hook:coding_unit_captured` | `coding.unit_captured` |
 | `hook:coding_unit_drained` | `coding.unit_drained` |
+| `hook:learning_judge_decided` | `learning_judge.decided` |
+| `hook:learning_judge_failed` | `learning_judge.failed` |
+| `hook:learning_judge_improve` | `learning_judge.improve` |
+| `hook:learning_judge_signals` | `learning_judge.signals` |
+| `hook:learning_judge_skipped` | `learning_judge.skipped` |
 
 ## Cloud queues and context
 
@@ -467,3 +472,11 @@ not server acknowledgement. Self skips log an allowlisted `first_token` and
 and allowlisted first token; neither event includes command text.
 
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
+
+Learning-value judge (`COGNEE_LEARNING_JUDGE`, off by default), one run per `Stop`:
+
+- `learning_judge.decided`: the judge answered. `{mode, status, decision, probability, threshold, kinds, turns_judged, turns_left_out, duration_ms, reason}`. `reason` is the one sentence the model wrote about the session, kept to 200 characters; `reason_cut` counts the characters left out when it was longer.
+- `learning_judge.signals`: the judgement's exact counts as the server returned them (`turns`, `tool_calls`, `tool_calls_failed`, ...); `files_edited` is the number of files, never their names.
+- `learning_judge.improve`: what a `learn` did with the setting `on`. `outcome` is `landed`, `held_back` (the gap since the last judge-triggered improve has not passed: `{gap_seconds, retry_in, held_back}`, the last being the session's count), `busy` (the server is already improving this session), `unreachable`, `incomplete_drain` or `failed`; a submitted improve carries `seconds` and `error`. The submit itself is the `improve_fired` line with `trigger: judge`.
+- `learning_judge.skipped`: no judge request was made. `reason` is `cloud_mode`, `no_final_message`, `no_session`, `running` (another run of this session holds the lock), `server_unsupported` (no `learning_judge_v1` in `/health`), `capture_not_seen` or `queue_not_drained` (this request did not reach the server within `waited_seconds`; `left` entries were still queued).
+- `learning_judge.failed`: `step` is `setting` (an invalid `COGNEE_LEARNING_JUDGE`), `hook`, `capability` (`/health` did not answer), `judge` (with the HTTP `status`, 0 when there was none) or `run`.
