@@ -512,8 +512,11 @@ environment or `~/.cognee/.env`) turns it off and restores per-call capture and 
 recall; with it off, nothing below applies.
 
 **Nothing happens while the agent works.** No trace per tool call, no recall per prompt,
-no file context on `Read`, no pre-compact anchor, no session-start steer or recap, no
-code-graph indexing and no `improve` every 150 entries. In cloud mode Cognee still turns Claude's
+no file context on `Read`, no pre-compact anchor, no session-start steer or recap, and no
+`improve` every 150 entries. The repository's [code graph](#code-graph) is still looked
+after at session start, as outside coding mode: a new repository is asked about (or
+indexed, with `COGNEE_CODE_AUTOINDEX=always`) and an indexed one is refreshed, since
+review, rules and symbol stamps read it. In cloud mode Cognee still turns Claude's
 native auto memory off, as outside coding mode; set `COGNEE_DISABLE_AUTO_MEMORY=false` to keep it.
 
 **Each request is sent once, at its end.** The `Stop` hook (`send-unit.py`) reads the
@@ -743,7 +746,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 |---|---|---|
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
-| `COGNEE_CODING_MEMORY` | unset (on) | [coding memory](#coding-memory-on-by-default): capture once per request, one lesson block per session; `false` turns it off |
+| `COGNEE_CODING_MEMORY` | unset (on) | [coding memory](#coding-memory-on-by-default): capture once per request, one lesson block per session; `false`, `0`, `no` or `off` turns it off. Any other value keeps it on and is logged at session start (`coding.memory_setting_unknown`) |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 
@@ -1763,7 +1766,7 @@ export LLM_API_KEY="sk-..."             # a leading 'export ' is tolerated, so
                                         # shell profile lines paste verbatim
 ```
 
-Keys are letters, digits, and underscores. Values are taken literally — no `$VAR` interpolation, no multi-line values. Malformed lines are skipped silently, never fatal, and process-critical variables (`PATH` and friends) are ignored by design.
+Keys are letters, digits, and underscores. Values are taken literally — no `$VAR` interpolation, no multi-line values. A `#` after a value and a space starts a comment, as in the lines above; a `#` with no space before it, or inside quotes, is part of the value. Malformed lines are skipped silently, never fatal, and process-critical variables (`PATH` and friends) are ignored by design.
 
 **Remove a variable** — delete (or comment out) its line in the editor. To switch modes you usually don't need to remove anything: keep both modes' variables in the file and export the switch instead — `export COGNEE_BACKEND=local` (see [Which mode wins](#which-mode-wins-and-how-to-switch)). Remove the `COGNEE_BASE_URL` line only when you want local to become the permanent default for every terminal.
 

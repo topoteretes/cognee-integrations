@@ -43,7 +43,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Coding memory is on by default.** `COGNEE_CODING_MEMORY` unset now means on; set it to
   `false` to keep per-call capture and per-prompt recall. A server the plugin did not start
   must run with `DISTILLATION_MODE=coding`, and session start says so when it cannot tell.
-
+  A value that is neither an on word nor an off word (`disabled`, a typo) keeps the
+  default, and session start logs it as `coding.memory_setting_unknown`.
+- **Coding memory keeps the code graph.** A session in coding memory asks about a new
+  repository, indexes it with `COGNEE_CODE_AUTOINDEX=always`, and refreshes an indexed one
+  at session start, as a session outside it does. Until now coding memory skipped all
+  three, so review, rules and symbol stamps had no graph to read unless the repository was
+  indexed by hand.
+- **`~/.cognee/.env`: a `#` after a value starts a comment.** `COGNEE_CODING_MEMORY=false
+  # keep the old mode` now reads as `false`; until now the comment was part of the value,
+  for every setting in the file. A `#` with no space before it, or inside quotes, stays in
+  the value.
 - **The plugin's own local server is started with `ACCEPT_LOCAL_FILE_PATH=true`** unless
   you set the variable. cognee 1.6.10 and later refuse a local repository path named
   over the API without it. A server the plugin did not start is not affected.

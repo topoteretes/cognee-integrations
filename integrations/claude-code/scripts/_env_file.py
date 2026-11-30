@@ -112,6 +112,52 @@ def _unquote(value: str) -> str:
     return value
 
 
+def _value(raw: str) -> str:
+    """A line's value without its quotes or a trailing ``# comment``.
+
+    A comment starts at a ``#`` that follows whitespace: after the closing quote
+    of a quoted value, or anywhere in an unquoted one (``false # keep old`` is
+    ``false``). A ``#`` with no space before it stays in the value, and so does
+    one inside quotes.
+    """
+    value = raw.strip()
+    if value[:1] in ("'", '"'):
+        end = value.find(value[0], 1)
+        if end > 0:
+            rest = value[end + 1 :]
+            if rest[:1].isspace() and rest.lstrip().startswith("#"):
+                return value[1:end]
+        return _unquote(value)
+    for index, char in enumerate(raw):
+        if char == "#" and index and raw[index - 1].isspace():
+            return raw[:index].strip()
+    return value
+
+
+#: What a yes/no setting may say, lowercased.
+_ON_WORDS = frozenset({"1", "true", "yes", "on"})
+_OFF_WORDS = frozenset({"0", "false", "no", "off"})
+
+
+def flag_setting(name: str, default: bool) -> tuple:
+    """``(value, unknown)`` of the yes/no setting ``name`` in the environment.
+
+    ``unknown`` is the text when it is set to something that is neither an on
+    word nor an off word (``disabled``, a typo); the setting then keeps
+    ``default`` and the caller logs the text, so a value nobody recognised is
+    not read as a choice. Unset or blank is ``default`` with nothing unknown.
+    """
+    text = str(os.environ.get(name, "") or "").strip()
+    word = text.lower()
+    if not word:
+        return default, ""
+    if word in _ON_WORDS:
+        return True, ""
+    if word in _OFF_WORDS:
+        return False, ""
+    return default, text
+
+
 def _blocked(key: str) -> bool:
     return key in _DENYLIST_EXACT or key.startswith(_DENYLIST_PREFIXES)
 
@@ -119,9 +165,9 @@ def _blocked(key: str) -> bool:
 def parse_env_file(path: Path) -> dict:
     """Parse a dotenv-style file into a dict. Malformed lines are skipped.
 
-    Supported: ``KEY=VALUE``, blank lines, ``#`` comments, an optional leading
-    ``export ``, and single/double quotes around the value. No interpolation,
-    no multi-line values.
+    Supported: ``KEY=VALUE``, blank lines, ``#`` comments (a whole line, or after
+    a value and whitespace), an optional leading ``export ``, and single/double
+    quotes around the value. No interpolation, no multi-line values.
     """
     result: dict[str, str] = {}
     try:
@@ -145,7 +191,7 @@ def parse_env_file(path: Path) -> dict:
         key = key.strip()
         if not key or not all(c.isalnum() or c == "_" for c in key):
             continue
-        result[key] = _unquote(value)
+        result[key] = _value(value)
     return result
 
 

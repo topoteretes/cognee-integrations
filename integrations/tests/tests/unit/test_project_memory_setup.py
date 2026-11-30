@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
-import os
 import sys
 
 import pytest
@@ -223,5 +222,4 @@ def test_the_cloud_worker_gets_this_sessions_code_graph_settings(suite, start, m
     assert registered[0]["code_settings"] == {
         "COGNEE_CODE_AUTOINDEX": "always",
         "COGNEE_CODE_SERVER_SHARES_FILES": "",
-        "COGNEE_CODING_MEMORY": os.environ.get("COGNEE_CODING_MEMORY", ""),
     }

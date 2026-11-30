@@ -109,6 +109,30 @@ def test_the_default_is_on_in_claude_code_and_off_in_codex(suite, isolated_modul
     for value in ("true", "1", "yes", "on"):
         monkeypatch.setenv("COGNEE_CODING_MEMORY", value)
         assert config.coding_memory_enabled() is True
+    # Neither an on word nor an off word: each host keeps its default.
+    for value in ("disabled", "ture", "false # keep the old mode"):
+        monkeypatch.setenv("COGNEE_CODING_MEMORY", value)
+        assert config.coding_memory_enabled() is default
+
+
+def test_an_unknown_value_is_reported_with_the_default(suite, isolated_modules, monkeypatch):
+    """Claude Code reads the setting through ``flag_setting``, which hands back
+    the text it did not recognise so session start can log it."""
+    if suite.name != "claude-code":
+        pytest.skip("Codex reads the setting as an allow-list")
+    env_file = isolated_modules(suite, "_env_file")
+    for value, expected in [
+        ("disabled", (True, "disabled")),
+        (" Nope ", (True, "Nope")),
+        ("OFF", (False, "")),
+        ("Yes", (True, "")),
+        ("", (True, "")),
+    ]:
+        monkeypatch.setenv("COGNEE_CODING_MEMORY", value)
+        assert env_file.flag_setting("COGNEE_CODING_MEMORY", True) == expected
+    monkeypatch.delenv("COGNEE_CODING_MEMORY")
+    assert env_file.flag_setting("COGNEE_CODING_MEMORY", True) == (True, "")
+    assert env_file.flag_setting("COGNEE_CODING_MEMORY", False) == (False, "")
 
 
 def test_setting_off_keeps_every_hook_as_before(suite, hook_module, isolated_modules, monkeypatch):

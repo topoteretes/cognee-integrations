@@ -31,6 +31,7 @@ from pathlib import Path
 
 # Add scripts dir to path for config import
 sys.path.insert(0, os.path.dirname(__file__))
+from _env_file import flag_setting
 from _logfiles import console_capture_tail as _console_capture_tail
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _logfiles import start_console_capture as _start_console_capture
@@ -3187,12 +3188,11 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
 
 
 # What the startup code-graph pass decides by: whether a new repository is
-# indexed without asking, whether the server reads this disk, and whether the
-# pass runs at all (coding memory, SDK-1336, leaves the code graph alone).
+# indexed without asking, and whether the server reads this disk. The pass runs
+# in coding memory too: review, rules and symbol stamps read the graph.
 _CODE_GRAPH_SETTINGS = (
     "COGNEE_CODE_AUTOINDEX",
     "COGNEE_CODE_SERVER_SHARES_FILES",
-    "COGNEE_CODING_MEMORY",
 )
 
 
@@ -3229,8 +3229,6 @@ def _startup_code_graph_pass(
         else:
             os.environ.pop(name, None)
     try:
-        if coding_memory_enabled():
-            return {}
         return autoindex_on_session_start(
             cwd, service_url, api_key, is_local_server=service_url_is_local(service_url)
         )
@@ -3359,6 +3357,14 @@ def main():
     except Exception as exc:
         hook_log("auto_memory_setup_failed", {"error": str(exc)[:200]})
     coding = coding_memory_enabled()
+    unknown_setting = flag_setting("COGNEE_CODING_MEMORY", True)[1]
+    if unknown_setting:
+        # Neither an on word nor an off word: the default applies. Logged, so a
+        # value meant to turn the mode off leaves a trace of why it did not.
+        hook_log(
+            "coding_memory_setting_unknown",
+            {"value": unknown_setting[:40], "coding": coding},
+        )
     try:
         if payload.get("source") != "resume":
             from _session_stats import previous, summary
@@ -3422,7 +3428,9 @@ def main():
         output = _coding_session_start(output, payload)
     else:
         output = _apply_recall_mode_notice(output, payload)
-        output = _apply_code_index_offer(output, payload)
+    # Asked in both modes: review, rules and symbol stamps need the repository's
+    # code graph, and coding memory is what runs when nothing is set.
+    output = _apply_code_index_offer(output, payload)
     print(json.dumps(output or {}))
 
 

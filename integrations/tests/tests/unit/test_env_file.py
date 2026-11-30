@@ -67,6 +67,40 @@ def test_parse_basic_and_quotes(env_file_env):
     assert parsed["EMPTY"] == ""
 
 
+def test_a_hash_after_a_value_starts_a_comment(suite, env_file_env):
+    """``KEY=value  # note``, as the README's own format example writes it. A
+    hash with no space before it, or inside quotes, is part of the value."""
+    if suite.name != "claude-code":
+        pytest.skip("only Claude Code's parser strips a trailing comment")
+    ef, fresh = env_file_env
+    path = fresh(
+        "\n".join(
+            [
+                "COGNEE_CODING_MEMORY=false # keep the old mode",
+                'QUOTED="auto"   # auto | pinned',
+                "SINGLE='a b'\t# note",
+                "KEY=ck_abc123                # quotes are optional",
+                "FRAGMENT=https://host/path#anchor",
+                'INSIDE="a # b"',
+                "ONLY= # nothing set",
+                'ODD="a"b"',
+                "COLOR=#fff",
+            ]
+        )
+    )
+    assert ef.parse_env_file(path) == {
+        "COGNEE_CODING_MEMORY": "false",
+        "QUOTED": "auto",
+        "SINGLE": "a b",
+        "KEY": "ck_abc123",
+        "FRAGMENT": "https://host/path#anchor",
+        "INSIDE": "a # b",
+        "ONLY": "",
+        "ODD": 'a"b',
+        "COLOR": "#fff",
+    }
+
+
 def test_parse_skips_malformed_lines(env_file_env):
     ef, fresh = env_file_env
     path = fresh(
