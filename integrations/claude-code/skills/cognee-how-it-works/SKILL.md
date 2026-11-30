@@ -47,6 +47,12 @@ Explain the paths relevant to the question:
   sent once, at its end. Memory is read during the session: up to five lessons at session
   start, recall and a `Lessons for this prompt` list on every prompt, and file context on
   `Read`. `COGNEE_CODING_MEMORY=false` goes back to per-call capture.
+- In coding mode the repository's hand-written memory files (`CLAUDE.md`, `AGENTS.md`,
+  `MEMORY.md`, Cursor and Copilot rules) are imported as coding lessons in the background
+  at session start when they changed: their redacted text goes to the Cognee server (in
+  cloud mode, the Cognee Cloud instance), never files git ignores or the user's own
+  `~/.claude` auto-memory. `COGNEE_MEMORY_FILES=off` or `COGNEE_CAPTURE=false` turns that
+  off; the `cognee-import-memory` skill runs it on request and shows the report.
 - Recall injects selected memory into Claude's context. The injection budget drops
   whole entries and the session ledger avoids repeating cloud memory until context
   is cleared or compacted.

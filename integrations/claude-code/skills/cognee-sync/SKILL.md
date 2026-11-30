@@ -5,11 +5,11 @@ description: >-
   graph now (Q&A turns, tool feedback, distilled lessons), so it becomes searchable and
   shows up in digests. Also runs at session end.
 when_to_use: >-
-  To get this session into long-term memory before it ends, e.g. "sync this session to
-  Cognee", "flush session memory to the graph", "make what we just did searchable",
-  "distill this session now", "Cognee can't find what we did earlier". Not for one fact
-  (cognee-remember), a note with next steps (cognee-handoff), git sync or push, or a
-  "sync" meeting (cognee-standup).
+  E.g. "sync this session to Cognee", "flush session memory to the graph", "make what
+  we just did searchable", "distill this session now", "Cognee can't find what we did
+  earlier". Not for one fact (cognee-remember), a note with next steps (cognee-handoff),
+  syncing CLAUDE.md or AGENTS.md to memory (cognee-import-memory), git sync or push, or
+  a "sync" meeting (cognee-standup).
 ---
 
 # Sync Session to Permanent Graph

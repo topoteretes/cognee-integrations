@@ -8,8 +8,8 @@ when_to_use: >-
   E.g. "remember that I prefer X", "save this to memory", "keep this in mind for next
   time", "don't forget that X", "store this file in memory". Not for a wrap-up note with
   next steps (cognee-handoff), the whole session (cognee-sync), indexing a repo
-  (cognee-code), reminders for the current task, or when CLAUDE.md, MEMORY.md or /memory
-  is named.
+  (cognee-code), importing memory files (cognee-import-memory), reminders for the
+  current task, or when CLAUDE.md, MEMORY.md or /memory is named.
 ---
 
 # Cognee Permanent Memory Storage

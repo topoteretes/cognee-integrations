@@ -1,0 +1,1317 @@
+{
+ "first": {
+  "code_dataset_id": "2531c87d-8d97-40c6-a917-9f82f437b8ee",
+  "dataset_id": "41835c22-0a7d-4d45-8ab6-3ee66ceca0a9",
+  "files": [
+   {
+    "dropped": [
+     {
+      "lines": [
+       3,
+       3
+      ],
+      "reason": "import",
+      "text": "@AGENTS.md"
+     },
+     {
+      "lines": [
+       16,
+       16
+      ],
+      "reason": "not_a_lesson",
+      "text": "See the links below."
+     },
+     {
+      "lines": [
+       17,
+       17
+      ],
+      "reason": "link_only",
+      "text": "[docs](https://example.com/docs)"
+     }
+    ],
+    "duplicates": 0,
+    "found": 7,
+    "path": "CLAUDE.md",
+    "relocated": 0,
+    "removed": 0,
+    "replaced": 0,
+    "stored": 6,
+    "unchanged": 0
+   },
+   {
+    "dropped": [],
+    "duplicates": 1,
+    "found": 2,
+    "path": "shop/pricing/AGENTS.md",
+    "relocated": 0,
+    "removed": 0,
+    "replaced": 0,
+    "stored": 1,
+    "unchanged": 0
+   },
+   {
+    "dropped": [],
+    "duplicates": 0,
+    "found": 2,
+    "path": "docs/MEMORY.md",
+    "relocated": 0,
+    "removed": 0,
+    "replaced": 0,
+    "stored": 2,
+    "unchanged": 0
+   }
+  ],
+  "lessons": [
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "searched",
+      "file": "shop/pricing/discounts.py",
+      "kind": "symbol",
+      "matched": "discount percentag clamp between 50",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/pricing/discounts.py"
+    ],
+    "id": "5e4b9a6e-3da2-5c2b-b7cb-43b8875acc6a",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       7,
+       7
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Discount percentages are clamped between 0 and 50.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-1111",
+      "file": "shop/pricing/discounts.py",
+      "id": "11111111111111111111111111111111",
+      "inner_hash": "inner-1111",
+      "kind": "function",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "repo": "shop",
+      "symbol_kind": "function"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_symbol",
+      "file": "shop/orders/service.py",
+      "kind": "symbol",
+      "matched": "OrderService.place_order()",
+      "name": "shop/orders/service.OrderService.place_order",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/service.py"
+    ],
+    "id": "281a937a-227b-5f33-8807-edd9a44e7773",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       8,
+       8
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "`OrderService.place_order()` is the only way to place an order.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-4444",
+      "file": "shop/orders/service.py",
+      "id": "44444444444444444444444444444444",
+      "inner_hash": "inner-4444",
+      "kind": "method",
+      "name": "shop/orders/service.OrderService.place_order",
+      "repo": "shop",
+      "symbol_kind": "method"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": true,
+      "evidence": "explicit_symbol",
+      "file": "shop/orders/refunds.py",
+      "kind": "symbol",
+      "matched": "cancel()",
+      "name": "shop/orders/refunds.RefundService.cancel",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/refunds.py"
+    ],
+    "id": "41e180b8-5fe6-5c0b-b20f-4627de593fe9",
+    "lesson_type": "location",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       9,
+       9
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "`cancel()` returns the id it was given.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-7777",
+      "file": "shop/orders/refunds.py",
+      "id": "77777777777777777777777777777777",
+      "inner_hash": "inner-7777",
+      "kind": "method",
+      "name": "shop/orders/refunds.RefundService.cancel",
+      "repo": "shop",
+      "symbol_kind": "method"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "searched",
+      "file": "shop/orders/refunds.py",
+      "kind": "symbol",
+      "matched": "refund go through order servic see shop pric legacy py",
+      "name": "shop/orders/refunds.RefundService",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/refunds.py",
+     "shop/pricing/legacy.py"
+    ],
+    "id": "12d0af9a-7e59-5922-89be-4eba8b75fbc4",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       10,
+       10
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Refunds go through `OrderService.refund_order`, see `shop/pricing/legacy.py`.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-6666",
+      "file": "shop/orders/refunds.py",
+      "id": "66666666666666666666666666666666",
+      "inner_hash": "inner-6666",
+      "kind": "class",
+      "name": "shop/orders/refunds.RefundService",
+      "repo": "shop",
+      "symbol_kind": "class"
+     }
+    ],
+    "unresolved": [
+     {
+      "kind": "path",
+      "reason": "no such file in the code graph",
+      "reference": "shop/pricing/legacy.py"
+     },
+     {
+      "kind": "symbol",
+      "reason": "the code graph holds its owner but not this name",
+      "reference": "OrderService.refund_order"
+     }
+    ]
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_symbol",
+      "file": "shop/pricing/discounts.py",
+      "kind": "symbol",
+      "matched": "apply_discount",
+      "name": "shop/pricing/discounts.apply_discount",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/pricing/discounts.py"
+    ],
+    "id": "980fe891-71e9-5007-84f4-96de31ce0e1b",
+    "lesson_type": "change",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       11,
+       11
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Bulk orders call `legacy_bulk_discount` before `apply_discount`.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-2222",
+      "file": "shop/pricing/discounts.py",
+      "id": "22222222222222222222222222222222",
+      "inner_hash": "inner-2222",
+      "kind": "function",
+      "name": "shop/pricing/discounts.apply_discount",
+      "repo": "shop",
+      "symbol_kind": "function"
+     }
+    ],
+    "unresolved": [
+     {
+      "kind": "symbol",
+      "reason": "named as code of the repository, not in the code graph",
+      "reference": "legacy_bulk_discount"
+     }
+    ]
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "54b09fba-d1d7-521f-a6ea-0d3c35ab0b21",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       15,
+       15
+      ],
+      "section": [
+       "Shop",
+       "Workflow"
+      ]
+     }
+    ],
+    "statement": "Commit messages use the imperative mood.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_symbol",
+      "file": "shop/pricing/discounts.py",
+      "kind": "symbol",
+      "matched": "clamp_discount",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "stamp": "stamped"
+     },
+     {
+      "ambiguous": false,
+      "evidence": "scope",
+      "file": "shop/pricing",
+      "kind": "scope",
+      "matched": "file_location",
+      "name": "shop/pricing",
+      "stamp": "none"
+     }
+    ],
+    "files": [
+     "shop/pricing/discounts.py"
+    ],
+    "id": "e0224b15-77e8-529d-b952-879aa1717285",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "shop/pricing/AGENTS.md",
+      "lines": [
+       3,
+       3
+      ],
+      "section": [
+       "Pricing rules"
+      ]
+     }
+    ],
+    "statement": "Never round before `clamp_discount` runs.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-1111",
+      "file": "shop/pricing/discounts.py",
+      "id": "11111111111111111111111111111111",
+      "inner_hash": "inner-1111",
+      "kind": "function",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "repo": "shop",
+      "symbol_kind": "function"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "f9a8e432-d3bb-5f29-997c-3eb5c8af3cb2",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "docs/MEMORY.md",
+      "lines": [
+       9,
+       9
+      ],
+      "section": [
+       "Project memory"
+      ]
+     },
+     {
+      "file": "shop/pricing/AGENTS.md",
+      "lines": [
+       4,
+       4
+      ],
+      "section": [
+       "Pricing rules"
+      ]
+     }
+    ],
+    "statement": "Use uv, never pip.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_path",
+      "file": "shop/orders/service.py",
+      "kind": "file",
+      "matched": "shop/orders/service.py",
+      "name": "shop/orders/service.py",
+      "stamp": "none"
+     },
+     {
+      "ambiguous": false,
+      "evidence": "searched",
+      "file": "shop/orders/service.py",
+      "kind": "symbol",
+      "matched": "order plac shop servic py",
+      "name": "shop/orders/service.OrderService",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/service.py"
+    ],
+    "id": "a2ff744f-662f-5b84-b91c-0fb4b6e15c19",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "docs/MEMORY.md",
+      "lines": [
+       3,
+       3
+      ],
+      "section": [
+       "Project memory"
+      ]
+     }
+    ],
+    "statement": "Orders are placed in shop/orders/service.py.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-3333",
+      "file": "shop/orders/service.py",
+      "id": "33333333333333333333333333333333",
+      "inner_hash": "inner-3333",
+      "kind": "class",
+      "name": "shop/orders/service.OrderService",
+      "repo": "shop",
+      "symbol_kind": "class"
+     }
+    ],
+    "unresolved": []
+   }
+  ],
+  "llm_calls": 1,
+  "llm_enabled": true,
+  "project_node_sets": [
+   "repo:shop"
+  ],
+  "removed": [],
+  "repo": "shop",
+  "stamped": true,
+  "totals": {
+   "dropped": 3,
+   "duplicates": 1,
+   "files": 3,
+   "found": 11,
+   "lessons": 9,
+   "relocated": 0,
+   "removed": 0,
+   "replaced": 0,
+   "stamped_lessons": 7,
+   "stamps": 7,
+   "stored": 9,
+   "unchanged": 0,
+   "unresolved": 3
+  }
+ },
+ "second": {
+  "code_dataset_id": "2531c87d-8d97-40c6-a917-9f82f437b8ee",
+  "dataset_id": "41835c22-0a7d-4d45-8ab6-3ee66ceca0a9",
+  "files": [
+   {
+    "dropped": [
+     {
+      "lines": [
+       3,
+       3
+      ],
+      "reason": "import",
+      "text": "@AGENTS.md"
+     },
+     {
+      "lines": [
+       17,
+       17
+      ],
+      "reason": "not_a_lesson",
+      "text": "See the links below."
+     },
+     {
+      "lines": [
+       18,
+       18
+      ],
+      "reason": "link_only",
+      "text": "[docs](https://example.com/docs)"
+     }
+    ],
+    "duplicates": 0,
+    "found": 8,
+    "path": "CLAUDE.md",
+    "relocated": 2,
+    "removed": 2,
+    "replaced": 0,
+    "stored": 3,
+    "unchanged": 2
+   },
+   {
+    "dropped": [],
+    "duplicates": 1,
+    "found": 2,
+    "path": "shop/pricing/AGENTS.md",
+    "relocated": 0,
+    "removed": 0,
+    "replaced": 0,
+    "stored": 0,
+    "unchanged": 1
+   },
+   {
+    "dropped": [],
+    "duplicates": 0,
+    "found": 2,
+    "path": "docs/MEMORY.md",
+    "relocated": 0,
+    "removed": 0,
+    "replaced": 0,
+    "stored": 0,
+    "unchanged": 2
+   }
+  ],
+  "lessons": [
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "searched",
+      "file": "shop/pricing/discounts.py",
+      "kind": "symbol",
+      "matched": "discount percentag clamp between 50",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/pricing/discounts.py"
+    ],
+    "id": "5e4b9a6e-3da2-5c2b-b7cb-43b8875acc6a",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       7,
+       7
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Discount percentages are clamped between 0 and 50.",
+    "status": "unchanged",
+    "symbols": [
+     {
+      "body_hash": "body-1111",
+      "file": "shop/pricing/discounts.py",
+      "id": "11111111111111111111111111111111",
+      "inner_hash": "inner-1111",
+      "kind": "function",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "repo": "shop",
+      "symbol_kind": "function"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_symbol",
+      "file": "shop/orders/service.py",
+      "kind": "symbol",
+      "matched": "OrderService.place_order()",
+      "name": "shop/orders/service.OrderService.place_order",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/service.py"
+    ],
+    "id": "281a937a-227b-5f33-8807-edd9a44e7773",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       8,
+       8
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "`OrderService.place_order()` is the only way to place an order.",
+    "status": "unchanged",
+    "symbols": [
+     {
+      "body_hash": "body-4444",
+      "file": "shop/orders/service.py",
+      "id": "44444444444444444444444444444444",
+      "inner_hash": "inner-4444",
+      "kind": "method",
+      "name": "shop/orders/service.OrderService.place_order",
+      "repo": "shop",
+      "symbol_kind": "method"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_symbol",
+      "file": "shop/orders/refunds.py",
+      "kind": "symbol",
+      "matched": "RefundService.cancel()",
+      "name": "shop/orders/refunds.RefundService.cancel",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/refunds.py"
+    ],
+    "id": "589cf784-c0a4-597a-bc41-ec759230e259",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       9,
+       9
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "`RefundService.cancel()` never raises.",
+    "status": "stored",
+    "symbols": [
+     {
+      "body_hash": "body-7777",
+      "file": "shop/orders/refunds.py",
+      "id": "77777777777777777777777777777777",
+      "inner_hash": "inner-7777",
+      "kind": "method",
+      "name": "shop/orders/refunds.RefundService.cancel",
+      "repo": "shop",
+      "symbol_kind": "method"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [
+     {
+      "candidates": [
+       "shop/orders/refunds.RefundService.cancel",
+       "shop/orders/service.OrderService.cancel"
+      ],
+      "reference": "cancel()"
+     }
+    ],
+    "anchors": [],
+    "files": [],
+    "id": "e94d44b5-cfa5-57e5-9711-b3391437a590",
+    "lesson_type": "pitfall",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       10,
+       10
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Never call `cancel()` twice.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "searched",
+      "file": "shop/orders/refunds.py",
+      "kind": "symbol",
+      "matched": "refund go through order servic see shop pric legacy py",
+      "name": "shop/orders/refunds.RefundService",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/refunds.py",
+     "shop/pricing/legacy.py"
+    ],
+    "id": "12d0af9a-7e59-5922-89be-4eba8b75fbc4",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       11,
+       11
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Refunds go through `OrderService.refund_order`, see `shop/pricing/legacy.py`.",
+    "status": "relocated",
+    "symbols": [
+     {
+      "body_hash": "body-6666",
+      "file": "shop/orders/refunds.py",
+      "id": "66666666666666666666666666666666",
+      "inner_hash": "inner-6666",
+      "kind": "class",
+      "name": "shop/orders/refunds.RefundService",
+      "repo": "shop",
+      "symbol_kind": "class"
+     }
+    ],
+    "unresolved": [
+     {
+      "kind": "path",
+      "reason": "no such file in the code graph",
+      "reference": "shop/pricing/legacy.py"
+     },
+     {
+      "kind": "symbol",
+      "reason": "the code graph holds its owner but not this name",
+      "reference": "OrderService.refund_order"
+     }
+    ]
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_symbol",
+      "file": "shop/pricing/discounts.py",
+      "kind": "symbol",
+      "matched": "apply_discount",
+      "name": "shop/pricing/discounts.apply_discount",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/pricing/discounts.py"
+    ],
+    "id": "980fe891-71e9-5007-84f4-96de31ce0e1b",
+    "lesson_type": "change",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       12,
+       12
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Bulk orders call `legacy_bulk_discount` before `apply_discount`.",
+    "status": "relocated",
+    "symbols": [
+     {
+      "body_hash": "body-2222",
+      "file": "shop/pricing/discounts.py",
+      "id": "22222222222222222222222222222222",
+      "inner_hash": "inner-2222",
+      "kind": "function",
+      "name": "shop/pricing/discounts.apply_discount",
+      "repo": "shop",
+      "symbol_kind": "function"
+     }
+    ],
+    "unresolved": [
+     {
+      "kind": "symbol",
+      "reason": "named as code of the repository, not in the code graph",
+      "reference": "legacy_bulk_discount"
+     }
+    ]
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "9aa1ee47-9cef-59de-976f-f5e66d0beaf6",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       16,
+       16
+      ],
+      "section": [
+       "Shop",
+       "Workflow"
+      ]
+     }
+    ],
+    "statement": "Commit messages use the imperative mood and name the ticket.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_symbol",
+      "file": "shop/pricing/discounts.py",
+      "kind": "symbol",
+      "matched": "clamp_discount",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "stamp": "stamped"
+     },
+     {
+      "ambiguous": false,
+      "evidence": "scope",
+      "file": "shop/pricing",
+      "kind": "scope",
+      "matched": "file_location",
+      "name": "shop/pricing",
+      "stamp": "none"
+     }
+    ],
+    "files": [
+     "shop/pricing/discounts.py"
+    ],
+    "id": "e0224b15-77e8-529d-b952-879aa1717285",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "shop/pricing/AGENTS.md",
+      "lines": [
+       3,
+       3
+      ],
+      "section": [
+       "Pricing rules"
+      ]
+     }
+    ],
+    "statement": "Never round before `clamp_discount` runs.",
+    "status": "unchanged",
+    "symbols": [
+     {
+      "body_hash": "body-1111",
+      "file": "shop/pricing/discounts.py",
+      "id": "11111111111111111111111111111111",
+      "inner_hash": "inner-1111",
+      "kind": "function",
+      "name": "shop/pricing/discounts.clamp_discount",
+      "repo": "shop",
+      "symbol_kind": "function"
+     }
+    ],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "f9a8e432-d3bb-5f29-997c-3eb5c8af3cb2",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "docs/MEMORY.md",
+      "lines": [
+       9,
+       9
+      ],
+      "section": [
+       "Project memory"
+      ]
+     },
+     {
+      "file": "shop/pricing/AGENTS.md",
+      "lines": [
+       4,
+       4
+      ],
+      "section": [
+       "Pricing rules"
+      ]
+     }
+    ],
+    "statement": "Use uv, never pip.",
+    "status": "unchanged",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [
+     {
+      "ambiguous": false,
+      "evidence": "explicit_path",
+      "file": "shop/orders/service.py",
+      "kind": "file",
+      "matched": "shop/orders/service.py",
+      "name": "shop/orders/service.py",
+      "stamp": "none"
+     },
+     {
+      "ambiguous": false,
+      "evidence": "searched",
+      "file": "shop/orders/service.py",
+      "kind": "symbol",
+      "matched": "order plac shop servic py",
+      "name": "shop/orders/service.OrderService",
+      "stamp": "stamped"
+     }
+    ],
+    "files": [
+     "shop/orders/service.py"
+    ],
+    "id": "a2ff744f-662f-5b84-b91c-0fb4b6e15c19",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "docs/MEMORY.md",
+      "lines": [
+       3,
+       3
+      ],
+      "section": [
+       "Project memory"
+      ]
+     }
+    ],
+    "statement": "Orders are placed in shop/orders/service.py.",
+    "status": "unchanged",
+    "symbols": [
+     {
+      "body_hash": "body-3333",
+      "file": "shop/orders/service.py",
+      "id": "33333333333333333333333333333333",
+      "inner_hash": "inner-3333",
+      "kind": "class",
+      "name": "shop/orders/service.OrderService",
+      "repo": "shop",
+      "symbol_kind": "class"
+     }
+    ],
+    "unresolved": []
+   }
+  ],
+  "llm_calls": 1,
+  "llm_enabled": true,
+  "project_node_sets": [
+   "repo:shop"
+  ],
+  "removed": [
+   {
+    "id": "41e180b8-5fe6-5c0b-b20f-4627de593fe9",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       9,
+       9
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "`cancel()` returns the id it was given."
+   },
+   {
+    "id": "54b09fba-d1d7-521f-a6ea-0d3c35ab0b21",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       15,
+       15
+      ],
+      "section": [
+       "Shop",
+       "Workflow"
+      ]
+     }
+    ],
+    "statement": "Commit messages use the imperative mood."
+   }
+  ],
+  "repo": "shop",
+  "stamped": true,
+  "totals": {
+   "dropped": 3,
+   "duplicates": 1,
+   "files": 3,
+   "found": 12,
+   "lessons": 10,
+   "relocated": 2,
+   "removed": 2,
+   "replaced": 0,
+   "stamped_lessons": 7,
+   "stamps": 7,
+   "stored": 3,
+   "unchanged": 5,
+   "unresolved": 3
+  }
+ },
+ "source": "cognee 67c25407b, cognee.datasets.import_memory_files run in-process over the SDK's own test fakes (cognee/tests/unit/modules/memory_files/import_env.py: the shop code graph and a scripted judge). first: three files imported with a code dataset; second: the same files after CLAUDE.md was edited; unstamped: CLAUDE.md with no code dataset and use_llm false.",
+ "unstamped": {
+  "code_dataset_id": null,
+  "dataset_id": "41835c22-0a7d-4d45-8ab6-3ee66ceca0a9",
+  "files": [
+   {
+    "dropped": [
+     {
+      "lines": [
+       3,
+       3
+      ],
+      "reason": "import",
+      "text": "@AGENTS.md"
+     },
+     {
+      "lines": [
+       17,
+       17
+      ],
+      "reason": "link_only",
+      "text": "[docs](https://example.com/docs)"
+     }
+    ],
+    "duplicates": 0,
+    "found": 7,
+    "path": "CLAUDE.md",
+    "relocated": 0,
+    "removed": 0,
+    "replaced": 0,
+    "stored": 7,
+    "unchanged": 0
+   }
+  ],
+  "lessons": [
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "5e4b9a6e-3da2-5c2b-b7cb-43b8875acc6a",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       7,
+       7
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Discount percentages are clamped between 0 and 50.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "281a937a-227b-5f33-8807-edd9a44e7773",
+    "lesson_type": "constraint",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       8,
+       8
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "`OrderService.place_order()` is the only way to place an order.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "41e180b8-5fe6-5c0b-b20f-4627de593fe9",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       9,
+       9
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "`cancel()` returns the id it was given.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [
+     "shop/pricing/legacy.py"
+    ],
+    "id": "12d0af9a-7e59-5922-89be-4eba8b75fbc4",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       10,
+       10
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Refunds go through `OrderService.refund_order`, see `shop/pricing/legacy.py`.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "980fe891-71e9-5007-84f4-96de31ce0e1b",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       11,
+       11
+      ],
+      "section": [
+       "Shop",
+       "Pricing"
+      ]
+     }
+    ],
+    "statement": "Bulk orders call `legacy_bulk_discount` before `apply_discount`.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "54b09fba-d1d7-521f-a6ea-0d3c35ab0b21",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       15,
+       15
+      ],
+      "section": [
+       "Shop",
+       "Workflow"
+      ]
+     }
+    ],
+    "statement": "Commit messages use the imperative mood.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   },
+   {
+    "ambiguous": [],
+    "anchors": [],
+    "files": [],
+    "id": "b1d8bdb5-1571-5a19-8e07-78e34214741f",
+    "lesson_type": "convention",
+    "sources": [
+     {
+      "file": "CLAUDE.md",
+      "lines": [
+       16,
+       16
+      ],
+      "section": [
+       "Shop",
+       "Workflow"
+      ]
+     }
+    ],
+    "statement": "See the links below.",
+    "status": "stored",
+    "symbols": [],
+    "unresolved": []
+   }
+  ],
+  "llm_calls": 0,
+  "llm_enabled": false,
+  "project_node_sets": [
+   "repo:shop"
+  ],
+  "removed": [],
+  "repo": null,
+  "stamped": false,
+  "totals": {
+   "dropped": 2,
+   "duplicates": 0,
+   "files": 1,
+   "found": 7,
+   "lessons": 7,
+   "relocated": 0,
+   "removed": 0,
+   "replaced": 0,
+   "stamped_lessons": 0,
+   "stamps": 0,
+   "stored": 7,
+   "unchanged": 0,
+   "unresolved": 0
+  }
+ }
+}

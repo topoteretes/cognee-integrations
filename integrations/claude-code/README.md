@@ -32,6 +32,19 @@ credential and key files are never captured. Text you wrap in `<private>…</pri
 never leaves the hooks; see [private spans](#private-spans). `COGNEE_CAPTURE=false` turns automatic
 capture off; recall and explicit remember keep working.
 
+**Memory files.** In [coding memory](#coding-memory-on-by-default), the text of the
+repository's hand-written agent memory files (`CLAUDE.md`, `AGENTS.md`, `MEMORY.md`,
+Cursor and Copilot rules; the list is under
+[Importing memory files](#importing-memory-files)) is sent to the server at session start
+when it changed since the last import, redacted like captured text, with each file's
+path relative to the repository root. Files git ignores, `.env`, credential and key
+files and symlinks out of the repository are never sent, and neither is your own Claude
+Code auto-memory under `~/.claude/` unless you run the import yourself with
+`--include-user-memory`. The server reads new statements with its LLM. In cloud mode
+the files go to your Cognee Cloud instance, as captured prompts and answers do.
+`COGNEE_MEMORY_FILES=off` turns the automatic import off, and so does
+`COGNEE_CAPTURE=false`.
+
 **Where it goes.** To the Cognee server you configure, and nowhere else.
 - *Local mode* (default): a cognee server the plugin starts on this machine, bound
   to `localhost:8011`. Memory is stored on this machine. To build the graph, that
@@ -521,6 +534,7 @@ a session:
 | Recall on every prompt, with the prompt's lessons | on, as outside coding mode (the first prompt gets the lessons block instead) |
 | File context on `Read` | on, as outside coding mode (`COGNEE_FILE_CONTEXT`) |
 | Automatic code review after a commit, a push or `gh pr create` | on ([below](#automatic-review)); `COGNEE_AUTO_REVIEW=false` turns it off. It fails when the change breaks a rule the repository declares; `COGNEE_AUTO_REVIEW_FAIL_ON=none` makes it report only |
+| Import of the repository's memory files at session start | on, in the background, when they changed ([below](#importing-memory-files)); `COGNEE_MEMORY_FILES=off` turns it off |
 | Trace per tool call | off: the end-of-request capture sends every call, and capturing both would store each call twice |
 | `improve` every 150 entries | off: it counts per-call entries; `improve` runs at session end and once a day |
 | Pre-compact anchor | off: it is built from the per-call session entries, and it runs an `improve` |
@@ -704,11 +718,109 @@ permission while coding mode is on.
 delays the send, never the session. Events are logged as `coding.*` (see `EVENTS.md`); state is in
 `~/.cognee-plugin/claude-code/coding/`.
 
+### Importing memory files
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-import-memory.sh" [--dry-run] [--no-llm] [--include-user-memory] [--json] [<file>...]
+```
+
+A repository already holds memory written by hand. The import sends those files to the
+server, which stores each statement (a bullet, a numbered item, a paragraph) as one coding
+lesson of the project, anchors it to the files and symbols it is about and stamps it with
+their current version (`POST /api/v1/datasets/memory-files`). The lessons live in the
+session's dataset and project scope, so they are read like distilled lessons: at session
+start, with a prompt, with a file; and a lesson whose stamped symbol changed is marked. The
+`cognee-import-memory` skill runs it on request ("import my CLAUDE.md into Cognee", "which of
+my project notes are out of date?").
+
+**Which files.** Found without naming them:
+
+| Where | Files |
+|---|---|
+| The repository root and every subdirectory (`shop/pricing/AGENTS.md` governs `shop/pricing`) | `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc` |
+| The repository root only | `.github/copilot-instructions.md`, `MEMORY.md`, `docs/MEMORY.md`, every `*.md` under `memory/`, `docs/memory/` and `.claude/memory/` |
+| With `--include-user-memory` only | your own Claude Code auto-memory of the project, `~/.claude/projects/<project>/memory/*.md` (`<project>` is the path of the repository's main working tree with every character that is not a letter or digit as `-`) |
+
+Left out, and named under **Not sent** in the report: a file git ignores is not found at all
+(the list is `git ls-files` plus untracked files that are not ignored, so a `CLAUDE.local.md`
+in `.gitignore` stays local); a sensitive path (`.env`, key and credential files,
+`secrets.*`, `credentials.*` and `COGNEE_CAPTURE_DENY_PATHS`); a symlink that leaves the
+repository; a file that is not UTF-8 text. Files named on the command line are the whole
+import: whatever their name, ignored by git or not, but inside the repository and not
+sensitive. There is no size cap.
+
+**What is sent.** One request: each file's path relative to the repository root and its
+text after the plugin's redaction (credentials, keys, connection strings, `<private>` spans;
+the report counts what was replaced), the session's dataset and project scope, and the name
+of the checkout's code dataset and repository when it is indexed by path. The server has no
+size limit on the route, so the files are not split over several requests (it would be
+safe: the server removes a lesson only for a file present in the request). A file deleted
+since the last import here is sent empty, which removes its lessons.
+
+**Stamps.** With the checkout indexed by path (`cognee-index-repo.sh <path>`), the code graph
+is first brought up to the working tree, as a review does, and each lesson is anchored
+against it. Without an index the lessons are stored unstamped, the report says so, and
+indexing and importing again replaces them with stamped ones.
+
+**The report** lists, per file, what was found, stored, replaced, relocated, unchanged,
+removed and dropped; then each stored or replaced lesson with its type and its anchors:
+
+```text
+Stored or replaced (3)
+- [constraint] `RefundService.cancel()` never raises. (CLAUDE.md:9)
+    -> shop/orders/refunds.RefundService.cancel (symbol, shop/orders/refunds.py): explicit_symbol "RefundService.cancel()", stamped
+- [pitfall] Never call `cancel()` twice. (CLAUDE.md:10)
+    not anchored to code
+    AMBIGUOUS: cancel() names 2 symbols, none chosen: shop/orders/refunds.RefundService.cancel, shop/orders/service.OrderService.cancel
+Not listed: 2 relocated (only the place in the file changed), 5 unchanged; --json lists every lesson.
+
+Possibly out of date (3)
+The files name code the code graph does not hold (every lesson, new or not):
+- shop/pricing/legacy.py (path): no such file in the code graph
+    CLAUDE.md:11: Refunds go through `OrderService.refund_order`, see `shop/pricing/legacy.py`.
+```
+
+An anchor says how it was found: `explicit_path` and `explicit_symbol` (the text names it),
+`searched` (the text names no symbol; the server searched the code and its model chose),
+`scope` (the directory the file governs). **Possibly out of date** lists every reference the
+code graph does not hold, for all lessons, with the statement and its line: the memory file
+names code that is not there. Then the lessons removed because their statement left the
+file, the blocks that became no lesson with the reason, the totals, and whether the model
+step ran. `--dry-run` sends nothing and lists the files with their sizes (statements are
+counted by the server, which splits the files). `--no-llm` asks for no model call: types are
+read from the wording and only explicit, unambiguous anchors are kept; switching it replaces
+every lesson of the files. Exit status: `0` done, `1` bad arguments, `2` the import could not
+be made (one line says why).
+
+Importing again converges: an unchanged statement writes nothing and makes no model call.
+
+**The automatic import.** In coding mode, SessionStart starts the same import in a detached
+process, so the session never waits for it. It imports only when the discovered files, their
+hashes or the checkout's code dataset differ from the last successful import of this server,
+dataset, project scope and repository (kept in
+`~/.cognee-plugin/claude-code/coding/memory-files/`; the hashes are written only after the
+server accepted the import). It never includes `--include-user-memory`, prints nothing into
+the session, and writes one `memory_files.imported` line with the totals to `hook.log` (or
+`memory_files.import_skipped` / `memory_files.import_failed`); the lessons show up through
+the usual reads at the next refresh. It keeps the model choice of the last manual import
+(on, unless that said `--no-llm`). An import the server refused for good (HTTP 403: no delete
+permission; HTTP 422) is not sent again until a file changes. `COGNEE_MEMORY_FILES=off` turns
+the automatic import off and leaves the command working; `COGNEE_CAPTURE=false` turns it off
+too, since it is automatic capture. Cloud mode follows the same rule as capture: on by
+default, and the files then go to your Cognee Cloud instance.
+
+**Server.** The route is newer than the plugin's other calls and `/health` advertises no
+capability for it, so an older server is told by its own answer: a 404 `Not Found` or a 405
+on the route. The import then prints one line (`needs a newer Cognee server`), and the
+answer is remembered for an hour per server so the files are not sent to it again.
+Removing or replacing a lesson needs `delete` on the dataset (403 otherwise, and nothing is
+written); with plugin agents, coding mode already grants it to the plugin's own agent.
+
 ## Hooks
 
 | Hook | Behavior |
 |---|---|
-| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap |
+| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; in [coding memory](#coding-memory-on-by-default), a detached [import of the repository's memory files](#importing-memory-files) when they changed |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
 | `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts, lessons and [code-analysis findings](#findings-about-the-file) about the file about to be read, injected as `additionalContext`; the [read gate](#read-gate) refuses a repeated whole read of a large unchanged file |
 | `PreToolUse` (`Edit`, `Write`, `MultiEdit`) | [rules before an edit](#rules-before-an-edit): the declared architecture rules that govern the file about to be edited, each with its reason, and the [code-analysis findings](#findings-about-the-file) about the code the edit changes, injected as `additionalContext`; it never blocks or changes the edit |
@@ -847,6 +959,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (on) | [coding memory](#coding-memory-on-by-default): capture once per request, lessons at session start and with every prompt; `false` turns it off |
+| `COGNEE_MEMORY_FILES` | unset (on) | In coding mode, [import the repository's memory files](#importing-memory-files) (`CLAUDE.md`, `AGENTS.md`, ...) in the background at session start when they changed: their redacted text is sent to the server, which may call its LLM. `off` (or `false`) turns the automatic import off; `cognee-import-memory.sh` keeps working. `COGNEE_CAPTURE=false` turns it off too |
 | `COGNEE_AUTO_REVIEW` | unset (on) | In coding mode, [review a change by itself](#automatic-review) after `git commit`, `git push` or `gh pr create` in a repository indexed by path; `false` turns it off |
 | `COGNEE_AUTO_REVIEW_FAIL_ON` | unset (`constraints,layers,intent`) | What makes the [automatic review](#automatic-review) fail: a comma-separated list of enola explainers whose new findings are a regression. The default is the rules the repository declares (`enola/constraints/`, `enola-intent.yaml`). `none` turns failing off: the review then only reports |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
@@ -873,6 +986,7 @@ command, such as `/cognee-memory:cognee-search <query>`.
 | `cognee-architecture` | "explain the architecture of this repo", "where are the hotspots?", "review my change's impact before I merge" |
 | `cognee-rules` | "propose architecture rules for this repo", "don't suggest that rule again" |
 | `cognee-test-plan` | "what should I test for this change?", "which tests cover my change?" |
+| `cognee-import-memory` | "import my CLAUDE.md into Cognee", "which of my project notes are out of date?" |
 | `cognee-standup` | "prep my standup", "what did I work on yesterday?" |
 | `cognee-digest` | "recap my week", "what did we ship and decide this week?" |
 | `cognee-timeline` | "how did the retry policy evolve?", "when did we first discuss dataset switching?" |
