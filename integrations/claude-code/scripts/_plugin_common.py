@@ -1884,6 +1884,19 @@ def warmup_backlog() -> dict:
     return result
 
 
+def queued_entries(path: Path) -> tuple[int, float]:
+    """Entries queued in one session's replay buffer and when the oldest was queued."""
+    count, oldest = 0, time.time()
+    for state in _load_json_file(path).values():
+        for entry in (state.get("pending_entries") or []) if isinstance(state, dict) else []:
+            count += 1
+            try:
+                oldest = min(oldest, float(entry[_BUFFERED_AT_KEY]))
+            except (KeyError, TypeError, ValueError):
+                oldest = min(oldest, path.stat().st_mtime)
+    return count, oldest
+
+
 def format_age(seconds: float) -> str:
     """``45s`` / ``12m`` / ``3h`` / ``20d`` — coarse, for a one-line header."""
     seconds = max(0, int(seconds))

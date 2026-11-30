@@ -32,6 +32,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   support, exceptions and lint result, those matching stored `constraint` or
   `convention` lessons first. `accept` writes `enola/constraints/<name>.yaml` in the
   working tree and commits nothing; `reject` keeps a candidate from being proposed again.
+- **Learning from a request right away** (`COGNEE_LEARNING_JUDGE`, off by default). After
+  each request a detached process asks the server's learning-value judge
+  (`POST /api/v1/improve/learning-judge`, a server with `learning_judge_v1`) whether the
+  session's new turns are worth a lesson. `observe` logs the decision; `on` also runs
+  `improve` for the session when it says `learn`, so the lessons are there at a later
+  prompt of the same session. The request names the session and the dataset and sends no
+  text. A judge-triggered improve is not held by `COGNEE_IMPROVE_COOLDOWN`; it is held
+  by a gap of `COGNEE_LEARNING_JUDGE_IMPROVE_GAP` seconds (default 600) since the last
+  one, and a `learn` inside the gap is logged and counted. The session-end improve is
+  unchanged. Local mode only. Off by default because the judge's probability is the
+  model's own estimate and has not been validated on real sessions.
 - **Symbol stamps in coding memory.** A request's context names the symbols its edits
   changed, with their body hashes, and a lesson that carries stamps is tagged by the
   stamped symbols that changed or are gone instead of by its files. Needs a server with

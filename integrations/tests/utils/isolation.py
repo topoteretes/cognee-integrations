@@ -64,6 +64,7 @@ ISOLATED_MODULES = (
     "_trace",
     "_coding_memory",
     "_coding_read",
+    "_learning_judge",
     "_memory_files",
     "_coding_lessons",
     "_worklist",
@@ -101,6 +102,8 @@ ISOLATED_MODULES = (
 #:     the detached flush; the telemetry tests opt back in with the post faked.
 #:   - COGNEE_MEMORY_FILES=off: SessionStart in coding mode starts a detached
 #:     import of the repository's memory files; the memory-file tests opt back in.
+#:   - COGNEE_LEARNING_JUDGE=off: with it on, every Stop in coding mode starts
+#:     a detached judge run that outlives the hook; its tests opt back in.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -111,6 +114,7 @@ DETERMINISTIC_ENV = {
     "COGNEE_CODING_MEMORY": "false",
     "TELEMETRY_DISABLED": "1",
     "COGNEE_MEMORY_FILES": "off",
+    "COGNEE_LEARNING_JUDGE": "off",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's
