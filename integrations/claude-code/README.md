@@ -751,11 +751,22 @@ sensitive. There is no size cap.
 
 **What is sent.** One request: each file's path relative to the repository root and its
 text after the plugin's redaction (credentials, keys, connection strings, `<private>` spans;
-the report counts what was replaced), the session's dataset and project scope, and the name
+the report counts what was replaced), the repository's dataset and project scope, and the name
 of the checkout's code dataset and repository when it is indexed by path. The server has no
 size limit on the route, so the files are not split over several requests (it would be
 safe: the server removes a lesson only for a file present in the request). A file deleted
 since the last import here is sent empty, which removes its lessons.
+
+**Dataset and project scope.** They are those of the repository whose files are imported,
+never those of whichever session the command happens to find. A session lends its own (the
+launch's dataset, a `switch-dataset.py` choice included, and the project node set pinned for
+it at SessionStart) only when it works in this repository: its working directory's git root
+is the repository's root. With no session, or one started in another directory, the import
+uses what a new session started in the repository would get: the configured dataset
+(`COGNEE_PLUGIN_DATASET`, else `agent_sessions`) and the project tag of the repository root
+under `COGNEE_PROJECT_NODE_SET` (coding mode defaults it to `auto`:
+`project-<directory>-<hash of the root path>`; `off` gives no scope). The automatic import
+follows the same rule with the session that started it.
 
 **Stamps.** With the checkout indexed by path (`cognee-index-repo.sh <path>`), the code graph
 is first brought up to the working tree, as a review does, and each lesson is anchored

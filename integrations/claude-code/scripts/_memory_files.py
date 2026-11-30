@@ -11,9 +11,10 @@ reads and redacts them, sends them in one request, renders the server's report,
 and decides when the automatic import at SessionStart has something to do.
 
 What is sent: the redacted text of each file with its path relative to the
-repository root, the lessons dataset and project scope of the session (as
-coding memory resolves them), and, when the checkout is indexed by path, the
-name of its code dataset and repository. Nothing else of the working tree.
+repository root, the lessons dataset and project scope of the repository (those
+of a session working in it, else what a new session there would get: see
+``target``), and, when the checkout is indexed by path, the name of its code
+dataset and repository. Nothing else of the working tree.
 
 The import is one request. The server has no request-size limit on this route,
 and it removes a lesson only for a file present in the request, so sending the
@@ -250,29 +251,55 @@ def _sendable(path: str, source: str, raw: str) -> dict:
 # -- What is imported where ------------------------------------------------------------
 
 
-def _use_launch(rt: dict) -> None:
-    """Resolve the session as the hooks of this launch do (a command run from the
-    shell tool has no hook payload; ``runtime`` found the launch)."""
-    if rt.get("host_key"):
-        from _plugin_common import set_session_key
+def _session_in(root: str, rt: dict) -> dict:
+    """The launch record of the session ``runtime`` found, when that session works
+    in this repository: its working directory's git root is ``root`` (both
+    resolved). ``{}`` for no session and for a session of another directory: a
+    command run from a shell is matched to the newest launch it can find, which
+    need not be one of the repository whose files are imported."""
+    from _plugin_common import _read_map_record
 
-        set_session_key(rt["host_key"])
+    record = _read_map_record(str(rt.get("host_key") or ""))
+    cwd = str(record.get("cwd") or "")
+    if cwd and _code_graph.git_repo_root(cwd) == os.path.realpath(root):
+        return record
+    return {}
 
 
 def target(root: str, rt: dict) -> dict:
     """Where the lessons go and what they are stamped against.
 
-    The lessons dataset and project scope are the session's, as coding memory
-    resolves them. ``code_dataset`` and ``repo`` are those of the checkout's
-    path index, or "" with ``not_indexed`` saying why the import is unstamped.
+    The dataset and project scope are those of the REPOSITORY at ``root``:
+
+    * A session that works in this repository (``_session_in``) lends its own:
+      the launch's dataset (a ``switch-dataset.py`` choice included) and the
+      node set pinned for it at SessionStart (``_coding_memory.project_scope``).
+    * Otherwise (no session, or one of another directory) they are what a new
+      session started in this repository would get: the configured dataset
+      (``COGNEE_PLUGIN_DATASET``, else the default) and
+      ``project_tag(root, COGNEE_PROJECT_NODE_SET)``, where coding mode
+      defaults the setting to ``auto`` (``project-<directory>-<hash of root>``)
+      and an unset or ``off`` setting gives no scope.
+
+    ``code_dataset`` and ``repo`` are those of the checkout's path index, or ""
+    with ``not_indexed`` saying why the import is unstamped.
     """
     import _coding_memory
-    from _plugin_common import dataset_id_for
+    from _plugin_common import configured_dataset_name, dataset_id_for
+    from _project_memory import project_tag
 
-    _use_launch(rt)
-    session_id, dataset = _coding_memory._session()
-    if not dataset:
-        raise ImportProblem("no dataset for this launch")
+    session = _session_in(root, rt)
+    if session:
+        dataset = str(session.get("dataset") or "").strip() or configured_dataset_name(
+            os.environ.get("COGNEE_PLUGIN_DATASET", "")
+        )
+        dataset_id = dataset_id_for(dataset, str(session.get("host_key") or rt["host_key"]))
+        scope = _coding_memory.project_scope(dataset, str(session.get("session_id") or ""), root)
+    else:
+        dataset = configured_dataset_name(os.environ.get("COGNEE_PLUGIN_DATASET", ""))
+        dataset_id = ""
+        tag = project_tag(root, os.environ.get("COGNEE_PROJECT_NODE_SET", ""))
+        scope = [tag] if tag else []
     state = _code_graph.find_indexed_repo(root)
     indexed = (
         state.get("spec_kind") == "path"
@@ -283,8 +310,9 @@ def target(root: str, rt: dict) -> dict:
         "repo_root": root,
         "service_url": rt["service_url"],
         "dataset": dataset,
-        "dataset_id": dataset_id_for(dataset),
-        "project_node_sets": _coding_memory.project_scope(dataset, session_id, root),
+        "dataset_id": dataset_id,
+        "project_node_sets": scope,
+        "session": str(session.get("session_id") or ""),
         "code_dataset": str(state["dataset"]) if indexed else "",
         "repo": _code_analysis.repo_name(state) if indexed else "",
         "state": state if indexed else {},

@@ -30,8 +30,10 @@ The files' text is redacted like everything the plugin sends (credentials,
 keys, connection strings, <private> spans) and posted in one request to the
 Cognee server of this session, which stores each statement (a bullet, a
 numbered item, a paragraph) as a coding lesson of this project and stamps it
-onto the code it names. Lessons go to the session's dataset and project scope,
-where coding memory reads them. Stamps need this checkout indexed by path
+onto the code it names. Lessons go to the repository's dataset and project
+scope, where coding memory reads them: those of a session working in this
+repository, else what a new session started in it would get (never those of a
+session of another directory). Stamps need this checkout indexed by path
 (cognee-index-repo.sh <path>): the code graph is brought up to the working tree
 first; without an index the lessons are stored unstamped and the report says so.
 

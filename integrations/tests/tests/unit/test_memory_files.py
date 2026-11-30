@@ -51,9 +51,13 @@ def env(suite, hook_module, monkeypatch, tmp_path):
     monkeypatch.setattr(ca, "_HTTPS_OPENER", SimpleNamespace(open=server))
     monkeypatch.setattr(ca, "runtime", lambda: server.rt)
     cm = importlib.import_module("_coding_memory")
-    scoped: list = []
-    monkeypatch.setattr(cm, "_session", lambda: ("claude_s1", "agent_sessions"))
-    monkeypatch.setattr(cm, "project_scope", lambda *args: scoped.append(args) or list(SCOPE))
+    # No session: the scope is the repository's own, here by an explicit setting.
+    monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", SCOPE[0])
+    pm = importlib.import_module("_project_memory")
+    # A session's pinned node set, as SessionStart leaves it.
+    monkeypatch.setattr(
+        pm, "route", lambda dataset, session_id: {"node_set": ["pinned:" + session_id]}
+    )
     review = importlib.import_module("_code_review")
     monkeypatch.setattr(
         review, "_refresh_graph", lambda *a, **k: answer.order.append("refresh") or ""
@@ -71,7 +75,6 @@ def env(suite, hook_module, monkeypatch, tmp_path):
         repo=repo,
         root=os.path.realpath(str(repo)),
         rt=server.rt,
-        scoped=scoped,
     )
 
 
@@ -311,14 +314,70 @@ def test_an_indexed_checkout_is_imported_with_its_code_dataset_after_a_refresh(e
             "useLlm": True,
         }
     ]
-    # The scope is the one coding memory stores this session's lessons under.
-    assert env.scoped == [("agent_sessions", "claude_s1", env.root)]
 
 
-def test_the_dataset_is_named_by_id_when_the_launch_has_one(env, monkeypatch):
-    monkeypatch.setattr(sys.modules["_plugin_common"], "dataset_id_for", lambda name: "id-1")
+def launch(env, host_key: str, cwd, *, dataset="agent_sessions", **more) -> dict:
+    """A launch record as SessionStart writes it, and the runtime that found it."""
+    common = sys.modules["_plugin_common"]
+    path = common._session_map_path(host_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "host_key": host_key,
+        "session_id": "claude_" + host_key,
+        "dataset": dataset,
+        "cwd": str(cwd),
+        **more,
+    }
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return {**env.rt, "host_key": host_key}
 
-    env.mf.run(env.root, env.rt, use_llm=False)
+
+def test_without_a_session_the_scope_and_dataset_are_the_repositorys_own(env, monkeypatch):
+    monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", "auto")
+    pm = importlib.import_module("_project_memory")
+
+    where = env.mf.target(env.root, env.rt)
+
+    # What a new session started in this repository is pinned to.
+    assert where["project_node_sets"] == [pm.project_tag(env.root, "auto")]
+    assert where["project_node_sets"][0].startswith("project-shop-")
+    assert (where["dataset"], where["dataset_id"], where["session"]) == ("agent_sessions", "", "")
+    monkeypatch.setenv("COGNEE_PLUGIN_DATASET", "team")
+    monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", "off")
+    where = env.mf.target(env.root, env.rt)
+    assert (where["dataset"], where["project_node_sets"]) == ("team", [])
+
+
+def test_a_session_of_another_directory_lends_neither_scope_nor_dataset(env, tmp_path):
+    other = make_repo(tmp_path / "elsewhere")
+    rt = launch(env, "other-launch", other, dataset="research", dataset_id="id-research")
+
+    outcome = env.mf.run(env.root, rt)
+
+    (body,) = posts(env)
+    assert body["dataset"] == "agent_sessions" and "datasetId" not in body
+    assert body["projectNodeSets"] == SCOPE
+    assert outcome["plan"]["session"] == ""
+    # Nor a session in a directory that is no repository, or a record without one.
+    assert env.mf.target(env.root, launch(env, "loose", tmp_path))["project_node_sets"] == SCOPE
+    assert env.mf.target(env.root, launch(env, "old", ""))["project_node_sets"] == SCOPE
+
+
+def test_a_session_inside_the_repository_lends_its_pinned_scope_and_dataset(env):
+    write(env.repo, "shop/pricing/AGENTS.md")
+    rt = launch(env, "here", env.repo / "shop" / "pricing", dataset="research")
+
+    outcome = env.mf.run(env.root, rt)
+
+    (body,) = posts(env)
+    assert (body["dataset"], body["projectNodeSets"]) == ("research", ["pinned:claude_here"])
+    assert outcome["plan"]["session"] == "claude_here"
+
+
+def test_the_dataset_is_named_by_id_when_the_launch_has_one(env):
+    rt = launch(env, "here", env.repo, dataset_id="id-1")
+
+    env.mf.run(env.root, rt, use_llm=False)
 
     (body,) = posts(env)
     assert "dataset" not in body and body["datasetId"] == "id-1"
@@ -697,6 +756,26 @@ def test_the_automatic_import_runs_only_when_the_files_changed(env, temp_home):
     assert auto(env)["imported"]
     assert auto(env) == {"imported": False, "skipped": "unchanged"}
     assert [len(body["files"]) for body in posts(env)] == [1, 1, 2]
+
+
+def test_the_automatic_import_takes_only_its_own_sessions_scope(env, monkeypatch, tmp_path):
+    common = sys.modules["_plugin_common"]
+    # The session that started the import, found through the hook's session key.
+    launch(env, "mine", env.repo, dataset="research")
+    common.set_session_key("mine")
+    monkeypatch.setattr(env.ca, "runtime", lambda: {**env.rt, "host_key": "mine"})
+
+    assert env.script.main(["--auto", env.root]) == 0
+
+    # A key that names a session of another directory lends nothing.
+    launch(env, "theirs", make_repo(tmp_path / "elsewhere"), dataset="private")
+    monkeypatch.setattr(env.ca, "runtime", lambda: {**env.rt, "host_key": "theirs"})
+    assert env.script.main(["--auto", env.root]) == 0
+
+    assert [(body["dataset"], body["projectNodeSets"]) for body in posts(env)] == [
+        ("research", ["pinned:claude_mine"]),
+        ("agent_sessions", SCOPE),
+    ]
 
 
 def test_a_checkout_indexed_since_the_last_import_is_imported_again_for_its_stamps(env):

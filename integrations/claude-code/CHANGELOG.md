@@ -111,7 +111,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   symlinks out of the repository are never sent; the text is redacted first.
   `--include-user-memory` adds your own Claude Code auto-memory of the project,
   `--dry-run` sends nothing, `--no-llm` asks for no model call. Without a path index the
-  lessons are stored unstamped and the report says how to get stamps. Needs a server with
+  lessons are stored unstamped and the report says how to get stamps. The lessons go to the
+  repository's own dataset and project scope: a session lends its own only when it works
+  in that repository. Needs a server with
   `POST /api/v1/datasets/memory-files`; an older one gets one line saying so.
 - **Automatic import of memory files** (coding mode, `COGNEE_MEMORY_FILES`, on by default).
   SessionStart starts the import in the background when the repository's memory files
