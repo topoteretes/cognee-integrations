@@ -293,6 +293,9 @@ def build_live_env(
             "COGNEE_UPDATE_CHECK": "off",
             "COGNEE_IDLE_DISABLED": "1",
             "COGNEE_SYNC_START_DELAY": "0.5",
+            # Claude Code's coding memory is on by default and replaces the
+            # per-prompt recall and per-turn capture these scenarios assert.
+            "COGNEE_CODING_MEMORY": "false",
             # Test-only patience for recall. In production the per-prompt hook's
             # COGNEE_RECALL_BUDGET is deliberately tight (12s, the deadline every
             # concurrent scope gets; COGNEE_RECALL_TIMEOUT bounds only the

@@ -504,15 +504,19 @@ session cache is written, never searched. The session id is bound to the active 
 wrapper drops it for any other dataset; the active dataset named by hand keeps it. Datasets are
 addressed by UUID because a name only resolves among the datasets your identity owns.
 
-## Coding memory (opt-in)
+## Coding memory (on by default)
 
-`COGNEE_CODING_MEMORY=true` (in the environment or `~/.cognee/.env`) switches the plugin to a
-mode built for the server's coding distillation (`DISTILLATION_MODE=coding`, cognee PR #6568).
-With the setting unset, nothing below applies.
+Coding memory is the plugin's default mode, built for the server's coding distillation
+(`DISTILLATION_MODE=coding`, cognee PR #6568). `COGNEE_CODING_MEMORY=false` (in the
+environment or `~/.cognee/.env`) turns it off and restores per-call capture and per-prompt
+recall; with it off, nothing below applies.
 
 **Nothing happens while the agent works.** No trace per tool call, no recall per prompt,
-no file context on `Read`, no pre-compact anchor, no session-start steer or recap, no
-code-graph indexing and no `improve` every 150 entries. In cloud mode Cognee still turns Claude's
+no file context on `Read`, no pre-compact anchor, no session-start steer or recap, and no
+`improve` every 150 entries. The repository's [code graph](#code-graph) is still looked
+after at session start, as outside coding mode: a new repository is asked about (or
+indexed, with `COGNEE_CODE_AUTOINDEX=always`) and an indexed one is refreshed, since
+review, rules and symbol stamps read it. In cloud mode Cognee still turns Claude's
 native auto memory off, as outside coding mode; set `COGNEE_DISABLE_AUTO_MEMORY=false` to keep it.
 
 **Each request is sent once, at its end.** The `Stop` hook (`send-unit.py`) reads the
@@ -609,7 +613,7 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
 | `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
 | `PostToolUse` | async trace write |
-| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
+| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-on-by-default), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
 
@@ -742,7 +746,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 |---|---|---|
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
-| `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, one lesson block per session |
+| `COGNEE_CODING_MEMORY` | unset (on) | [coding memory](#coding-memory-on-by-default): capture once per request, one lesson block per session; `false`, `0`, `no` or `off` turns it off. Any other value keeps it on and is logged at session start (`coding.memory_setting_unknown`) |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 
@@ -1762,7 +1766,7 @@ export LLM_API_KEY="sk-..."             # a leading 'export ' is tolerated, so
                                         # shell profile lines paste verbatim
 ```
 
-Keys are letters, digits, and underscores. Values are taken literally — no `$VAR` interpolation, no multi-line values. Malformed lines are skipped silently, never fatal, and process-critical variables (`PATH` and friends) are ignored by design.
+Keys are letters, digits, and underscores. Values are taken literally — no `$VAR` interpolation, no multi-line values. A `#` after a value and a space starts a comment, as in the lines above; a `#` with no space before it, or inside quotes, is part of the value. Malformed lines are skipped silently, never fatal, and process-critical variables (`PATH` and friends) are ignored by design.
 
 **Remove a variable** — delete (or comment out) its line in the editor. To switch modes you usually don't need to remove anything: keep both modes' variables in the file and export the switch instead — `export COGNEE_BACKEND=local` (see [Which mode wins](#which-mode-wins-and-how-to-switch)). Remove the `COGNEE_BASE_URL` line only when you want local to become the permanent default for every terminal.
 

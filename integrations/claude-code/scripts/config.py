@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from _env_file import load_env_file
+from _env_file import flag_setting, load_env_file
 from _logfiles import append_line as _append_log_line
 from event_names import event_fields
 
@@ -207,13 +207,13 @@ def load_config() -> dict:
 
 
 def coding_memory_enabled() -> bool:
-    """True when ``COGNEE_CODING_MEMORY`` is on (see ``_coding_memory``)."""
-    return str(os.environ.get("COGNEE_CODING_MEMORY", "")).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    """True unless ``COGNEE_CODING_MEMORY`` turns coding memory off (see ``_coding_memory``).
+
+    On by default: unset or blank is on, and ``false`` / ``0`` / ``no`` / ``off``
+    turn it off. A value that is neither an on word nor an off word keeps the
+    default; session start logs it (``coding.memory_setting_unknown``).
+    """
+    return flag_setting("COGNEE_CODING_MEMORY", True)[0]
 
 
 def get_session_id(config: dict, cwd: Optional[str] = None) -> str:

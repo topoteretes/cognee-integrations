@@ -235,11 +235,9 @@ def test_a_git_that_runs_out_of_time_costs_only_the_question(start, repo, monkey
 
 def test_the_session_snapshots_its_code_graph_settings(start, monkeypatch):
     monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", "off")
-    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
     assert start._code_graph_settings() == {
         "COGNEE_CODE_AUTOINDEX": "off",
         "COGNEE_CODE_SERVER_SHARES_FILES": "",
-        "COGNEE_CODING_MEMORY": "true",
     }
 
 
@@ -249,8 +247,6 @@ def test_the_session_snapshots_its_code_graph_settings(start, monkeypatch):
         ({"COGNEE_CODE_AUTOINDEX": "ask"}, "awaiting_consent"),
         # What removing the setting gives: the session read it as unset.
         ({"COGNEE_CODE_AUTOINDEX": "", "COGNEE_CODE_SERVER_SHARES_FILES": ""}, "awaiting_consent"),
-        # Coding memory leaves the code graph alone.
-        ({"COGNEE_CODE_AUTOINDEX": "always", "COGNEE_CODING_MEMORY": "true"}, {}),
         ({"COGNEE_CODE_AUTOINDEX": "no"}, "autoindex_off"),
         ({"COGNEE_CODE_AUTOINDEX": "a value from a later build"}, "awaiting_consent"),
         ({}, "indexed"),  # names nothing: the environment decides
@@ -268,6 +264,17 @@ def test_the_startup_pass_decides_by_the_sessions_settings(
     result = start._startup_code_graph_pass(str(repo), mock_server.url, "", given)
     assert (result.get("skipped") or ("indexed" if result.get("indexed") else result)) == outcome
     assert os.environ["COGNEE_CODE_AUTOINDEX"] == "always"
+
+
+@pytest.mark.parametrize("coding", ["true", ""])
+def test_the_startup_pass_runs_in_coding_memory(start, repo, mock_server, monkeypatch, coding):
+    """Coding memory (the default, or set) keeps the code graph: review, rules
+    and symbol stamps read it. A standing yes indexes a new repository."""
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", coding)
+    assert start.coding_memory_enabled() is True
+    given = {"COGNEE_CODE_AUTOINDEX": "always"}
+    result = start._startup_code_graph_pass(str(repo), mock_server.url, "", given)
+    assert result["indexed"] is True
 
 
 @pytest.mark.skipif(os.name == "nt", reason="reaches the mock server through the 127.1 shorthand")

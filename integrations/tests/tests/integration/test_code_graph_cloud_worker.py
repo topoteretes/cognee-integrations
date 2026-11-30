@@ -2,8 +2,8 @@
 
 The startup code-graph pass of a Cloud session runs in the cloud worker: one
 long-lived process shared by every terminal, which outlives edits of
-~/.cognee/.env. Its own environment holds whatever COGNEE_CODE_AUTOINDEX,
-COGNEE_CODE_SERVER_SHARES_FILES and COGNEE_CODING_MEMORY were when it started.
+~/.cognee/.env. Its own environment holds whatever COGNEE_CODE_AUTOINDEX and
+COGNEE_CODE_SERVER_SHARES_FILES were when it started.
 These tests run the real chain: the SessionStart hook as its own process writes
 the session's record, and the worker's bootstrap loop runs in another process
 with a stale environment. Only HTTP is a mock, reached as 127.1 so that it reads
@@ -16,7 +16,7 @@ Pinned here:
     does not know means ``ask``; a record from an older build indexes nothing new;
   * a pass deferred by failed registrations indexes nothing new, since the
     standing yes it was started with may have been withdrawn since;
-  * a session in coding memory mode is not indexed.
+  * a session in coding memory mode is indexed like any other.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 CLONE_URL = "https://github.com/acme/proj"
-SETTINGS = ("COGNEE_CODE_AUTOINDEX", "COGNEE_CODE_SERVER_SHARES_FILES", "COGNEE_CODING_MEMORY")
+SETTINGS = ("COGNEE_CODE_AUTOINDEX", "COGNEE_CODE_SERVER_SHARES_FILES")
 
 # The worker's bootstrap loop, as run() calls it: _plugin_common loads
 # ~/.cognee/.env first (without replacing what the environment already holds),
@@ -252,15 +252,15 @@ def test_a_stale_shares_files_setting_in_the_worker_is_not_used(claude, temp_hom
     assert env["after"]["COGNEE_CODE_SERVER_SHARES_FILES"] == "true"
 
 
-def test_a_coding_memory_session_is_not_indexed(claude, temp_home, repo, cloud):
-    """Coding memory leaves the code graph alone. The session's terminal turns
-    it on; the shared worker was started from another terminal."""
+def test_a_coding_memory_session_is_indexed(claude, temp_home, repo, cloud):
+    """Coding memory keeps the code graph: review, rules and symbol stamps read
+    it, so a standing yes indexes a new repository there as anywhere else."""
     _write_env_file(temp_home, cloud.remote_url, COGNEE_CODE_AUTOINDEX="always")
     _session_start(
         claude, temp_home, repo, cloud.remote_url, extra={"COGNEE_CODING_MEMORY": "true"}
     )
     _run_worker(claude, temp_home, repo, cloud.remote_url)
-    assert _code_submissions(cloud) == []
+    assert _code_submissions(cloud) == [CLONE_URL]
 
 
 def test_a_record_from_an_older_build_indexes_nothing_new(claude, temp_home, repo, cloud):
