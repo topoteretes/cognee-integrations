@@ -99,6 +99,27 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comment <n> --body-file <path>` command. The automatic review writes the same file and
   its notice names the path in one line, with one line on blind spots. A server older
   than the diagrams gets the report without them and one line saying so.
+- **Import the project's memory files** (`cognee-import-memory.sh`, the new
+  `cognee-import-memory` skill). The repository's hand-written agent memory (`CLAUDE.md`,
+  `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`,
+  `.github/copilot-instructions.md`, `MEMORY.md` and the notes under `memory/`,
+  `docs/memory/` and `.claude/memory/`) is sent to the server, which stores each statement
+  as a coding lesson of the project, stamped onto the code it names. The report lists per
+  file what was found, stored, replaced, removed and dropped, each new lesson with how it
+  was anchored (`explicit_symbol`, `searched`, ...), and under **Possibly out of date**
+  every reference the code graph does not hold. Files git ignores, sensitive paths and
+  symlinks out of the repository are never sent; the text is redacted first.
+  `--include-user-memory` adds your own Claude Code auto-memory of the project,
+  `--dry-run` sends nothing, `--no-llm` asks for no model call. Without a path index the
+  lessons are stored unstamped and the report says how to get stamps. The lessons go to the
+  repository's own dataset and project scope: a session lends its own only when it works
+  in that repository. Needs a server with
+  `POST /api/v1/datasets/memory-files`; an older one gets one line saying so.
+- **Automatic import of memory files** (coding mode, `COGNEE_MEMORY_FILES`, on by default).
+  SessionStart starts the import in the background when the repository's memory files
+  changed since the last successful import; nothing is printed into the session and one
+  `memory_files.*` line goes to `hook.log`. `COGNEE_MEMORY_FILES=off` or
+  `COGNEE_CAPTURE=false` turns it off.
 - **`cognee-plugin trace [--follow] [--session <id>]`** prints a session's hook events
   and the server's pipeline runs for it in time order, with one line per improve stage
   when the server reports them.

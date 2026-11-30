@@ -39,6 +39,7 @@ LISTING_LIMIT = 600
 OVERLAP_GROUPS = {
     "search-or-switch": ("cognee-search", "cognee-switch-datasets"),
     "memory-writers": ("cognee-remember", "cognee-handoff", "cognee-sync"),
+    "memory-files": ("cognee-remember", "cognee-sync", "cognee-import-memory"),
     "evaluation-or-recaps": ("cognee-report", "cognee-standup", "cognee-digest", "cognee-timeline"),
     "code-graph": ("cognee-code", "cognee-architecture", "cognee-rules", "cognee-test-plan"),
     "forget-or-switch": ("cognee-forget", "cognee-switch-datasets"),

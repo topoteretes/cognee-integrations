@@ -409,3 +409,34 @@ def test_coding_session_is_recorded_without_a_recap(suite, session_start, cm, mo
     )
     assert len(updates) == 1
     assert "LAST SESSION RECAP" not in json.dumps(result)
+
+
+def _spawned_scripts(cm) -> list:
+    return [os.path.basename(args[0][1]) for args in cm.spawned]
+
+
+def test_a_coding_session_start_spawns_the_memory_file_import(
+    suite, session_start, cm, monkeypatch, capsys, tmp_path
+):
+    if suite.name != "claude-code":
+        pytest.skip("the memory-file import ships with the Claude Code plugin")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
+    monkeypatch.delenv("COGNEE_MEMORY_FILES")
+    _fake_start(session_start, monkeypatch, {})
+    sys.modules["_plugin_common"].set_session_key(SESSION_KEY)
+    lessons = importlib.import_module("_coding_lessons")
+    monkeypatch.setattr(lessons, "at_session_start", lambda key, cwd: {})
+    payload = {"session_id": "s1", "source": "startup", "cwd": str(tmp_path)}
+
+    result = _run_main(session_start, monkeypatch, capsys, payload)
+
+    # Detached, after the lesson warm; nothing of it is in the hook's output.
+    assert _spawned_scripts(cm)[-2:] == ["send-unit.py", "cognee-import-memory.py"]
+    assert cm.spawned[-1][0][2:] == ["--auto", str(tmp_path)]
+    assert "import" not in json.dumps(result).lower()
+
+    del cm.spawned[:]
+    monkeypatch.setenv("COGNEE_MEMORY_FILES", "off")
+    _run_main(session_start, monkeypatch, capsys, payload)
+    assert "cognee-import-memory.py" not in _spawned_scripts(cm)
+    assert "send-unit.py" in _spawned_scripts(cm)

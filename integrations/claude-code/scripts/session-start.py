@@ -3290,7 +3290,9 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
     and for the user (one request, see ``_coding_read``; on a server without
     it, from the lesson cache only). Also checks once that the server takes
     the event times coding mode needs, and says so when it does not (memory
-    is then off), and starts the background warm (``send-unit.py --warm``).
+    is then off), and starts the background warm (``send-unit.py --warm``) and
+    the background import of the repository's memory files when they changed
+    (``_memory_files.spawn_auto``; ``COGNEE_MEMORY_FILES=off`` turns it off).
     """
     import _coding_memory
 
@@ -3343,6 +3345,12 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             module.spawn_warm(cwd)
+
+            # The project's hand-written memory files, imported in the
+            # background when they changed since the last import.
+            import _memory_files
+
+            _memory_files.spawn_auto(cwd)
     except Exception as exc:
         hook_log("coding_session_start_failed", {"error": str(exc)[:200]})
     result["hookSpecificOutput"] = hso

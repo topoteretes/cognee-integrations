@@ -421,6 +421,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_lessons_warmed` | `coding.lessons_warmed` |
 | `hook:coding_graph_warm_failed` | `coding.graph_warm_failed` |
 | `hook:coding_memory_server_unsupported` | `coding.memory_server_unsupported` |
+| `hook:memory_files_import_failed` | `memory_files.import_failed` |
+| `hook:memory_files_import_skipped` | `memory_files.import_skipped` |
+| `hook:memory_files_imported` | `memory_files.imported` |
+| `hook:memory_files_spawn_failed` | `memory_files.spawn_failed` |
 | `hook:coding_memory_support_check_failed` | `coding.memory_support_check_failed` |
 | `hook:coding_payload_unreadable` | `coding.payload_unreadable` |
 | `hook:coding_permission_check_failed` | `coding.permission_check_failed` |
