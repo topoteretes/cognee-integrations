@@ -5,7 +5,7 @@ Usage:
   cognee-review.py [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>]
                    [--max-spillover <n>] [--target <symbol-or-package>]
                    [--expected <packages>] [--author <name>]
-                   [--reviewer-window <commits>] [--json]
+                   [--reviewer-window <commits>] [--report [<path>.md]] [--json]
   cognee-review.py --stored [--json]
 
 <base-ref>:      what to compare against (a branch, tag or commit). Default: the
@@ -34,6 +34,18 @@ Usage:
                  pieces of the "Where to look" section under `where_to_look`.
 --no-where:      skip the "Where to look" section, its two extra calls and the
                  re-index of an edited working tree before the review.
+--report:        also write the review as a Markdown file with two diagrams
+                 the server draws (Mermaid, which GitHub renders): the change
+                 (changed symbols, what depends on them, the tests and the
+                 endpoints) and the declared rules (components, rules, the
+                 violated ones in red), and print the file's path. Without a
+                 path (an argument ending in .md) the file goes to the
+                 plugin's state directory, one per repository and head
+                 commit, never into the working tree. Nothing is posted: the
+                 file ends with the `gh pr comment <n> --body-file <path>`
+                 command you can run. The diagrams are bounded by the server,
+                 and the report says what the bound left out. A server older
+                 than the diagrams gets the report with one line saying so.
 
 The Cognee server runs enola on the repository this checkout was indexed from,
 so the review needs a local server with the code analysis API and a repository
@@ -44,7 +56,12 @@ After the verdict the report says where a reviewer should look: at most five
 symbols the change touched, each with its file and line and the reason (how
 much depends on it, earlier fix commits that changed it, a new finding, or
 that the change removed it), then resolved findings, removed symbols and, with
---target, what the change reached outside it. The places come from the server
+--target, what the change reached outside it. A place's dependents are grouped
+by area (a repository's first directory: "across 3 area(s): api 4, billing 3,
+web 1"), and a "Blind spots" section says what the code graph did not see of
+the repository (files enola did not parse, relations it could not resolve,
+changed files with no symbols for that reason), when the server reports any.
+The places come from the server
 in one `review` search that carries the change's diff: it reads the changed
 symbols, what depends on each (up to 3 hops) and the verdict's findings off the
 stored code graph, so it needs a server that has that. Earlier fix commits are
@@ -70,6 +87,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _code_analysis
+import _code_report
 import _code_review
 
 _VALUE_FLAGS = {
@@ -102,6 +120,10 @@ def _parse(argv: list) -> tuple:
                 params[name] = value
         elif arg in ("--stored", "--json", "--no-where"):
             flags.add(arg)
+        elif arg == "--report":
+            flags.add(arg)
+            params["report"], read = _code_report.report_argument(argv, index)
+            index += read - 1
         elif arg in ("-h", "--help"):
             flags.add("--help")
         elif not arg.startswith("-") and not base:
@@ -121,6 +143,13 @@ def main(argv: list) -> int:
     if "--help" in flags:
         print(__doc__.strip())
         return 0
+    report_path = params.pop("report", "")
+    if "--report" in flags and flags & {"--stored", "--no-where"}:
+        print(
+            "Cognee review: --report writes a review with its places and diagrams; "
+            "it does not go with --stored or --no-where."
+        )
+        return 2
     rt = _code_analysis.runtime()
     cwd = os.getcwd()
     if "--stored" in flags:
@@ -149,6 +178,9 @@ def main(argv: list) -> int:
     result = answer["result"]
     verdict = result.get("output") if isinstance(result.get("output"), dict) else {}
     where = None
+    draws = None
+    if "--report" in flags:
+        draws = _code_analysis.draws_changes(rt, answer["state"]["dataset"])
     if "--no-where" not in flags and result.get("exit_code") != 3:
         try:
             where = _code_review.where_to_look(
@@ -158,6 +190,7 @@ def main(argv: list) -> int:
                 verdict,
                 target=str(params.get("target") or ""),
                 graph_lag=answer.get("graph_lag", ""),
+                diagram=bool(draws),
             )
         except Exception as exc:  # the verdict is printed whatever happens here
             where = {"places": [], "unavailable": ["where to look: %s" % str(exc)[:160]]}
@@ -174,6 +207,17 @@ def main(argv: list) -> int:
         )
         if where is not None:
             print("\n".join(_code_review.where_lines(where)))
+    if "--report" in flags:
+        written = _code_review.write_report(
+            answer["state"], rt, result, where, draws, path=report_path
+        )
+        # With --json the reply is the only thing on stdout.
+        print(
+            ("Report: " + written["path"])
+            if written["ok"]
+            else "Cognee review: " + written["message"],
+            file=sys.stderr if "--json" in flags else sys.stdout,
+        )
     exit_code = result.get("exit_code")
     return exit_code if exit_code in (1, 3) else 0
 

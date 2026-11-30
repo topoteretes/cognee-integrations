@@ -13,7 +13,10 @@ Its parts, shared by ``cognee-review.py`` and the prompt hook:
   graph), the stored verdict's findings that name them and the symbols the
   change removed, most depended-on first. Which symbols fix commits changed
   before is git history, so it stays one ``touched`` analysis. Both calls are
-  optional and share one time budget.
+  optional and share one time budget. The same answer groups each place's
+  dependents by area and says what the code graph did not see (blind spots).
+* ``write_report`` writes the review as a Markdown file with the server's
+  diagrams of the change and of the declared rules (``_code_report``).
 * ``reviewer_lines`` renders the reviewers enola suggests for the change
   (``check --reviewers``, which every review asks for).
 * ``prompt_notice`` is the prompt hook's part. A review run by the script leaves
@@ -23,8 +26,9 @@ Its parts, shared by ``cognee-review.py`` and the prompt hook:
   that verdict. A verdict that fails its policy opens with a line that says so
   and which rules it breaks. Without a marker it costs one file read and no
   request. A review the gate ran by itself (``auto-review.py``) also leaves its
-  "Where to look" lines in the marker, and those and its suggested reviewers
-  are shown once even when the verdict is clean.
+  "Where to look" lines in the marker, with one line on blind spots and the
+  path of its report file, and those and its suggested reviewers are shown
+  once even when the verdict is clean.
 
 Nothing here runs enola, and nothing here decides to run a review.
 """
@@ -35,6 +39,7 @@ import time
 
 import _code_analysis
 import _code_graph
+import _code_report
 
 FEATURE = "review"
 #: Seconds the prompt hook waits for the stored verdict.
@@ -49,6 +54,8 @@ _NOTICE_FAILURES = 4
 MAX_PLACES = 5
 #: Seconds the two calls of ``where_to_look`` may take in all.
 WHERE_BUDGET_SECONDS = 60.0
+#: Seconds a report waits for the server's diagram of the declared rules.
+RULES_DIAGRAM_TIMEOUT_SECONDS = 20.0
 #: Seconds a review waits for the re-index of a working tree edited since the last one.
 REFRESH_TIMEOUT_SECONDS = 60.0
 #: Commit subjects that count as a fix (``touched``'s subject filter, a regular expression).
@@ -131,7 +138,14 @@ def run_review(
     if review.get("reviewed_at"):
         marker = _code_analysis.read_json(_marker_path(state["repo_root"]))
         # A new verdict: the lines an earlier automatic review left are not its.
-        marker.update(pending=str(review["reviewed_at"]), attempts=0, where=[], where_for="")
+        marker.update(
+            pending=str(review["reviewed_at"]),
+            attempts=0,
+            where=[],
+            where_for="",
+            blind="",
+            report="",
+        )
         _code_analysis.write_json(_marker_path(state["repo_root"]), marker)
     return {"ok": True, "result": answer["result"], "state": state, "graph_lag": lag}
 
@@ -453,6 +467,7 @@ def where_to_look(
     graph_lag: str = "",
     budget: float = WHERE_BUDGET_SECONDS,
     opener=None,
+    diagram: bool = False,
 ) -> dict:
     """The pieces of the "Where to look" section, as data.
 
@@ -468,6 +483,13 @@ def where_to_look(
     per part that failed, ran out of time or that the graph cannot say; the
     rest is still there. ``graph_lag`` is ``run_review``'s: why the graph could
     not be brought up to the working tree before the review.
+
+    ``impact`` (the dependents of the change as a whole, grouped) and
+    ``blind_spots`` (what the graph did not see of this repository) are the
+    server's as well, None and ``{}`` from a server older than them. With
+    ``diagram`` the same search asks for the change drawn as Mermaid
+    (``diagram``: the server's block); ask only a server that draws
+    (``_code_analysis.draws_changes``).
     """
     deadline = time.monotonic() + budget
     root = str(state["repo_root"])
@@ -483,6 +505,9 @@ def where_to_look(
         "outside_scope": _scope_lines(verdict) if target else [],
         "target": target,
         "places": [],
+        "impact": None,
+        "blind_spots": {},
+        "diagram": None,
         "unavailable": [],
     }
 
@@ -505,7 +530,12 @@ def where_to_look(
         _code_analysis.code_operation(
             rt,
             state["dataset"],
-            {"operation": "review", "repo": repo, "diff": change},
+            {
+                "operation": "review",
+                "repo": repo,
+                "diff": change,
+                **({"diagram": "mermaid", "view": "change"} if diagram else {}),
+            },
             timeout=remaining(),
             opener=opener,
         )
@@ -527,6 +557,9 @@ def where_to_look(
     symbols = _code_analysis.of_repo(found.get("changed_symbols"), repo)
     places = _code_analysis.of_repo(found.get("places"), repo)
     where["max_depth"] = found.get("max_depth")
+    where["impact"] = found.get("impact") if isinstance(found.get("impact"), dict) else None
+    where["blind_spots"] = _code_report.of_repo(found.get("blind_spots"), repo)
+    where["diagram"] = answer["raw"].get("diagram") if diagram else None
     where["changed_symbols"] = symbols
     where["unavailable"].extend(
         "%s%s: %s"
@@ -603,7 +636,11 @@ def _reasons(place: dict, symbol: dict) -> list:
             notes.append(
                 "%d other symbol(s) share its name, so the count may be incomplete" % shared
             )
-        reasons.append("%d symbol(s) depend on it (%s)" % (dependents, "; ".join(notes)))
+        areas = _code_report.area_text(place.get("dependents_by"), str(place.get("repo") or ""))
+        reasons.append(
+            "%d symbol(s) depend on it (%s)%s"
+            % (dependents, "; ".join(notes), " " + areas if areas else "")
+        )
     if symbol.get("fix_commits"):
         reasons.append("changed by %d fix commit(s) before" % symbol["fix_commits"])
     for finding in place.get("findings") or []:
@@ -661,25 +698,109 @@ def where_lines(where: dict) -> list:
         lines.append(
             "Reached outside %s: %s" % (where["target"], "; ".join(scope) if scope else "nothing")
         )
+    lines.extend(_code_report.blind_spot_lines(where.get("blind_spots") or {}))
     lines.extend("Not available: " + line for line in where.get("unavailable") or [])
     return lines
 
 
-def note_where(repo_root: str, review: dict, where: dict) -> None:
-    """Leave an automatic review's places for the next prompt's notice."""
+def note_where(repo_root: str, review: dict, where: dict, report: str = "") -> None:
+    """Leave an automatic review's places for the next prompt's notice, with
+    one line on the graph's blind spots and the path of its report file."""
     marker = _code_analysis.read_json(_marker_path(repo_root))
-    marker.update(where=place_lines(where), where_for=str(review.get("reviewed_at") or ""))
+    marker.update(
+        where=place_lines(where),
+        where_for=str(review.get("reviewed_at") or ""),
+        blind=_code_report.blind_spot_notice(where.get("blind_spots") or {}),
+        report=report,
+    )
     _code_analysis.write_json(_marker_path(repo_root), marker)
+
+
+# -- Report file -------------------------------------------------------------------
+
+
+def rules_diagram(state: dict, rt: dict, *, timeout=RULES_DIAGRAM_TIMEOUT_SECONDS, opener=None):
+    """The server's diagram of the repository's declared components and rules
+    (its ``review`` CODE operation, view ``rules``): the block, or a line that
+    says why there is none."""
+    answer = _code_analysis.code_operation(
+        rt,
+        state["dataset"],
+        {
+            "operation": "review",
+            "repo": _code_analysis.repo_name(state),
+            "diagram": "mermaid",
+            "view": "rules",
+        },
+        timeout=timeout,
+        opener=opener,
+    )
+    if not answer["ok"]:
+        return "Rules diagram: not available (%s)." % _reason(answer)
+    return answer["raw"].get("diagram")
+
+
+def write_report(
+    state: dict,
+    rt: dict,
+    result: dict,
+    where,
+    draws,
+    *,
+    path: str = "",
+    opener=None,
+) -> dict:
+    """Write a review as Markdown: the report as printed, then the change and
+    the rules diagrams. ``{"ok": True, "path", "chars"}`` or ``{"ok": False, "message"}``.
+
+    ``result`` is the server's reply to ``check``, ``where`` what
+    ``where_to_look`` returned (asked with ``diagram`` when ``draws``), and
+    ``draws`` is ``_code_analysis.draws_changes``: a server that draws none
+    gets one line saying a newer one does, and no picture is made here.
+    ``path`` "" is the default place (``_code_report.default_path``).
+    """
+    review = result.get("review") or {}
+    verdict = result.get("output") if isinstance(result.get("output"), dict) else {}
+    text = report(review, verdict, result.get("exit_code"), str(result.get("enola_version") or ""))
+    if where is not None:
+        text += "\n" + "\n".join(where_lines(where))
+    sections = []
+    if draws:
+        change = (where or {}).get("diagram")
+        sections.append(
+            _code_report.diagram_section("Change diagram", change)
+            or ["Change diagram: not available (the change was not read from the graph).", ""]
+        )
+        rules = rules_diagram(state, rt, opener=opener)
+        sections.append(
+            [rules, ""]
+            if isinstance(rules, str)
+            else _code_report.diagram_section("Rules diagram", rules)
+        )
+    elif draws is False:
+        sections.append([_code_report.OLDER_SERVER_LINE, ""])
+    else:
+        sections.append(["Diagrams: not available (the server could not be asked).", ""])
+    target = path or _code_report.default_path("review", str(state["repo_root"]))
+    title = "Cognee review: %s against %s" % (
+        review.get("repo") or _code_analysis.repo_name(state),
+        review.get("base") or "?",
+    )
+    return _code_report.write_report(target, title, text, sections)
 
 
 # -- Prompt hook -----------------------------------------------------------------
 
 
-def _notice_text(review: dict, where: list = (), automatic: bool = False) -> str:
+def _notice_text(
+    review: dict, where: list = (), automatic: bool = False, blind: str = "", report: str = ""
+) -> str:
     """The block for one stored verdict. ``where`` are the places an automatic
     review left for it: they, and the reviewers enola suggests for an
     ``automatic`` review, are shown even when the verdict is clean. A verdict
-    that fails its policy opens with ``!! Cognee code review FAILED``."""
+    that fails its policy opens with ``!! Cognee code review FAILED``. ``blind``
+    (one line on the graph's blind spots) and ``report`` (the path of the
+    automatic review's report file) each add one line to a block that is shown."""
     verdict = review.get("verdict") if isinstance(review.get("verdict"), dict) else {}
     regression = is_regression(verdict, review.get("exit_code"))
     rule_files = [str(f) for f in review.get("rule_files_changed") or []]
@@ -715,6 +836,10 @@ def _notice_text(review: dict, where: list = (), automatic: bool = False) -> str
         text += "\n" + reviewers
     if where:
         text += "\nWhere to look:\n" + "\n".join("- " + line for line in where)
+    if blind:
+        text += "\n" + blind
+    if report:
+        text += "\nReport with diagrams (Markdown, nothing was posted): " + report
     return text
 
 
@@ -761,12 +886,19 @@ def prompt_notice(cwd: str, rt: dict, *, timeout=NOTICE_TIMEOUT_SECONDS, opener=
     where = marker.get("where") if automatic else []
     text = ""
     if reviewed_at and reviewed_at != marker.get("shown"):
-        text = _notice_text(review, where if isinstance(where, list) else [], automatic)
+        text = _notice_text(
+            review,
+            where if isinstance(where, list) else [],
+            automatic,
+            str(marker.get("blind") or "") if automatic else "",
+            str(marker.get("report") or "") if automatic else "",
+        )
+    settled = {"pending": "", "attempts": 0, "where": [], "blind": "", "report": ""}
     if not text:
-        settle(pending="", shown=reviewed_at or marker.get("shown") or "", attempts=0, where=[])
+        settle(shown=reviewed_at or marker.get("shown") or "", **settled)
         return "", None
 
     def mark_shown() -> None:
-        settle(pending="", shown=reviewed_at, shown_at=time.time(), attempts=0, where=[])
+        settle(shown=reviewed_at, shown_at=time.time(), **settled)
 
     return text, mark_shown

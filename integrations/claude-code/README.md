@@ -992,7 +992,7 @@ instead; change detection ignores those directories as well.
 ### Reviewing a change
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>] [--max-spillover <n>] [--target <symbol-or-package>] [--author <name>] [--reviewer-window <commits>]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" [<base-ref>] [--fail-on <explainers>] [--min-confidence <x>] [--max-spillover <n>] [--target <symbol-or-package>] [--author <name>] [--reviewer-window <commits>] [--report [<path>.md]]
 "${CLAUDE_PLUGIN_ROOT}/scripts/cognee-review.sh" --stored
 ```
 
@@ -1054,6 +1054,58 @@ available:` line saying it needs a newer Cognee server. A working tree edited si
 last index is re-indexed first, so the symbols are those of the code under review. `--json` carries the pieces under `where_to_look`;
 `--no-where` skips the section and its calls.
 
+A place's dependents are grouped by **area**, a repository's first directory (`(root)` is
+its top level), as enola's own `impact` groups them: `9 symbol(s) depend on it (2
+directly) across 3 area(s): app 7, (root) 1, tests 1`. Four areas are named and the rest
+counted. When the server reports any, a **Blind spots** section follows: what the code
+graph did not see of the repository, so that an empty answer is not read as proof.
+
+```
+Blind spots (what the code graph did not see, so an empty answer is not proof):
+  - shop: enola parsed 5 of 7 source file(s), 2 not (claimed by python, no facts emitted: 1; no extractor for .zig: 1)
+  - shop: relations to a target the graph has no fact for (a package outside the repository, or code that was not parsed): 5 imports, 1 calls
+  - native/fast.zig has no symbols in the graph because enola did not parse it: enola has no extractor for .zig files (1 in this repository).
+```
+
+The lines are the server's facts: enola's own account of the files it parsed, the
+relations the load could not tie to one symbol, and each changed file that has no symbols
+because it was not parsed. A changed file whose cause enola did not record is not guessed
+at. Both need a server that reports them; an older one prints the report as before.
+
+#### A report with diagrams
+
+`--report` also writes the review as a Markdown file and prints its path
+(`Report: <path>`). The file holds the report as printed and two diagrams the server
+draws as Mermaid, which GitHub renders:
+
+- the **change**: the changed symbols (those a test references, those none does, those a
+  finding names), the symbols that depend on them one hop away, the test files and the
+  endpoints, grouped by package, with the stored relations between them as arrows (dashed
+  for a reference to a name several symbols carry);
+- the **rules**: the components and rules the repository declares, a rule the stored
+  verdict reports as violated drawn in red and labelled with the offending relation
+  (`app/util.reload -> app/service.load via calls`).
+
+The server bounds both pictures (40 nodes and 120 edges unless asked otherwise), so a
+large change stays readable and under GitHub's limits. What the bound left out is counted
+next to each picture and inside it (`+3 more in shop/app`, `Not drawn: 4 dependent(s)
+more than 1 hop(s) from the change`). The plugin draws nothing itself.
+
+Without a path the file goes to
+`~/.cognee-plugin/claude-code/code-review/reports/review-<repository>-<head commit>.md`:
+one file per repository and head commit, never inside the working tree. A path is the
+argument after `--report` when it ends in `.md`. **Nothing is posted anywhere.** The file
+ends with the command a person can run to post it on a pull request:
+
+```bash
+gh pr comment <n> --body-file <path>
+```
+
+The report says so when it is longer than GitHub accepts in one comment (65,536
+characters). A server older than the diagrams gets the same file without them and one
+line: `Diagrams: this Cognee server draws none for a review or a test plan; a newer
+server does.` `--report` does not go with `--stored` or `--no-where`.
+
 The server stores the verdict on the repository's code graph. After a review, the next
 prompt in that repository reads the stored verdict once and, when it reports a
 regression or changed rule files, puts a short block in front of the prompt's memory
@@ -1103,6 +1155,15 @@ neither shows nothing. It never delays the agent's turn, and every failure is on
 line in `hook.log` (`code_review.auto_failed`). `code_review.auto_finished` carries the
 policy (`fail_on`) and the number of failing findings (`failures`).
 
+The automatic review also writes the report file `cognee-review.sh --report` writes, to
+the default place, and posts nothing. A notice that is shown ends with one line naming it
+(`Report with diagrams (Markdown, nothing was posted): <path>`), after one line on the
+graph's blind spots when the server reported any (`Blind spots of the code graph: 1
+changed file(s) not parsed (native/fast.zig); 2 source file(s) not parsed; 6 relation(s)
+not resolved. The report lists them.`); the full list is in the report. The areas are on
+the place lines. `code_review.auto_finished` says whether the file was written (`report`)
+and whether the server draws diagrams (`diagrams`).
+
 Reviews, the rule proposals and the test plan below need a local Cognee server with the code analysis
 API (`POST /api/v1/code/analyze`, cognee 1.6.11 or later) and a repository indexed by
 path. "Where to look", the rule proposals and the test plan also need the server's
@@ -1137,7 +1198,7 @@ it is not proposed again. The
 ### Test plan for a change
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--json]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-test-plan.sh" [<base-ref>] [--report [<path>.md]] [--json]
 ```
 
 Prints what to test for the working tree (uncommitted edits included) against its
@@ -1150,6 +1211,14 @@ merge-base with the base ref (default: the remote default branch), without an LL
    graph has them;
 4. the flows through the change (a route, a `main`, a framework hook);
 5. what to run first: every referencing test file once, nearest first.
+
+Each changed symbol's dependents are grouped by area, as in a review (`10 dependent(s)
+across 3 area(s): app 8, (root) 1, tests 1`), a line under the heading does the same for
+the change as a whole (each dependent once), and a `Blind spots` section ends the plan
+when the server reports any. `--report` writes the plan as a Markdown file with the
+server's diagram of the change (see [A report with diagrams](#a-report-with-diagrams);
+the default file is `test-plan-<repository>-<head commit>.md` in the same directory) and
+prints its path; nothing is posted.
 
 The script re-indexes a working tree edited since the last index (the graph's line
 numbers are those of the last index), then sends the diff in one `test_plan` code search:

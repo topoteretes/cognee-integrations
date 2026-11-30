@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -464,11 +465,27 @@ def server(hook, indexed, monkeypatch):
         {**stored, "exit_code": 0, "verdict": CLEAN, "current_graph_snapshot_id": "sha256:aaa"}
     ]
     fake.dependents = (2, 1)
+    # A server older than the change diagrams lists no views; ``draws`` makes it a newer one.
+    fake.draws = False
 
     def search(body):
+        query = body["code_query"]
+        if query["operation"] == "capabilities":
+            raw = {"operation": "capabilities", "operations": ["review", "test_plan"]}
+            if fake.draws:
+                raw["diagram_views"] = DRAWN["capabilities"]["diagram_views"]
+            return 200, code_rows(raw)
         raw = {"operation": "review", "reviews": fake.reviews}
-        if "diff" in body["code_query"]:
+        if "diff" in query:
             raw["where_to_look"] = where_to_look(*fake.dependents)
+            if fake.draws:
+                raw["where_to_look"]["blind_spots"] = json.loads(
+                    json.dumps(DRAWN["review"]["where_to_look"]["blind_spots"]).replace(
+                        '"shop"', '"proj"'
+                    )
+                )
+        if "diagram" in query:
+            raw["diagram"] = DRAWN["rules" if query["view"] == "rules" else "review"]["diagram"]
         return 200, code_rows(raw)
 
     fake.on("POST", RECALL, search)
@@ -476,6 +493,15 @@ def server(hook, indexed, monkeypatch):
     monkeypatch.setattr(_code_review, "_refresh_graph", lambda *a, **k: "")
     monkeypatch.setattr(hook.module, "_runtime", lambda: fake.rt)
     return fake
+
+
+#: What cognee 5162989a9 answered for a change to a small repository (enola 0.5.4):
+#: ``fixtures/code_search_native.json``, ``change_diagrams``.
+DRAWN = json.loads(
+    (Path(__file__).resolve().parents[2] / "fixtures" / "code_search_native.json").read_text(
+        encoding="utf-8"
+    )
+)["change_diagrams"]
 
 
 def run_review(hook, indexed, server) -> dict:
@@ -498,9 +524,12 @@ def test_the_review_is_a_check_then_one_search_and_the_fix_history(hook, indexed
         body["analysis"] if path == ANALYZE else body["code_query"]["operation"]
         for _method, path, body in server.calls
         if path in (ANALYZE, RECALL)
-    ] == ["check", "review", "touched"]
-    assert "pricing.py" in server.bodies(RECALL)[0]["code_query"]["diff"]
+    ] == ["check", "capabilities", "review", "touched"]
+    # This server draws no diagram, so none is asked for.
+    assert set(server.bodies(RECALL)[1]["code_query"]) == {"operation", "repo", "diff"}
+    assert "pricing.py" in server.bodies(RECALL)[1]["code_query"]["diff"]
     assert outcome["ok"] and outcome["status"] == "clean" and outcome["places"] == 1
+    assert (outcome["report"], outcome["diagrams"]) == (True, False)
     state = _review_gate._code_analysis.read_json(_review_gate.state_path(str(indexed)))
     assert state["status"] == "done" and state["pid"] == os.getpid()
     assert _review_gate.decide(call(indexed))["reason"] == "already_reviewed"
@@ -513,9 +542,81 @@ def test_the_review_is_a_check_then_one_search_and_the_fix_history(hook, indexed
         "Full report: cognee-review.sh --stored (the cognee-architecture skill).",
         "Where to look:",
         "- pricing.line_total (pricing.py:1): 2 symbol(s) depend on it (1 directly)",
+        "Report with diagrams (Markdown, nothing was posted): " + report_path(indexed),
     ]
+    # The report is the review as printed; an older server gets one line, no picture.
+    report = Path(report_path(indexed)).read_text(encoding="utf-8")
+    assert report.startswith(
+        "# Cognee review: proj against origin/main\n\n```text\nCognee review: "
+    )
+    assert "  1. pricing.line_total (pricing.py:1): 2 symbol(s) depend on it (1 directly)" in report
+    assert "```mermaid" not in report
+    assert (
+        "Diagrams: this Cognee server draws none for a review or a test plan; "
+        "a newer server does." in report
+    )
     mark_shown()
     assert _code_review.prompt_notice(str(indexed), lambda: server.rt) == ("", None)
+
+
+def report_path(indexed) -> str:
+    """Where an automatic review writes its report for this checkout's head commit."""
+    import _code_report
+
+    return str(_code_report.default_path("review", os.path.realpath(str(indexed))))
+
+
+def test_a_server_that_draws_gets_both_diagrams_in_the_report(hook, indexed, server):
+    import _code_review
+
+    server.draws = True
+    outcome = run_review(hook, indexed, server)
+    queries = [body["code_query"] for body in server.bodies(RECALL)]
+    assert [query["operation"] for query in queries] == ["capabilities", "review", "review"]
+    # The change's diagram rides on the search that carries the diff; the rules need none.
+    assert (queries[1]["diagram"], queries[1]["view"]) == ("mermaid", "change")
+    assert "diff" in queries[1]
+    assert set(queries[2]) == {"operation", "repo", "diagram", "view"}
+    assert queries[2]["view"] == "rules"
+    assert (outcome["report"], outcome["diagrams"]) == (True, True)
+
+    path = Path(report_path(indexed))
+    # One file per repository and head commit, in the plugin's state directory.
+    assert path.name.endswith("-%s.md" % git(indexed, "rev-parse", "HEAD")[:12])
+    assert os.path.realpath(str(indexed)) not in os.path.realpath(str(path))
+    assert ".cognee-plugin" in path.parts
+    report = path.read_text(encoding="utf-8")
+    assert report.count("```mermaid") == 2
+    assert "## Change diagram" in report and "## Rules diagram" in report
+    assert DRAWN["review"]["diagram"]["source"] in report
+    assert DRAWN["rules"]["diagram"]["source"] in report
+    # What the server's bound left out is said next to the picture.
+    assert "Not drawn: 4 dependent(s) more than 1 hop(s) from the change" in report
+    assert (
+        "3 component(s), 2 rule(s) declared; violated: util-stays-leaf "
+        "(app/util.reload -> app/service.load via calls)." in report
+    )
+    # Nothing is posted: the report says how a person posts it.
+    assert "nothing was posted anywhere" in report
+    assert "    gh pr comment <n> --body-file %s\n" % path in report
+    assert len(report) < 65536
+
+    text, _ = _code_review.prompt_notice(str(indexed), lambda: server.rt)
+    assert text.splitlines()[-2:] == [
+        "Blind spots of the code graph: 1 changed file(s) not parsed (native/fast.zig); "
+        "2 source file(s) not parsed; 6 relation(s) not resolved. The report lists them.",
+        "Report with diagrams (Markdown, nothing was posted): " + str(path),
+    ]
+
+
+def test_a_server_that_cannot_be_asked_still_gets_a_report(hook, indexed, server, monkeypatch):
+    import _code_analysis
+
+    monkeypatch.setattr(_code_analysis, "draws_changes", lambda *a, **k: None)
+    outcome = run_review(hook, indexed, server)
+    assert (outcome["report"], outcome["diagrams"]) == (True, None)
+    report = Path(report_path(indexed)).read_text(encoding="utf-8")
+    assert "Diagrams: not available (the server could not be asked)." in report
 
 
 #: ``check --fail-on=constraints,layers,intent`` on a change that breaks a rule
@@ -625,6 +726,7 @@ def test_a_clean_automatic_review_still_shows_the_suggested_reviewers(hook, inde
         "2026-11-27T10:00:00): clean",
         "Full report: cognee-review.sh --stored (the cognee-architecture skill).",
         "Suggested reviewers: Bob (pricing)",
+        "Report with diagrams (Markdown, nothing was posted): " + report_path(indexed),
     ]
 
 

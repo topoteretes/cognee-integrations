@@ -81,6 +81,24 @@ project adheres to [Semantic Versioning](https://semver.org/).
   run first. No LLM and no enola run: the working tree is re-indexed when it changed and
   the server computes the plan in one `test_plan` code search with the diff. What the
   graph cannot say is listed, never shown as "no test".
+- **Impact by area and blind spots, in a review and a test plan.** A place's and a changed
+  symbol's dependents are grouped by area, a repository's first directory (`9 symbol(s)
+  depend on it (2 directly) across 3 area(s): app 7, (root) 1, tests 1`), and a `Blind
+  spots` section says what the code graph did not see of the repository: the files enola
+  did not parse and why, the relations that could not be resolved, and each changed file
+  that has no symbols because it was not parsed. Both are the server's; an older server
+  prints the report as before.
+- **A report with diagrams** (`cognee-review.sh --report [<path>.md]`,
+  `cognee-test-plan.sh --report [<path>.md]`). The review or the plan is also written as
+  a Markdown file with the diagrams the server draws as Mermaid: the change (changed
+  symbols by test coverage, what depends on them, the test files, the endpoints) and, for
+  a review, the declared components and rules with the violated ones in red. The server
+  bounds the pictures and the report says what the bound left out. The default file is in
+  `~/.cognee-plugin/claude-code/code-review/reports/`, one per repository and head
+  commit, never in the working tree. Nothing is posted: the file ends with the `gh pr
+  comment <n> --body-file <path>` command. The automatic review writes the same file and
+  its notice names the path in one line, with one line on blind spots. A server older
+  than the diagrams gets the report without them and one line saying so.
 - **`cognee-plugin trace [--follow] [--session <id>]`** prints a session's hook events
   and the server's pipeline runs for it in time order, with one line per improve stage
   when the server reports them.
