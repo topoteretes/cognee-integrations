@@ -57,7 +57,10 @@ def recall_user_prompt(payload: dict, on_skip: Callable[[str], None] | None = No
             args = prompt[match.end() : end].strip()
             if args:
                 user_parts.append(args)
-        t3_envelope = t3_envelope or tag in {"t3_code_instructions", "t3_code_orchestration_instructions"}
+        t3_envelope = t3_envelope or tag in {
+            "t3_code_instructions",
+            "t3_code_orchestration_instructions",
+        }
         last_tag = tag
         prompt = prompt[end + len(closing) :].lstrip()
     if t3_envelope:
