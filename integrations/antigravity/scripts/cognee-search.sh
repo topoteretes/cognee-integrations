@@ -73,6 +73,7 @@ if not api_key:
             pass
 
 session_id = ""
+connection_name = ""
 dataset = (os.environ.get("COGNEE_PLUGIN_DATASET") or "").strip()
 # ~/.cognee/.env (loaded above) can hold the reserved "auto" too: normalise as
 # config.py does, so it never reaches a save or search as a dataset name.
@@ -88,8 +89,10 @@ recall_auto = ""
 # NOTE: no apostrophes in this block - bash 3.2 scans $( ... ) for quotes
 # without understanding the heredoc, and a lone quote breaks the whole script.
 try:
-    from _plugin_common import shell_runtime_overrides
+    from _plugin_common import shell_runtime_overrides, get_session_key, _read_map_record
     _rt = shell_runtime_overrides(service_url)
+    _host_key = get_session_key()
+    connection_name = str(_read_map_record(_host_key).get("conn_uuid") or "").strip() if _host_key else ""
     dataset = _rt["dataset"] or dataset
     session_id = _rt["session_id"] or session_id
     dataset_ids = _rt["dataset_ids"]
@@ -97,7 +100,7 @@ try:
     api_key = _rt["api_key"] or api_key
 except Exception:
     pass
-if not session_id and service_url and api_key:
+if not session_id and service_url and api_key and connection_name:
     try:
         import ssl
         try:
@@ -113,10 +116,7 @@ if not session_id and service_url and api_key:
                         break
                     except Exception:
                         pass
-        query = ""
-        session_key = (os.environ.get("COGNEE_SESSION_KEY") or "").strip()
-        if session_key:
-            query = "?agent_session_name=" + urllib.parse.quote(session_key, safe="")
+        query = "?agent_session_name=" + urllib.parse.quote(connection_name, safe="")
         req = urllib.request.Request(
             service_url.rstrip("/") + "/api/v1/agents/connections/me" + query,
             headers={"X-Api-Key": api_key},
