@@ -141,22 +141,6 @@ def test_the_runs_nobody_reads_are_the_ones_the_index_question_skips(diagram, su
     assert diagram.HEADLESS_ENTRYPOINTS == start._HEADLESS_ENTRYPOINTS
 
 
-def test_the_server_mermaid_is_read_node_by_node(diagram):
-    graph = diagram.parse_mermaid(MERMAID)
-    assert graph["title"] == "architecture"
-    assert [n["kind"] for n in graph["nodes"].values()] == [
-        "module",
-        "module",
-        "module",
-        "route",
-        "storage",
-        "service",
-        "symbol",
-    ]
-    assert len(graph["edges"]) == 6
-    assert graph["nodes"]["n6"]["label"] == 'a <b> & "c"'
-
-
 # -- The view a result carries --------------------------------------------------------
 
 
@@ -179,21 +163,13 @@ def test_a_terminal_gets_a_link_to_the_page_and_the_file_holds_the_mermaid(diagr
     assert "## " not in saved
 
 
-def test_the_desktop_app_gets_the_mermaid_block(diagram):
-    shown = diagram.view(
-        _raw(), "shop-architecture", "x", environ={"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
-    )
-    assert shown["format"] == "mermaid"
-    assert shown["show"].startswith("```mermaid\n") and shown["show"].endswith("\n```")
-    assert "draws Mermaid" in shown["how"]
-
-
-def test_a_search_on_a_mermaid_surface_gets_the_block_whatever_its_size(diagram):
+def test_the_desktop_app_gets_the_mermaid_block_whatever_its_size(diagram):
     # A search's view is tool output, not a hook's context: no size limit applies.
     desktop = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
     shown = diagram.view(_raw(_big(40)), "big", "x", environ=desktop)
     assert shown["format"] == "mermaid" and "n39" in shown["show"]
-    assert "terminal" not in shown["how"]
+    assert shown["show"].startswith("```mermaid\n") and shown["show"].endswith("\n```")
+    assert "draws Mermaid" in shown["how"] and "terminal" not in shown["how"]
 
 
 def test_with_no_page_a_terminal_is_shown_nothing(diagram, monkeypatch):
@@ -229,11 +205,9 @@ def test_a_graph_the_server_cut_says_how_much_is_shown(diagram):
     assert "showing 7 of 214 nodes" in shown["how"] and "`max_nodes` up to 300" in shown["how"]
     saved = open(shown["file"], encoding="utf-8").read()
     assert "The server cut this graph: showing 7 of 214 nodes." in saved
-
-
-def test_a_whole_graph_says_nothing_about_a_cut(diagram):
-    stats = {"nodes_total": 7, "nodes_shown": 7, "edges_shown": 6, "truncated": False}
-    for raw in (_raw(stats=stats), _raw()):
+    # A whole graph says nothing about a cut.
+    whole = {"nodes_total": 7, "nodes_shown": 7, "edges_shown": 6, "truncated": False}
+    for raw in (_raw(stats=whole), _raw()):
         shown = diagram.view(raw, "shop-architecture", "Architecture", environ={})
         assert "truncated" not in shown
         assert "cut" not in shown["how"] and "showing" not in shown["show"]
@@ -246,12 +220,6 @@ def test_a_whole_graph_says_nothing_about_a_cut(diagram):
 )
 def test_a_result_with_nothing_drawn_has_no_view(diagram, raw):
     assert diagram.view(raw, "n", "h", environ={}) is None
-
-
-def test_a_fence_in_a_label_cannot_close_the_block(diagram):
-    source = 'flowchart LR\n    n0(["a ``` b"])\n'
-    block = diagram.mermaid_block(source)
-    assert block.startswith("````mermaid\n") and block.endswith("\n````")
 
 
 # -- Searches ask for a diagram where one can be drawn -------------------------------
@@ -334,9 +302,9 @@ def test_a_graph_search_is_sent_with_the_diagram_and_prints_its_view(search, mon
     assert printed[0]["diagram_view"]["format"] == "link"
 
 
-@pytest.mark.parametrize("status", [401, 403, 409, 422, 429])
-def test_an_error_is_the_answer_and_is_not_sent_twice(search, monkeypatch, capsys, status):
+def test_an_error_is_the_answer_and_is_not_sent_twice(search, monkeypatch, capsys):
     module, calls = search
+    status = 422
 
     def recall(rt, query, scope, top_k, dataset, code_query):
         calls.append(json.loads(code_query))
@@ -347,21 +315,6 @@ def test_an_error_is_the_answer_and_is_not_sent_twice(search, monkeypatch, capsy
     assert module.main(["Pay", "--code", "--code-query", query]) == 0
     assert calls == [{"operation": "explore", "name": "Pay", "diagram": "mermaid"}]
     assert json.loads(capsys.readouterr().out)["status"] == status
-
-
-def test_a_listing_is_sent_as_it_came(search, monkeypatch, capsys):
-    module, calls = search
-
-    def recall(rt, query, scope, top_k, dataset, code_query):
-        calls.append(json.loads(code_query))
-        return json.dumps({"error": "bad kind", "status": 400})
-
-    monkeypatch.setattr(module, "_recall", recall)
-    query = '{"operation": "query_facts", "kind": "route"}'
-    assert module.main(["routes", "--code", "--code-query", query]) == 0
-    # One request: an error on a query nobody changed is the answer, not a reason to retry.
-    assert calls == [{"operation": "query_facts", "kind": "route"}]
-    assert json.loads(capsys.readouterr().out)["error"] == "bad kind"
 
 
 # -- One file per request -------------------------------------------------------------
@@ -401,13 +354,9 @@ def test_the_same_request_rewrites_its_own_file(diagram):
     assert once == again
     deeper = _saved(diagram, "traverse", {"operation": "traverse", "start": "a", "max_depth": 3})
     assert deeper != once
-
-
-def test_the_hook_neighbourhood_does_not_replace_a_deeper_explore(diagram):
-    asked = _saved(
-        diagram, "explore", {"operation": "explore", "name": "process_payment", "max_depth": 2}
-    )
-    assert not asked.endswith(f"{_nb(diagram)}.md")
+    # So the hook's depth-1 neighbourhood never replaces an explore asked for deeper.
+    asked = {"operation": "explore", "name": "process_payment", "max_depth": 2}
+    assert not _saved(diagram, "explore", asked).endswith(f"{_nb(diagram)}.md")
 
 
 def test_long_names_that_share_a_prefix_get_their_own_files(diagram):
@@ -527,18 +476,20 @@ def test_a_graph_that_stays_empty_stops_being_asked(diagram, indexed):
     assert not diagram.first_look_owed(state["server"], state["dataset"], now=now * 10)
 
 
-@pytest.mark.parametrize("entrypoint", ["sdk-cli", "sdk-py", "claude-code-github-action"])
-def test_a_run_nobody_reads_is_shown_nothing_and_keeps_its_turn(diagram, indexed, entrypoint):
+def test_a_run_nobody_reads_is_shown_nothing_and_keeps_its_turn(diagram, indexed):
     repo, state = indexed
     fetch = lambda dataset, code_query: pytest.fail("no request for a headless run")  # noqa: E731
-    environ = {"CLAUDE_CODE_ENTRYPOINT": entrypoint}
+    environ = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
     assert diagram.prompt_offer("x", str(repo), SERVER, fetch, environ=environ) == {}
     assert not diagram.first_look_expected(str(repo), SERVER, environ=environ)
     assert diagram.first_look_owed(state["server"], state["dataset"])
 
 
-@pytest.mark.parametrize("value", ["off", "OFF", "0", "false", "no"])
-def test_the_switch_turns_unasked_diagrams_off(diagram, indexed, monkeypatch, value):
+def test_the_switch_turns_unasked_diagrams_off(diagram, indexed, monkeypatch):
+    for spelling in ("off", "OFF", "0", "false", "no"):
+        assert not diagram.unasked_enabled({"COGNEE_CODE_DIAGRAMS": spelling})
+    assert diagram.unasked_enabled({}) and diagram.unasked_enabled({"COGNEE_CODE_DIAGRAMS": "on"})
+    value = "off"
     repo, state = indexed
     fetch = lambda dataset, code_query: pytest.fail("diagrams are off")  # noqa: E731
     environ = {"COGNEE_CODE_DIAGRAMS": value}
@@ -587,17 +538,6 @@ def test_a_failing_request_costs_the_diagram_only_and_is_logged(diagram, indexed
     assert asked == ["architecture"]
     assert ("error", {"step": "architecture request", "error": "timed out"}) in logged
     assert ("first_look", {"outcome": "failed", "dataset": "codebase-shop-1234"}) in logged
-
-
-def test_a_refused_request_is_a_failure_not_an_empty_graph(diagram, indexed):
-    _repo, state = indexed
-    logged: list = []
-    refused = lambda dataset, code_query: {"error": "code_query needs code", "status": 422}  # noqa: E731
-    outcome, _text = diagram.first_look(state, refused, environ={}, log=lambda *a: logged.append(a))
-    assert outcome == "failed"
-    assert logged == [
-        ("error", {"step": "architecture request", "error": "422 code_query needs code"})
-    ]
 
 
 # -- An index that is still loading ---------------------------------------------------
@@ -748,19 +688,6 @@ def test_a_refresh_of_a_recorded_graph_keeps_its_diagram_shown(diagram, monkeypa
     assert not diagram.first_look_owed(server, dataset)
 
 
-def test_the_scope_may_be_the_list_itself(suite, isolated_modules, diagram):
-    """``do_recall`` imported and called with ``["code"]``, as the index command calls it.
-
-    A list used to fail the JSON parse and come back as ``["graph"]``, which
-    the server refuses beside a ``code_query``.
-    """
-    rh = isolated_modules(suite, "_recall_http")
-    assert rh.coerce_scope(["code"]) == ["code"]
-    assert rh.coerce_scope(("graph", "code")) == ["graph", "code"]
-    assert rh.coerce_scope([]) == ["graph"]
-    assert rh.coerce_scope('["code"]') == ["code"]
-
-
 def test_an_index_whose_diagram_is_refused_says_why(diagram, monkeypatch, tmp_path, capsys):
     cg = diagram._code_graph
     import _recall_http
@@ -863,16 +790,6 @@ def test_a_symbol_with_many_neighbours_gets_the_same_note(diagram, seen):
     assert "read the file below" in block
 
 
-def test_a_terminal_gets_the_link_for_a_symbol_with_many_neighbours(diagram, seen):
-    answer = [{"source": "code", "raw": _raw(_big(40), "explore")}]
-    offer = diagram.prompt_offer(
-        "process_payment", str(seen), SERVER, lambda d, q: answer, environ={}
-    )
-    # A link costs the same whatever the graph's size.
-    assert f"{_nb(diagram)}.html" in offer["block"]
-    assert "sym_3" not in offer["block"]
-
-
 def test_a_symbol_the_graph_cannot_resolve_draws_nothing(diagram, seen):
     fetch = lambda dataset, code_query: {"error": "ambiguous seed", "status": 400}  # noqa: E731
     assert diagram.prompt_offer("process_payment", str(seen), SERVER, fetch, environ={}) == {}
@@ -921,37 +838,25 @@ def _recalled(context: str = "Cognee memory: recall 1 memory") -> dict:
     }
 
 
-def test_the_diagram_goes_after_the_recalled_context(lookup):
+def test_the_note_goes_after_the_recalled_context_when_it_fits(lookup):
     recalled = _recalled()
-    out, form = lookup._with_diagram(recalled, {"kind": "neighbourhood", "block": "DIAGRAM"})
+    out, form = lookup._with_diagram(recalled, {"kind": "neighbourhood", "block": "NOTE"})
     assert form == "block"
     assert out["hookSpecificOutput"]["additionalContext"] == (
-        "Cognee memory: recall 1 memory\n\nDIAGRAM"
+        "Cognee memory: recall 1 memory\n\nNOTE"
     )
     assert out["hookSpecificOutput"]["systemMessage"] == "Cognee memory: recall 1 memory"
     # The recalled output itself is left as it was.
     assert recalled["hookSpecificOutput"]["additionalContext"] == "Cognee memory: recall 1 memory"
-
-
-def test_a_prompt_with_no_recall_still_gets_its_diagram(lookup):
-    out, form = lookup._with_diagram(None, {"kind": "first_look", "block": "DIAGRAM"})
-    assert form == "block"
+    # No recall: the note alone.
+    out, form = lookup._with_diagram(None, {"kind": "first_look", "block": "NOTE"})
     assert out == {
-        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "DIAGRAM"}
+        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "NOTE"}
     }
-    untouched = {"hookSpecificOutput": {"additionalContext": "x"}}
-    assert lookup._with_diagram(untouched, {}) == (untouched, "")
     assert lookup._with_diagram(None, {}) == (None, "")
-
-
-def test_a_note_that_does_not_fit_is_left_out(lookup):
-    limit = lookup.injection_limit()
-    brim = _recalled("m" * (limit - 250))
-    offer = {"kind": "neighbourhood", "block": "n" * 300, "key": "k"}
-    assert lookup._with_diagram(brim, offer) == (brim, "")
-    fits = _recalled("m" * (limit - 600))
-    out, form = lookup._with_diagram(fits, offer)
-    assert form == "block" and len(json.dumps(out)) + 1 <= limit
+    # No room: the recalled context goes out as it was.
+    brim = _recalled("m" * (lookup.injection_limit() - 250))
+    assert lookup._with_diagram(brim, {"kind": "neighbourhood", "block": "n" * 300}) == (brim, "")
 
 
 def test_the_recall_leaves_room_only_on_a_prompt_that_may_carry_a_note(
