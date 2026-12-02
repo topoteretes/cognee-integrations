@@ -20,7 +20,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `find_path`, `impact_analysis`, `architecture`, `insights`) comes back with its
   diagram, and a prompt that names a symbol in an indexed repository carries that
   symbol's neighbours, once a session, shown when the answer is about how the code is
-  connected. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off.
+  connected. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
+  indexed again after its dataset and the plugin's record of it were deleted is shown
+  the diagram again, though the new graph has the old one's dataset name.
 - **An unasked diagram stays inside what a hook may add to a prompt.** The architecture
   diagram is fitted to 3,000 characters, which the recall leaves free on that one
   prompt; a symbol's neighbours take the room the recall left, or the context names

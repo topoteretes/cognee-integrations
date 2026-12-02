@@ -747,6 +747,39 @@ def test_an_index_that_built_the_graph_returns_the_diagram_with_its_result(
     assert "diagram_view" not in again and len(bodies) == 1
 
 
+def _index(cg, monkeypatch):
+    """``index_repo`` on a URL, the server's answer faked: a run that completed."""
+    monkeypatch.setattr(
+        cg, "do_index_repo", lambda *a, **k: {"dataset_id": "d-1", "status": "completed"}
+    )
+    monkeypatch.setattr(cg, "poll_code_graph_status", lambda *a, **k: "completed")
+    return cg.index_repo(SERVER, "k", "https://github.com/acme/shop", wait_seconds=5)
+
+
+def test_a_graph_indexed_again_after_its_state_was_deleted_is_owed_its_diagram(
+    diagram, monkeypatch
+):
+    cg = diagram._code_graph
+    server = cg.server_identity(SERVER)
+    dataset = _index(cg, monkeypatch)["dataset"]
+    diagram.mark_first_look_shown(server, dataset)
+    # The user deletes the dataset and the plugin's state, then says yes again.
+    for state in cg.load_repo_states():
+        cg._delete_repo_state(state)
+    assert not diagram.first_look_owed(server, dataset)
+    assert _index(cg, monkeypatch)["dataset"] == dataset
+    assert diagram.first_look_owed(server, dataset)
+
+
+def test_a_refresh_of_a_recorded_graph_keeps_its_diagram_shown(diagram, monkeypatch):
+    cg = diagram._code_graph
+    server = cg.server_identity(SERVER)
+    dataset = _index(cg, monkeypatch)["dataset"]
+    diagram.mark_first_look_shown(server, dataset)
+    _index(cg, monkeypatch)
+    assert not diagram.first_look_owed(server, dataset)
+
+
 def test_the_scope_may_be_the_list_itself(suite, isolated_modules, diagram):
     """``do_recall`` imported and called with ``["code"]``, as the index command calls it.
 

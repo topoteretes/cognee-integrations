@@ -1157,6 +1157,10 @@ def index_repo(
             prior
         ).get("first")
         state["pending"] = {"dataset_id": dataset_id, "first": not built_before}
+    if not _graph_recorded(server, dataset):
+        # A graph with no state here is a new one, even under a name a deleted
+        # graph had: dataset names come from the path, so they repeat.
+        _forget_first_look(server, dataset)
     save_repo_state(state)
     if repo_root:
         # Indexing a repo is a yes, whatever was answered at an earlier session start.
@@ -1172,6 +1176,29 @@ def index_repo(
         )
     result["dataset"] = dataset
     return result
+
+
+def _graph_recorded(server: str, dataset: str) -> bool:
+    """Whether a state file already records a graph in ``dataset`` on ``server``."""
+    return any(
+        str(state.get("server") or "") == server and str(state.get("dataset") or "") == dataset
+        for state in load_repo_states()
+    )
+
+
+def _forget_first_look(server: str, dataset: str) -> None:
+    """Make a new graph owed its architecture diagram again (SDK-1885).
+
+    The first-look record outlives the graph: a user who deletes the dataset
+    and the plugin's state, then indexes again, would otherwise never be shown
+    the diagram of the graph just built.
+    """
+    try:
+        import _code_diagram
+
+        _code_diagram.forget_first_look(server, dataset, log=_diagram_log)
+    except Exception as exc:
+        _diagram_log("error", {"step": "first-look reset", "error": str(exc)})
 
 
 def _state_fingerprint(repo_root: str, remote: bool) -> str:

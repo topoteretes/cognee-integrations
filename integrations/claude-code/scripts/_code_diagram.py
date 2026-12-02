@@ -956,6 +956,16 @@ def mark_first_look_shown(server: str, dataset: str, now=None, log=None) -> None
     _record(server, dataset, True, now, log=log)
 
 
+def forget_first_look(server: str, dataset: str, log=None) -> None:
+    """Drop this graph's first-look entry, so its architecture is owed once more."""
+    try:
+        record = _read_record()
+        if record.pop(_key(server, dataset), None) is not None:
+            _write_atomic(_record_path(), json.dumps(record))
+    except Exception as exc:
+        _note(log, "first-look record write", exc)
+
+
 def _pending_check_due(server: str, dataset: str, now=None) -> bool:
     """Whether a pending index may be asked about again (once per retry interval)."""
     entry = _read_record().get(_key(server, dataset))
