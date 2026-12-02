@@ -7,6 +7,8 @@ either way. These tests pin:
 
   * which surface gets which form, and that the setting overrides the guess;
   * the text map says what the Mermaid says (same nodes, same links);
+  * a graph too large to draw whole is drawn around the search's seed, the
+    working directory or its hub, and the page with the whole graph is linked;
   * a search asks for a diagram only where one can be drawn, and an error is
     its answer, never sent twice;
   * a repository's architecture is shown once, without being asked: with the
@@ -22,6 +24,7 @@ either way. These tests pin:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -189,12 +192,117 @@ def test_the_desktop_app_gets_the_mermaid_block(diagram):
     assert "draws Mermaid" in shown["how"]
 
 
-def test_a_large_graph_not_named_by_path_gets_the_map(diagram):
-    # 30 symbols with no directory to group them by: no drawing, and Claude
-    # is told not to draw one by hand.
+def test_a_large_graph_not_named_by_path_is_drawn_around_its_hub(diagram):
+    # 30 symbols with no directory to group them by: too many to draw whole, so
+    # the most-linked one is drawn with as many neighbours as fit, and the
+    # first line says how many of them that is.
     shown = diagram.view(_raw(_big(30)), "big", "x", environ={})
-    assert shown["show"] == diagram.text_map(_big(30))
-    assert "Do not draw it as boxes yourself" in shown["how"]
+    head = shown["show"].splitlines()[0]
+    assert head.startswith("code graph, around sym_0 (")
+    assert " of 29 neighbours; part of the 30-node graph)" in head
+    assert "* sym_0" in shown["show"]
+    assert "only part of the graph" in shown["how"]
+    assert diagram.text_map(_big(30), max_lines=0) in open(shown["file"]).read()
+
+
+# -- A graph too large to draw whole: the part around the session -----------------------
+
+FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "code_graph"
+
+
+def _repo_graph() -> str:
+    return (FIXTURE / "architecture-cognee-integrations.mmd").read_text(encoding="utf-8")
+
+
+def test_the_drawing_is_centred_on_what_the_search_was_about(diagram):
+    graph = diagram.parse_mermaid(MERMAID)
+    assert diagram.neighbourhood_seeds(graph, focus="services") == ["n0"]
+
+
+def test_without_a_search_seed_the_drawing_is_centred_on_the_working_directory(diagram):
+    graph = diagram.parse_mermaid(_repo_graph())
+    seeds = diagram.neighbourhood_seeds(graph, focus="integrations/claude-code")
+    labels = {graph["nodes"][a]["label"] for a in seeds}
+    assert labels == {
+        "integrations/claude-code/scripts",
+        "integrations/claude-code/skills/cognee-report/scripts",
+    }
+    # A directory inside a module centres on that module.
+    inner = diagram.neighbourhood_seeds(graph, focus="integrations/vscode/src/core/deep")
+    assert [graph["nodes"][a]["label"] for a in inner] == ["integrations/vscode/src/core"]
+
+
+def test_with_no_working_directory_in_the_graph_the_most_linked_node_is_the_centre(diagram):
+    graph = diagram.parse_mermaid(_repo_graph())
+    weight: dict = {}
+    for edge in graph["edges"]:
+        for end in (edge["source"], edge["target"]):
+            weight[end] = weight.get(end, 0) + diagram._weight(edge)
+    hub = [max(weight, key=weight.get)]
+    assert diagram.neighbourhood_seeds(graph, focus="") == hub
+    assert diagram.neighbourhood_seeds(graph, focus="nowhere/at/all") == hub
+
+
+def test_this_repository_is_drawn_around_the_plugin_with_a_link_to_the_whole(diagram):
+    # The graph too wide to draw whole (test_ascii_diagram) is drawn around the
+    # working directory, and the whole of it is a page away.
+    shown = diagram.view(
+        _raw(_repo_graph(), stats={"truncated": True, "nodes_shown": 80, "nodes_total": 96}),
+        "repo-architecture",
+        "Architecture of cognee-integrations",
+        environ={},
+        focus="integrations/claude-code",
+    )
+    head = shown["show"].splitlines()[0]
+    assert head.startswith(
+        "architecture: cognee-integrations, around integrations/claude-code/scripts"
+        " (paths under integrations/)"
+    )
+    assert "part of the 80-node graph; the server cut that, showing 80 of 96 nodes" in head
+    assert "* claude-code/scripts" in shown["show"]
+    drawn = diagram._ascii_diagram.read("\n".join(shown["show"].splitlines()[2:-2]))
+    assert drawn is not None and drawn["links"]
+    link = diagram.page_link(shown["page"])
+    assert link.startswith("file://") and link.endswith("/diagrams/repo-architecture.html")
+    assert link in shown["how"] and "only part of the graph" in shown["how"]
+    saved = open(shown["file"], encoding="utf-8").read()
+    assert "## Part of it, as a drawing" in saved and "## As a drawing" not in saved
+
+
+def test_the_part_drawn_shrinks_to_the_room_it_is_given(diagram):
+    whole = diagram.view(
+        _raw(_repo_graph()), "r", "x", environ={}, focus="integrations/claude-code"
+    )
+    room = diagram.cost(whole["show"]) - 1
+    smaller = diagram.view(
+        _raw(_repo_graph()), "r", "x", environ={}, focus="integrations/claude-code", max_chars=room
+    )
+    assert diagram.cost(smaller["show"]) <= room
+    assert " neighbours; " in smaller["show"].splitlines()[0]
+
+
+def test_the_page_draws_the_mermaid_and_holds_the_map_as_text(diagram):
+    source = MERMAID.replace('"stripe"', '"</script><b>x</b>"')
+    path = diagram.save_html(source, "shop", "Architecture of <shop>", note="showing 7 of 9 nodes")
+    page = open(path, encoding="utf-8").read()
+    assert path.endswith("/diagrams/shop.html")
+    assert page.startswith("<!DOCTYPE html>")
+    assert diagram.MERMAID_SCRIPT in page
+    # A label can neither end the script that holds the source nor add markup.
+    assert page.count("</script>") == 3
+    assert "<\\/script><b>x<\\/b>" in page
+    assert "<title>Architecture of &lt;shop&gt;</title>" in page
+    assert "The server cut this graph: showing 7 of 9 nodes." in page
+    assert "&lt;/script&gt;&lt;b&gt;x&lt;/b&gt; [service]" in page
+
+
+def test_the_working_directory_is_read_relative_to_its_indexed_checkout(diagram, indexed):
+    repo, _state = indexed
+    inner = repo / "pkg" / "sub"
+    inner.mkdir(parents=True)
+    assert diagram.focus_of(str(inner)) == "pkg/sub"
+    assert diagram.focus_of(str(repo)) == ""
+    assert diagram.focus_of(str(repo.parent)) == ""
 
 
 def test_a_diagram_too_long_for_a_prompt_goes_in_as_the_map(diagram):
@@ -204,8 +312,14 @@ def test_a_diagram_too_long_for_a_prompt_goes_in_as_the_map(diagram):
     shown = diagram.view(_raw(chain), "big", "x", environ=desktop, max_chars=400)
     assert shown["format"] == "text"
     assert "too large to put in the reply" in shown["how"]
-    # The map itself is held to the same room, and says what it left out and where it is.
+    # Too long to draw whole in the room: the part around its centre, as boxes.
     assert diagram.cost(shown["show"]) <= 400
+    assert ", around sym_" in shown["show"].splitlines()[0]
+    assert "only part of the graph" in shown["how"]
+    # With no room even for that, the map is held to the room, and says what it
+    # left out and where it is.
+    shown = diagram.view(_raw(chain), "big", "x", environ=desktop, max_chars=150)
+    assert diagram.cost(shown["show"]) <= 150
     assert "more line(s) in the file" in shown["show"].splitlines()[-1]
     assert "ask whether to show it" in shown["how"]
 
@@ -409,8 +523,11 @@ def test_the_architecture_fits_the_room_the_hook_keeps_for_it(diagram, indexed):
         )
         assert offer["kind"] == "first_look"
         assert diagram.cost(offer["block"]) <= diagram.FIRST_LOOK_RESERVE
-        assert "more line(s) in the file" in offer["block"]
-        assert "ask whether to show it" in offer["block"]
+        # Too large to draw whole: the part around the most-linked module (the
+        # session sits at the checkout's root), and the page with the whole.
+        assert "code graph, around cognee/modules/area_" in offer["block"]
+        assert "only part of the graph" in offer["block"]
+        assert "/diagrams/codebase-shop-1234-architecture.html" in offer["block"]
     assert diagram.first_look_expected(str(repo), SERVER, environ={})
     assert not diagram.first_look_expected(str(repo), "https://other.example", environ={})
 

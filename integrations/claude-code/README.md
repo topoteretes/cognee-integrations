@@ -925,12 +925,15 @@ Mermaid:
 | Surface | In the reply |
 |---|---|
 | Desktop app | A Mermaid diagram |
-| Terminal, and any surface not known to draw Mermaid | The same graph drawn in ASCII boxes and arrows by the plugin: one box per node for 12 nodes or fewer; for a larger graph whose nodes are file paths, one box per directory with its routes and stores inside. When there is no drawing (too large, more than 100 columns wide, or not named by path), a text map of the graph (each node and what it links to) |
+| Terminal, and any surface not known to draw Mermaid | The same graph drawn in ASCII boxes and arrows by the plugin: one box per node for 12 nodes or fewer; for a larger graph whose nodes are file paths, one box per directory with its routes and stores inside. A graph too large to draw whole is drawn around one part of it (what the search was about, else the module holding your working directory, else the most-linked node) with as many direct neighbours as fit, and Claude links the page with the whole graph. When not even that can be drawn, a text map of the graph (each node and what it links to) |
 
 Every diagram is also saved as a Markdown file with the Mermaid source, the ASCII drawing
 when there is one, and the text map under
 `~/.cognee-plugin/claude-code/diagrams/` (never in your repository), and Claude names
-its path: open it in an IDE preview or paste it where Mermaid is drawn. One file per
+its path: open it in an IDE preview or paste it where Mermaid is drawn. Beside it is an
+HTML page of the same name that draws the whole graph in a browser; in a terminal,
+Claude gives it as a `file://` link. The page loads Mermaid from `cdn.jsdelivr.net`;
+offline, it shows the text map. One file per
 kind of search and symbol; a later search of the same kind replaces it. A search
 result names the file instead of carrying the Mermaid source a second time.
 

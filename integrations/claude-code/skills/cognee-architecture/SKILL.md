@@ -67,12 +67,16 @@ this session's surface can show:
 - `show`: put it in the reply exactly as it is. It is a `mermaid` block where the
   surface draws Mermaid (the desktop app). Where it does not (a terminal prints
   Mermaid as source), it is the same graph drawn in ASCII boxes and arrows by the
-  plugin, or a text map of it when there is no drawing. Never draw boxes yourself:
-  a drawing by hand loses links.
+  plugin, or a text map of it when there is no drawing. A graph too large to draw
+  whole is drawn around one part of it, named in the drawing's first line: say that
+  it is only part of the graph. Never draw boxes yourself: a drawing by hand loses
+  links.
 - `how`: follow it.
 - `file`: a Markdown file with the Mermaid diagram, the ASCII drawing and the whole
   text map, outside the working tree. Name its path so the user can open it in a viewer that draws
   Mermaid.
+- `page`: an HTML page beside `file` that draws the whole diagram in a browser. On a
+  surface that does not draw Mermaid, give it as the `file://` link `how` names.
 - `truncated`: present when the server cut the graph ("showing 80 of 214 nodes"). Say
   so with the diagram. If the user asks for the rest, repeat the search with a larger
   `max_nodes` (up to 300 for `architecture`).

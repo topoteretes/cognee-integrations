@@ -12,10 +12,14 @@ terminal prints its source. This module decides what to hand the agent:
   from the server's Mermaid source, the one shape every CODE operation shares,
   so nothing here knows how each operation lays out its result.
 * ``_ascii_diagram.drawing`` is the same graph drawn in ASCII boxes and arrows
-  (by directory, for a large graph named by path). A terminal is shown the
-  drawing when there is one and it fits, else the text map.
+  (by directory, for a large graph named by path). A graph too large for it is
+  drawn around one part (``neighbourhood_drawing``): what the search was about,
+  else the module holding the working directory, else the most-linked node. A
+  terminal is shown a drawing when there is one and it fits, else the text map.
 * ``save_markdown`` writes the diagram to a Markdown file under the plugin's
-  state directory, never the working tree, for a viewer that draws Mermaid.
+  state directory, never the working tree, for a viewer that draws Mermaid;
+  ``save_html`` writes a page beside it that draws the whole graph in a
+  browser, which a terminal session links as a ``file://`` URL.
 * ``view`` puts those together as the ``diagram_view`` a search result carries.
 
 Two callers show a diagram nobody asked for, both from the per-prompt hook
@@ -340,7 +344,13 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def save_markdown(
-    source: str, name: str, heading: str, note: str = "", log=None, drawing: str = ""
+    source: str,
+    name: str,
+    heading: str,
+    note: str = "",
+    log=None,
+    drawing: str = "",
+    drawing_heading: str = "As a drawing",
 ) -> str:
     """Write the diagram, its ASCII drawing and its text map to ``<name>.md``.
 
@@ -354,7 +364,9 @@ def save_markdown(
         cut = f" The server cut this graph: {note}." if note else ""
         drawn = ""
         if drawing:
-            drawn = f"## As a drawing\n\n{_fence(drawing)}text\n{drawing}\n{_fence(drawing)}\n\n"
+            drawn = (
+                f"## {drawing_heading}\n\n{_fence(drawing)}text\n{drawing}\n{_fence(drawing)}\n\n"
+            )
         body = (
             f"# {heading}\n\n"
             f"Drawn by Cognee from this repository's code graph.{cut}\n\n"
@@ -367,6 +379,109 @@ def save_markdown(
         return str(path)
     except Exception as exc:
         _note(log, "diagram file write", exc)
+        return ""
+
+
+#: The Mermaid build a saved page draws with: pinned, from a public CDN.
+MERMAID_SCRIPT = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
+
+_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+:root{{color-scheme:light dark}}
+body{{margin:0;font:15px/1.5 system-ui,sans-serif;background:Canvas;color:CanvasText}}
+header{{padding:16px 20px 8px}}h1{{font-size:20px;margin:0 0 4px}}p{{margin:0;opacity:.75}}
+nav{{display:flex;gap:6px;padding:8px 20px}}
+button{{font:inherit;min-width:40px;min-height:36px;border:1px solid GrayText;border-radius:6px;
+background:Canvas;color:CanvasText;cursor:pointer}}
+#stage{{overflow:auto;height:calc(100vh - 120px);border-top:1px solid GrayText}}
+#out{{transform-origin:0 0;padding:16px;width:max-content}}#out svg{{max-width:none!important}}
+pre{{margin:0;padding:16px;white-space:pre}}
+</style>
+</head>
+<body>
+<header><h1>{heading}</h1><p>{about}</p></header>
+<nav><button id="zo" aria-label="Zoom out">&minus;</button><button id="zf">Fit</button>
+<button id="zi" aria-label="Zoom in">+</button></nav>
+<div id="stage"><div id="out"></div><pre id="map">{outline}</pre></div>
+<script type="text/plain" id="src">{source}</script>
+<script src="{script}"></script>
+<script>
+{{
+  const out = document.getElementById("out"), map = document.getElementById("map");
+  const stage = document.getElementById("stage");
+  let scale = 1;
+  const apply = () => {{ out.style.transform = "scale(" + scale + ")"; }};
+  const fit = () => {{
+    const svg = out.querySelector("svg"); if (!svg) return;
+    scale = Math.min(1, (stage.clientWidth - 32) / (svg.getBoundingClientRect().width / scale));
+    apply();
+  }};
+  document.getElementById("zi").onclick = () => {{ scale = Math.min(4, scale * 1.25); apply(); }};
+  document.getElementById("zo").onclick = () => {{ scale = Math.max(0.1, scale / 1.25); apply(); }};
+  document.getElementById("zf").onclick = fit;
+  const source = document.getElementById("src").textContent.replace(/<\\\\\\//g, "</");
+  if (window.mermaid) {{
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    mermaid.initialize({{startOnLoad: false, securityLevel: "strict", maxEdges: 2000,
+      theme: dark ? "dark" : "default", flowchart: {{useMaxWidth: false}}}});
+    mermaid.render("diagram", source).then(r => {{
+      out.innerHTML = r.svg; map.hidden = true; fit();
+    }}).catch(() => {{}});
+  }}
+}}
+</script>
+</body>
+</html>
+"""
+
+
+def _html(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def save_html(source: str, name: str, heading: str, note: str = "", log=None) -> str:
+    """Write a page that draws the diagram in a browser to ``<name>.html``; its path, or "".
+
+    For a terminal, where a Mermaid block shows as source: the agent links the
+    page as a ``file://`` URL. The page loads Mermaid from ``MERMAID_SCRIPT``;
+    offline, or when Mermaid cannot draw the graph, it shows the text map.
+    """
+    try:
+        outline = text_map(source, max_lines=0, note=note)
+        cut = f" The server cut this graph: {note}." if note else ""
+        page = _PAGE.format(
+            title=_html(heading),
+            heading=_html(heading),
+            about=_html(f"Drawn by Cognee from this repository's code graph.{cut}"),
+            outline=_html(outline),
+            # Raw text inside <script>: only "</" could end it early.
+            source=str(source).replace("</", "<\\/"),
+            script=MERMAID_SCRIPT,
+        )
+        path = diagram_dir() / f"{_slug(name)}.html"
+        _write_atomic(path, page)
+        return str(path)
+    except Exception as exc:
+        _note(log, "diagram page write", exc)
+        return ""
+
+
+def page_link(path: str) -> str:
+    """``path`` as a ``file://`` URL a terminal can open, or ""."""
+    try:
+        return Path(path).resolve().as_uri() if path else ""
+    except Exception:
         return ""
 
 
@@ -395,8 +510,139 @@ def _server_cut(raw: dict) -> tuple:
     return note, hint
 
 
-def _parts(raw, name: str, heading: str, log=None):
-    """The diagram of one CODE result, parsed and saved once, or None when it drew nothing."""
+_WEIGHT_RE = re.compile(r"\bx(\d+)\s*$")
+
+
+def _weight(edge: dict) -> int:
+    """How many links one edge stands for (the renderer's ``calls x29``), at least 1."""
+    match = _WEIGHT_RE.search(str(edge.get("label") or ""))
+    return max(1, int(match.group(1))) if match else 1
+
+
+def _within(label: str, focus: str) -> bool:
+    """Whether a node named by path ``label`` and the directory ``focus`` hold one another."""
+    label, focus = str(label or "").strip("/"), str(focus or "").strip("/")
+    if not label or not focus:
+        return False
+    return label == focus or label.startswith(focus + "/") or focus.startswith(label + "/")
+
+
+def neighbourhood_seeds(graph: dict, focus: str = "") -> list:
+    """The nodes a drawing of part of ``graph`` is centred on, best first.
+
+    The nodes the search was about (highlighted) when there are any; else the
+    modules holding, or held by, the directory ``focus`` (the session's working
+    directory, relative to the repository); else the node with the most links.
+    """
+    nodes, edges = graph["nodes"], graph["edges"]
+    lit = [a for a, n in nodes.items() if n.get("highlight")]
+    if lit:
+        return lit
+    links: dict = {}
+    for edge in edges:
+        for end in (edge["source"], edge["target"]):
+            links[end] = links.get(end, 0) + _weight(edge)
+    held = [a for a, n in nodes.items() if n["kind"] == "module" and _within(n["label"], focus)]
+    if held:
+        return sorted(held, key=lambda a: -links.get(a, 0))
+    linked = sorted(links, key=lambda a: -links[a])
+    return linked[:1]
+
+
+def _is_path(node: dict) -> bool:
+    """Whether a node is named by a repository path (a module or a file, not a route)."""
+    label = str(node.get("label") or "")
+    return node.get("kind") not in _TAGGED_KINDS and "/" in label and not label.startswith("/")
+
+
+def _shared_directory(labels: list) -> str:
+    """The leading directory every one of ``labels`` lies under (not one of them), or ""."""
+    parts = [str(label or "").strip("/").split("/") for label in labels]
+    if not parts or any(len(p) < 2 for p in parts):
+        return ""
+    shared = []
+    for column in zip(*(p[:-1] for p in parts)):
+        if len(set(column)) != 1:
+            break
+        shared.append(column[0])
+    return "/".join(shared)
+
+
+def neighbourhood_drawing(graph: dict, focus: str = "", note: str = "", max_chars: int = 0):
+    """``(drawing, seeds)``: the part of ``graph`` around its seeds, drawn, or ``("", [])``.
+
+    For a graph too large to draw whole. The seeds (``neighbourhood_seeds``)
+    and the nodes directly linked to them, the most-linked first, are drawn by
+    ``_ascii_diagram.drawing``; neighbours are dropped from the least linked
+    until the drawing comes back and fits ``max_chars`` printed characters, and
+    its first line then says how many of them it shows.
+    """
+    nodes, edges = graph["nodes"], graph["edges"]
+    seeds = neighbourhood_seeds(graph, focus)
+    if not seeds:
+        return "", []
+    keep = set(seeds)
+    near: dict = {}
+    for edge in edges:
+        source, target = edge["source"], edge["target"]
+        if (source in keep) == (target in keep):
+            continue
+        other = target if source in keep else source
+        near[other] = near.get(other, 0) + _weight(edge)
+    ranked = sorted(near, key=lambda a: (-near[a], nodes[a]["label"]))
+    total = len(nodes)
+    size = f"part of the {total}-node graph" + (f"; the server cut that, {note}" if note else "")
+    for count in range(len(ranked), 0, -1):
+        chosen = keep | set(ranked[:count])
+        # Boxes are narrow: a directory every label starts with is said once, in
+        # the title, so that what tells the boxes apart is what they show.
+        pathed = {a for a in chosen if _is_path(nodes[a])}
+        shared = _shared_directory([nodes[a]["label"] for a in pathed])
+        cut = len(shared) + 1 if shared else 0
+        title = f"{graph['title'] or 'code graph'}, around {_label(nodes[seeds[0]])}"
+        if shared:
+            title += f" (paths under {shared}/)"
+        part = {
+            "title": title,
+            "nodes": {
+                a: {**n, "label": n["label"][cut if a in pathed else 0 :], "highlight": a in keep}
+                for a, n in nodes.items()
+                if a in chosen
+            },
+            "edges": [e for e in edges if e["source"] in chosen and e["target"] in chosen],
+        }
+        left = "" if count == len(ranked) else f"{count} of {len(ranked)} neighbours; "
+        drawn = _ascii_diagram.drawing(part, title, left + size)
+        if not drawn:
+            continue
+        drawn = drawn.replace(
+            "* marks what the search was about.", "* marks what the drawing is centred on."
+        )
+        if not max_chars or cost(drawn) <= max_chars:
+            return drawn, seeds
+    return "", []
+
+
+def focus_of(cwd: str = "") -> str:
+    """``cwd`` relative to the indexed checkout that holds it, or "" (also at its root)."""
+    try:
+        cwd = cwd or os.getcwd()
+        state = _code_graph.find_indexed_repo(cwd)
+        root = str(state.get("repo_root") or "") if state else ""
+        if not root:
+            return ""
+        rel = os.path.relpath(os.path.realpath(cwd), root)
+        return "" if rel in (".", "") or rel.startswith("..") else rel.replace(os.sep, "/")
+    except Exception:
+        return ""
+
+
+def _parts(raw, name: str, heading: str, log=None, focus: str = ""):
+    """The diagram of one CODE result, parsed and saved once, or None when it drew nothing.
+
+    A graph too large to draw whole gets a drawing of the part around ``focus``
+    (``neighbourhood_drawing``) instead.
+    """
     diagram = raw.get("diagram") if isinstance(raw, dict) else None
     source = diagram.get("source") if isinstance(diagram, dict) else None
     if not isinstance(source, str) or not source.strip():
@@ -406,14 +652,30 @@ def _parts(raw, name: str, heading: str, log=None):
         return None
     note, hint = _server_cut(raw)
     drawing = _ascii_diagram.drawing(graph, graph["title"], note)
-    path = save_markdown(source, name, heading, note, log=log, drawing=drawing)
+    around, seeds = ("", [])
+    if not drawing:
+        around, seeds = neighbourhood_drawing(graph, focus, note)
+    path = save_markdown(
+        source,
+        name,
+        heading,
+        note,
+        log=log,
+        drawing=drawing or around,
+        drawing_heading="As a drawing" if drawing else "Part of it, as a drawing",
+    )
+    page = save_html(source, name, heading, note, log=log) if path else ""
     return {
         "source": source,
         "graph": graph,
         "path": path,
+        "page": page,
         "note": note,
         "hint": hint,
         "drawing": drawing,
+        "around": around,
+        "focus": focus,
+        "seeds": seeds,
     }
 
 
@@ -437,6 +699,12 @@ def _shape(parts: dict, environ=None, max_chars: int = 0) -> dict:
         else:
             why = "This surface does not draw Mermaid"
         drawing = parts.get("drawing") or ""
+        around = parts.get("around") or ""
+        if around and max_chars and cost(around) > max_chars:
+            around = neighbourhood_drawing(
+                graph, parts.get("focus") or "", parts["note"], max_chars
+            )[0]
+        link = page_link(parts.get("page") or "")
         if drawing and (not max_chars or cost(drawing) <= max_chars):
             show, cut = drawing, 0
             how = (
@@ -449,6 +717,22 @@ def _shape(parts: dict, environ=None, max_chars: int = 0) -> dict:
                     else ""
                 )
             )
+        elif around:
+            show, cut = around, 0
+            how = (
+                f"{why}, and the whole graph is too large to draw in ASCII: `show` is the "
+                "part of it around what the drawing is centred on (named in its first "
+                "line), in ASCII boxes and arrows. Put it in the reply in a code block "
+                "exactly as it is, without redrawing it, and say in one line that it is "
+                "only part of the graph."
+            )
+            if link:
+                how += (
+                    " Then give the user this link to the whole diagram, which opens in "
+                    f"a browser: {link}"
+                )
+            if path:
+                how += f"{named}, which holds the whole graph as Mermaid and as a text map."
         else:
             show, cut = _outline(graph, MAP_MAX_LINES, max_chars, parts["note"])
             how = (
@@ -461,6 +745,11 @@ def _shape(parts: dict, environ=None, max_chars: int = 0) -> dict:
                 )
                 + " Do not draw it as boxes yourself: a drawing by hand loses links."
             )
+            if link:
+                how += (
+                    " Give the user this link to the whole diagram, which opens in a "
+                    f"browser: {link}"
+                )
         how += " Do not paste Mermaid source unless the user asks for it."
         if cut and path:
             how += (
@@ -474,6 +763,7 @@ def _shape(parts: dict, environ=None, max_chars: int = 0) -> dict:
         "nodes": count,
         "edges": len(graph["edges"]),
         "file": path,
+        "page": parts.get("page") or "",
         "show": show,
         "how": how,
     }
@@ -482,32 +772,36 @@ def _shape(parts: dict, environ=None, max_chars: int = 0) -> dict:
     return shown
 
 
-def view(raw, name: str, heading: str, environ=None, max_chars: int = 0, log=None):
+def view(raw, name: str, heading: str, environ=None, max_chars: int = 0, log=None, focus: str = ""):
     """What to show for one CODE result that carries a diagram, or None.
 
     ``show`` is the text to put in the reply (a ``mermaid`` block, or the text
     map), ``file`` the saved Markdown, ``how`` the instruction for the agent,
-    ``truncated`` what the server left out when it cut the graph.
+    ``truncated`` what the server left out when it cut the graph, ``page`` a
+    saved page that draws it in a browser. ``focus`` is the directory a graph
+    too large to draw whole is drawn around (see ``neighbourhood_drawing``).
     ``max_chars`` bounds ``show`` in printed characters: past it a Mermaid
     block becomes the text map and the text map loses lines, since a hook is
     paying for every character on each prompt.
     """
     try:
-        parts = _parts(raw, name, heading, log=log)
+        parts = _parts(raw, name, heading, log=log, focus=focus)
         return _shape(parts, environ, max_chars) if parts else None
     except Exception as exc:
         _note(log, "diagram view", exc)
         return None
 
 
-def _fitted(raw, name: str, heading: str, wrap, limit: int, environ=None, log=None) -> tuple:
+def _fitted(
+    raw, name: str, heading: str, wrap, limit: int, environ=None, log=None, focus: str = ""
+) -> tuple:
     """``(view, text)`` with ``wrap(view)`` inside ``limit`` printed characters.
 
     ``text`` is "" when no cut of the diagram makes it fit; ``view`` is None
     when the result drew nothing.
     """
     try:
-        parts = _parts(raw, name, heading, log=log)
+        parts = _parts(raw, name, heading, log=log, focus=focus)
         if not parts:
             return None, ""
         room = min(limit, INLINE_MAX_CHARS) if limit else INLINE_MAX_CHARS
@@ -559,14 +853,17 @@ def _seed(raw: dict) -> str:
     return ""
 
 
-def attach_views(results, dataset: str, environ=None):
+def attach_views(results, dataset: str, environ=None, cwd: str = ""):
     """Add ``diagram_view`` to every search result that carries a diagram.
 
     ``results`` is the server's answer as parsed JSON and is returned as it
-    came when it is not a list, or when nothing in it was drawn.
+    came when it is not a list, or when nothing in it was drawn. ``cwd``
+    (default: the process's) picks what a graph too large to draw whole is
+    drawn around.
     """
     if not isinstance(results, list):
         return results
+    focus = focus_of(cwd)
     for item in results:
         raw = item.get("raw") if isinstance(item, dict) else None
         if not isinstance(raw, dict):
@@ -575,7 +872,7 @@ def attach_views(results, dataset: str, environ=None):
         seed = _seed(raw)
         name = "-".join(part for part in (dataset, operation, seed) if part)
         heading = f"{operation}: {seed}" if seed else operation
-        shown = view(raw, name, heading, environ=environ)
+        shown = view(raw, name, heading, environ=environ, focus=focus)
         if shown:
             item["diagram_view"] = shown
             if shown.get("file"):
@@ -701,7 +998,9 @@ def _refusal(results) -> str:
 ARCHITECTURE_QUERY = {"operation": "architecture", "diagram": "mermaid"}
 
 
-def architecture_view(dataset: str, label: str, fetch, environ=None, max_chars: int = 0, log=None):
+def architecture_view(
+    dataset: str, label: str, fetch, environ=None, max_chars: int = 0, log=None, focus: str = ""
+):
     """The repository's architecture as a ``view``, or None when there is none to show.
 
     ``fetch(dataset, code_query)`` runs one CODE search and returns the
@@ -725,6 +1024,7 @@ def architecture_view(dataset: str, label: str, fetch, environ=None, max_chars: 
         environ=environ,
         max_chars=max_chars,
         log=log,
+        focus=focus,
     )
 
 
@@ -761,6 +1061,7 @@ def first_look(
     confirm=None,
     log=None,
     limit: int = FIRST_LOOK_RESERVE,
+    focus: str = "",
 ) -> tuple:
     """``(outcome, text)``: the context that has the agent show a repository's architecture once.
 
@@ -819,6 +1120,7 @@ def first_look(
             limit,
             environ=environ,
             log=log,
+            focus=focus,
         )
     if not shown:
         entry = _record(server, dataset, False, now, log=log)
@@ -966,7 +1268,9 @@ def prompt_offer(
         state = _code_graph.find_indexed_repo(cwd, service_url=service_url)
         if not state:
             return {}
-        outcome, text = first_look(state, fetch, environ=environ, confirm=confirm, log=log)
+        outcome, text = first_look(
+            state, fetch, environ=environ, confirm=confirm, log=log, focus=focus_of(cwd)
+        )
         if outcome != "not_owed" and log is not None:
             try:
                 log("first_look", {"outcome": outcome, "dataset": str(state.get("dataset") or "")})

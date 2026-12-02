@@ -2016,7 +2016,9 @@ def _with_first_diagram(result: dict, service_url: str, api_key: str, spec: str)
             )
 
         label = _readable_tail(canonical_spec(spec))
-        shown = _code_diagram.architecture_view(dataset, label, fetch, log=_diagram_log)
+        shown = _code_diagram.architecture_view(
+            dataset, label, fetch, log=_diagram_log, focus=_code_diagram.focus_of()
+        )
         if shown:
             _code_diagram.mark_first_look_shown(server, dataset, log=_diagram_log)
             result["diagram_view"] = shown

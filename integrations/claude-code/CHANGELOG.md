@@ -31,9 +31,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   terminal, which prints Mermaid as source, gets the same graph drawn in ASCII boxes and
   arrows by the plugin: one box per node for a small graph, one per directory for a
   large one named by path. The plugin reads each drawing back and checks it against
-  the graph before showing it; a graph with no drawing (too large, wider than 100
-  columns, or not named by path) gets a text map instead. Every diagram is also saved as a Markdown file under
-  `~/.cognee-plugin/claude-code/diagrams/`. `COGNEE_DIAGRAM_FORMAT` (`mermaid` or
+  the graph before showing it. A graph too large to draw whole (more than 24 boxes, or
+  wider than 100 columns) is drawn around one part of it: what the search was about,
+  else the module holding the session's working directory, else the most-linked node,
+  with as many of its direct neighbours as fit; the first line says so. Only when not
+  even that can be drawn does the terminal get a text map. Every diagram is also saved
+  as a Markdown file under `~/.cognee-plugin/claude-code/diagrams/`, with an HTML page
+  beside it that draws the whole graph in a browser (Mermaid from a CDN; offline, the
+  text map), which Claude links as a `file://` URL. `COGNEE_DIAGRAM_FORMAT` (`mermaid` or
   `text`) overrides the choice. A graph the server cut says how much of it is shown,
   names from the repository reach Claude fenced as data, and a diagram that could not
   be fetched or saved leaves a line in `hook.log` (`code.diagram_error`).
