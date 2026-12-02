@@ -11,6 +11,9 @@ terminal prints its source. This module decides what to hand the agent:
 * ``text_map`` is the same graph as an outline a terminal can read. It is built
   from the server's Mermaid source, the one shape every CODE operation shares,
   so nothing here knows how each operation lays out its result.
+* ``_ascii_diagram.drawing`` is the same graph drawn in ASCII boxes and arrows
+  (by directory, for a large graph named by path). A terminal is shown the
+  drawing when there is one and it fits, else the text map.
 * ``save_markdown`` writes the diagram to a Markdown file under the plugin's
   state directory, never the working tree, for a viewer that draws Mermaid.
 * ``view`` puts those together as the ``diagram_view`` a search result carries.
@@ -34,8 +37,9 @@ Labels in a diagram are text from the repository. In a hook's context they go
 inside a fence, under a line that says they are data, and a text map cuts each
 to ``LABEL_MAX_CHARS``.
 
-Nothing here draws a graph: the picture is the server's, bounded by the server
-(``view`` says so when the server cut it). Stdlib only; no function raises.
+The graph is the server's, bounded by the server (``view`` says so when the
+server cut it); the plugin only draws it again for a terminal. Stdlib only; no
+function raises.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ import re
 import time
 from pathlib import Path
 
+import _ascii_diagram
 import _code_graph
 
 ENV_FORMAT = "COGNEE_DIAGRAM_FORMAT"
@@ -71,8 +76,6 @@ HEADLESS_ENTRYPOINTS = frozenset(
     }
 )
 
-#: A text graph this small can also be redrawn as ASCII boxes without losing links.
-ASCII_MAX_NODES = 12
 #: Lines of a text map shown in chat; the file holds the whole graph.
 MAP_MAX_LINES = 40
 #: Targets named on one line of a text map; the rest are counted.
@@ -336,20 +339,27 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def save_markdown(source: str, name: str, heading: str, note: str = "", log=None) -> str:
-    """Write the diagram and its text map to ``<name>.md``; its path, or "" on failure.
+def save_markdown(
+    source: str, name: str, heading: str, note: str = "", log=None, drawing: str = ""
+) -> str:
+    """Write the diagram, its ASCII drawing and its text map to ``<name>.md``.
 
-    One file per name, replaced each time: the file is the latest picture of
-    that search, not a history. ``note`` says what the server cut, if it did.
+    Its path, or "" on failure. One file per name, replaced each time: the
+    file is the latest picture of that search, not a history. ``note`` says
+    what the server cut, if it did; ``drawing`` is left out when "".
     """
     try:
         outline = text_map(source, max_lines=0, note=note)
         fence = _fence(outline)
         cut = f" The server cut this graph: {note}." if note else ""
+        drawn = ""
+        if drawing:
+            drawn = f"## As a drawing\n\n{_fence(drawing)}text\n{drawing}\n{_fence(drawing)}\n\n"
         body = (
             f"# {heading}\n\n"
             f"Drawn by Cognee from this repository's code graph.{cut}\n\n"
             f"{mermaid_block(source)}\n\n"
+            f"{drawn}"
             f"## As text\n\n{fence}text\n{outline}\n{fence}\n"
         )
         path = diagram_dir() / f"{_slug(name)}.md"
@@ -395,8 +405,16 @@ def _parts(raw, name: str, heading: str, log=None):
     if not graph["nodes"]:
         return None
     note, hint = _server_cut(raw)
-    path = save_markdown(source, name, heading, note, log=log)
-    return {"source": source, "graph": graph, "path": path, "note": note, "hint": hint}
+    drawing = _ascii_diagram.drawing(graph, graph["title"], note)
+    path = save_markdown(source, name, heading, note, log=log, drawing=drawing)
+    return {
+        "source": source,
+        "graph": graph,
+        "path": path,
+        "note": note,
+        "hint": hint,
+        "drawing": drawing,
+    }
 
 
 def _shape(parts: dict, environ=None, max_chars: int = 0) -> dict:
@@ -414,28 +432,36 @@ def _shape(parts: dict, environ=None, max_chars: int = 0) -> dict:
             f"{named}, which holds the same diagram." if path else ""
         )
     else:
-        show, cut = _outline(graph, MAP_MAX_LINES, max_chars, parts["note"])
         if chosen == "mermaid":
             why = "The diagram is too large to put in the reply"
         else:
             why = "This surface does not draw Mermaid"
-        how = (
-            f"{why}: put `show`, a text map of the same graph, in the reply in a code "
-            "block exactly as it is."
-            + (
-                f"{named}, which holds the Mermaid diagram for a viewer that draws it."
-                if path
-                else ""
+        drawing = parts.get("drawing") or ""
+        if drawing and (not max_chars or cost(drawing) <= max_chars):
+            show, cut = drawing, 0
+            how = (
+                f"{why}: put `show`, the same graph drawn in ASCII boxes and arrows, in "
+                "the reply in a code block exactly as it is, without redrawing it."
+                + (
+                    f"{named}, which holds the whole graph as Mermaid and as a text map "
+                    "with every link's name."
+                    if path
+                    else ""
+                )
             )
-            + (
-                " The graph is small: after the map, also draw it as ASCII boxes and "
-                "arrows, using only the nodes and links the map has."
-                if count <= ASCII_MAX_NODES and not cut
-                else " Do not redraw it as ASCII boxes: it is too large to draw without "
-                "losing links."
+        else:
+            show, cut = _outline(graph, MAP_MAX_LINES, max_chars, parts["note"])
+            how = (
+                f"{why}: put `show`, a text map of the same graph, in the reply in a code "
+                "block exactly as it is."
+                + (
+                    f"{named}, which holds the Mermaid diagram for a viewer that draws it."
+                    if path
+                    else ""
+                )
+                + " Do not draw it as boxes yourself: a drawing by hand loses links."
             )
-            + " Do not paste Mermaid source unless the user asks for it."
-        )
+        how += " Do not paste Mermaid source unless the user asks for it."
         if cut and path:
             how += (
                 " The map here is cut to fit. Say in one line that the full map is saved "

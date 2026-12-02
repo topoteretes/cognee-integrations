@@ -65,12 +65,13 @@ to be asked. A result the server drew carries `diagram_view`, the diagram in the
 this session's surface can show:
 
 - `show`: put it in the reply exactly as it is. It is a `mermaid` block where the
-  surface draws Mermaid (the desktop app), and a text map of the same graph where it
-  does not (a terminal prints Mermaid as source).
-- `how`: follow it. For a small graph on a text surface it asks you to also draw the
-  graph as ASCII boxes, from the nodes and links in the map and nothing else.
-- `file`: a Markdown file with the Mermaid diagram and the whole text map, outside
-  the working tree. Name its path so the user can open it in a viewer that draws
+  surface draws Mermaid (the desktop app). Where it does not (a terminal prints
+  Mermaid as source), it is the same graph drawn in ASCII boxes and arrows by the
+  plugin, or a text map of it when there is no drawing. Never draw boxes yourself:
+  a drawing by hand loses links.
+- `how`: follow it.
+- `file`: a Markdown file with the Mermaid diagram, the ASCII drawing and the whole
+  text map, outside the working tree. Name its path so the user can open it in a viewer that draws
   Mermaid.
 - `truncated`: present when the server cut the graph ("showing 80 of 214 nodes"). Say
   so with the diagram. If the user asks for the rest, repeat the search with a larger

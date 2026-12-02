@@ -28,8 +28,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   only once the hook printed it, never while the repository's index is still loading,
   and no diagram request goes to a server the recall holds back from.
 - **A diagram in a form the surface can show.** The desktop app gets a Mermaid block; a
-  terminal, which prints Mermaid as source, gets a text map of the same graph, and
-  ASCII boxes for a small one. Every diagram is also saved as a Markdown file under
+  terminal, which prints Mermaid as source, gets the same graph drawn in ASCII boxes and
+  arrows by the plugin: one box per node for a small graph, one per directory for a
+  large one named by path. The plugin reads each drawing back and checks it against
+  the graph before showing it; a graph with no drawing (too large, wider than 100
+  columns, or not named by path) gets a text map instead. Every diagram is also saved as a Markdown file under
   `~/.cognee-plugin/claude-code/diagrams/`. `COGNEE_DIAGRAM_FORMAT` (`mermaid` or
   `text`) overrides the choice. A graph the server cut says how much of it is shown,
   names from the repository reach Claude fenced as data, and a diagram that could not

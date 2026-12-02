@@ -925,9 +925,10 @@ Mermaid:
 | Surface | In the reply |
 |---|---|
 | Desktop app | A Mermaid diagram |
-| Terminal, and any surface not known to draw Mermaid | A text map of the same graph (each node and what it links to); for a graph of 12 nodes or fewer, Claude also draws ASCII boxes from it |
+| Terminal, and any surface not known to draw Mermaid | The same graph drawn in ASCII boxes and arrows by the plugin: one box per node for 12 nodes or fewer; for a larger graph whose nodes are file paths, one box per directory with its routes and stores inside. When there is no drawing (too large, more than 100 columns wide, or not named by path), a text map of the graph (each node and what it links to) |
 
-Every diagram is also saved as a Markdown file with the Mermaid source under
+Every diagram is also saved as a Markdown file with the Mermaid source, the ASCII drawing
+when there is one, and the text map under
 `~/.cognee-plugin/claude-code/diagrams/` (never in your repository), and Claude names
 its path: open it in an IDE preview or paste it where Mermaid is drawn. One file per
 kind of search and symbol; a later search of the same kind replaces it. A search

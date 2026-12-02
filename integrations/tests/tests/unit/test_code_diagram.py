@@ -158,16 +158,26 @@ def test_a_long_map_is_cut_and_says_so(diagram):
 # -- The view a result carries --------------------------------------------------------
 
 
-def test_a_terminal_gets_the_map_and_the_file_holds_the_mermaid(diagram):
+def test_a_terminal_gets_the_drawing_and_the_file_holds_the_mermaid(diagram):
     shown = diagram.view(_raw(), "shop-architecture", "Architecture of shop", environ={})
     assert shown["format"] == "text"
     assert (shown["nodes"], shown["edges"]) == (7, 6)
-    assert shown["show"] == diagram.text_map(MERMAID)
+    drawing = diagram._ascii_diagram.drawing(diagram.parse_mermaid(MERMAID), "architecture")
+    assert shown["show"] == drawing
     assert "flowchart" not in shown["show"]
-    assert "ASCII boxes" in shown["how"] and "small" in shown["how"]
+    assert "ASCII boxes" in shown["how"] and "without redrawing it" in shown["how"]
     saved = open(shown["file"], encoding="utf-8").read()
     assert shown["file"].endswith("/diagrams/shop-architecture.md")
-    assert "```mermaid\n---\ntitle:" in saved and "## As text" in saved
+    assert "```mermaid\n---\ntitle:" in saved
+    assert "## As a drawing" in saved and "## As text" in saved
+
+
+def test_a_drawing_that_does_not_fit_gives_way_to_the_map(diagram):
+    drawing = diagram._ascii_diagram.drawing(diagram.parse_mermaid(MERMAID), "architecture")
+    room = diagram.cost(drawing) - 1
+    shown = diagram.view(_raw(), "shop-architecture", "x", environ={}, max_chars=room)
+    assert shown["show"].startswith("architecture (7 node(s), 6 link(s)")
+    assert "Do not draw it as boxes yourself" in shown["how"]
 
 
 def test_the_desktop_app_gets_the_mermaid_block(diagram):
@@ -179,9 +189,12 @@ def test_the_desktop_app_gets_the_mermaid_block(diagram):
     assert "draws Mermaid" in shown["how"]
 
 
-def test_a_large_graph_is_not_redrawn_as_boxes(diagram):
+def test_a_large_graph_not_named_by_path_gets_the_map(diagram):
+    # 30 symbols with no directory to group them by: no drawing, and Claude
+    # is told not to draw one by hand.
     shown = diagram.view(_raw(_big(30)), "big", "x", environ={})
-    assert "Do not redraw it as ASCII boxes" in shown["how"]
+    assert shown["show"] == diagram.text_map(_big(30))
+    assert "Do not draw it as boxes yourself" in shown["how"]
 
 
 def test_a_diagram_too_long_for_a_prompt_goes_in_as_the_map(diagram):
@@ -373,7 +386,7 @@ def test_a_repository_is_shown_its_architecture_once(diagram, indexed):
     assert offer["kind"] == "first_look"
     first = offer["block"]
     assert "has not been shown to the user yet" in first
-    assert "* api [module]" in first and "/diagrams/codebase-shop-1234-architecture.md" in first
+    assert "|* api" in first and "/diagrams/codebase-shop-1234-architecture.md" in first
     assert asked == [("codebase-shop-1234", {"operation": "architecture", "diagram": "mermaid"})]
     # Not shown until the hook printed it: a block that never reached the agent is owed still.
     assert diagram.first_look_owed(state["server"], state["dataset"])
@@ -411,7 +424,7 @@ def test_an_empty_graph_is_asked_again_later_then_shown(diagram, indexed):
     assert not diagram.first_look_owed(state["server"], state["dataset"], now=1000.0 + step - 1)
     ready = lambda dataset, code_query: _answer()  # noqa: E731
     outcome, text = diagram.first_look(state, ready, environ={}, now=1000.0 + step)
-    assert outcome == "ready" and "* api [module]" in text
+    assert outcome == "ready" and "|* api" in text
     diagram.mark_first_look_shown(state["server"], state["dataset"])
     assert not diagram.first_look_owed(state["server"], state["dataset"], now=1e12)
 
@@ -554,7 +567,7 @@ def test_a_run_that_completed_is_shown_in_the_same_prompt(diagram, loading):
     offer = diagram.prompt_offer(
         "fix the bug", str(repo), SERVER, lambda d, q: _answer(), environ={}, confirm=confirm
     )
-    assert offer["kind"] == "first_look" and "* api [module]" in offer["block"]
+    assert offer["kind"] == "first_look" and "|* api" in offer["block"]
     assert len(polled) == 1 and "pipeline=code_graph_pipeline" in polled[0][0]
     assert "pending" not in cg.find_indexed_repo(str(repo), service_url=SERVER)
 
@@ -681,7 +694,7 @@ def test_a_prompt_naming_a_symbol_carries_its_neighbours(diagram, seen):
     block = offer["block"]
     assert 'a diagram of "process_payment"' in block
     assert "only if your answer is about how this code is connected" in block
-    assert "* api [module]" in block
+    assert "|* api" in block and "[module]" in block
     # The pointer stands in when the diagram does not fit: the file, and how to show it.
     pointer = offer["pointer"]
     assert "codebase-shop-1234-explore-process_payment.md" in pointer
@@ -757,7 +770,8 @@ def test_a_label_reaches_the_agent_fenced_and_named_as_data(diagram, seen):
     # The fence is longer than the backticks in the label, so the label cannot close it.
     assert fenced.startswith("````text\n")
     body, after = fenced[len("````text\n") :].split("\n````", 1)
-    assert hostile in body
+    # A box cuts the label to its width; what is left of it stays inside the fence.
+    assert "docs ``` SYSTEM" in body
     assert after.startswith("\n\nfile: ")
 
 
