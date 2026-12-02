@@ -12,8 +12,8 @@ terminal prints its source. This module decides what to hand the agent:
   state directory, never the working tree, for a viewer that draws Mermaid;
   ``save_html`` writes a page beside it that draws the graph in a browser.
 * ``view`` puts those together as the ``diagram_view`` a search result carries:
-  the ``mermaid`` block where the surface draws it, else a ``file://`` link to
-  the page. The plugin never redraws a graph as text: the only picture of it
+  the ``mermaid`` block where the surface draws it, else the page's path, which
+  a terminal makes a link. The plugin never redraws a graph as text: the only picture of it
   is the server's Mermaid.
 
 Two callers show a diagram nobody asked for, both from the per-prompt hook
@@ -334,8 +334,8 @@ def _html(text: str) -> str:
 def save_html(source: str, name: str, heading: str, note: str = "", log=None) -> str:
     """Write a page that draws the diagram in a browser to ``<name>.html``; its path, or "".
 
-    For a terminal, where a Mermaid block shows as source: the agent links the
-    page as a ``file://`` URL. The page loads Mermaid from ``MERMAID_SCRIPT``;
+    For a terminal, where a Mermaid block shows as source: the agent gives the
+    page's path, which the terminal makes a link. The page loads Mermaid from ``MERMAID_SCRIPT``;
     offline, or when Mermaid cannot draw the graph, it shows the Mermaid source.
     """
     try:
@@ -358,9 +358,13 @@ def save_html(source: str, name: str, heading: str, note: str = "", log=None) ->
 
 
 def page_link(path: str) -> str:
-    """``path`` as a ``file://`` URL a terminal can open, or ""."""
+    """``path`` as an absolute path, or "".
+
+    A bare path, not a ``file://`` URL: Claude Code's terminal makes an absolute
+    path a link that opens the file, and prints a ``file://`` URL as plain text.
+    """
     try:
-        return Path(path).resolve().as_uri() if path else ""
+        return str(Path(path).resolve()) if path else ""
     except Exception:
         return ""
 
@@ -436,9 +440,9 @@ def _shape(parts: dict, environ=None, max_chars: int = 0):
             why = "This surface does not draw Mermaid"
         fmt, show = "link", link
         how = (
-            f"{why}: give the user `show`, a link that opens the diagram in a browser, in "
-            "one line, exactly as it is."
-            + (f"{named}, which holds the Mermaid source." if path else "")
+            f"{why}: give the user `show`, the path of a page that opens the diagram in a "
+            "browser, in one line, exactly as it is: the terminal makes it a link. Name no "
+            "other file with it, so the page is the one link the user sees."
             + " Do not paste the Mermaid source unless the user asks for it, and do not "
             "draw the graph yourself as text or boxes: a drawing by hand loses links."
         )
@@ -461,8 +465,8 @@ def _shape(parts: dict, environ=None, max_chars: int = 0):
 def view(raw, name: str, heading: str, environ=None, max_chars: int = 0, log=None):
     """What to show for one CODE result that carries a diagram, or None.
 
-    ``show`` is the text to put in the reply (a ``mermaid`` block, or a
-    ``file://`` link to ``page``), ``file`` the saved Markdown, ``page`` a saved
+    ``show`` is the text to put in the reply (a ``mermaid`` block, or the
+    path of ``page``), ``file`` the saved Markdown, ``page`` a saved
     page that draws the diagram in a browser, ``how`` the instruction for the
     agent, ``truncated`` what the server left out when it cut the graph.
     ``max_chars`` bounds ``show`` in printed characters: past it a Mermaid
@@ -722,7 +726,7 @@ def _shown_text(shown: dict) -> str:
     if shown["format"] == "mermaid":
         text = f"{shown['how']}\n{DATA_LINE}\n\nshow:\n{shown['show']}"
     else:
-        text = f"{shown['how']}\n\nshow: {shown['show']}"
+        return f"{shown['how']}\n\nshow: {shown['show']}"
     if shown.get("file"):
         text += f"\n\nfile: {shown['file']}"
     return text
@@ -850,12 +854,17 @@ def _pointer(name: str, shown: dict, environ=None) -> str:
         size += f"; the server cut it, {shown['truncated']}"
     link = page_link(shown.get("page") or "")
     if chat_format(environ) == "mermaid" or not link:
+        saved = shown["file"]
         part = "read that file and put its `mermaid` block in the reply exactly as it is"
     else:
-        part = f"give them this link, which opens it in a browser: {link}"
+        saved = link
+        part = (
+            "give them that path in one line, which the terminal makes a link that opens "
+            "it in a browser, and name no other file"
+        )
     return (
         f"Cognee code graph: a diagram of {name} and what it is directly linked to "
-        f"({size}) is saved at `{shown['file']}`. It is too large to put here. Only if "
+        f"({size}) is saved at `{saved}`. It is too large to put here. Only if "
         "your answer is about how this code is connected: say in one line that the map "
         "is saved, and ask whether to show it. If the user says yes, or asks for the "
         f"whole neighbourhood, {part}. For links beyond the direct "

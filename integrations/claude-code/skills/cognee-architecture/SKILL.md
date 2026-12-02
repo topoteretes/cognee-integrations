@@ -66,11 +66,13 @@ this session's surface can show:
 
 - `show`: put it in the reply exactly as it is. It is a `mermaid` block where the
   surface draws Mermaid (the desktop app). Where it does not (a terminal prints
-  Mermaid as source), it is a `file://` link to `page`: give it in one line. Never
+  Mermaid as source), it is the path of `page`, which the terminal makes a link: give
+  it in one line, and name no other file with it. Never
   redraw the graph as text or boxes yourself: a drawing by hand loses links.
 - `how`: follow it.
-- `file`: a Markdown file with the Mermaid diagram, outside the working tree. Name its
-  path so the user can open it in a viewer that draws Mermaid.
+- `file`: a Markdown file with the Mermaid diagram, outside the working tree. Name it
+  only where `show` is a `mermaid` block, or when the user asks for the source: in a
+  terminal, a second path draws the click away from the page.
 - `page`: an HTML page beside `file` that draws the diagram in a browser.
 - `truncated`: present when the server cut the graph ("showing 80 of 214 nodes"). Say
   so with the diagram. If the user asks for the rest, repeat the search with a larger

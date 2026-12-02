@@ -925,14 +925,14 @@ Mermaid:
 | Surface | In the reply |
 |---|---|
 | Desktop app | A Mermaid diagram |
-| Terminal, and any surface not known to draw Mermaid | A `file://` link to a page that draws the Mermaid diagram in a browser |
+| Terminal, and any surface not known to draw Mermaid | The path of a page that draws the Mermaid diagram in a browser (the terminal makes it a link) |
 
 The plugin never redraws a graph as text: the only picture of it is the server's
 Mermaid. Every diagram is saved as a Markdown file with the Mermaid source under
-`~/.cognee-plugin/claude-code/diagrams/` (never in your repository), and Claude names
-its path: open it in an IDE preview or paste it where Mermaid is drawn. Beside it is an
-HTML page of the same name that draws the graph in a browser, with zoom; that page is
-the link a terminal gets. The page loads Mermaid from `cdn.jsdelivr.net`; offline, it
+`~/.cognee-plugin/claude-code/diagrams/` (never in your repository): open it in an IDE
+preview or paste it where Mermaid is drawn. Beside it is an HTML page of the same name
+that draws the graph in a browser, with zoom; in a terminal, that page is the one path
+Claude gives you. The page loads Mermaid from `cdn.jsdelivr.net`; offline, it
 shows the Mermaid source. One file per
 kind of search and symbol; a later search of the same kind replaces it. A search
 result names the file instead of carrying the Mermaid source a second time.

@@ -24,6 +24,7 @@ either way. These tests pin:
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -145,8 +146,11 @@ def test_a_terminal_gets_a_link_to_the_page_and_the_file_holds_the_mermaid(diagr
     assert (shown["nodes"], shown["edges"]) == (7, 6)
     assert shown["page"].endswith("/diagrams/shop-architecture.html")
     assert shown["show"] == diagram.page_link(shown["page"])
-    assert shown["show"].startswith("file://")
+    # A bare path: the terminal makes it a link, and prints a file:// URL as plain text.
+    assert shown["show"].startswith("/") and "file://" not in shown["show"]
     assert "opens the diagram in a browser" in shown["how"]
+    # The Markdown file goes unnamed, so the page is the one link the user sees.
+    assert shown["file"] not in shown["how"] and "Name no other file" in shown["how"]
     assert "do not draw the graph yourself" in shown["how"]
     saved = open(shown["file"], encoding="utf-8").read()
     assert shown["file"].endswith("/diagrams/shop-architecture.md")
@@ -352,8 +356,9 @@ def test_a_repository_is_shown_its_architecture_once(diagram, indexed):
     assert offer["kind"] == "first_look"
     first = offer["block"]
     assert "has not been shown to the user yet" in first
-    assert "file://" in first and "/diagrams/codebase-shop-1234-architecture.html" in first
-    assert "/diagrams/codebase-shop-1234-architecture.md" in first
+    assert "/diagrams/codebase-shop-1234-architecture.html" in first
+    assert "file://" not in first
+    assert "/diagrams/codebase-shop-1234-architecture.md" not in first
     assert asked == [("codebase-shop-1234", {"operation": "architecture", "diagram": "mermaid"})]
     # Not shown until the hook printed it: a block that never reached the agent is owed still.
     assert diagram.first_look_owed(state["server"], state["dataset"])
@@ -377,7 +382,7 @@ def test_the_architecture_fits_the_room_the_hook_keeps_for_it(diagram, indexed):
         assert offer["kind"] == "first_look"
         assert diagram.cost(offer["block"]) <= diagram.FIRST_LOOK_RESERVE
         # Too large for the room even where Mermaid is drawn: the page's link.
-        assert "file://" in offer["block"] and "flowchart" not in offer["block"]
+        assert "-architecture.html" in offer["block"] and "flowchart" not in offer["block"]
         assert "/diagrams/codebase-shop-1234-architecture.html" in offer["block"]
     assert diagram.first_look_expected(str(repo), SERVER, environ={})
     assert not diagram.first_look_expected(str(repo), "https://other.example", environ={})
@@ -392,7 +397,7 @@ def test_an_empty_graph_is_asked_again_later_then_shown(diagram, indexed):
     assert not diagram.first_look_owed(state["server"], state["dataset"], now=1000.0 + step - 1)
     ready = lambda dataset, code_query: _answer()  # noqa: E731
     outcome, text = diagram.first_look(state, ready, environ={}, now=1000.0 + step)
-    assert outcome == "ready" and "file://" in text
+    assert outcome == "ready" and "-architecture.html" in text
     diagram.mark_first_look_shown(state["server"], state["dataset"])
     assert not diagram.first_look_owed(state["server"], state["dataset"], now=1e12)
 
@@ -535,7 +540,7 @@ def test_a_run_that_completed_is_shown_in_the_same_prompt(diagram, loading):
     offer = diagram.prompt_offer(
         "fix the bug", str(repo), SERVER, lambda d, q: _answer(), environ={}, confirm=confirm
     )
-    assert offer["kind"] == "first_look" and "file://" in offer["block"]
+    assert offer["kind"] == "first_look" and "-architecture.html" in offer["block"]
     assert len(polled) == 1 and "pipeline=code_graph_pipeline" in polled[0][0]
     assert "pending" not in cg.find_indexed_repo(str(repo), service_url=SERVER)
 
@@ -695,15 +700,17 @@ def test_a_prompt_naming_a_symbol_carries_its_neighbours(diagram, seen):
     block = offer["block"]
     assert 'a diagram of "process_payment"' in block
     assert "only if your answer is about how this code is connected" in block
-    assert "file://" in block and "codebase-shop-1234-explore-process_payment.html" in block
+    assert "codebase-shop-1234-explore-process_payment.html" in block
+    assert "codebase-shop-1234-explore-process_payment.md" not in block
     # The pointer stands in when the diagram does not fit: the file, and how to show it.
     pointer = offer["pointer"]
-    assert "codebase-shop-1234-explore-process_payment.md" in pointer
+    assert "codebase-shop-1234-explore-process_payment.html" in pointer
+    assert "codebase-shop-1234-explore-process_payment.md" not in pointer
     assert "ask whether to show it" in pointer and "opens it in a browser" in pointer
     assert "(6 node(s), 6 link(s))" in pointer  # the symbol itself is not a neighbour
     assert len(pointer) < 1200
     path = pointer.split("saved at `", 1)[1].split("`", 1)[0]
-    assert "```mermaid" in open(path, encoding="utf-8").read()
+    assert path.endswith(".html") and os.path.isfile(path)
 
 
 def test_a_symbol_is_offered_once_a_session_and_again_after_a_reindex(diagram, seen):
@@ -787,7 +794,7 @@ def test_a_label_reaches_the_agent_fenced_and_named_as_data(diagram, seen):
     assert after.startswith("\n\nfile: ")
     # A terminal gets the link: no label reaches the agent at all.
     link = diagram.prompt_offer("process_payment", str(seen), SERVER, fetch, environ={})
-    assert "file://" in link["block"] and "SYSTEM" not in link["block"]
+    assert ".html" in link["block"] and "SYSTEM" not in link["block"]
 
 
 # -- The prompt hook ------------------------------------------------------------------

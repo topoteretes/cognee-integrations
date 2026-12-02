@@ -30,8 +30,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   only once the hook printed it, never while the repository's index is still loading,
   and no diagram request goes to a server the recall holds back from.
 - **A diagram in a form the surface can show.** The desktop app gets a Mermaid block; a
-  terminal, which prints Mermaid as source, gets a `file://` link to a page that draws
-  the diagram in a browser. The plugin never redraws a graph as text. Every diagram is
+  terminal, which prints Mermaid as source, gets the path of a page that draws the
+  diagram in a browser, which the terminal makes a link (it prints a `file://` URL as
+  plain text), and no other file named beside it. The plugin never redraws a graph as text. Every diagram is
   saved under `~/.cognee-plugin/claude-code/diagrams/` as a Markdown file with the
   Mermaid source and an HTML page beside it (Mermaid from a CDN; offline, the page
   shows the source). `COGNEE_DIAGRAM_FORMAT` (`mermaid` or `link`) overrides the

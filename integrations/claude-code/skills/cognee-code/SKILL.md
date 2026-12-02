@@ -146,8 +146,9 @@ match). With it, pick one exact operation:
 `impact_analysis`, `architecture` and `insights` the search asks the server to draw
 the result, and the result carries `diagram_view`. Show it with your answer: put
 `show` in the reply exactly as it is (a `mermaid` block on a surface that draws
-Mermaid, a `file://` link to a page that draws it on one that does not), follow `how`,
-and name `file`, the saved Mermaid diagram. When the result has `truncated`, the server cut
+Mermaid, the path of a page that draws it on one that does not, which the terminal
+makes a link), and follow `how`. Name `file`, the saved Mermaid diagram, only beside a
+`mermaid` block or when the user asks for the source. When the result has `truncated`, the server cut
 the graph: say so, and repeat the search with a larger `max_nodes` if the user asks
 for the rest. A listing (`query_facts`) and `delta` have no diagram. See the
 `cognee-architecture` skill for the details, and for a diagram the prompt's context
