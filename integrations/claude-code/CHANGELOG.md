@@ -26,24 +26,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **An unasked diagram stays inside what a hook may add to a prompt.** The architecture
   diagram is fitted to 3,000 characters, which the recall leaves free on that one
   prompt; a symbol's neighbours take the room the recall left, or the context names
-  the saved file and Claude offers to show the map from it. A diagram counts as shown
+  the saved file and Claude offers to show the diagram from it. A diagram counts as shown
   only once the hook printed it, never while the repository's index is still loading,
   and no diagram request goes to a server the recall holds back from.
 - **A diagram in a form the surface can show.** The desktop app gets a Mermaid block; a
-  terminal, which prints Mermaid as source, gets the same graph drawn in ASCII boxes and
-  arrows by the plugin: one box per node for a small graph, one per directory for a
-  large one named by path. The plugin reads each drawing back and checks it against
-  the graph before showing it. A graph too large to draw whole (more than 24 boxes, or
-  wider than 100 columns) is drawn around one part of it: what the search was about,
-  else the module holding the session's working directory, else the most-linked node,
-  with as many of its direct neighbours as fit; the first line says so. Only when not
-  even that can be drawn does the terminal get a text map. Every diagram is also saved
-  as a Markdown file under `~/.cognee-plugin/claude-code/diagrams/`, with an HTML page
-  beside it that draws the whole graph in a browser (Mermaid from a CDN; offline, the
-  text map), which Claude links as a `file://` URL. `COGNEE_DIAGRAM_FORMAT` (`mermaid` or
-  `text`) overrides the choice. A graph the server cut says how much of it is shown,
-  names from the repository reach Claude fenced as data, and a diagram that could not
-  be fetched or saved leaves a line in `hook.log` (`code.diagram_error`).
+  terminal, which prints Mermaid as source, gets a `file://` link to a page that draws
+  the diagram in a browser. The plugin never redraws a graph as text. Every diagram is
+  saved under `~/.cognee-plugin/claude-code/diagrams/` as a Markdown file with the
+  Mermaid source and an HTML page beside it (Mermaid from a CDN; offline, the page
+  shows the source). `COGNEE_DIAGRAM_FORMAT` (`mermaid` or `link`) overrides the
+  choice. A graph the server cut says how much of it is shown, names from the
+  repository reach Claude fenced as data, and a diagram that could not be fetched or
+  saved leaves a line in `hook.log` (`code.diagram_error`).
 
 ### Fixed
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The

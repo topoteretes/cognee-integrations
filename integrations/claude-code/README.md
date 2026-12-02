@@ -911,9 +911,9 @@ without being asked:
   server, sent beside the recall, the first time a session names the symbol; the same
   symbol is not offered again until the conversation is compacted or cleared, or the
   repository is indexed again. The diagram takes only the room the recalled memory
-  left. When it does not fit, or the diagram has more than 20 nodes, the context
-  names the saved file instead, and Claude offers to show the map and reads it from
-  that file when you say yes.
+  left. When a Mermaid block does not fit, or has more than 20 nodes, the context
+  names the saved file instead, and Claude offers to show the diagram and reads it
+  from that file when you say yes.
 
 No diagram request goes to a server that is failing: one the plugin has recorded as
 unreachable or erroring, or one the recall's circuit breaker is open for. A slow
@@ -925,31 +925,30 @@ Mermaid:
 | Surface | In the reply |
 |---|---|
 | Desktop app | A Mermaid diagram |
-| Terminal, and any surface not known to draw Mermaid | The same graph drawn in ASCII boxes and arrows by the plugin: one box per node for 12 nodes or fewer; for a larger graph whose nodes are file paths, one box per directory with its routes and stores inside. A graph too large to draw whole is drawn around one part of it (what the search was about, else the module holding your working directory, else the most-linked node) with as many direct neighbours as fit, and Claude links the page with the whole graph. When not even that can be drawn, a text map of the graph (each node and what it links to) |
+| Terminal, and any surface not known to draw Mermaid | A `file://` link to a page that draws the Mermaid diagram in a browser |
 
-Every diagram is also saved as a Markdown file with the Mermaid source, the ASCII drawing
-when there is one, and the text map under
+The plugin never redraws a graph as text: the only picture of it is the server's
+Mermaid. Every diagram is saved as a Markdown file with the Mermaid source under
 `~/.cognee-plugin/claude-code/diagrams/` (never in your repository), and Claude names
 its path: open it in an IDE preview or paste it where Mermaid is drawn. Beside it is an
-HTML page of the same name that draws the whole graph in a browser; in a terminal,
-Claude gives it as a `file://` link. The page loads Mermaid from `cdn.jsdelivr.net`;
-offline, it shows the text map. One file per
+HTML page of the same name that draws the graph in a browser, with zoom; that page is
+the link a terminal gets. The page loads Mermaid from `cdn.jsdelivr.net`; offline, it
+shows the Mermaid source. One file per
 kind of search and symbol; a later search of the same kind replaces it. A search
 result names the file instead of carrying the Mermaid source a second time.
 
 The server draws a bounded number of nodes (80 for the architecture, 100 for a
 symbol's neighbourhood). When it cut a graph, the diagram says so ("showing 80 of 214
 nodes"), and Claude can repeat the search with a larger `max_nodes` when you ask for
-the rest. A text map in the chat is bounded too: 40 lines, each name cut at 80
-characters; the file holds the whole map.
+the rest.
 
 The names in a diagram come from the repository's code. In the context of a prompt
-they are inside a code fence, under a line that says they are data and not
-instructions.
+a Mermaid block is inside a code fence, under a line that says they are data and not
+instructions; a link carries none of them.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_DIAGRAM_FORMAT` | unset | `mermaid`: prefer the Mermaid block; a diagram too large for a prompt's context comes as a text map, or as its saved file · `text`: always the text map · unset: decided by the surface (`CLAUDE_CODE_ENTRYPOINT`) |
+| `COGNEE_DIAGRAM_FORMAT` | unset | `mermaid`: prefer the Mermaid block; a diagram too large for a prompt's context comes as the link to its page · `link` (or the older `text`): always the link · unset: decided by the surface (`CLAUDE_CODE_ENTRYPOINT`) |
 | `COGNEE_CODE_DIAGRAMS` | on | `off`: no diagram nobody asked for: not once per repository, not with a prompt that names a symbol, not with an index result, and no request for one. A code-graph search you ask for keeps its diagram |
 
 Diagrams need a cognee server that draws them; an older server ignores the request

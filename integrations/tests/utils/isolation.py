@@ -58,7 +58,6 @@ ISOLATED_MODULES = (
     "_context_cache",
     "_remember_http",
     "_code_graph",
-    "_ascii_diagram",
     "_code_diagram",
     "_coding_memory",
     "_observer",
