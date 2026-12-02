@@ -537,7 +537,7 @@ def _recorded_connection(service_url: str) -> tuple:
 
 
 #: Characters of the injection budget kept free on this prompt for something
-#: added after the recall is fitted (the architecture diagram, SDK-1885).
+#: added after the recall is fitted (a code-graph diagram note, SDK-1885).
 _context_reserve = 0
 
 
@@ -1540,35 +1540,28 @@ def _appended(output: dict | None, block: str) -> dict:
 
 
 def _with_diagram(output: dict | None, offer) -> tuple:
-    """``(output, form)``: ``output`` with the offered diagram after the recalled context.
+    """``(output, form)``: ``output`` with the offered diagram note after the recalled context.
 
-    ``form`` says what went in: ``block`` (the diagram), ``pointer`` (the saved
-    file and how to show it, when the diagram does not fit), or "" (nothing:
-    no offer, or no room). The printed output never passes the injection
-    limit: past it Claude Code replaces the hook's context with a file and a
-    short preview, and the recalled memory would be lost with the diagram.
+    The note names a saved diagram and says how to show it; no diagram goes
+    into the context. ``form`` is ``block`` when the note went in, "" when it
+    did not (no offer, or no room). The printed output never passes the
+    injection limit: past it Claude Code replaces the hook's context with a
+    file and a short preview, and the recalled memory would be lost with it.
     """
-    if isinstance(offer, str):  # a bare block
-        offer = {"kind": "block", "block": offer, "pointer": ""}
-    if not isinstance(offer, dict) or not offer:
+    if not isinstance(offer, dict) or not offer.get("block"):
         return output, ""
-    for form in ("block", "pointer"):
-        text = str(offer.get(form) or "")
-        if not text:
-            continue
-        candidate = _appended(output, text)
-        if len(json.dumps(candidate)) + 1 <= injection_limit():
-            hook_log(
-                "code_diagram_offered",
-                {"chars": len(text), "form": form, "kind": str(offer.get("kind") or "")},
-            )
-            return candidate, form
-    hook_log("code_diagram_skipped", {"reason": "no_room", "kind": str(offer.get("kind") or "")})
+    text = str(offer["block"])
+    kind = str(offer.get("kind") or "")
+    candidate = _appended(output, text)
+    if len(json.dumps(candidate)) + 1 <= injection_limit():
+        hook_log("code_diagram_offered", {"chars": len(text), "form": "block", "kind": kind})
+        return candidate, "block"
+    hook_log("code_diagram_skipped", {"reason": "no_room", "kind": kind})
     return output, ""
 
 
 def _diagram_delivered(offer: dict) -> None:
-    """After the hook printed an offered diagram: it now counts as shown."""
+    """After the hook printed an offered diagram note: it now counts as shown."""
     try:
         import _code_diagram
 
@@ -1581,20 +1574,39 @@ def _diagram_delivered(offer: dict) -> None:
         hook_log("code_diagram_error", {"step": "delivery record", "error": str(exc)[:200]})
 
 
-def _reserve_for_first_look(cwd: str) -> int:
-    """Characters to keep out of the recall's budget for the architecture diagram.
+def _diagram_dropped(offer: dict) -> None:
+    """A note fetched but left out for lack of room: not fetched again on every prompt.
 
-    Set before the recall starts, from local state alone: the diagram is found
+    A symbol counts as offered for the session; a first look counts as one of
+    its attempts.
+    """
+    try:
+        import _code_diagram
+
+        _code_diagram.dropped(offer, log=_diagram_log)
+        if offer.get("key"):
+            from _injection_ledger import add_diagram_key
+
+            add_diagram_key(get_session_key(), str(offer["key"]))
+    except Exception as exc:
+        hook_log("code_diagram_error", {"step": "drop record", "error": str(exc)[:200]})
+
+
+def _reserve_for_diagram_note(prompt: str, cwd: str) -> int:
+    """Characters to keep out of the recall's budget for a diagram note.
+
+    Set before the recall starts, from local state alone, and only on a prompt
+    that may carry a note (``_code_diagram.note_expected``): the note is found
     beside the recall, and the two must fit in one hook output together.
     """
     try:
         import _code_diagram
 
         service_url = str(resolve_runtime_mode().get("base_url") or "")
-        if _code_diagram.first_look_expected(cwd, service_url) and not _diagram_trouble(
-            service_url
-        ):
-            return _code_diagram.FIRST_LOOK_RESERVE
+        if _diagram_trouble(service_url):
+            return 0
+        if _code_diagram.note_expected(prompt, cwd, service_url, offered=_offered_diagrams()):
+            return _code_diagram.NOTE_RESERVE
     except Exception as exc:
         hook_log("code_diagram_error", {"step": "reserve", "error": str(exc)[:200]})
     return 0
@@ -1663,7 +1675,7 @@ def main():
     notice = str(notice_output.get("hookSpecificOutput", {}).get("additionalContext") or "")
     output = None
     global _context_reserve
-    _context_reserve = _reserve_for_first_look(cwd)
+    _context_reserve = _reserve_for_diagram_note(prompt, cwd)
     diagram = _start_diagram_lookup(prompt, cwd)
     try:
         with quiet_hook_output("session-context-lookup"):
@@ -1680,6 +1692,8 @@ def main():
         print(json.dumps(output))
     if form:
         _diagram_delivered(offer)
+    elif offer:
+        _diagram_dropped(offer)
 
 
 if __name__ == "__main__":

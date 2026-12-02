@@ -210,11 +210,30 @@ def _cli_recall(*args: str) -> str:
     return ran.stdout
 
 
-def _with_diagram_views(recall_json: str, dataset: str) -> str:
+def _diagram_log(kind: str, detail: dict) -> None:
+    """A diagram that could not be saved, in the hook log beside the hooks' own lines."""
+    try:
+        from _plugin_common import hook_log
+
+        hook_log(
+            "code_diagram_error",
+            {
+                "step": str(detail.get("step") or kind),
+                "error": str(detail.get("error") or "")[:200],
+                "source": "search",
+            },
+        )
+    except Exception:
+        pass
+
+
+def _with_diagram_views(recall_json: str, dataset: str, code_query: str = "") -> str:
     """The answer with a ``diagram_view`` on each result the server drew (SDK-1885).
 
     ``diagram_view`` is the diagram in the form this session's surface shows:
-    see ``_code_diagram.view``. Any failure leaves the answer as it came.
+    see ``_code_diagram.view``. The saved files are named after ``code_query``,
+    the request that was sent. Any failure leaves the answer as it came and
+    leaves a ``code.diagram_error`` line in the hook log.
     """
     try:
         import _code_diagram
@@ -223,11 +242,14 @@ def _with_diagram_views(recall_json: str, dataset: str) -> str:
         if not isinstance(results, list):
             return recall_json
         before = sum("diagram_view" in item for item in results if isinstance(item, dict))
-        results = _code_diagram.attach_views(results, dataset)
+        results = _code_diagram.attach_views(
+            results, dataset, code_query=code_query, log=_diagram_log
+        )
         after = sum("diagram_view" in item for item in results if isinstance(item, dict))
         return json.dumps(results) if after > before else recall_json
     except Exception as exc:
         print(f"[cognee-search] diagram not prepared: {exc}", file=sys.stderr)
+        _diagram_log("error", {"step": "search result diagram", "error": str(exc)})
         return recall_json
 
 
@@ -360,7 +382,7 @@ def main(argv: list[str]) -> int:
         try:
             import _code_diagram
 
-            code_query, _asked = _code_diagram.ask_for_diagram(code_query)
+            code_query, _ = _code_diagram.ask_for_diagram(code_query)
         except Exception as exc:
             print(f"[cognee-search] no diagram asked for: {exc}", file=sys.stderr)
 
@@ -376,7 +398,7 @@ def main(argv: list[str]) -> int:
     if recall_json and recall_json != UNREACHABLE:
         # Server answered — authoritative, even if the result is empty.
         if mode == "code":
-            recall_json = _with_diagram_views(recall_json, dataset)
+            recall_json = _with_diagram_views(recall_json, dataset, code_query)
         print(recall_json)
         return 0
     if mode == "code" or foreign:

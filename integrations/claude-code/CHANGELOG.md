@@ -23,21 +23,26 @@ project adheres to [Semantic Versioning](https://semver.org/).
   connected. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
   indexed again after its dataset and the plugin's record of it were deleted is shown
   the diagram again, though the new graph has the old one's dataset name.
-- **An unasked diagram stays inside what a hook may add to a prompt.** The architecture
-  diagram is fitted to 3,000 characters, which the recall leaves free on that one
-  prompt; a symbol's neighbours take the room the recall left, or the context names
-  the saved file and Claude offers to show the diagram from it. A diagram counts as shown
-  only once the hook printed it, never while the repository's index is still loading,
-  and no diagram request goes to a server the recall holds back from.
-- **A diagram in a form the surface can show.** The desktop app gets a Mermaid block; a
-  terminal, which prints Mermaid as source, gets the path of a page that draws the
-  diagram in a browser, which the terminal makes a link (it prints a `file://` URL as
-  plain text), and no other file named beside it. The plugin never redraws a graph as text. Every diagram is
-  saved under `~/.cognee-plugin/claude-code/diagrams/` as a Markdown file with the
+- **An unasked diagram reaches the prompt as a short note, never as the diagram.** The
+  note names the saved diagram and says how to show it, so it costs about the same for
+  any graph and no name from the repository enters the prompt's context. On a prompt
+  that may carry a note (the architecture is owed, or the prompt names a symbol not yet
+  offered this session), the recall leaves 900 characters free for it; every other
+  prompt keeps the whole budget. A note left out for lack of room is not fetched again
+  on every prompt. A diagram counts as shown only once the hook printed its note, never
+  while the repository's index is still loading, and no diagram request goes to a
+  server the recall holds back from.
+- **A diagram in a form the surface can show.** The desktop app gets a Mermaid block:
+  Claude reads it from the saved Markdown file for an unasked diagram, and finds it in
+  the result of a search. A terminal, which prints Mermaid as source, gets the path of a
+  page that draws the diagram in a browser, which the terminal makes a link (it prints a
+  `file://` URL as plain text), and no other file named beside it. The plugin never
+  redraws a graph as text. Every diagram is saved, in a file named after the request
+  that drew it, under `~/.cognee-plugin/claude-code/diagrams/` as a Markdown file with the
   Mermaid source and an HTML page beside it (Mermaid from a CDN; offline, the page
   shows the source). `COGNEE_DIAGRAM_FORMAT` (`mermaid` or `link`) overrides the
-  choice. A graph the server cut says how much of it is shown, names from the
-  repository reach Claude fenced as data, and a diagram that could not be fetched or
+  choice. A graph the server cut says how much of it is shown, Claude is told that the
+  names in a saved diagram are data, and a diagram that could not be fetched or
   saved leaves a line in `hook.log` (`code.diagram_error`).
 
 ### Fixed

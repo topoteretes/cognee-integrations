@@ -191,7 +191,9 @@ code lane automatically when your prompt mentions an identifier-shaped token
 (`process_payment`, `UserService`, `billing/api.py`) — the facts appear in the
 injected context as `=== Code graph facts ===`. No action needed.
 
-The same prompt may also get a diagram of that symbol's direct neighbours, with a
-line saying when to show it: only when your answer is about how the code is
-connected. And once per indexed repository, the context carries its architecture
-diagram with the instruction to show it at the start of your reply.
+The same prompt may also get a note about a saved diagram of that symbol's direct
+neighbours, saying when to show it (only when your answer is about how the code is
+connected) and how. And once per indexed repository, the context carries a note about
+its saved architecture diagram, with the instruction to show it at the start of your
+reply. The note never holds the diagram: follow it to read the saved file or give the
+page's path.
