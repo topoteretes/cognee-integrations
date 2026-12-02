@@ -12,6 +12,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **The code graph's diagrams are shown without being asked (SDK-1885).** Once per
+  indexed repository, Claude shows its architecture diagram: after the first index, or
+  with the first prompt once the graph is ready; a repository indexed earlier gets it
+  once too. A code-graph search whose answer is a graph (`explore`, `traverse`,
+  `find_path`, `impact_analysis`, `architecture`, `insights`) comes back with its
+  diagram, and a prompt that names a symbol in an indexed repository carries that
+  symbol's neighbours, shown when the answer is about how the code is connected.
+- **A diagram in a form the surface can show.** The desktop app gets a Mermaid block; a
+  terminal, which prints Mermaid as source, gets a text map of the same graph, and
+  ASCII boxes for a small one. Every diagram is also saved as a Markdown file under
+  `~/.cognee-plugin/claude-code/diagrams/`. `COGNEE_DIAGRAM_FORMAT` (`mermaid` or
+  `text`) overrides the choice.
+
 ### Fixed
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every

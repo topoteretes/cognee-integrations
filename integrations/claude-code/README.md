@@ -887,6 +887,47 @@ Indexing writes enola's snapshot into the indexed repository itself, at
 your global excludes; the plugin's change detection already ignores it, so the
 indexer's own output never triggers a re-index.
 
+### Diagrams
+
+The server can draw a code search as a Mermaid diagram, and the plugin shows it
+without being asked:
+
+- **Once per repository.** After a repository's first index, Claude shows its
+  architecture diagram (modules, routes, storage, services and how they depend on each
+  other). If the index is still running, the diagram comes with the first prompt after
+  it is ready. A repository indexed before this feature gets it once too. After that
+  it is shown only when you ask (`cognee-architecture`).
+- **With code-graph searches.** A search whose answer is a graph (`explore`,
+  `traverse`, `find_path`, `impact_analysis`, `architecture`, `insights`) comes back
+  with its diagram.
+- **With a prompt that names a symbol.** In an indexed repository, the context also
+  carries a diagram of that symbol's direct neighbours. Claude shows it only when the
+  answer is about how the code is connected. This is one more request on those
+  prompts, sent beside the recall.
+
+What you see depends on where the session runs, because not every surface draws
+Mermaid:
+
+| Surface | In the reply |
+|---|---|
+| Desktop app | A Mermaid diagram |
+| Terminal, and any surface not known to draw Mermaid | A text map of the same graph (each node and what it links to); for a graph of 12 nodes or fewer, Claude also draws ASCII boxes from it |
+
+Every diagram is also saved as a Markdown file with the Mermaid source under
+`~/.cognee-plugin/claude-code/diagrams/` (never in your repository), and Claude names
+its path: open it in an IDE preview or paste it where Mermaid is drawn. One file per
+search, replaced when the search runs again.
+
+| Env var | Default | Effect |
+|---|---|---|
+| `COGNEE_DIAGRAM_FORMAT` | unset | `mermaid`: always put the Mermaid block in the reply · `text`: always the text map · unset: decided by the surface (`CLAUDE_CODE_ENTRYPOINT`) |
+
+Diagrams need a cognee server that draws them; a search on an older server is sent
+again without the request and answers as before. Nothing is shown unasked in a run
+with nobody reading (`claude -p`, the Agent SDK, CI). While
+[coding memory](#coding-memory-opt-in) is on, which leaves the code graph alone, only a
+search you ask for comes with its diagram.
+
 ### What the graph reflects: working tree vs. pushed commits
 
 **The freshness model differs by where the server runs.** This is a property of the

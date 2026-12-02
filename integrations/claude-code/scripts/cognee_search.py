@@ -13,7 +13,10 @@ Usage:
            '{"operation": "impact_analysis", "targets": ["process_payment"]}'
            (operations: query_facts, explore, traverse, find_path,
            impact_analysis, delta). The repository's own code dataset is
-           resolved from the current directory automatically.
+           resolved from the current directory automatically. An operation
+           whose answer is a graph is also drawn: its result carries
+           ``diagram_view`` (see ``_code_diagram``), the diagram as this
+           session's surface can show it, and the path of its Markdown file.
 --dataset: override the dataset to search (default: the recall mode decides —
            auto names no dataset and the server routes the search, pinned
            uses the plugin dataset; --code uses the current repo's code
@@ -207,6 +210,41 @@ def _cli_recall(*args: str) -> str:
     return ran.stdout
 
 
+def _refused(recall_json: str) -> bool:
+    """Whether the server answered a request with a client error (a 4xx envelope)."""
+    try:
+        answer = json.loads(recall_json) if recall_json else None
+    except ValueError:
+        return False
+    if not isinstance(answer, dict) or not answer.get("error"):
+        return False
+    try:
+        return 400 <= int(answer.get("status") or 0) < 500
+    except (TypeError, ValueError):
+        return False
+
+
+def _with_diagram_views(recall_json: str, dataset: str) -> str:
+    """The answer with a ``diagram_view`` on each result the server drew (SDK-1885).
+
+    ``diagram_view`` is the diagram in the form this session's surface shows:
+    see ``_code_diagram.view``. Any failure leaves the answer as it came.
+    """
+    try:
+        import _code_diagram
+
+        results = json.loads(recall_json)
+        if not isinstance(results, list):
+            return recall_json
+        before = sum("diagram_view" in item for item in results if isinstance(item, dict))
+        results = _code_diagram.attach_views(results, dataset)
+        after = sum("diagram_view" in item for item in results if isinstance(item, dict))
+        return json.dumps(results) if after > before else recall_json
+    except Exception as exc:
+        print(f"[cognee-search] diagram not prepared: {exc}", file=sys.stderr)
+        return recall_json
+
+
 def main(argv: list[str]) -> int:
     rt = _runtime()
     # The launch's active dataset, by name and by every UUID graph recall spans
@@ -329,6 +367,17 @@ def main(argv: list[str]) -> int:
     # cognee >= 1.6.0, and through the sync bridge before that).
     scope = '["code"]' if mode == "code" else '["graph"]'
 
+    # A code search whose answer is a graph also asks the server to draw it
+    # (SDK-1885). The query as it came is kept for a server that refuses the key.
+    plain_code_query, asked_diagram = code_query, False
+    if mode == "code":
+        try:
+            import _code_diagram
+
+            code_query, asked_diagram = _code_diagram.ask_for_diagram(code_query)
+        except Exception as exc:
+            print(f"[cognee-search] no diagram asked for: {exc}", file=sys.stderr)
+
     # Server-first: the running server (/api/v1/recall) is the source of truth.
     # Only a 2xx response is authoritative (an empty list = genuinely no hits).
     # Anything else comes back as UNREACHABLE, and the search falls back to
@@ -337,9 +386,14 @@ def main(argv: list[str]) -> int:
     # recall-breaker.json that the per-prompt hooks, doctor and the status line
     # use (no COGNEE_PLUGIN_STATE_DIR override here).
     recall_json = _recall(rt, query, scope, top_k, dataset, code_query)
+    if asked_diagram and _refused(recall_json):
+        # A server from before diagrams: the search itself still has an answer.
+        recall_json = _recall(rt, query, scope, top_k, dataset, plain_code_query)
 
     if recall_json and recall_json != UNREACHABLE:
         # Server answered — authoritative, even if the result is empty.
+        if mode == "code":
+            recall_json = _with_diagram_views(recall_json, dataset)
         print(recall_json)
         return 0
     if mode == "code" or foreign:

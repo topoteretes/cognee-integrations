@@ -1928,7 +1928,49 @@ def main(argv):
         # Printed rather than raised: an empty output reads as an unreachable
         # server to the wrapper, and this may fail after the server took it.
         result = {"error": f"indexing failed: {str(exc)[:200]}", "status": 0}
+    if isinstance(result, dict) and result.get("queryable"):
+        result = _with_first_diagram(result, service_url, api_key, spec)
     print(UNREACHABLE if result == UNREACHABLE else json.dumps(result))
+
+
+def _with_first_diagram(result: dict, service_url: str, api_key: str, spec: str) -> dict:
+    """An index result with the architecture diagram of the graph it just built (SDK-1885).
+
+    Added as ``diagram_view`` (see ``_code_diagram.view``) the first time a
+    repository's graph is seen ready, and recorded so the per-prompt hook does
+    not show it again. Any failure leaves the result as it was: the hook shows
+    the diagram at the next prompt.
+    """
+    try:
+        import _code_diagram
+        from _recall_http import do_recall
+
+        server = server_identity(service_url)
+        dataset = str(result.get("dataset") or "")
+        if not _code_diagram.first_look_owed(server, dataset):
+            return result
+
+        def fetch(name, code_query):
+            return do_recall(
+                service_url,
+                api_key,
+                "architecture",
+                "",
+                ["code"],
+                10,
+                name,
+                code_query=code_query,
+                timeout=20.0,
+            )
+
+        label = _readable_tail(canonical_spec(spec))
+        shown = _code_diagram.architecture_view(dataset, label, fetch)
+        if shown:
+            _code_diagram.mark_first_look_shown(server, dataset)
+            result["diagram_view"] = shown
+    except Exception:
+        pass
+    return result
 
 
 def _load_plugin_env_file() -> None:

@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 
 # Add scripts dir to path for helper imports
@@ -1395,6 +1396,71 @@ def _recall_min_prompt_chars() -> int:
         return 5
 
 
+#: Seconds one code-graph diagram request may take. It runs beside the recall,
+#: so it adds to a prompt only what it takes past the recall itself.
+_DIAGRAM_TIMEOUT = 6.0
+
+
+def _start_diagram_lookup(prompt: str, cwd: str):
+    """Start looking for a code-graph diagram to show with this prompt (SDK-1885).
+
+    Runs in a thread beside the recall and returns a function that waits for
+    its text ("" for none): the architecture diagram a repository is shown
+    once, or the neighbours of a symbol the prompt names. See
+    ``_code_diagram.prompt_block``. It is not part of the recall: it spends
+    none of the injection budget, and its failure costs the diagram only.
+    """
+    found: dict = {}
+
+    def fetch(dataset: str, code_query: dict):
+        return recall_via_http(
+            "code graph",
+            session_id="",
+            top_k=TOP_K,
+            scope=["code"],
+            dataset=dataset,
+            code_query=code_query,
+            timeout=_DIAGRAM_TIMEOUT,
+        )
+
+    def work():
+        try:
+            import _code_diagram
+
+            service_url = str(resolve_runtime_mode().get("base_url") or "")
+            found["text"] = _code_diagram.prompt_block(prompt, cwd, service_url, fetch)
+        except Exception as exc:
+            hook_log("code_diagram_error", {"error": str(exc)[:200]})
+
+    thread = threading.Thread(target=work, name="cognee-code-diagram", daemon=True)
+    thread.start()
+
+    def wait() -> str:
+        # Two requests at most (the architecture, or a symbol's neighbours).
+        thread.join(_DIAGRAM_TIMEOUT * 2)
+        return str(found.get("text") or "")
+
+    return wait
+
+
+def _with_diagram(output: dict | None, block: str) -> dict | None:
+    """``output`` with a diagram block after the recalled context; unchanged without one."""
+    if not block:
+        return output
+    hook_log("code_diagram_offered", {"chars": len(block)})
+    if not output:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": block,
+            }
+        }
+    specific = output.setdefault("hookSpecificOutput", {"hookEventName": "UserPromptSubmit"})
+    context = str(specific.get("additionalContext") or "")
+    specific["additionalContext"] = f"{context}\n\n{block}" if context else block
+    return output
+
+
 def main():
     if is_observer_child():
         return
@@ -1457,6 +1523,7 @@ def main():
     notice_output = with_base_url_notice(None, "UserPromptSubmit") or {}
     notice = str(notice_output.get("hookSpecificOutput", {}).get("additionalContext") or "")
     output = None
+    diagram = _start_diagram_lookup(prompt, cwd)
     try:
         with quiet_hook_output("session-context-lookup"):
             output = asyncio.run(_run(prompt, cwd, notice=notice))
@@ -1466,6 +1533,7 @@ def main():
     if output is None and notice:
         header = "Cognee memory: recall unavailable"
         output = _recall_output(header, _bounded_notice(header, notice))
+    output = _with_diagram(output, diagram())
     if output:
         print(json.dumps(output))
 

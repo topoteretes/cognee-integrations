@@ -55,6 +55,24 @@ named target's dependencies; replace the example with the user's actual symbol.
 `delta` describes changes from the last index, not an arbitrary unindexed diff.
 
 Cite fact names, files, and lines when explaining findings. Separate structural
-facts from your interpretation of risk. Render `diagram.source` in a Mermaid block
-when requested; if the result has no diagram, say so. Ask for an exact candidate
-when a seed is ambiguous. Verify important claims against source before editing.
+facts from your interpretation of risk. Ask for an exact candidate when a seed is
+ambiguous. Verify important claims against source before editing.
+
+## Show the diagram
+
+Always show the diagram with an architecture, hotspot or impact answer; do not wait
+to be asked. A result the server drew carries `diagram_view`, the diagram in the form
+this session's surface can show:
+
+- `show`: put it in the reply exactly as it is. It is a `mermaid` block where the
+  surface draws Mermaid (the desktop app), and a text map of the same graph where it
+  does not (a terminal prints Mermaid as source).
+- `how`: follow it. For a small graph on a text surface it asks you to also draw the
+  graph as ASCII boxes, from the nodes and links in the map and nothing else.
+- `file`: a Markdown file with the Mermaid diagram, outside the working tree. Name
+  its path so the user can open it in a viewer that draws Mermaid.
+
+Do not paste `diagram.source` into a terminal reply, and do not add nodes or links
+the result does not have. If the result has no `diagram_view`, say there is no
+diagram (an empty graph, or a server older than 1.6.3). `COGNEE_DIAGRAM_FORMAT`
+(`mermaid` or `text`) overrides the surface guess.

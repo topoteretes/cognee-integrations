@@ -80,6 +80,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:capture_tools_invalid` | `capture.tools_invalid` |
 | `hook:code_autoindex` | `code.autoindex` |
 | `hook:code_autoindex_error` | `code.autoindex_error` |
+| `hook:code_diagram_error` | `code.diagram_error` |
+| `hook:code_diagram_offered` | `code.diagram_offered` |
 | `hook:code_index_offer_failed` | `code.index_offer_failed` |
 | `hook:code_index_offer_skipped` | `code.index_offer_skipped` |
 | `hook:code_index_offered` | `code.index_offered` |

@@ -76,7 +76,7 @@ AskUserQuestion tool, do not ask and do not mention it. Follow it as written:
 
 | Answer | What you do |
 |--------|-------------|
-| Index it | Run the index command the context gives (`cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --wait 60`) and report the outcome in one line. `wait_outcome` `errored` means the server built no graph, so nothing is recorded and a later session asks again |
+| Index it | Run the index command the context gives (`cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --wait 60`) and report the outcome in one line. `wait_outcome` `errored` means the server built no graph, so nothing is recorded and a later session asks again. A result with `diagram_view` has the repository's architecture diagram: show it once, as its `how` says |
 | Not now | Nothing. A later session asks again |
 | Never for this repository | Run `cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --decline`. It is not asked again; "index this repo" still works |
 
@@ -142,6 +142,14 @@ match). With it, pick one exact operation:
 | `insights` (>=1.6.3) | explainer findings with cited facts | `{"operation":"insights","diagram":"mermaid"}` |
 | `delta` | what the last index changed | `{"operation":"delta"}` |
 
+**A graph answer comes with a diagram.** For `explore`, `traverse`, `find_path`,
+`impact_analysis`, `architecture` and `insights` the search asks the server to draw
+the result, and the result carries `diagram_view`. Show it with your answer: put
+`show` in the reply exactly as it is (a `mermaid` block on a surface that draws
+Mermaid, a text map on one that does not), follow `how`, and name `file`, the saved
+Mermaid diagram. A listing (`query_facts`) and `delta` have no diagram. See the
+`cognee-architecture` skill for the details.
+
 An ambiguous seed returns an error **listing the candidates** — pick one and
 retry with its exact id or a `repo` filter. A seed that doesn't resolve
 returns empty (not an error): the graph simply has no such symbol.
@@ -178,3 +186,8 @@ Once a repo is indexed from its checkout, the per-prompt memory recall adds a
 code lane automatically when your prompt mentions an identifier-shaped token
 (`process_payment`, `UserService`, `billing/api.py`) — the facts appear in the
 injected context as `=== Code graph facts ===`. No action needed.
+
+The same prompt may also get a diagram of that symbol's direct neighbours, with a
+line saying when to show it: only when your answer is about how the code is
+connected. And once per indexed repository, the context carries its architecture
+diagram with the instruction to show it at the start of your reply.
