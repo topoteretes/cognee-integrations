@@ -165,7 +165,7 @@ Without it, the same text (without ANSI) is the first line of the context the pl
 
 ## What the plugin sends and stores
 
-Everything goes to the Cognee server at `COGNEE_BASE_URL`: your own local server, or your Cognee Cloud tenant. Nothing is sent anywhere else.
+Everything goes to the Cognee server at `COGNEE_BASE_URL`: your own local server, or your Cognee Cloud tenant. The one exception is anonymous usage telemetry (below); nothing else is sent anywhere else.
 
 - **Sent per turn:** your prompt, the agent's final answer, and each tool call with its input and output (truncated), as session memory in the active dataset (`agent_sessions` by default). When the conversation ends, that session memory is turned into graph memory on the server.
 - **Sent per prompt:** the prompt as a recall query, to fetch the memory the agent gets.
@@ -183,6 +183,12 @@ Everything goes to the Cognee server at `COGNEE_BASE_URL`: your own local server
 | `COGNEE_CAPTURE_REDACT=false` | turn the secret patterns off (not recommended); `<private>` spans are removed regardless |
 
 Forget something with the `cognee-forget` skill ("forget what we said about X"), which deletes the matching documents and the graph built from them.
+
+### Telemetry
+
+The plugin sends anonymous usage telemetry the same way the cognee SDK does: on by default, to the same endpoint, and off with the same switch. Set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell to turn it off (it is also off when `ENV` is `test` or `dev`); the local cognee server reads the same variable.
+
+Two events are sent, `Plugin Session Started` (with how the session began and whether the server is `local` or `cloud`) and `Plugin Session Ended`. Each carries the plugin version, `plugin` and `platform` (`cursor`), the operating system, the Python version, and two random ids (`~/.cognee/.persistent_id`, shared with the SDK, and `~/.cognee-plugin/.anon_id`). Prompts, answers, tool calls, paths, dataset or session names, memory text and keys are never sent: the code (`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of words as values. A hook only appends to `~/.cognee-plugin/cursor/telemetry/queue.jsonl`; a detached process posts it. See the [Claude Code telemetry section](../claude-code/README.md#telemetry) for the full contract.
 
 ## Known limitations
 

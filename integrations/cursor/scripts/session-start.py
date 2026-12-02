@@ -2429,6 +2429,9 @@ def main():
     output = _apply_key_limit_warning(output)
     output = _apply_recall_mode_notice(output, payload)
     print(json.dumps(output))
+    import _telemetry
+
+    _telemetry.session_started(str(payload.get("source") or ""))
 
 
 if __name__ == "__main__":

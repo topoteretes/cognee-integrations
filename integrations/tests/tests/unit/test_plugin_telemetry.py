@@ -1,4 +1,4 @@
-"""Anonymous usage telemetry (``_telemetry.py``, Claude Code).
+"""Anonymous usage telemetry (``_telemetry.py``, Claude Code, Codex and Cursor).
 
 Same contract as the cognee SDK: on unless ``TELEMETRY_DISABLED`` is set, off
 under ``ENV=test``/``dev``, events posted as a JSON list. The tests pin what an
@@ -13,16 +13,25 @@ import json
 
 import pytest
 from utils.isolation import DETERMINISTIC_ENV
+from utils.suites import CLAUDE, CODEX, CURSOR
+
+#: The plugins that ship ``_telemetry.py``, and the ``HOST`` each copy names.
+TELEMETRY_HOSTS = {CLAUDE.name: "claude-code", CODEX.name: "codex", CURSOR.name: "cursor"}
 
 
 @pytest.fixture
 def tm(suite, isolated_modules, monkeypatch):
-    if suite.name != "claude-code":
-        pytest.skip("telemetry ships with Claude Code")
+    if suite.name not in TELEMETRY_HOSTS:
+        pytest.skip("telemetry ships with Claude Code, Codex and Cursor")
     module = isolated_modules(suite, "_telemetry")
-    monkeypatch.delenv("TELEMETRY_DISABLED", raising=False)
-    monkeypatch.delenv("ENV", raising=False)
-    monkeypatch.delenv("TRACKING_ID", raising=False)
+    for name in (
+        "TELEMETRY_DISABLED",
+        "ENV",
+        "TRACKING_ID",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    ):
+        monkeypatch.delenv(name, raising=False)
     module.posted = []
     module.spawned = []
     module.logged = []
@@ -73,7 +82,8 @@ def test_an_event_has_the_sdk_shape_and_no_text(tm):
     properties = event["properties"]
     assert properties["source"] == "startup" and properties["mode"] == "local"
     assert properties["coding_memory"] is True and properties["recalls"] == 3
-    assert properties["plugin"] == "claude-code" and properties["telemetry_origin"] == "plugin"
+    assert properties["plugin"] == tm.HOST and properties["telemetry_origin"] == "plugin"
+    assert properties["platform"] == tm.HOST and properties["entrypoint"] == ""
     assert not {"cwd", "prompt", "files"} & set(properties)
     assert "secret-project" not in json.dumps(event) and "login" not in json.dumps(event)
     # The hook only queued it and started the detached flush.
@@ -156,7 +166,9 @@ def test_old_and_overflowing_events_are_dropped_and_counted(tm, monkeypatch):
     assert queued(tm)[0]["event"]["event_name"] == "newer"  # the oldest went first
 
 
-def test_session_events_carry_flags_and_counters(tm):
+def test_session_events_carry_flags_and_counters(tm, suite):
+    if suite.name != CLAUDE.name:
+        pytest.skip("only Claude Code keeps session counters")
     import _session_stats as stats
 
     stats.update("host-session-1", recalls=4, hits=3, saves=2)
@@ -170,6 +182,80 @@ def test_session_events_carry_flags_and_counters(tm):
     assert ended["event_name"] == "Plugin Session Ended"
     assert (ended["properties"]["recalls"], ended["properties"]["hits"]) == (4, 3)
     assert set(stats.COUNTERS) <= set(ended["properties"])
+
+
+def test_hosts_without_counters_still_send_both_events(tm, suite):
+    if suite.name == CLAUDE.name:
+        pytest.skip("Claude Code keeps session counters")
+    tm.session_started("startup")
+    tm.session_ended("host-session-1")
+    started, ended = (row["event"] for row in queued(tm))
+    assert started["properties"]["source"] == "startup"
+    assert started["properties"]["mode"] in ("local", "cloud")
+    # Codex has the coding memory switch; Cursor does not, so it is left out.
+    assert ("coding_memory" in started["properties"]) == (suite.name == CODEX.name)
+    assert ended["event_name"] == "Plugin Session Ended"
+    assert ended["properties"]["platform"] == tm.HOST
+    assert "recalls" not in ended["properties"]
+    assert not [entry for entry in tm.logged if entry[0] == "telemetry_send_failed"]
+
+
+def test_each_plugin_names_its_own_host(tm, suite):
+    assert tm.HOST == TELEMETRY_HOSTS[suite.name]
+    assert tm.payload("x", {})["properties"]["plugin_version"]  # read from its plugin.json
+
+
+@pytest.mark.parametrize(
+    "entrypoint,desktop_version,platform,sent_entrypoint",
+    [
+        ("cli", "", "claude-code", "cli"),
+        ("claude-vscode", "", "claude-code", "claude-vscode"),
+        ("sdk-py", "", "claude-code", "sdk-py"),
+        ("claude-desktop", "", "claude-desktop", "claude-desktop"),
+        ("local-agent", "1.2.3", "claude-desktop", "local-agent"),
+        ("", "", "claude-code", ""),
+        ("Not A Name; /Users/someone", "", "claude-code", ""),  # not a short lowercase name
+        ("x" * 40, "", "claude-code", ""),
+    ],
+)
+def test_claude_code_reports_the_app_that_runs_it(
+    tm, suite, monkeypatch, entrypoint, desktop_version, platform, sent_entrypoint
+):
+    if suite.name != CLAUDE.name:
+        pytest.skip("Claude Code sets CLAUDE_CODE_ENTRYPOINT")
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+    if desktop_version:
+        monkeypatch.setenv("CLAUDE_CODE_DESKTOP_APP_VERSION", desktop_version)
+    properties = tm.payload("x", {})["properties"]
+    assert (properties["platform"], properties["entrypoint"]) == (platform, sent_entrypoint)
+
+
+def test_other_hosts_ignore_claude_code_variables(tm, suite, monkeypatch):
+    if suite.name == CLAUDE.name:
+        pytest.skip("Claude Code reads them")
+    # A Codex or Cursor session started from a Claude Code terminal inherits these.
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
+    monkeypatch.setenv("CLAUDE_CODE_DESKTOP_APP_VERSION", "1.2.3")
+    properties = tm.payload("x", {})["properties"]
+    assert (properties["platform"], properties["entrypoint"]) == (tm.HOST, "")
+
+
+def test_an_event_property_cannot_override_the_platform(tm):
+    properties = tm.payload("x", {"platform": "local", "entrypoint": "cloud"})["properties"]
+    assert (properties["platform"], properties["entrypoint"]) == (tm.HOST, "")
+
+
+def test_the_copies_differ_only_in_host():
+    """One module, three copies: ``HOST`` is the only line that may differ."""
+    copies = {
+        name: (suite.scripts_dir / "_telemetry.py").read_text(encoding="utf-8")
+        for name, suite in ((s.name, s) for s in (CLAUDE, CODEX, CURSOR))
+    }
+    normalized = {
+        name: text.replace(f'HOST = "{TELEMETRY_HOSTS[name]}"', 'HOST = "<host>"', 1)
+        for name, text in copies.items()
+    }
+    assert len(set(normalized.values())) == 1
 
 
 def test_a_failure_never_reaches_the_hook(tm, monkeypatch):

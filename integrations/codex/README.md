@@ -751,6 +751,27 @@ python3 "${PLUGIN_ROOT}/scripts/cognee-plugin" metrics --json   # JSON
 It reports sessions, recalls and hit-rate, saves (prompt/trace/answer), the
 local-vs-cloud mode split, and how often an open recall breaker skipped recall.
 
+## Telemetry
+
+The plugin sends anonymous usage telemetry the same way the cognee SDK does: on
+by default, to the same endpoint, and off with the same switch. Set
+`TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell to turn it off (it is
+also off when `ENV` is `test` or `dev`); the local cognee server reads the same
+variable.
+
+Two events are sent, `Plugin Session Started` (how the session began, whether
+the server is `local` or `cloud`, whether coding memory is on) and
+`Plugin Session Ended`. Each carries the plugin version, `plugin` and
+`platform` (`codex`), the operating system, the Python version, and two random
+ids (`~/.cognee/.persistent_id`, shared with the SDK, and
+`~/.cognee-plugin/.anon_id`). Prompts, answers, tool calls, paths, dataset or
+session names, memory text and keys are never sent: the code
+(`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of
+words as values. A hook only appends to
+`~/.cognee-plugin/codex/telemetry/queue.jsonl`; a detached process posts it.
+See the [Claude Code telemetry section](../claude-code/README.md#telemetry) for
+the full contract.
+
 ## Updating
 
 The `cognee` marketplace tracks the repository's `main` branch (the root

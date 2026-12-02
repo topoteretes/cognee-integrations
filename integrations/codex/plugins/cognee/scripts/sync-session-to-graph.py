@@ -466,6 +466,11 @@ def main():
     )
     if is_session_end and not detached_final and payload_raw.strip():
         _coding_flush(payload_raw)
+    if is_session_end and not detached_final:
+        import _telemetry
+        from _plugin_common import get_session_key as telemetry_session_key
+
+        _telemetry.session_ended(telemetry_session_key())
 
     if detached_final:
         delay_raw = os.environ.get("COGNEE_SYNC_START_DELAY", "")

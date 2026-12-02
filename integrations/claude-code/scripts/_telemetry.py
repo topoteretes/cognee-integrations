@@ -8,11 +8,16 @@ proxy, identified by the same machine id (``~/.cognee/.persistent_id``, which
 the SDK creates and reads too) and best-effort throughout: nothing here raises
 into a hook, and an event that cannot be delivered is dropped.
 
-What is sent: an event name, when it happened, the plugin version, the host
-(``claude-code``), the operating system, the runtime mode (local or cloud),
-which features are on, and counts. Never a prompt, an answer, a file path, a
-dataset or session name, or any memory text: ``record`` accepts only numbers,
-booleans and short strings from ``ALLOWED_TEXT``.
+What is sent: an event name, when it happened, the plugin version, the plugin
+(``HOST``), the platform running it (``platform_name``), the operating system,
+the runtime mode (local or cloud), which features are on, and counts. Never a
+prompt, an answer, a file path, a dataset or session name, or any memory text:
+``record`` accepts only numbers, booleans and short strings from
+``ALLOWED_TEXT``.
+
+The Claude Code, Codex and Cursor plugins ship this same module; ``HOST`` is the
+one line that differs between the copies. What a host lacks (session counters,
+the coding memory switch) is left out of its events.
 
 A hook must not wait on the network, so it only appends the event to a local
 queue (``record``); ``spawn_flush`` starts a detached process that posts the
@@ -26,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -48,6 +54,12 @@ ORIGIN = "plugin"
 #: String values an event property may carry; anything else is left out.
 ALLOWED_TEXT = frozenset({"local", "cloud", "startup", "resume", "clear", "compact"})
 _FLUSH_ARG = "--flush"
+#: Claude Code names its caller in ``CLAUDE_CODE_ENTRYPOINT`` (``cli``,
+#: ``claude-desktop``, ``claude-vscode``, ``sdk-py``, ...). Only a short
+#: lowercase name is sent; anything else is left out.
+_ENTRYPOINT_SHAPE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+#: Entrypoints that mean the Claude desktop app is running Claude Code.
+_DESKTOP_ENTRYPOINTS = frozenset({"claude-desktop"})
 
 
 def enabled() -> bool:
@@ -91,13 +103,43 @@ def anonymous_id() -> str:
     return os.getenv("TRACKING_ID") or _stored_id(Path.home() / ".cognee-plugin" / ".anon_id")
 
 
-def _plugin_version() -> str:
-    try:
-        from _update_check import _installed_plugin_version
+def _ships(module: str) -> bool:
+    """Whether this plugin has ``module`` next to this file. A host-specific
+    module is used only then, never another plugin's copy found on ``sys.path``."""
+    return (Path(__file__).resolve().parent / f"{module}.py").is_file()
 
-        return _installed_plugin_version()
-    except Exception:
+
+def _plugin_version() -> str:
+    """The installed plugin's version: ``_update_check`` in Claude Code,
+    ``_plugin_common`` in Codex and Cursor."""
+    for module in ("_update_check", "_plugin_common"):
+        if not _ships(module):
+            continue
+        try:
+            return str(__import__(module)._installed_plugin_version() or "")
+        except Exception:
+            continue
+    return ""
+
+
+def entrypoint() -> str:
+    """Claude Code's ``CLAUDE_CODE_ENTRYPOINT``; "" for other hosts, or when it
+    is not a short lowercase name."""
+    if HOST != "claude-code":
         return ""
+    value = os.getenv("CLAUDE_CODE_ENTRYPOINT", "").strip()
+    return value if _ENTRYPOINT_SHAPE.fullmatch(value) else ""
+
+
+def platform_name() -> str:
+    """The app running the plugin: ``claude-desktop`` when the Claude desktop
+    app runs Claude Code, otherwise the plugin's host (``claude-code``,
+    ``codex``, ``cursor``)."""
+    if HOST == "claude-code" and (
+        entrypoint() in _DESKTOP_ENTRYPOINTS or os.getenv("CLAUDE_CODE_DESKTOP_APP_VERSION")
+    ):
+        return "claude-desktop"
+    return HOST
 
 
 def _clean(properties: dict) -> dict:
@@ -129,7 +171,9 @@ def payload(event_name: str, properties: dict) -> dict:
             "os": platform.system(),
             "python": "%d.%d" % sys.version_info[:2],
             **_clean(properties),
-            # Last, so an event property cannot override it.
+            # Last, so an event property cannot override them.
+            "platform": platform_name(),
+            "entrypoint": entrypoint(),
             "telemetry_origin": ORIGIN,
         },
     }
@@ -259,26 +303,29 @@ def spawn_flush() -> bool:
 def session_started(source: str) -> None:
     """``Plugin Session Started``: how the session began and which features are on."""
     try:
-        from config import coding_memory_enabled, is_cloud_mode, load_config
+        import config
 
-        send(
-            "Plugin Session Started",
-            {
-                "source": source,
-                "mode": "cloud" if is_cloud_mode(load_config()) else "local",
-                "coding_memory": coding_memory_enabled(),
-            },
-        )
+        properties = {
+            "source": source,
+            "mode": "cloud" if config.is_cloud_mode(config.load_config()) else "local",
+        }
+        # Cursor has no coding memory switch.
+        if hasattr(config, "coding_memory_enabled"):
+            properties["coding_memory"] = config.coding_memory_enabled()
+        send("Plugin Session Started", properties)
     except Exception as exc:
         hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
 
 
 def session_ended(session_key: str) -> None:
-    """``Plugin Session Ended`` with the session's counters (``_session_stats.COUNTERS``)."""
+    """``Plugin Session Ended`` with the session's counters
+    (``_session_stats.COUNTERS``, Claude Code only; the others send none)."""
     try:
-        from _session_stats import COUNTERS, read
-
-        stats = read(session_key) if session_key else {}
+        if _ships("_session_stats"):
+            from _session_stats import COUNTERS, read
+        else:
+            COUNTERS, read = (), None
+        stats = read(session_key) if read and session_key else {}
         send("Plugin Session Ended", {name: int(stats.get(name) or 0) for name in COUNTERS})
     except Exception as exc:
         hook_log("telemetry_send_failed", {"error": str(exc)[:200]})

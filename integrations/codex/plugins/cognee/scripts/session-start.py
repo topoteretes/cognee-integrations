@@ -2544,6 +2544,7 @@ def main():
                 set_session_key(candidate)
             output = _coding_session_start({}, payload)
         print(json.dumps(output))
+        _send_session_started(payload)
         return
 
     # Keep SessionStart output as a valid empty hook result. Recall context is
@@ -2562,6 +2563,15 @@ def main():
     else:
         output = _apply_recall_mode_notice(output, payload)
     print(json.dumps(output))
+    _send_session_started(payload)
+
+
+def _send_session_started(payload: dict) -> None:
+    """Anonymous ``Plugin Session Started`` (``_telemetry``); after the hook's
+    output, and it only queues, so the session never waits on it."""
+    import _telemetry
+
+    _telemetry.session_started(str(payload.get("source") or ""))
 
 
 class _SkipAutoindex(Exception):

@@ -1871,7 +1871,12 @@ variable, so one setting covers both.
 
 **What is sent.** Two events, `Plugin Session Started` and `Plugin Session Ended`, each with:
 
-- the plugin version, the host (`claude-code`), the operating system and the Python version;
+- the plugin version, the plugin (`claude-code`), the operating system and the Python version;
+- the app running it: `platform` is `claude-desktop` when the Claude desktop app runs Claude
+  Code and `claude-code` otherwise, and `entrypoint` is Claude Code's own
+  `CLAUDE_CODE_ENTRYPOINT` (`cli`, `claude-desktop`, `claude-vscode`, `sdk-py`, ...) when it is
+  a short lowercase name. The Codex and Cursor plugins send the same events with `platform`
+  `codex` or `cursor`;
 - a random machine id (`~/.cognee/.persistent_id`, shared with the SDK) and a random plugin
   id (`~/.cognee-plugin/.anon_id`), neither derived from anything about you;
 - at start: how the session began (`startup`, `resume`, `clear`, `compact`), whether the
