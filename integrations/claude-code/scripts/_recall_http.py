@@ -127,8 +127,10 @@ def coerce_top_k(value, default=5):
 
 
 def coerce_scope(value, default=None):
-    """Parse the JSON scope arg; graph-only on anything empty or malformed.
+    """The scope as a list; graph-only on anything empty or malformed.
 
+    ``value`` is the JSON argument from the command line, or a list from a
+    caller that imports ``do_recall`` (as ``coerce_code_query`` takes a dict).
     Memory is read from the graph and the code graph only. The server's
     ``auto`` scope would fold raw session entries in, so it is never the
     fallback here.
@@ -137,6 +139,8 @@ def coerce_scope(value, default=None):
         default = ["graph"]
     if not value:
         return list(default)
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value]
     try:
         return json.loads(value)
     except (TypeError, ValueError):

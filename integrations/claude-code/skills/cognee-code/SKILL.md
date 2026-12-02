@@ -147,8 +147,11 @@ match). With it, pick one exact operation:
 the result, and the result carries `diagram_view`. Show it with your answer: put
 `show` in the reply exactly as it is (a `mermaid` block on a surface that draws
 Mermaid, a text map on one that does not), follow `how`, and name `file`, the saved
-Mermaid diagram. A listing (`query_facts`) and `delta` have no diagram. See the
-`cognee-architecture` skill for the details.
+Mermaid diagram and whole text map. When the result has `truncated`, the server cut
+the graph: say so, and repeat the search with a larger `max_nodes` if the user asks
+for the rest. A listing (`query_facts`) and `delta` have no diagram. See the
+`cognee-architecture` skill for the details, and for a map the prompt's context
+offers from its saved file.
 
 An ambiguous seed returns an error **listing the candidates** — pick one and
 retry with its exact id or a `repo` filter. A seed that doesn't resolve

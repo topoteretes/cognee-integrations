@@ -19,12 +19,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   once too. A code-graph search whose answer is a graph (`explore`, `traverse`,
   `find_path`, `impact_analysis`, `architecture`, `insights`) comes back with its
   diagram, and a prompt that names a symbol in an indexed repository carries that
-  symbol's neighbours, shown when the answer is about how the code is connected.
+  symbol's neighbours, once a session, shown when the answer is about how the code is
+  connected. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off.
+- **An unasked diagram stays inside what a hook may add to a prompt.** The architecture
+  diagram is fitted to 3,000 characters, which the recall leaves free on that one
+  prompt; a symbol's neighbours take the room the recall left, or the context names
+  the saved file and Claude offers to show the map from it. A diagram counts as shown
+  only once the hook printed it, never while the repository's index is still loading,
+  and no diagram request goes to a server the recall holds back from.
 - **A diagram in a form the surface can show.** The desktop app gets a Mermaid block; a
   terminal, which prints Mermaid as source, gets a text map of the same graph, and
   ASCII boxes for a small one. Every diagram is also saved as a Markdown file under
   `~/.cognee-plugin/claude-code/diagrams/`. `COGNEE_DIAGRAM_FORMAT` (`mermaid` or
-  `text`) overrides the choice.
+  `text`) overrides the choice. A graph the server cut says how much of it is shown,
+  names from the repository reach Claude fenced as data, and a diagram that could not
+  be fetched or saved leaves a line in `hook.log` (`code.diagram_error`).
 
 ### Fixed
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The

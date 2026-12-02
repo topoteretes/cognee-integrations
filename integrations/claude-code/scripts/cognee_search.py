@@ -210,20 +210,6 @@ def _cli_recall(*args: str) -> str:
     return ran.stdout
 
 
-def _refused(recall_json: str) -> bool:
-    """Whether the server answered a request with a client error (a 4xx envelope)."""
-    try:
-        answer = json.loads(recall_json) if recall_json else None
-    except ValueError:
-        return False
-    if not isinstance(answer, dict) or not answer.get("error"):
-        return False
-    try:
-        return 400 <= int(answer.get("status") or 0) < 500
-    except (TypeError, ValueError):
-        return False
-
-
 def _with_diagram_views(recall_json: str, dataset: str) -> str:
     """The answer with a ``diagram_view`` on each result the server drew (SDK-1885).
 
@@ -368,13 +354,13 @@ def main(argv: list[str]) -> int:
     scope = '["code"]' if mode == "code" else '["graph"]'
 
     # A code search whose answer is a graph also asks the server to draw it
-    # (SDK-1885). The query as it came is kept for a server that refuses the key.
-    plain_code_query, asked_diagram = code_query, False
+    # (SDK-1885). A server from before diagrams ignores the key and answers
+    # without one, so an error is the search's answer and is never sent twice.
     if mode == "code":
         try:
             import _code_diagram
 
-            code_query, asked_diagram = _code_diagram.ask_for_diagram(code_query)
+            code_query, _asked = _code_diagram.ask_for_diagram(code_query)
         except Exception as exc:
             print(f"[cognee-search] no diagram asked for: {exc}", file=sys.stderr)
 
@@ -386,9 +372,6 @@ def main(argv: list[str]) -> int:
     # recall-breaker.json that the per-prompt hooks, doctor and the status line
     # use (no COGNEE_PLUGIN_STATE_DIR override here).
     recall_json = _recall(rt, query, scope, top_k, dataset, code_query)
-    if asked_diagram and _refused(recall_json):
-        # A server from before diagrams: the search itself still has an answer.
-        recall_json = _recall(rt, query, scope, top_k, dataset, plain_code_query)
 
     if recall_json and recall_json != UNREACHABLE:
         # Server answered — authoritative, even if the result is empty.

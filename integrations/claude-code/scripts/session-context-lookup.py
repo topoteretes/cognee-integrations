@@ -514,6 +514,38 @@ def _has_entry_content(entry: dict) -> bool:
     return any(str(entry.get(field, "") or "").strip() for field in fields)
 
 
+def _recorded_connection(service_url: str) -> tuple:
+    """``(state, same_target, known_bad)`` from the connection state recorded for this server.
+
+    ``known_bad`` is a recorded failure of this server: the recall then probes
+    before it asks, and the diagram lookup asks nothing (SDK-1885).
+    """
+    prior = read_connection_state()
+    # Permissive on purpose: "same target" unless the two URLs provably differ,
+    # so a recorded state still applies when a URL is unknown. Mirrors the
+    # renderer's _url_mismatch (equivalence pinned by
+    # tests/test_connection_target_match.py).
+    prior_same_target = same_connection_target(service_url, str(prior.get("base_url") or ""))
+    prior_state = str(prior.get("state") or ("ready" if prior.get("ready_at") else ""))
+    # Ignore legacy not_responding markers: a slow recall is not an outage.
+    known_bad = prior_same_target and prior_state in (
+        "auth_failed",
+        "unreachable",
+        "server_error",
+    )
+    return prior_state, prior_same_target, known_bad
+
+
+#: Characters of the injection budget kept free on this prompt for something
+#: added after the recall is fitted (the architecture diagram, SDK-1885).
+_context_reserve = 0
+
+
+def _context_limit() -> int:
+    """The recall's share of the injection budget on this prompt."""
+    return max(1024, injection_limit() - _context_reserve)
+
+
 async def _run(prompt: str, cwd: str = "", notice: str = "") -> dict | None:
     """The recall, with its ``recalling`` phase ended on every exit.
 
@@ -585,19 +617,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # the full budget.
     service_url = runtime.get("base_url", "")
     probe_timeout = _float_env("COGNEE_READY_PROBE_TIMEOUT", 3.0)
-    prior = read_connection_state()
-    # Permissive on purpose: "same target" unless the two URLs provably differ,
-    # so a recorded state still applies when a URL is unknown. Mirrors the
-    # renderer's _url_mismatch (equivalence pinned by
-    # tests/test_connection_target_match.py).
-    prior_same_target = same_connection_target(service_url, str(prior.get("base_url") or ""))
-    prior_state = str(prior.get("state") or ("ready" if prior.get("ready_at") else ""))
-    # Ignore legacy not_responding markers: a slow recall is not an outage.
-    known_bad = prior_same_target and prior_state in (
-        "auth_failed",
-        "unreachable",
-        "server_error",
-    )
+    prior_state, prior_same_target, known_bad = _recorded_connection(service_url)
     if known_bad and cloud_enabled(runtime):
         hook_log("recall_skipped_not_ready", {"state": prior_state, "cached": True})
         _skipped_receipt(prompt, service_url, "skipped_outage")
@@ -1142,16 +1162,16 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
                 _key,
                 header,
                 sections[1:],
-                injection_limit(),
+                _context_limit(),
                 measure=measure,
             )
         except (OSError, ValueError) as exc:
             hook_log("injection_ledger_failed", {"error": str(exc)[:200]})
             full_context, injection_stats = fit_sections(
-                sections, injection_limit(), measure=measure
+                sections, _context_limit(), measure=measure
             )
     else:
-        full_context, injection_stats = fit_sections(sections, injection_limit(), measure=measure)
+        full_context, injection_stats = fit_sections(sections, _context_limit(), measure=measure)
     receipt_id = ""
     unavailable = [
         item
@@ -1401,53 +1421,111 @@ def _recall_min_prompt_chars() -> int:
 _DIAGRAM_TIMEOUT = 6.0
 
 
+def _diagram_log(kind: str, detail: dict) -> None:
+    """What ``_code_diagram`` reports: a failed step, or what became of a first look."""
+    if kind == "first_look":
+        hook_log("code_diagram_first_look", detail)
+    else:
+        hook_log("code_diagram_error", detail)
+
+
+def _diagram_trouble(service_url: str) -> str:
+    """Why no diagram request should go to this server now, or "".
+
+    The guards the recall has for a server in trouble: its recorded failure
+    state and the shared circuit breaker.
+    """
+    try:
+        from _cognee_client import breaker_open
+
+        if breaker_open(service_url)[0]:
+            return "breaker_open"
+    except Exception:
+        pass
+    state, _same, known_bad = _recorded_connection(service_url)
+    return state if known_bad else ""
+
+
+def _offered_diagrams() -> tuple:
+    """The neighbourhoods this session was already offered (none when it cannot be read)."""
+    try:
+        from _injection_ledger import diagram_keys
+
+        return tuple(diagram_keys(get_session_key()))
+    except Exception:
+        return ()
+
+
 def _start_diagram_lookup(prompt: str, cwd: str):
     """Start looking for a code-graph diagram to show with this prompt (SDK-1885).
 
     Runs in a thread beside the recall and returns a function that waits for
-    its text ("" for none): the architecture diagram a repository is shown
+    its offer ({} for none): the architecture diagram a repository is shown
     once, or the neighbours of a symbol the prompt names. See
-    ``_code_diagram.prompt_block``. It is not part of the recall: it spends
-    none of the injection budget, and its failure costs the diagram only.
+    ``_code_diagram.prompt_offer``. It is not part of the recall, and its
+    failure costs the diagram only. One request at most, none to a server the
+    recall's guards hold back from, and no longer than a slow server is given.
     """
     found: dict = {}
-
-    def fetch(dataset: str, code_query: dict):
-        return recall_via_http(
-            "code graph",
-            session_id="",
-            top_k=TOP_K,
-            scope=["code"],
-            dataset=dataset,
-            code_query=code_query,
-            timeout=_DIAGRAM_TIMEOUT,
-        )
 
     def work():
         try:
             import _code_diagram
+            import _code_graph
 
             service_url = str(resolve_runtime_mode().get("base_url") or "")
-            found["text"] = _code_diagram.prompt_block(prompt, cwd, service_url, fetch)
+            trouble = _diagram_trouble(service_url)
+            if trouble:
+                hook_log("code_diagram_skipped", {"reason": trouble})
+                return
+            timeout = _DIAGRAM_TIMEOUT
+            if time.time() < recall_slow_until(service_url):
+                timeout = min(timeout, _float_env("COGNEE_RECALL_SLOW_BUDGET", 5.0))
+
+            def fetch(dataset: str, code_query: dict):
+                return recall_via_http(
+                    "code graph",
+                    session_id="",
+                    top_k=TOP_K,
+                    scope=["code"],
+                    dataset=dataset,
+                    code_query=code_query,
+                    timeout=timeout,
+                )
+
+            def confirm(state: dict) -> bool:
+                from _plugin_common import _api_key
+
+                return _code_graph.confirm_pending_completed(
+                    state, service_url, _api_key(), request_timeout=min(timeout, 5.0)
+                )
+
+            found["offer"] = _code_diagram.prompt_offer(
+                prompt,
+                cwd,
+                service_url,
+                fetch,
+                confirm=confirm,
+                offered=_offered_diagrams(),
+                log=_diagram_log,
+            )
         except Exception as exc:
-            hook_log("code_diagram_error", {"error": str(exc)[:200]})
+            hook_log("code_diagram_error", {"step": "diagram lookup", "error": str(exc)[:200]})
 
     thread = threading.Thread(target=work, name="cognee-code-diagram", daemon=True)
     thread.start()
 
-    def wait() -> str:
-        # Two requests at most (the architecture, or a symbol's neighbours).
+    def wait() -> dict:
+        # One status check and one request at most.
         thread.join(_DIAGRAM_TIMEOUT * 2)
-        return str(found.get("text") or "")
+        offer = found.get("offer")
+        return offer if isinstance(offer, dict) else {}
 
     return wait
 
 
-def _with_diagram(output: dict | None, block: str) -> dict | None:
-    """``output`` with a diagram block after the recalled context; unchanged without one."""
-    if not block:
-        return output
-    hook_log("code_diagram_offered", {"chars": len(block)})
+def _appended(output: dict | None, block: str) -> dict:
+    """A copy of ``output`` with ``block`` after the recalled context."""
     if not output:
         return {
             "hookSpecificOutput": {
@@ -1455,10 +1533,71 @@ def _with_diagram(output: dict | None, block: str) -> dict | None:
                 "additionalContext": block,
             }
         }
-    specific = output.setdefault("hookSpecificOutput", {"hookEventName": "UserPromptSubmit"})
+    specific = dict(output.get("hookSpecificOutput") or {"hookEventName": "UserPromptSubmit"})
     context = str(specific.get("additionalContext") or "")
     specific["additionalContext"] = f"{context}\n\n{block}" if context else block
-    return output
+    return {**output, "hookSpecificOutput": specific}
+
+
+def _with_diagram(output: dict | None, offer) -> tuple:
+    """``(output, form)``: ``output`` with the offered diagram after the recalled context.
+
+    ``form`` says what went in: ``block`` (the diagram), ``pointer`` (the saved
+    file and how to show it, when the diagram does not fit), or "" (nothing:
+    no offer, or no room). The printed output never passes the injection
+    limit: past it Claude Code replaces the hook's context with a file and a
+    short preview, and the recalled memory would be lost with the diagram.
+    """
+    if isinstance(offer, str):  # a bare block
+        offer = {"kind": "block", "block": offer, "pointer": ""}
+    if not isinstance(offer, dict) or not offer:
+        return output, ""
+    for form in ("block", "pointer"):
+        text = str(offer.get(form) or "")
+        if not text:
+            continue
+        candidate = _appended(output, text)
+        if len(json.dumps(candidate)) + 1 <= injection_limit():
+            hook_log(
+                "code_diagram_offered",
+                {"chars": len(text), "form": form, "kind": str(offer.get("kind") or "")},
+            )
+            return candidate, form
+    hook_log("code_diagram_skipped", {"reason": "no_room", "kind": str(offer.get("kind") or "")})
+    return output, ""
+
+
+def _diagram_delivered(offer: dict) -> None:
+    """After the hook printed an offered diagram: it now counts as shown."""
+    try:
+        import _code_diagram
+
+        _code_diagram.delivered(offer, log=_diagram_log)
+        if offer.get("key"):
+            from _injection_ledger import add_diagram_key
+
+            add_diagram_key(get_session_key(), str(offer["key"]))
+    except Exception as exc:
+        hook_log("code_diagram_error", {"step": "delivery record", "error": str(exc)[:200]})
+
+
+def _reserve_for_first_look(cwd: str) -> int:
+    """Characters to keep out of the recall's budget for the architecture diagram.
+
+    Set before the recall starts, from local state alone: the diagram is found
+    beside the recall, and the two must fit in one hook output together.
+    """
+    try:
+        import _code_diagram
+
+        service_url = str(resolve_runtime_mode().get("base_url") or "")
+        if _code_diagram.first_look_expected(cwd, service_url) and not _diagram_trouble(
+            service_url
+        ):
+            return _code_diagram.FIRST_LOOK_RESERVE
+    except Exception as exc:
+        hook_log("code_diagram_error", {"step": "reserve", "error": str(exc)[:200]})
+    return 0
 
 
 def main():
@@ -1523,6 +1662,8 @@ def main():
     notice_output = with_base_url_notice(None, "UserPromptSubmit") or {}
     notice = str(notice_output.get("hookSpecificOutput", {}).get("additionalContext") or "")
     output = None
+    global _context_reserve
+    _context_reserve = _reserve_for_first_look(cwd)
     diagram = _start_diagram_lookup(prompt, cwd)
     try:
         with quiet_hook_output("session-context-lookup"):
@@ -1533,9 +1674,12 @@ def main():
     if output is None and notice:
         header = "Cognee memory: recall unavailable"
         output = _recall_output(header, _bounded_notice(header, notice))
-    output = _with_diagram(output, diagram())
+    offer = diagram()
+    output, form = _with_diagram(output, offer)
     if output:
         print(json.dumps(output))
+    if form:
+        _diagram_delivered(offer)
 
 
 if __name__ == "__main__":

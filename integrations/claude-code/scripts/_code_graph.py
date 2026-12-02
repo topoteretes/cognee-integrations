@@ -1679,6 +1679,41 @@ def decline_repo(cwd, *, service_url="", is_local_server=None) -> dict:
     return {"ok": True, "declined": root, "server": _server_kind(is_local_server)}
 
 
+def confirm_pending_completed(
+    state: dict, service_url, api_key, *, opener=urllib.request.urlopen, request_timeout=5.0
+) -> bool:
+    """Ask the server once whether ``state``'s pending run completed; True clears ``pending``.
+
+    The per-prompt hook's check before it shows a repository's architecture
+    (``_code_diagram.first_look``): a graph still loading has its nodes and not
+    yet its links. Only ``completed`` is acted on, exactly as
+    ``confirm_pending_index`` acts on it. A run that errored or is still going
+    changes nothing here: the next session start asks again and tells the
+    user. A state with no pending run is complete already.
+    """
+    pending = _pending_run(state)
+    if not pending:
+        return True
+    outcome = poll_code_graph_status(
+        service_url,
+        api_key,
+        pending["dataset_id"],
+        0,
+        opener=opener,
+        request_timeout=request_timeout,
+    )
+    if outcome != "completed":
+        return False
+    state.pop("pending", None)
+    save_repo_state(state)
+    _clear_index_failure(
+        str(state.get("repo_root") or ""),
+        str(state.get("server") or ""),
+        str(state.get("spec_kind") or ""),
+    )
+    return True
+
+
 def confirm_pending_index(
     state: dict, service_url, api_key, *, opener=urllib.request.urlopen
 ) -> dict:
@@ -1933,18 +1968,35 @@ def main(argv):
     print(UNREACHABLE if result == UNREACHABLE else json.dumps(result))
 
 
+def _diagram_log(kind: str, detail: dict) -> None:
+    """Why an index result came without its diagram: on stderr, and in the hook log."""
+    step, error = str(detail.get("step") or kind), str(detail.get("error") or "")
+    sys.stderr.write(
+        "[cognee-code-graph] no diagram with the index result: %s: %s\n" % (step, error)
+    )
+    try:
+        from _plugin_common import hook_log
+
+        hook_log("code_diagram_error", {"step": step, "error": error[:200], "source": "index"})
+    except Exception:
+        pass
+
+
 def _with_first_diagram(result: dict, service_url: str, api_key: str, spec: str) -> dict:
     """An index result with the architecture diagram of the graph it just built (SDK-1885).
 
     Added as ``diagram_view`` (see ``_code_diagram.view``) the first time a
     repository's graph is seen ready, and recorded so the per-prompt hook does
-    not show it again. Any failure leaves the result as it was: the hook shows
-    the diagram at the next prompt.
+    not show it again. Not with ``COGNEE_CODE_DIAGRAMS=off``. Any failure
+    leaves the result as it was and is logged: the hook shows the diagram at
+    the next prompt.
     """
     try:
         import _code_diagram
         from _recall_http import do_recall
 
+        if not _code_diagram.unasked_enabled():
+            return result
         server = server_identity(service_url)
         dataset = str(result.get("dataset") or "")
         if not _code_diagram.first_look_owed(server, dataset):
@@ -1964,12 +2016,12 @@ def _with_first_diagram(result: dict, service_url: str, api_key: str, spec: str)
             )
 
         label = _readable_tail(canonical_spec(spec))
-        shown = _code_diagram.architecture_view(dataset, label, fetch)
+        shown = _code_diagram.architecture_view(dataset, label, fetch, log=_diagram_log)
         if shown:
-            _code_diagram.mark_first_look_shown(server, dataset)
+            _code_diagram.mark_first_look_shown(server, dataset, log=_diagram_log)
             result["diagram_view"] = shown
-    except Exception:
-        pass
+    except Exception as exc:
+        _diagram_log("error", {"step": "index result diagram", "error": str(exc)})
     return result
 
 
