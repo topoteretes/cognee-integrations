@@ -603,11 +603,25 @@ def test_sanitize_cli_prints_the_clean_text_and_fails_closed(suite, temp_home):
     assert cli("--json", "find <private>SENTINEL</private> {").stdout == "find [private] {"
 
 
-def test_shared_policy_modules_are_identical_across_hosts():
+@pytest.mark.parametrize("checkout_newline", [None, b"\n", b"\r\n"], ids=["native", "lf", "crlf"])
+def test_shared_policy_modules_are_identical_across_hosts(monkeypatch, checkout_newline):
+    from pathlib import Path
+
     from utils.suites import ALL_SUITES, CLAUDE
 
+    if checkout_newline is not None:
+        # Exercise Windows checkout bytes on every runner, including Linux/macOS.
+        read_bytes = Path.read_bytes
+        monkeypatch.setattr(
+            Path,
+            "read_bytes",
+            lambda path: read_bytes(path).replace(b"\r\n", b"\n").replace(b"\n", checkout_newline),
+        )
+
     def policy_source(suite, name):
-        source = (suite.scripts_dir / name).read_bytes()
+        # Git may check out CRLF on Windows. Normalize only line endings before
+        # removing the exact allowed transport difference; policy stays identical.
+        source = (suite.scripts_dir / name).read_bytes().replace(b"\r\n", b"\n")
         if name == "_remember_http.py":
             # CLO-1938 is scoped to Claude/Codex/Cursor. Antigravity keeps its
             # transport; capture/redaction policy must still match byte-for-byte.
