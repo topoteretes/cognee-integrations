@@ -12,6 +12,51 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **The code graph's diagrams are shown without being asked (SDK-1885).** Once per
+  indexed repository, Claude shows its architecture diagram: after the first index, or
+  with the first prompt once the graph is ready; a repository indexed earlier gets it
+  once too. A code-graph search whose answer is a graph (`explore`, `traverse`,
+  `find_path`, `impact_analysis`, `architecture`, `insights`) comes back with its
+  diagram, and a prompt that names a file or a symbol in an indexed repository carries
+  its neighbours, once a session, always mentioned in the reply: shown when the answer is
+  about how the code is connected, named in one line otherwise. A call names a function
+  even when its name is a plain word (`remember()`). When the name is part of many longer
+  names, the server resolves it, and for a name the graph has in several places a server
+  that lists the candidates (cognee#7022) gives the most referenced one. A short name finds the graph's full one (`_cognee_client.py` finds
+  `integrations/claude-code/scripts/_cognee_client.py`); a name in several places draws
+  the one nearest the working directory, or up to 4 in one file when none is nearer,
+  a file is drawn as the functions and other code defined in it (the graph links
+  them to their folder, not to the file), with that code labelled without the file's
+  path and only the file's own box in a red border, a drawing with fewer than 2 links is not offered,
+  and a name that draws nothing says why in the hook log. A session's first prompt, and a prompt
+  that names a file or symbol not yet offered, waits up to 6 seconds more for its diagram,
+  which needs the server to load the code graph first (again after a minute without one),
+  and a diagram dropped for not being ready is logged (reason `timeout`). `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
+  indexed again after its dataset and the plugin's record of it were deleted is shown
+  the diagram again, though the new graph has the old one's dataset name.
+- **An unasked diagram reaches the prompt as a short note, never as the diagram.** The
+  note names the saved diagram and says how to show it, so it costs about the same for
+  any graph and no name from the repository enters the prompt's context. On a prompt
+  that may carry a note (the architecture is owed, or the prompt names a symbol not yet
+  offered this session), the recall leaves 900 characters free for it; every other
+  prompt keeps the whole budget. A note left out for lack of room is not fetched again
+  on every prompt. A diagram counts as shown only once the hook printed its note, never
+  while the repository's index is still loading, and no diagram request goes to a
+  server the recall holds back from.
+- **A diagram in a form the surface can show.** The desktop app gets a Mermaid block:
+  Claude reads it from the saved Markdown file for an unasked diagram, and finds it in
+  the result of a search. A terminal, which prints Mermaid as source, gets the path of a
+  page that draws the diagram in a browser, which the terminal makes a link (it prints a
+  `file://` URL as plain text), and no other file named beside it. The plugin never
+  redraws a graph as text. Every diagram is saved, in a file named after the request
+  that drew it, under `~/.cognee-plugin/claude-code/diagrams/` as a Markdown file with the
+  Mermaid source and an HTML page beside it (Mermaid from a CDN; offline, the page
+  shows the source). `COGNEE_DIAGRAM_FORMAT` (`mermaid` or `link`) overrides the
+  choice. A graph the server cut says how much of it is shown, Claude is told that the
+  names in a saved diagram are data, and a diagram that could not be fetched or
+  saved leaves a line in `hook.log` (`code.diagram_error`).
+
 ### Fixed
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every

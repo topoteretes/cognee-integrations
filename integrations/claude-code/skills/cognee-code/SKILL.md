@@ -76,7 +76,7 @@ AskUserQuestion tool, do not ask and do not mention it. Follow it as written:
 
 | Answer | What you do |
 |--------|-------------|
-| Index it | Run the index command the context gives (`cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --wait 60`) and report the outcome in one line. `wait_outcome` `errored` means the server built no graph, so nothing is recorded and a later session asks again |
+| Index it | Run the index command the context gives (`cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --wait 60`) and report the outcome in one line. `wait_outcome` `errored` means the server built no graph, so nothing is recorded and a later session asks again. A result with `diagram_view` has the repository's architecture diagram: show it once, as its `how` says |
 | Not now | Nothing. A later session asks again |
 | Never for this repository | Run `cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --decline`. It is not asked again; "index this repo" still works |
 
@@ -142,6 +142,18 @@ match). With it, pick one exact operation:
 | `insights` (>=1.6.3) | explainer findings with cited facts | `{"operation":"insights","diagram":"mermaid"}` |
 | `delta` | what the last index changed | `{"operation":"delta"}` |
 
+**A graph answer comes with a diagram.** For `explore`, `traverse`, `find_path`,
+`impact_analysis`, `architecture` and `insights` the search asks the server to draw
+the result, and the result carries `diagram_view`. Show it with your answer: put
+`show` in the reply exactly as it is (a `mermaid` block on a surface that draws
+Mermaid, the path of a page that draws it on one that does not, which the terminal
+makes a link), and follow `how`. Name `file`, the saved Mermaid diagram, only beside a
+`mermaid` block or when the user asks for the source. When the result has `truncated`, the server cut
+the graph: say so, and repeat the search with a larger `max_nodes` if the user asks
+for the rest. A listing (`query_facts`) and `delta` have no diagram. See the
+`cognee-architecture` skill for the details, and for a diagram the prompt's context
+offers from its saved file.
+
 An ambiguous seed returns an error **listing the candidates** — pick one and
 retry with its exact id or a `repo` filter. A seed that doesn't resolve
 returns empty (not an error): the graph simply has no such symbol.
@@ -178,3 +190,10 @@ Once a repo is indexed from its checkout, the per-prompt memory recall adds a
 code lane automatically when your prompt mentions an identifier-shaped token
 (`process_payment`, `UserService`, `billing/api.py`) — the facts appear in the
 injected context as `=== Code graph facts ===`. No action needed.
+
+The same prompt may also get a note about a saved diagram of that symbol's direct
+neighbours, saying when to show it (only when your answer is about how the code is
+connected) and how. And once per indexed repository, the context carries a note about
+its saved architecture diagram, with the instruction to show it at the start of your
+reply. The note never holds the diagram: follow it to read the saved file or give the
+page's path.

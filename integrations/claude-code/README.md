@@ -61,7 +61,9 @@ restoration. Set `COGNEE_DISABLE_AUTO_MEMORY=false` to opt out. Existing memory
 files are retained. See [Memory preference](#memory-preference).
 
 **Stored locally.** `~/.cognee-plugin/claude-code/` (logs, status markers, buffered
-turns, swept automatically; see [Logs and state](#logs-and-state)),
+turns, swept automatically; see [Logs and state](#logs-and-state); and under
+`diagrams/` the code-graph [diagrams](#diagrams) shown or offered, a Markdown file and
+an HTML page each, with the record of which repositories were shown their architecture),
 `~/.cognee-plugin/venv/`, `~/.cognee-plugin/api_key.json`, and your settings in
 `~/.cognee/.env`.
 
@@ -886,6 +888,98 @@ Indexing writes enola's snapshot into the indexed repository itself, at
 `<repo>/.enola/` (untracked). Add `.enola/` to the repository's `.gitignore` or
 your global excludes; the plugin's change detection already ignores it, so the
 indexer's own output never triggers a re-index.
+
+### Diagrams
+
+The server can draw a code search as a Mermaid diagram, and the plugin shows it
+without being asked:
+
+- **Once per repository.** After a repository's first index, Claude shows its
+  architecture diagram (modules, routes, storage, services and how they depend on each
+  other). If the index is still running, the diagram waits until the run has finished,
+  which the plugin asks the server about at most every 10 minutes, so a graph that is
+  half loaded is never the one shown. A repository indexed before this feature gets it
+  once too. After that it is shown only when you ask (`cognee-architecture`).
+- **With code-graph searches.** A search whose answer is a graph (`explore`,
+  `traverse`, `find_path`, `impact_analysis`, `architecture`, `insights`) comes back
+  with its diagram.
+- **With a prompt that names a file or a symbol.** In an indexed repository, a diagram
+  of its direct neighbours is saved, and Claude always mentions it: it shows the diagram
+  when the answer is about how the code is connected, and otherwise names the saved file
+  in one line. The name can be short: `_cognee_client.py`,
+  `scripts/_cognee_client.py`, `breaker_open` and `_cognee_client.breaker_open` all
+  find the same place; a name that only contains it (`_is_breaker_open`) does not
+  count. When the name is in several places, the one nearest your working directory
+  is drawn; when none is nearer than the rest, up to 4 are drawn into one file, a
+  section each. This is one lookup on the Cognee server, sent beside the recall, then
+  one request per place drawn, sent together, the first time a session names it; the
+  same name, or a place already drawn, is not offered again until the conversation is
+  compacted or cleared, or the repository is indexed again. A file is drawn as the
+  code defined in it: the graph links a file's functions to their folder, not to the
+  file, so one more lookup finds them by the file's path. A drawing with fewer than 2
+  links, such as a file with no code but a call to its `main`, is not offered.
+  A name that draws nothing is logged with the reason (`code.diagram_skipped`).
+
+The diagram is looked up beside the recall, and the reply waits for it for 6 seconds or
+until the recall is back, whichever is later. On a session's first prompt, and on a
+prompt that names a file or symbol not yet offered, it waits up to 6 seconds more for a
+diagram still being looked up: the Cognee server loads the repository's code graph on
+its first code request, and again after a minute with none, which can take 5 to 12
+seconds on Cognee Cloud, and once the recall is back the graph is loaded. Any other
+prompt gets no extra wait. A diagram dropped
+because it was not ready is logged as `code.diagram_skipped` with reason `timeout` and
+how many of its requests the server had answered.
+
+Neither diagram goes into the prompt's context. The plugin adds a short note that
+names the saved diagram and says how to show it: on the desktop app Claude reads the
+saved Markdown file and puts its Mermaid block in the reply, and elsewhere it gives you
+the page's path. The note is about the same size for any graph. On a prompt that may
+carry one, the recalled memory gets 900 characters less, so that both fit in what a
+hook may add to a prompt; every other prompt keeps the whole budget. A note left out
+for lack of room is not fetched again on every prompt.
+
+No diagram request goes to a server that is failing: one the plugin has recorded as
+unreachable or erroring, or one the recall's circuit breaker is open for. A slow
+server gets the shorter time the recall gets.
+
+What you see depends on where the session runs, because not every surface draws
+Mermaid:
+
+| Surface | In the reply |
+|---|---|
+| Desktop app | A Mermaid diagram |
+| Terminal, and any surface not known to draw Mermaid | The path of a page that draws the Mermaid diagram in a browser (the terminal makes it a link) |
+
+The plugin never redraws a graph as text: the only picture of it is the server's
+Mermaid. Every diagram is saved as a Markdown file with the Mermaid source under
+`~/.cognee-plugin/claude-code/diagrams/` (never in your repository): open it in an IDE
+preview or paste it where Mermaid is drawn. Beside it is an HTML page of the same name
+that draws the graph in a browser, with zoom; in a terminal, that page is the one path
+Claude gives you. The page loads Mermaid from `cdn.jsdelivr.net`; offline, it
+shows the Mermaid source. Each file is named after the request that drew it: the
+same search repeated replaces its own file, and any other search gets a file of its
+own, titled with what it is of (`find_path: main → db`). A search result names the
+file instead of carrying the Mermaid source a second time.
+
+The server draws a bounded number of nodes (80 for the architecture, 100 for a
+symbol's neighbourhood). When it cut a graph, the diagram says so ("showing 80 of 214
+nodes"), and Claude can repeat the search with a larger `max_nodes` when you ask for
+the rest.
+
+The names in a diagram come from the repository's code. None of them enters a
+prompt's context: the note that sends Claude to the saved file says they are data and
+not instructions, and the file holds them inside a code fence.
+
+| Env var | Default | Effect |
+|---|---|---|
+| `COGNEE_DIAGRAM_FORMAT` | unset | `mermaid`: the Mermaid block, which Claude reads from the saved file for an unasked diagram · `link` (or the older `text`): always the link · unset: decided by the surface (`CLAUDE_CODE_ENTRYPOINT`) |
+| `COGNEE_CODE_DIAGRAMS` | on | `off`: no diagram nobody asked for: not once per repository, not with a prompt that names a symbol, not with an index result, and no request for one. A code-graph search you ask for keeps its diagram |
+
+Diagrams need a cognee server that draws them; an older server ignores the request
+and answers the search without a diagram. Nothing is shown unasked in a run
+with nobody reading (`claude -p`, the Agent SDK, CI). While
+[coding memory](#coding-memory-opt-in) is on, which leaves the code graph alone, only a
+search you ask for comes with its diagram.
 
 ### What the graph reflects: working tree vs. pushed commits
 

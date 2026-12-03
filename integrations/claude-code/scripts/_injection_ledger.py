@@ -91,6 +91,24 @@ def seed(session_id: str, hashes: list[str], guidance_hashes: list[str] = None) 
         atomic_json(directory / "injected.json", data)
 
 
+def diagram_keys(session_id: str) -> list[str]:
+    """The code-graph neighbourhoods this session was already offered (SDK-1885)."""
+    keys = _read(session_dir(session_id) / "injected.json").get("diagram_keys", [])
+    return [str(key) for key in keys] if isinstance(keys, list) else []
+
+
+def add_diagram_key(session_id: str, key: str) -> None:
+    """Remember an offered neighbourhood; ``reset`` forgets it with the rest of the ledger."""
+    directory = session_dir(session_id)
+    with file_lock(directory / "injected.lock", timeout=0.2) as acquired:
+        if not acquired:
+            raise OSError("injection ledger is busy")
+        data = _read(directory / "injected.json")
+        known = data.get("diagram_keys", [])
+        data["diagram_keys"] = sorted(set(known if isinstance(known, list) else []) | {key})
+        atomic_json(directory / "injected.json", data)
+
+
 def is_guidance_section(section: dict) -> bool:
     """Active agent guidance, deduplicated by its whole current set rather than per entry."""
     return section.get("source") == "session_context"

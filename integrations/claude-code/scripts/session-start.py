@@ -3170,7 +3170,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
         f'- "Index it": run `{command} --wait 60` and tell the user in one line whether it '
         f"worked (`wait_outcome` `timeout` means it is still indexing in the background; an "
         f"`error` saying the server is not the one described means nothing was sent). "
-        f"{after}\n"
+        f"{after} If the result has `diagram_view`, it is the repository's architecture "
+        "from the graph just built: show it once, as its `how` says.\n"
         '- "Not now": do nothing. A later session asks again.\n'
         f'- "Never for this repository": run `{command} --decline`. It is not asked again; '
         "asking you to index the repository still works.\n"

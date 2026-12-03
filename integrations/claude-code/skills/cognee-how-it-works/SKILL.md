@@ -33,6 +33,13 @@ Explain the paths relevant to the question:
 - Recall injects selected memory into Claude's context. The injection budget drops
   whole entries and the session ledger avoids repeating cloud memory until context
   is cleared or compacted.
+- In a repository indexed into the code graph, a prompt may send one more request to
+  the Cognee server, for a diagram: the repository's architecture once, or the
+  neighbours of a symbol the prompt names, once a session. The diagrams are saved as
+  Markdown files in `~/.cognee-plugin/claude-code/diagrams/`. Beside each is an HTML
+  page that draws it in a browser. Opening that page loads the Mermaid script from
+  cdn.jsdelivr.net; offline, it shows the Mermaid source.
+  `COGNEE_CODE_DIAGRAMS=off` turns this off.
 - Local logs and markers live in `~/.cognee-plugin/claude-code/`. Each recall appends a
   body-free receipt (hashes, references, decisions; no prompt or memory text) to
   `sessions/<host id>/recall-receipts.jsonl`, removed with the session folder after a

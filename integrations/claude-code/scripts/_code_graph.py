@@ -177,11 +177,15 @@ _CAMEL_STOPLIST = frozenset(
     }
 )
 
-# Ordered by confidence: backticked wins, then file paths, dotted paths,
+# Ordered by confidence: backticked wins, then calls, file paths, dotted paths,
 # snake_case, CamelCase. Each pattern is deliberately conservative — the gate
 # exists to keep the code lane OFF conversational prompts, not to catch every
 # possible symbol.
 _BACKTICK_RE = re.compile(r"`([^`\n]{2,120})`")
+# A call with empty brackets, `remember()` or `cognee.remember()`, names a
+# function even when the name itself is a plain word. Empty brackets only, as
+# in the server's query router: `(see above)` is prose.
+_CALL_RE = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\(\)")
 _FILEPATH_RE = re.compile(r"\b[\w./-]{1,120}\.(?:%s)\b" % "|".join(sorted(CODE_EXTENSIONS)))
 _DOTTED_RE = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b")
 _SNAKE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
@@ -219,6 +223,8 @@ def extract_identifiers(prompt: str, limit: int = 2) -> list:
         # identifier-shaped tokens (no spaces, identifier charset).
         if " " not in inner and _IDENTIFIER_CHARS_RE.match(inner):
             _add(inner)
+    for match in _CALL_RE.finditer(prompt):
+        _add(match.group(1))
     for pattern in (_FILEPATH_RE, _DOTTED_RE, _SNAKE_RE, _CAMEL_RE):
         for match in pattern.finditer(prompt):
             token = match.group(0)
@@ -1157,6 +1163,10 @@ def index_repo(
             prior
         ).get("first")
         state["pending"] = {"dataset_id": dataset_id, "first": not built_before}
+    if not _graph_recorded(server, dataset):
+        # A graph with no state here is a new one, even under a name a deleted
+        # graph had: dataset names come from the path, so they repeat.
+        _forget_first_look(server, dataset)
     save_repo_state(state)
     if repo_root:
         # Indexing a repo is a yes, whatever was answered at an earlier session start.
@@ -1172,6 +1182,29 @@ def index_repo(
         )
     result["dataset"] = dataset
     return result
+
+
+def _graph_recorded(server: str, dataset: str) -> bool:
+    """Whether a state file already records a graph in ``dataset`` on ``server``."""
+    return any(
+        str(state.get("server") or "") == server and str(state.get("dataset") or "") == dataset
+        for state in load_repo_states()
+    )
+
+
+def _forget_first_look(server: str, dataset: str) -> None:
+    """Make a new graph owed its architecture diagram again (SDK-1885).
+
+    The first-look record outlives the graph: a user who deletes the dataset
+    and the plugin's state, then indexes again, would otherwise never be shown
+    the diagram of the graph just built.
+    """
+    try:
+        import _code_diagram
+
+        _code_diagram.forget_first_look(server, dataset, log=_diagram_log)
+    except Exception as exc:
+        _diagram_log("error", {"step": "first-look reset", "error": str(exc)})
 
 
 def _state_fingerprint(repo_root: str, remote: bool) -> str:
@@ -1679,6 +1712,41 @@ def decline_repo(cwd, *, service_url="", is_local_server=None) -> dict:
     return {"ok": True, "declined": root, "server": _server_kind(is_local_server)}
 
 
+def confirm_pending_completed(
+    state: dict, service_url, api_key, *, opener=urllib.request.urlopen, request_timeout=5.0
+) -> bool:
+    """Ask the server once whether ``state``'s pending run completed; True clears ``pending``.
+
+    The per-prompt hook's check before it shows a repository's architecture
+    (``_code_diagram.first_look``): a graph still loading has its nodes and not
+    yet its links. Only ``completed`` is acted on, exactly as
+    ``confirm_pending_index`` acts on it. A run that errored or is still going
+    changes nothing here: the next session start asks again and tells the
+    user. A state with no pending run is complete already.
+    """
+    pending = _pending_run(state)
+    if not pending:
+        return True
+    outcome = poll_code_graph_status(
+        service_url,
+        api_key,
+        pending["dataset_id"],
+        0,
+        opener=opener,
+        request_timeout=request_timeout,
+    )
+    if outcome != "completed":
+        return False
+    state.pop("pending", None)
+    save_repo_state(state)
+    _clear_index_failure(
+        str(state.get("repo_root") or ""),
+        str(state.get("server") or ""),
+        str(state.get("spec_kind") or ""),
+    )
+    return True
+
+
 def confirm_pending_index(
     state: dict, service_url, api_key, *, opener=urllib.request.urlopen
 ) -> dict:
@@ -1928,7 +1996,66 @@ def main(argv):
         # Printed rather than raised: an empty output reads as an unreachable
         # server to the wrapper, and this may fail after the server took it.
         result = {"error": f"indexing failed: {str(exc)[:200]}", "status": 0}
+    if isinstance(result, dict) and result.get("queryable"):
+        result = _with_first_diagram(result, service_url, api_key, spec)
     print(UNREACHABLE if result == UNREACHABLE else json.dumps(result))
+
+
+def _diagram_log(kind: str, detail: dict) -> None:
+    """Why an index result came without its diagram: on stderr, and in the hook log."""
+    step, error = str(detail.get("step") or kind), str(detail.get("error") or "")
+    sys.stderr.write(
+        "[cognee-code-graph] no diagram with the index result: %s: %s\n" % (step, error)
+    )
+    try:
+        from _plugin_common import hook_log
+
+        hook_log("code_diagram_error", {"step": step, "error": error[:200], "source": "index"})
+    except Exception:
+        pass
+
+
+def _with_first_diagram(result: dict, service_url: str, api_key: str, spec: str) -> dict:
+    """An index result with the architecture diagram of the graph it just built (SDK-1885).
+
+    Added as ``diagram_view`` (see ``_code_diagram.view``) the first time a
+    repository's graph is seen ready, and recorded so the per-prompt hook does
+    not show it again. Not with ``COGNEE_CODE_DIAGRAMS=off``. Any failure
+    leaves the result as it was and is logged: the hook shows the diagram at
+    the next prompt.
+    """
+    try:
+        import _code_diagram
+        from _recall_http import do_recall
+
+        if not _code_diagram.unasked_enabled():
+            return result
+        server = server_identity(service_url)
+        dataset = str(result.get("dataset") or "")
+        if not _code_diagram.first_look_owed(server, dataset):
+            return result
+
+        def fetch(name, code_query):
+            return do_recall(
+                service_url,
+                api_key,
+                "architecture",
+                "",
+                ["code"],
+                10,
+                name,
+                code_query=code_query,
+                timeout=20.0,
+            )
+
+        label = _readable_tail(canonical_spec(spec))
+        shown = _code_diagram.architecture_view(dataset, label, fetch, log=_diagram_log)
+        if shown:
+            _code_diagram.mark_first_look_shown(server, dataset, log=_diagram_log)
+            result["diagram_view"] = shown
+    except Exception as exc:
+        _diagram_log("error", {"step": "index result diagram", "error": str(exc)})
+    return result
 
 
 def _load_plugin_env_file() -> None:
