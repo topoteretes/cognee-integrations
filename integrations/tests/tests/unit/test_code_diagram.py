@@ -735,21 +735,29 @@ SHOP = [_symbol(PAYMENT), _symbol("src/refunds.refund_order")]
 
 def _graph(facts=SHOP, drawn=None, asked=None):
     """A fetch that answers like the server: ``query_facts`` by substring of a
-    node's name, ``explore`` only by a node's full name (``[]`` for any other).
-    ``drawn`` maps a full name to its explore answer; ``asked`` collects requests."""
+    node's name or by ``file`` and ``kinds``, ``explore`` only by a node's full
+    name and ``traverse`` by its first name (``[]`` for any other). ``drawn``
+    maps a full name to its answer; ``asked`` collects requests."""
     names = {fact["name"] for fact in facts}
 
     def fetch(dataset, code_query):
         if asked is not None:
             asked.append(code_query)
         name = code_query.get("name")
-        if code_query["operation"] == "query_facts":
-            hits = [fact for fact in facts if name in fact["name"]]
+        operation = code_query["operation"]
+        if operation == "query_facts":
+            if "file" in code_query:
+                kinds = code_query.get("kinds") or [fact["kind"] for fact in facts]
+                hits = [f for f in facts if f["file"] == code_query["file"] and f["kind"] in kinds]
+            else:
+                hits = [fact for fact in facts if name in fact["name"]]
             raw = {"operation": "query_facts", "facts": hits, "has_more": False}
             return [{"source": "code", "raw": raw}]
+        if operation == "traverse":
+            name = code_query["names"][0]
         if name not in names:
             return []
-        return (drawn or {}).get(name) or _answer(operation="explore")
+        return (drawn or {}).get(name) or _answer(operation=operation)
 
     return fetch
 
@@ -760,6 +768,86 @@ def _lookup(name: str) -> dict:
 
 def _explores(asked) -> list:
     return sorted(q["name"] for q in asked if q["operation"] == "explore")
+
+
+#: A plain word inside many longer names: a lookup page of 50 holds none of the real ones.
+CROWD = [_symbol(f"src/remember_{i}.run") for i in range(60)]
+REMEMBER = "src/api.remember"
+
+
+def _crowded(resolve, asked):
+    """A fetch whose substring lookup is cut at its limit, and whose ``explore``
+    without a diagram answers ``resolve`` (the server's own name resolution)."""
+    inner = _graph(facts=CROWD + [_symbol(REMEMBER)], asked=asked)
+
+    def fetch(dataset, code_query):
+        if code_query["operation"] == "query_facts" and "file" not in code_query:
+            asked.append(code_query)
+            hits = [f for f in CROWD + [_symbol(REMEMBER)] if code_query["name"] in f["name"]]
+            limit = code_query["limit"]
+            raw = {"operation": "query_facts", "facts": hits[:limit], "has_more": len(hits) > limit}
+            return [{"source": "code", "raw": raw}]
+        if code_query["operation"] == "explore" and "diagram" not in code_query:
+            asked.append(code_query)
+            return resolve
+        return inner(dataset, code_query)
+
+    return fetch
+
+
+def _draws(asked) -> list:
+    """The places drawn: ``explore`` requests that ask for a diagram."""
+    return sorted(q["name"] for q in asked if q["operation"] == "explore" and "diagram" in q)
+
+
+def _ambiguous(*names) -> list:
+    raw = {
+        "seed_not_found": True,
+        "code": "ambiguous",
+        "operation": "explore",
+        "seeds": ["remember"],
+        "candidates": [{"seed": "remember", "name": name, "repo": "shop"} for name in names],
+    }
+    return [{"source": "code", "raw": raw}]
+
+
+def test_an_ambiguous_word_draws_the_most_referenced_candidate(diagram, seen):
+    """SDK-1894: when the lookup page holds only longer names, the server
+    resolves the word, and lists an ambiguous one's candidates most referenced first."""
+    asked: list = []
+    offer = diagram.prompt_offer(
+        "what does remember() do?",
+        str(seen),
+        SERVER,
+        _crowded(_ambiguous(REMEMBER, "src/cli.remember"), asked),
+        environ={},
+    )
+    assert asked[:2] == [
+        _lookup("remember"),
+        {"operation": "explore", "name": "remember", "max_depth": 1},
+    ]
+    assert _draws(asked) == [REMEMBER]
+    assert (offer["matches"], offer["drawn"]) == (1, 1)
+
+
+def test_a_word_the_server_resolves_to_one_node_draws_that_node(diagram, seen):
+    asked: list = []
+    focus = [{"source": "code", "raw": {"operation": "explore", "focus": _symbol(REMEMBER)}}]
+    offer = diagram.prompt_offer(
+        "what does remember() do?", str(seen), SERVER, _crowded(focus, asked), environ={}
+    )
+    assert _draws(asked) == [REMEMBER]
+    assert offer["drawn"] == 1
+
+
+def test_a_server_that_lists_no_candidates_leaves_the_word_unresolved(diagram, seen):
+    """An older server answers an ambiguous name with ``[]``: one more request, no diagram."""
+    asked: list = []
+    offer = diagram.prompt_offer(
+        "what does remember() do?", str(seen), SERVER, _crowded([], asked), environ={}
+    )
+    assert len(asked) == 2 and _draws(asked) == []
+    assert offer["skipped"] == "unresolved" and "block" not in offer
 
 
 @pytest.fixture
@@ -781,7 +869,9 @@ def test_a_prompt_naming_a_symbol_carries_its_neighbours(diagram, seen):
     assert (offer["matches"], offer["drawn"]) == (1, 1)
     block = offer["block"]
     assert 'a diagram of "process_payment"' in block
-    assert "only if your answer is about how this code is connected" in block
+    # The user always hears of it: shown when the answer is about connections, else named.
+    assert "Always mention it: show it if your answer is about how" in block
+    assert "do not mention" not in block
     assert "(6 node(s), 6 link(s))" in block  # the symbol itself is not a neighbour
     assert "places" not in block
     # The next step goes by the full name, which the note does not hold.
@@ -1012,6 +1102,96 @@ def test_a_place_whose_request_fails_costs_only_its_own_diagram(diagram, seen):
     assert diagram.prompt_offer("_client.py", str(seen), SERVER, down, environ={}) == {}
 
 
+#: A file as the graph has it: its node links only to what it runs when loaded,
+#: and the functions it defines are linked to their folder, never to the file.
+PAYMENTS = [_file("src/payments.py"), _symbol(PAYMENT), _symbol("src/payments.refund")]
+
+
+def test_a_file_is_drawn_as_the_code_defined_in_it(diagram, seen):
+    asked: list = []
+    offer = diagram.prompt_offer(
+        "what does payments.py do?", str(seen), SERVER, _graph(PAYMENTS, asked=asked), environ={}
+    )
+    assert asked == [
+        _lookup("payments.py"),
+        {"operation": "query_facts", "file": "src/payments.py", "kinds": ["symbol"], "limit": 100},
+        {
+            "operation": "traverse",
+            "names": ["src/payments.py", PAYMENT, "src/payments.refund"],
+            "direction": "both",
+            "max_depth": 1,
+            "max_nodes": 200,
+            "node_types": list(diagram.FILE_NODE_KINDS),
+            "diagram": "mermaid",
+        },
+    ]
+    assert "module" not in diagram.FILE_NODE_KINDS  # every symbol declares its folder
+    block = offer["block"]
+    assert '"payments.py", the code defined in it and their direct links' in block
+    assert "(7 node(s), 6 link(s))" in block  # the file is one of the nodes drawn
+    assert "`file` set to the file's path" in block
+    assert "refund" not in block and diagram.cost(block) <= diagram.NOTE_RESERVE
+    assert "-file-src-payments.py-" in block.split("show: ", 1)[1]
+
+
+#: How the server draws payments.py: every label in full, every symbol a red seed.
+PAYMENTS_DRAWN = (
+    "flowchart LR\n"
+    '    n0["src/payments.py"]\n'
+    f'    n1(["{PAYMENT}"])\n'
+    '    n2(["src/payments.refund"])\n'
+    '    n3(["src/ledger.post"])\n'
+    '    n0 -- "calls" --> n1\n'
+    '    n1 -- "calls" --> n2\n'
+    '    n2 -- "calls" --> n3\n'
+    "    classDef highlight stroke:#d64545,stroke-width:3px\n"
+    "    class n0,n1,n2 highlight\n"
+)
+
+
+def test_a_file_drawing_names_its_own_code_short_and_borders_only_the_file(diagram, seen):
+    drawn = {"src/payments.py": _answer(PAYMENTS_DRAWN, "traverse")}
+    offer = diagram.prompt_offer(
+        "payments.py", str(seen), SERVER, _graph(PAYMENTS, drawn=drawn), environ={}
+    )
+    assert "(4 node(s), 3 link(s))" in offer["block"]
+    (saved,) = diagram.diagram_dir().glob("*-file-src-payments.py-*.md")
+    source = saved.read_text(encoding="utf-8")
+    assert '    n0["src/payments.py"]' in source  # the file keeps its path
+    assert '    n1(["process_payment"])' in source and '    n2(["refund"])' in source
+    assert '    n3(["src/ledger.post"])' in source  # outside the file: full name
+    assert "    class n0 highlight\n" in source and "n0,n1" not in source
+
+
+def test_a_file_drawing_without_the_file_node_borders_nothing(diagram):
+    source = PAYMENTS_DRAWN.replace('    n0["src/payments.py"]\n', "")
+    raw = {"diagram": {"source": source}}
+    out = diagram._file_drawing(raw, "src/payments.py")["diagram"]["source"]
+    assert "highlight" not in out and '    n2(["refund"])' in out
+    assert raw["diagram"]["source"] == source  # the server's answer is left as it was
+
+
+def test_a_file_whose_symbols_cannot_be_looked_up_is_drawn_by_its_own_node(diagram, seen):
+    graph = _graph(PAYMENTS)
+    logged: list = []
+
+    def fetch(dataset, code_query):
+        if "file" in code_query:
+            return {"error": "bad request", "status": 400}
+        return graph(dataset, code_query)
+
+    offer = diagram.prompt_offer(
+        "payments.py",
+        str(seen),
+        SERVER,
+        fetch,
+        environ={},
+        log=lambda kind, detail: logged.append((kind, detail)),
+    )
+    assert 'a diagram of "payments.py" and its direct links' in offer["block"]
+    assert logged == [("error", {"step": "file symbols lookup", "error": "400 bad request"})]
+
+
 # -- Labels are data --------------------------------------------------------------------
 
 
@@ -1158,6 +1338,62 @@ def test_the_diagram_is_waited_for_until_the_recall_returns(lookup, monkeypatch)
     wait = lookup._start_diagram_lookup("p", "/repo")
     lookup.time.sleep(0.2)
     assert wait() == {"kind": "first_look", "block": "DIAGRAM"}
+
+
+def test_the_first_prompt_waits_longer_for_its_diagram_and_a_drop_is_logged(lookup, monkeypatch):
+    import threading
+
+    import _code_diagram
+
+    release = threading.Event()
+
+    def prompt_offer(prompt, cwd, service_url, fetch, environ=None, **kwargs):
+        fetch("d", {"operation": "query_facts"})
+        release.wait(5)
+        return {"kind": "neighbourhood", "block": "NOTE"}
+
+    logged: list = []
+    monkeypatch.setattr(_code_diagram, "prompt_offer", prompt_offer)
+    monkeypatch.setattr(lookup, "recall_via_http", lambda query, **kw: [])
+    monkeypatch.setattr(lookup, "resolve_runtime_mode", lambda: {"base_url": SERVER})
+    monkeypatch.setattr(lookup, "_DIAGRAM_TIMEOUT", 0.05)
+    monkeypatch.setattr(
+        lookup, "hook_log", lambda event, detail=None: logged.append((event, detail))
+    )
+    # Without grace, a lookup still running is dropped, and the log says how far it got.
+    assert lookup._start_diagram_lookup("p", "/repo")() == {}
+    assert logged[-1][0] == "code_diagram_skipped"
+    assert logged[-1][1]["reason"] == "timeout"
+    assert logged[-1][1]["requests_answered"] == 1 and logged[-1][1]["grace_s"] == 0.0
+    # With grace, a lookup that answers within it is shown, and nothing is logged.
+    logged.clear()
+    threading.Timer(0.3, release.set).start()
+    assert lookup._start_diagram_lookup("p", "/repo", grace=3.0)() == {
+        "kind": "neighbourhood",
+        "block": "NOTE",
+    }
+    assert logged == []
+
+
+def test_a_prompt_that_may_carry_a_diagram_waits_for_it_after_a_pause(lookup):
+    """The server drops a code graph after a minute idle, so a later prompt naming a
+    symbol gets the first prompt's extra wait too; any other prompt gets none."""
+    first = lookup._FIRST_PROMPT_DIAGRAM_GRACE
+    code = lookup._CODE_PROMPT_DIAGRAM_GRACE
+    assert code > 0
+    assert lookup._diagram_grace(True, False) == first
+    assert lookup._diagram_grace(True, True) == first
+    assert lookup._diagram_grace(False, True) == code
+    assert lookup._diagram_grace(False, False) == 0.0
+
+
+def test_only_a_session_with_no_recall_yet_is_on_its_first_prompt(lookup, monkeypatch):
+    import _session_stats
+
+    monkeypatch.setattr(lookup, "get_session_key", lambda: "claude_first1")
+    assert lookup._first_prompt_of_session()
+    _session_stats.update("claude_first1", recalls=1)
+    assert not lookup._first_prompt_of_session()
 
 
 def test_a_server_in_trouble_is_asked_for_no_diagram(lookup, monkeypatch):

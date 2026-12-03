@@ -57,6 +57,26 @@ def test_identifier_shapes_are_recognized(cg, prompt, expected):
     assert expected in cg.extract_identifiers(prompt)
 
 
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        ("what does remember() do?", "remember"),
+        ("what does `remember()` do?", "remember"),
+        ("explain cognee.remember()", "cognee.remember"),
+    ],
+)
+def test_a_call_names_a_function_even_as_a_plain_word(cg, suite, prompt, expected):
+    """`remember()` is a code question although `remember` is an English word."""
+    if suite.name != "claude-code":
+        pytest.skip("only the Claude Code plugin's gate reads calls so far")
+    assert expected in cg.extract_identifiers(prompt)
+
+
+def test_brackets_around_prose_are_not_a_call(cg):
+    """Only empty brackets make a plain word a call: `(see above)` is prose."""
+    assert cg.extract_identifiers("this works (see above) for me") == []
+
+
 def test_prose_camelcase_is_not_a_seed(cg):
     """Product/tool names appear in ordinary prose; seeding on them would fire
     the lane on nearly every prompt in this ecosystem."""

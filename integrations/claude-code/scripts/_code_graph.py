@@ -177,11 +177,15 @@ _CAMEL_STOPLIST = frozenset(
     }
 )
 
-# Ordered by confidence: backticked wins, then file paths, dotted paths,
+# Ordered by confidence: backticked wins, then calls, file paths, dotted paths,
 # snake_case, CamelCase. Each pattern is deliberately conservative — the gate
 # exists to keep the code lane OFF conversational prompts, not to catch every
 # possible symbol.
 _BACKTICK_RE = re.compile(r"`([^`\n]{2,120})`")
+# A call with empty brackets, `remember()` or `cognee.remember()`, names a
+# function even when the name itself is a plain word. Empty brackets only, as
+# in the server's query router: `(see above)` is prose.
+_CALL_RE = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\(\)")
 _FILEPATH_RE = re.compile(r"\b[\w./-]{1,120}\.(?:%s)\b" % "|".join(sorted(CODE_EXTENSIONS)))
 _DOTTED_RE = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b")
 _SNAKE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
@@ -219,6 +223,8 @@ def extract_identifiers(prompt: str, limit: int = 2) -> list:
         # identifier-shaped tokens (no spaces, identifier charset).
         if " " not in inner and _IDENTIFIER_CHARS_RE.match(inner):
             _add(inner)
+    for match in _CALL_RE.finditer(prompt):
+        _add(match.group(1))
     for pattern in (_FILEPATH_RE, _DOTTED_RE, _SNAKE_RE, _CAMEL_RE):
         for match in pattern.finditer(prompt):
             token = match.group(0)

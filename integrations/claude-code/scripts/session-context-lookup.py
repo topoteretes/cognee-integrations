@@ -1427,6 +1427,40 @@ def _recall_budget(runtime: dict) -> float:
 #: this when the recall comes back early.
 _DIAGRAM_TIMEOUT = 6.0
 
+#: Seconds more the session's first prompt waits for a diagram still being
+#: looked up when the recall returns. The server loads a dataset's code graph
+#: on the first code request and keeps it for a minute (cognee's
+#: CODE_GRAPH_CACHE_TTL_SECONDS), so that request can take 5-12 s on Cognee
+#: Cloud, and the diagram's requests, which wait on one another, end after a
+#: recall that ran beside them. By the time the recall is back the graph is
+#: loaded, and what the diagram still asks takes about a second.
+_FIRST_PROMPT_DIAGRAM_GRACE = 6.0
+
+#: Seconds more a later prompt waits for its diagram, only when it may carry one
+#: (``_code_diagram.note_expected``: it names a symbol not yet offered in an
+#: indexed repository). The server drops a code graph after a minute without a
+#: code request, so a prompt after a pause meets the same load as the first one,
+#: and its lookup had answered one request when the recall came back. Any other
+#: prompt gets no extra wait, so that a diagram never delays its reply.
+_CODE_PROMPT_DIAGRAM_GRACE = 6.0
+
+
+def _diagram_grace(first_prompt: bool, note_expected: bool) -> float:
+    """Seconds more to wait for a diagram still being looked up when the recall returns."""
+    if first_prompt:
+        return _FIRST_PROMPT_DIAGRAM_GRACE
+    return _CODE_PROMPT_DIAGRAM_GRACE if note_expected else 0.0
+
+
+def _first_prompt_of_session() -> bool:
+    """Whether no recall has run yet in this session (its stats count none)."""
+    try:
+        from _session_stats import read as read_stats
+
+        return int(read_stats(get_session_key()).get("recalls") or 0) == 0
+    except Exception:
+        return False
+
 
 def _diagram_log(kind: str, detail: dict) -> None:
     """What ``_code_diagram`` reports: a failed step, what became of a first look,
@@ -1466,7 +1500,7 @@ def _offered_diagrams() -> tuple:
         return ()
 
 
-def _start_diagram_lookup(prompt: str, cwd: str):
+def _start_diagram_lookup(prompt: str, cwd: str, grace: float = 0.0):
     """Start looking for a code-graph diagram to show with this prompt (SDK-1885).
 
     Runs in a thread beside the recall and returns a function that waits for
@@ -1477,9 +1511,13 @@ def _start_diagram_lookup(prompt: str, cwd: str):
     back from. Its requests share one deadline, the recall's own budget (the
     slow budget on a server marked slow), as the lookup can be waited for no
     longer than the recall runs; ``wait`` stops at ``_DIAGRAM_TIMEOUT`` or when
-    it is called after the recall, whichever is later.
+    it is called after the recall, whichever is later, and waits up to
+    ``grace`` seconds more for a lookup still running then. A lookup it stops
+    waiting for is logged (``code_diagram_skipped``, reason ``timeout``) with
+    how many of its requests the server had answered.
     """
     found: dict = {}
+    answered: list = []
     started = time.monotonic()
 
     def work():
@@ -1502,7 +1540,7 @@ def _start_diagram_lookup(prompt: str, cwd: str):
                 return deadline - time.monotonic()
 
             def fetch(dataset: str, code_query: dict):
-                return recall_via_http(
+                result = recall_via_http(
                     "code graph",
                     session_id="",
                     top_k=TOP_K,
@@ -1511,6 +1549,8 @@ def _start_diagram_lookup(prompt: str, cwd: str):
                     code_query=code_query,
                     timeout=left(),
                 )
+                answered.append(code_query.get("operation"))
+                return result
 
             def confirm(state: dict) -> bool:
                 from _plugin_common import _api_key
@@ -1536,9 +1576,22 @@ def _start_diagram_lookup(prompt: str, cwd: str):
 
     def wait() -> dict:
         # Called once the recall has returned: what is left of the diagram's own
-        # time, and nothing past a recall that took longer. A lookup still running
-        # then is a daemon thread, and its late answer is dropped.
+        # time, and nothing past a recall that took longer, but ``grace`` more for
+        # a lookup still running (see ``_diagram_grace``). One still running
+        # after that is a daemon thread, and its late answer is dropped.
         thread.join(max(0.0, started + _DIAGRAM_TIMEOUT - time.monotonic()))
+        if thread.is_alive() and grace > 0:
+            thread.join(grace)
+        if thread.is_alive():
+            hook_log(
+                "code_diagram_skipped",
+                {
+                    "reason": "timeout",
+                    "waited_s": round(time.monotonic() - started, 1),
+                    "grace_s": grace,
+                    "requests_answered": len(answered),
+                },
+            )
         offer = found.get("offer")
         return offer if isinstance(offer, dict) else {}
 
@@ -1706,7 +1759,8 @@ def main():
     output = None
     global _context_reserve
     _context_reserve = _reserve_for_diagram_note(prompt, cwd)
-    diagram = _start_diagram_lookup(prompt, cwd)
+    grace = _diagram_grace(_first_prompt_of_session(), _context_reserve > 0)
+    diagram = _start_diagram_lookup(prompt, cwd, grace=grace)
     try:
         with quiet_hook_output("session-context-lookup"):
             output = asyncio.run(_run(prompt, cwd, notice=notice))

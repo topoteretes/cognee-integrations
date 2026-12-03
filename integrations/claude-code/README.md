@@ -904,8 +904,9 @@ without being asked:
   `traverse`, `find_path`, `impact_analysis`, `architecture`, `insights`) comes back
   with its diagram.
 - **With a prompt that names a file or a symbol.** In an indexed repository, a diagram
-  of its direct neighbours is saved, and Claude shows it only when the answer is about
-  how the code is connected. The name can be short: `_cognee_client.py`,
+  of its direct neighbours is saved, and Claude always mentions it: it shows the diagram
+  when the answer is about how the code is connected, and otherwise names the saved file
+  in one line. The name can be short: `_cognee_client.py`,
   `scripts/_cognee_client.py`, `breaker_open` and `_cognee_client.breaker_open` all
   find the same place; a name that only contains it (`_is_breaker_open`) does not
   count. When the name is in several places, the one nearest your working directory
@@ -913,9 +914,21 @@ without being asked:
   section each. This is one lookup on the Cognee server, sent beside the recall, then
   one request per place drawn, sent together, the first time a session names it; the
   same name, or a place already drawn, is not offered again until the conversation is
-  compacted or cleared, or the repository is indexed again. A drawing with fewer
-  than 2 links, such as a file whose only link is to its own `main`, is not offered.
+  compacted or cleared, or the repository is indexed again. A file is drawn as the
+  code defined in it: the graph links a file's functions to their folder, not to the
+  file, so one more lookup finds them by the file's path. A drawing with fewer than 2
+  links, such as a file with no code but a call to its `main`, is not offered.
   A name that draws nothing is logged with the reason (`code.diagram_skipped`).
+
+The diagram is looked up beside the recall, and the reply waits for it for 6 seconds or
+until the recall is back, whichever is later. On a session's first prompt, and on a
+prompt that names a file or symbol not yet offered, it waits up to 6 seconds more for a
+diagram still being looked up: the Cognee server loads the repository's code graph on
+its first code request, and again after a minute with none, which can take 5 to 12
+seconds on Cognee Cloud, and once the recall is back the graph is loaded. Any other
+prompt gets no extra wait. A diagram dropped
+because it was not ready is logged as `code.diagram_skipped` with reason `timeout` and
+how many of its requests the server had answered.
 
 Neither diagram goes into the prompt's context. The plugin adds a short note that
 names the saved diagram and says how to show it: on the desktop app Claude reads the

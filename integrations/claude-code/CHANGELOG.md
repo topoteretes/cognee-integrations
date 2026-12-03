@@ -19,12 +19,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
   once too. A code-graph search whose answer is a graph (`explore`, `traverse`,
   `find_path`, `impact_analysis`, `architecture`, `insights`) comes back with its
   diagram, and a prompt that names a file or a symbol in an indexed repository carries
-  its neighbours, once a session, shown when the answer is about how the code is
-  connected. A short name finds the graph's full one (`_cognee_client.py` finds
+  its neighbours, once a session, always mentioned in the reply: shown when the answer is
+  about how the code is connected, named in one line otherwise. A call names a function
+  even when its name is a plain word (`remember()`). When the name is part of many longer
+  names, the server resolves it, and for a name the graph has in several places a server
+  that lists the candidates (cognee#7022) gives the most referenced one. A short name finds the graph's full one (`_cognee_client.py` finds
   `integrations/claude-code/scripts/_cognee_client.py`); a name in several places draws
   the one nearest the working directory, or up to 4 in one file when none is nearer,
-  a drawing with fewer than 2 links is not offered,
-  and a name that draws nothing says why in the hook log. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
+  a file is drawn as the functions and other code defined in it (the graph links
+  them to their folder, not to the file), with that code labelled without the file's
+  path and only the file's own box in a red border, a drawing with fewer than 2 links is not offered,
+  and a name that draws nothing says why in the hook log. A session's first prompt, and a prompt
+  that names a file or symbol not yet offered, waits up to 6 seconds more for its diagram,
+  which needs the server to load the code graph first (again after a minute without one),
+  and a diagram dropped for not being ready is logged (reason `timeout`). `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
   indexed again after its dataset and the plugin's record of it were deleted is shown
   the diagram again, though the new graph has the old one's dataset name.
 - **An unasked diagram reaches the prompt as a short note, never as the diagram.** The
