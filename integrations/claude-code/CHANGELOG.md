@@ -17,6 +17,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   server took the empty string as a session, rejected it and logged a warning on every
   prompt; the key is now left out when there is no session.
 
+## [1.8.14]
+
+### Fixed
+
+- **A sync run from the shell finds its conversation (#559).** `/cognee-sync` and the
+  forget skill's `cognee-forget.sh sync` run from Claude's shell, which gets no hook
+  payload, so the sync did not know which session it belonged to. On Cognee Cloud it
+  stopped with `ValueError: unsafe session id`; on a local server it synced a new, empty
+  session and left the live one unflushed. It now finds the launch the way a dataset
+  switch does: Claude's own session id first, then the process and the working directory.
+
 ## [1.8.13]
 
 ### Changed
