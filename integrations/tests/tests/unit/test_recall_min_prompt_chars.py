@@ -155,3 +155,55 @@ def test_mixed_prompt_is_not_counted_as_skipped(suite, hook_module, monkeypatch)
         hook, monkeypatch, "<system-reminder>private</system-reminder>Find my decision"
     ) == ["Find my decision"]
     assert "context_lookup_machine_prompt_skipped" not in events
+
+
+# T3 formats: pingdotgg/t3code packages/provider-core/src/server/orchestrationInstructions.ts
+# Browser tag: openai/codex#39562. Text is synthetic; no customer prompts are stored.
+@pytest.mark.parametrize("tag", ["t3_code_instructions", "t3_code_orchestration_instructions"])
+@pytest.mark.parametrize(
+    "inner,expected",
+    [
+        ("Find the deployment decision", ["Find the deployment decision"]),
+        ("<task-notification>Worker finished</task-notification>", []),
+        (
+            "<system-reminder>Worker context</system-reminder>Find our decision",
+            ["Find our decision"],
+        ),
+        ("", []),
+    ],
+)
+def test_t3_envelope_preserves_only_request(suite, hook_module, monkeypatch, tag, inner, expected):
+    hook = hook_module(suite, "session-context-lookup.py")
+    prompt = f"<{tag}>Host instructions</{tag}>\n<user_request>\n{inner}\n</user_request>"
+    assert _run(hook, monkeypatch, prompt) == expected
+
+
+@pytest.mark.parametrize(
+    "suffix,expected",
+    [
+        ("", []),
+        ("Find the previous UI decision", ["Find the previous UI decision"]),
+    ],
+)
+def test_browser_context_is_not_the_question(suite, hook_module, monkeypatch, suffix, expected):
+    hook = hook_module(suite, "session-context-lookup.py")
+    prompt = (
+        '<in-app-browser-context source="ambient-ui-state">1 tab</in-app-browser-context>' + suffix
+    )
+    assert _run(hook, monkeypatch, prompt) == expected
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Explain <user_request>literal XML</user_request>",
+        "<user_request>literal XML</user_request>",
+        "<in-app-browser-context>Incomplete user text",
+        "<t3_code_instructions>Incomplete user text",
+    ],
+)
+def test_unrecognized_or_incomplete_host_markup_is_preserved(
+    suite, hook_module, monkeypatch, prompt
+):
+    hook = hook_module(suite, "session-context-lookup.py")
+    assert _run(hook, monkeypatch, prompt) == [prompt]
