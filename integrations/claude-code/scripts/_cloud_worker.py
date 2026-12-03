@@ -29,10 +29,56 @@ SERVER_WIDE_FAILURES = {401, 402, 403, 408, 429}
 #: The worker exits after this long with no queued work and no active session;
 #: every hook calls ensure_worker(), so the next prompt starts it again.
 IDLE_EXIT_SECONDS = 30 * 60
+HEALTH_POLL_SECONDS = 5 * 60
 #: Failed improves that may already have spent LLM tokens (timeouts, errored or
 #: unexpected results, HTTP errors) are archived after this many attempts.
 #: Busy/running answers and an unreachable server cost nothing and are not counted.
 MAX_IMPROVE_FAILURES = 3
+
+
+def auth_paused() -> bool:
+    from _api_key_guard import is_rejected
+    from _plugin_common import _api_key, _local_api_url
+
+    return is_rejected(_local_api_url(), _api_key())
+
+
+def retain_auth_queue() -> None:
+    """Keep blocked captures eligible for replay even after normal retention.
+
+    Only queue metadata changes; target ownership, event IDs and payloads stay
+    intact. A replacement principal cannot receive another principal's queue.
+    """
+    identity = target()
+    for folder in ("spool", "improve-wanted"):
+        for path in (root() / folder).glob("*.json"):
+            with file_lock(path.with_suffix(".lock"), timeout=0.2) as acquired:
+                if not acquired:
+                    continue
+                item = read(path)
+                if item.get("target") == identity and not item.get("auth_retained"):
+                    item["auth_retained"] = True
+                    atomic_json(path, item)
+
+
+class HealthProbe:
+    """Idle health sampling is independent of the worker's local work cadence."""
+
+    def __init__(self):
+        self.identity = None
+        self.checked_at = None
+
+    def due(self, identity, now: float, credential: str = "") -> bool:
+        identity = (identity, hashlib.sha256(credential.encode()).hexdigest())
+        if (
+            self.identity == identity
+            and self.checked_at is not None
+            and now - self.checked_at < HEALTH_POLL_SECONDS
+        ):
+            return False
+        self.identity = identity
+        self.checked_at = now
+        return True
 
 
 def enabled(runtime: dict = None) -> bool:
@@ -68,7 +114,7 @@ def log(event: str, **detail) -> None:
 
 def target() -> dict:
     from _env_file import refresh_env_file
-    from _plugin_common import _local_api_url, load_cached_api_key
+    from _plugin_common import _local_api_url, load_cached_agent_key, load_cached_api_key
     from config import load_config
 
     # The worker outlives any edit of ~/.cognee/.env (a tenant change, a
@@ -77,9 +123,12 @@ def target() -> dict:
     # pinned to the tenant it started with.
     refresh_env_file()
     url = _local_api_url().rstrip("/")
+    configured_key = str(load_config().get("api_key") or "")
+    if configured_key == load_cached_agent_key(url):
+        configured_key = ""  # bootstrap may have installed the effective agent key
     key = (
-        os.environ.get("COGNEE_PRINCIPAL_API_KEY")
-        or load_config().get("api_key")
+        configured_key
+        or os.environ.get("COGNEE_PRINCIPAL_API_KEY")
         or load_cached_api_key(url)
         or ""
     )
@@ -298,6 +347,11 @@ def drain(send, *, now: float = None, verify=None, prepare=None) -> int:
     """
     from _capture_policy import allow_tool, capture_enabled, sanitize
 
+    # Do not retry or age out capture data while the credential is paused.
+    if auth_paused():
+        retain_auth_queue()
+        return 0
+
     now = time.time() if now is None else now
     capturing = capture_enabled()
     deadline = time.monotonic() + 20
@@ -308,7 +362,9 @@ def drain(send, *, now: float = None, verify=None, prepare=None) -> int:
         if time.monotonic() >= deadline:
             break
         item = read(path)
-        if not item or now - item.get("created_at", 0) > MAX_AGE:
+        if not item or (
+            not item.get("auth_retained") and now - item.get("created_at", 0) > MAX_AGE
+        ):
             _expire(path, "capture")
             _mark_capture_unsaved(item, buffered=False)
             continue
@@ -321,6 +377,7 @@ def drain(send, *, now: float = None, verify=None, prepare=None) -> int:
         if now < item.get("next_attempt", 0):
             held.add(session)
             continue
+        was_ambiguous = bool(item.get("ambiguous"))
         try:
             if item.get("kind") == "trace" and not allow_tool(
                 item.get("entry", {}).get("origin_function", ""),
@@ -361,6 +418,17 @@ def drain(send, *, now: float = None, verify=None, prepare=None) -> int:
             delivered += 1
             _after_delivery(item, already_stored)
         except Exception as exc:
+            from _api_key_guard import is_rejection
+
+            if is_rejection(exc):
+                # A definite rejection did not accept the write. Keep its event
+                # ID and payload; do not burn retries. An earlier interrupted
+                # attempt may still have committed, even though this one did not.
+                item["ambiguous"] = was_ambiguous
+                item["auth_retained"] = True
+                atomic_json(path, item)
+                retain_auth_queue()
+                break
             if getattr(exc, "code", None) == 409 and item.get("idempotent"):
                 try:
                     conflict = json.loads(exc.read()).get("code") == "capture_payload_conflict"
@@ -560,13 +628,18 @@ def due_improves(*, now: float = None) -> list:
     Only file work: expires old requests and applies the throttles, so the main
     worker loop can call it every pass without touching the network.
     """
+    if auth_paused():
+        retain_auth_queue()
+        return []
     now = time.time() if now is None else now
     identity = target()
     pending_sessions = {read(p).get("session_id") for p in (root() / "spool").glob("*.json")}
     due = []
     for path in (root() / "improve-wanted").glob("*.json"):
         item = read(path)
-        if not item or now - item.get("created_at", 0) > MAX_AGE:
+        if not item or (
+            not item.get("auth_retained") and now - item.get("created_at", 0) > MAX_AGE
+        ):
             _expire(path, "improve")
             continue
         if item.get("target") != identity or now < item.get("next_attempt", 0):
@@ -602,6 +675,11 @@ def process_improves(improve, *, now: float = None) -> int:
     try:
         outcome = improve_outcome(improve(item))
     except Exception as exc:
+        from _api_key_guard import is_rejection
+
+        if is_rejection(exc):
+            retain_auth_queue()
+            return 0
         outcome = {"ok": False, "reason": _failure_reason(exc)}
     reason = "completed" if outcome.get("ok") else outcome.get("reason", "unconfirmed")
     # Record what the server did whatever happened to the request file meanwhile:
@@ -868,6 +946,7 @@ def maintain_sessions() -> None:
 def run() -> None:
     from _plugin_common import (
         DEFINITIVE_FAILURE_STATES,
+        _api_key,
         _entry_fingerprint,
         _json_http_request,
         _server_session_fingerprints,
@@ -892,6 +971,8 @@ def run() -> None:
         _refresh_console_log()
         last_sweep = time.time()
         last_health = 0.0
+        health_probe = HealthProbe()
+        health = "unknown"
         capture_capability = {"checked_at": 0.0, "target": None, "supported": False}
 
         def prepare(item):
@@ -939,6 +1020,11 @@ def run() -> None:
             if desired.get("script") and desired["script"] != str(Path(__file__).resolve()):
                 os.execv(desired["python"], [desired["python"], desired["script"]])
             try:
+                identity = target()  # refresh edited .env/config before testing the verdict
+                if auth_paused():
+                    retain_auth_queue()
+                    time.sleep(2)
+                    continue
                 _bootstrap_sessions()
                 if time.time() - last_health >= 20:
                     last_health = time.time()
@@ -946,9 +1032,10 @@ def run() -> None:
                         sweep_stale_state()
                         last_sweep = last_health
                     _refresh_console_log()
-                    url = target()["base_url"]
-                    health = authed_liveness(url, timeout=2)
                     identity = target()
+                    url = identity["base_url"]
+                    if health_probe.due(identity, time.monotonic(), _api_key()):
+                        health = authed_liveness(url, timeout=2)
                     for launch in (root() / "sessions").glob("*/worker.json"):
                         record = read(launch)
                         if record.get("target") != identity:

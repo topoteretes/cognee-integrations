@@ -606,12 +606,31 @@ def test_sanitize_cli_prints_the_clean_text_and_fails_closed(suite, temp_home):
 def test_shared_policy_modules_are_identical_across_hosts():
     from utils.suites import ALL_SUITES, CLAUDE
 
+    def policy_source(suite, name):
+        source = (suite.scripts_dir / name).read_bytes()
+        if name == "_remember_http.py":
+            # CLO-1938 is scoped to Claude/Codex/Cursor. Antigravity keeps its
+            # transport; capture/redaction policy must still match byte-for-byte.
+            source = source.replace(
+                b"from _api_key_guard import urlopen as guarded_urlopen\n\n", b""
+            ).replace(b"opener=guarded_urlopen", b"opener=urllib.request.urlopen")
+        return source
+
     for name in ("_capture_policy.py", "_remember_http.py"):
-        reference = (CLAUDE.scripts_dir / name).read_bytes()
+        reference = policy_source(CLAUDE, name)
         for other in ALL_SUITES:
             if other is CLAUDE:
                 continue
-            assert (other.scripts_dir / name).read_bytes() == reference, f"{other.name}/{name}"
+            assert policy_source(other, name) == reference, f"{other.name}/{name}"
+
+
+def test_rejected_key_guard_is_identical_in_scoped_hosts():
+    from utils.suites import ALL_SUITES, CLAUDE
+
+    reference = (CLAUDE.scripts_dir / "_api_key_guard.py").read_bytes()
+    for suite in ALL_SUITES:
+        if suite.name in {"claude-code", "codex", "cursor"}:
+            assert (suite.scripts_dir / "_api_key_guard.py").read_bytes() == reference
 
 
 def test_coding_memory_modules_are_identical_in_claude_code_and_codex():

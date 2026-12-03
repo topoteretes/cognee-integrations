@@ -346,6 +346,31 @@ def test_shared_memory_registration_binds_the_dataset_by_uuid_only(
         assert ident.dataset_rows[dataset_id]["ownerId"] == ident.principal_id
 
 
+def test_explicit_rejection_never_reprovisions_or_falls_back(
+    suite, bootstrap, mock_server, monkeypatch
+):
+    if suite.name == "antigravity":
+        pytest.skip("Scoped rejected-key client family")
+    import _api_key_guard as guard
+    import _plugin_common as pc
+
+    _module, run = bootstrap
+    _u, key, _n, ok = run({})
+    assert ok and key.startswith("agentkey-")
+    before = pc._load_json_file(pc._AGENT_KEY_CACHE)
+    mock_server.calls.clear()
+
+    def refuse(**kwargs):
+        guard._record(mock_server.url, key)
+        return False, {"auth_failed": True, "status_code": 401}
+
+    monkeypatch.setattr(pc, "register_agent_via_http", refuse)
+    with pytest.raises(urllib.error.HTTPError):
+        run({})
+    assert pc._load_json_file(pc._AGENT_KEY_CACHE) == before
+    assert not any(c["path"] == PROVISION_PATH[suite.name] for c in mock_server.calls)
+
+
 def test_registration_refused_with_403_keeps_the_key_and_never_reprovisions(
     suite, pc, bootstrap, mock_server
 ):

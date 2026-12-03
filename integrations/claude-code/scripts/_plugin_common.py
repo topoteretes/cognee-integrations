@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Optional
 
 import _proc
+from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
 from _env_file import load_env_file
@@ -2646,7 +2647,7 @@ def user_me_via_http(api_key: str) -> dict:
 def list_datasets_via_http(api_key: str, *, timeout: float = 15.0) -> list[dict]:
     """Every dataset the key can READ: ``[{"id", "name", "owner_id", "created_at"}]``."""
     status, body = _control_plane_request(
-        "/api/v1/datasets", api_key=api_key, method="GET", timeout=timeout
+        "/api/v1/datasets/", api_key=api_key, method="GET", timeout=timeout
     )
     if status != 200 or not isinstance(body, list):
         return []
@@ -3360,9 +3361,7 @@ def probe_health(service_url: str = "", timeout: float = 1.0) -> str:
     if not base:
         return UNKNOWN
     try:
-        with urllib.request.urlopen(
-            f"{base}/health", timeout=timeout, context=_https_context()
-        ) as resp:
+        with guarded_urlopen(f"{base}/health", timeout=timeout, context=_https_context()) as resp:
             return "ready" if resp.status == 200 else UNKNOWN
     except Exception as exc:
         verdict = classify_transport_exception(exc)
@@ -4066,7 +4065,7 @@ def with_base_url_notice(
     """
     if notice is None:
         notices = []
-        for source in (base_url_change_notice, capture_policy_notice):
+        for source in (base_url_change_notice, capture_policy_notice, rejected_key_notice):
             try:
                 text = source()
             except Exception as exc:
@@ -4088,6 +4087,12 @@ def with_base_url_notice(
     top = str(result.get("systemMessage") or "")
     result["systemMessage"] = notice + ("\n" + top if top else "")
     return result
+
+
+def rejected_key_notice() -> str:
+    from _api_key_guard import take_notice
+
+    return take_notice(_local_api_url(), _api_key())
 
 
 def read_connection_state() -> dict:
@@ -4135,10 +4140,10 @@ def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1
         # No key to authenticate with — can't classify auth; let the caller
         # fall back to an unauthenticated reachability check.
         return "unknown"
-    req = urllib.request.Request(f"{base}/api/v1/datasets", method="GET")
+    req = urllib.request.Request(f"{base}/api/v1/datasets/", method="GET")
     req.add_header("X-Api-Key", key)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_https_context()) as resp:
+        with guarded_urlopen(req, timeout=timeout, context=_https_context()) as resp:
             status = resp.status
             if 200 <= status < 300:
                 return "ready"
@@ -4351,7 +4356,11 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
     hooks keep the marker fresh for the whole turn and the buffer only fills
     when the server is actually unreachable.
     """
+    from _api_key_guard import is_rejected
     from _cloud_worker import enabled as cloud_enabled
+
+    if is_rejected(service_url or _local_api_url(), _api_key()):
+        return False
 
     if cloud_enabled({"base_url": service_url or _local_api_url()}):
         return server_ready_hint(service_url)
@@ -4450,7 +4459,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
 
     for _ in range(_MAX_REDIRECT_REPLAYS):
         try:
-            return urllib.request.urlopen(req, timeout=timeout, context=context)
+            return guarded_urlopen(req, timeout=timeout, context=context)
         except urllib.error.HTTPError as exc:
             if exc.code not in _REDIRECT_REPLAY_CODES:
                 raise
@@ -4472,7 +4481,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
                 target, data=req.data, headers=dict(req.headers), method=req.get_method()
             )
             req = replay
-    return urllib.request.urlopen(req, timeout=timeout, context=context)
+    return guarded_urlopen(req, timeout=timeout, context=context)
 
 
 _FALSE = {"0", "false", "no", "off"}
@@ -5155,7 +5164,7 @@ def _backend_reachable(base_url: str, timeout: float | None = None) -> bool:
     if timeout is None:
         timeout = positive_float_env("COGNEE_REACHABLE_TIMEOUT", REACHABLE_TIMEOUT_DEFAULT_SECONDS)
     try:
-        with urllib.request.urlopen(
+        with guarded_urlopen(
             f"{base_url.rstrip('/')}/health", timeout=timeout, context=_https_context()
         ) as resp:
             return 200 <= resp.status < 500
@@ -5360,6 +5369,10 @@ def drain_warmup_entries(
     snapshot = list(state.get("pending_entries") or [])
     if not snapshot:
         return 0, 0
+    from _api_key_guard import is_rejected
+
+    if is_rejected(_local_api_url(), _api_key()):
+        return 0, len(snapshot)
     fail_count = int(state.get("drain_fail_count") or 0)
     if fail_count > 0:
         wait = min(
@@ -5440,7 +5453,9 @@ def drain_warmup_entries(
                 )
                 drained += 1
             except urllib.error.HTTPError as exc:
-                http_failure = True
+                from _api_key_guard import is_rejection
+
+                http_failure = not is_rejection(exc)
                 if exc.code == 402:
                     record_payment_required("save")
                 hook_log(
@@ -5627,9 +5642,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(
-                        req, timeout=15.0, context=_https_context()
-                    ) as resp:
+                    with guarded_urlopen(req, timeout=15.0, context=_https_context()) as resp:
                         resp.read()
                     hook_log("dataset_ensured", {"dataset": dataset, "via": "redirect"})
                     return
