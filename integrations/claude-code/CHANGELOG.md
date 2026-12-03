@@ -23,6 +23,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   connected. A short name finds the graph's full one (`_cognee_client.py` finds
   `integrations/claude-code/scripts/_cognee_client.py`); a name in several places draws
   the one nearest the working directory, or up to 4 in one file when none is nearer,
+  a drawing with fewer than 2 links is not offered,
   and a name that draws nothing says why in the hook log. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
   indexed again after its dataset and the plugin's record of it were deleted is shown
   the diagram again, though the new graph has the old one's dataset name.

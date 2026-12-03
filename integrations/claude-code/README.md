@@ -913,8 +913,9 @@ without being asked:
   section each. This is one lookup on the Cognee server, sent beside the recall, then
   one request per place drawn, sent together, the first time a session names it; the
   same name, or a place already drawn, is not offered again until the conversation is
-  compacted or cleared, or the repository is indexed again. A name that draws nothing
-  is logged with the reason (`code.diagram_skipped`).
+  compacted or cleared, or the repository is indexed again. A drawing with fewer
+  than 2 links, such as a file whose only link is to its own `main`, is not offered.
+  A name that draws nothing is logged with the reason (`code.diagram_skipped`).
 
 Neither diagram goes into the prompt's context. The plugin adds a short note that
 names the saved diagram and says how to show it: on the desktop app Claude reads the
