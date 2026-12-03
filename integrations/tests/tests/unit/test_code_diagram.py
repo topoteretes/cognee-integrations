@@ -71,10 +71,12 @@ def _big(count: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-#: The request the hook sends for a symbol's neighbours.
+#: process_payment as the graph names it: module path, then its dotted name.
+PAYMENT = "src/payments.process_payment"
+#: The request the hook sends for its neighbours, by that full name.
 NEIGHBOURS = {
     "operation": "explore",
-    "name": "process_payment",
+    "name": PAYMENT,
     "max_depth": 1,
     "diagram": "mermaid",
 }
@@ -89,7 +91,7 @@ def _arch(diagram) -> str:
 
 def _nb(diagram) -> str:
     """The file stem of process_payment's neighbourhood diagram."""
-    return diagram.diagram_stem("codebase-shop-1234", "explore", "process_payment", NEIGHBOURS)
+    return diagram.diagram_stem("codebase-shop-1234", "explore", PAYMENT, NEIGHBOURS)
 
 
 @pytest.fixture
@@ -357,7 +359,7 @@ def test_the_same_request_rewrites_its_own_file(diagram):
     deeper = _saved(diagram, "traverse", {"operation": "traverse", "start": "a", "max_depth": 3})
     assert deeper != once
     # So the hook's depth-1 neighbourhood never replaces an explore asked for deeper.
-    asked = {"operation": "explore", "name": "process_payment", "max_depth": 2}
+    asked = {"operation": "explore", "name": PAYMENT, "max_depth": 2}
     assert not _saved(diagram, "explore", asked).endswith(f"{_nb(diagram)}.md")
 
 
@@ -708,6 +710,52 @@ def test_an_index_whose_diagram_is_refused_says_why(diagram, monkeypatch, tmp_pa
 # -- A symbol's neighbours, with the prompt that names it ---------------------------
 
 
+def _fact(kind: str, name: str, file: str = "") -> dict:
+    return {"id": name, "kind": kind, "name": name, "file": file or None, "line": 1}
+
+
+def _symbol(name: str) -> dict:
+    module, _dot, _symbol_name = name.rpartition(".")
+    return _fact("symbol", name, f"{module}.py")
+
+
+def _file(path: str) -> dict:
+    return _fact("file_ref", path, path)
+
+
+#: The shop's graph as ``query_facts`` sees it.
+SHOP = [_symbol(PAYMENT), _symbol("src/refunds.refund_order")]
+
+
+def _graph(facts=SHOP, drawn=None, asked=None):
+    """A fetch that answers like the server: ``query_facts`` by substring of a
+    node's name, ``explore`` only by a node's full name (``[]`` for any other).
+    ``drawn`` maps a full name to its explore answer; ``asked`` collects requests."""
+    names = {fact["name"] for fact in facts}
+
+    def fetch(dataset, code_query):
+        if asked is not None:
+            asked.append(code_query)
+        name = code_query.get("name")
+        if code_query["operation"] == "query_facts":
+            hits = [fact for fact in facts if name in fact["name"]]
+            raw = {"operation": "query_facts", "facts": hits, "has_more": False}
+            return [{"source": "code", "raw": raw}]
+        if name not in names:
+            return []
+        return (drawn or {}).get(name) or _answer(operation="explore")
+
+    return fetch
+
+
+def _lookup(name: str) -> dict:
+    return {"operation": "query_facts", "name": name, "limit": 50}
+
+
+def _explores(asked) -> list:
+    return sorted(q["name"] for q in asked if q["operation"] == "explore")
+
+
 @pytest.fixture
 def seen(diagram, indexed):
     """The indexed checkout with its architecture already shown."""
@@ -718,30 +766,20 @@ def seen(diagram, indexed):
 
 def test_a_prompt_naming_a_symbol_carries_its_neighbours(diagram, seen):
     asked: list = []
-
-    def fetch(dataset, code_query):
-        asked.append((dataset, code_query))
-        return _answer(operation="explore")
-
     offer = diagram.prompt_offer(
-        "what calls process_payment?", str(seen), SERVER, fetch, environ={}
+        "what calls process_payment?", str(seen), SERVER, _graph(asked=asked), environ={}
     )
-    assert asked == [
-        (
-            "codebase-shop-1234",
-            {
-                "operation": "explore",
-                "name": "process_payment",
-                "max_depth": 1,
-                "diagram": "mermaid",
-            },
-        )
-    ]
+    # The name is resolved to the node the graph knows, then drawn by that name.
+    assert asked == [_lookup("process_payment"), NEIGHBOURS]
     assert offer["kind"] == "neighbourhood" and "pointer" not in offer
+    assert (offer["matches"], offer["drawn"]) == (1, 1)
     block = offer["block"]
     assert 'a diagram of "process_payment"' in block
     assert "only if your answer is about how this code is connected" in block
     assert "(6 node(s), 6 link(s))" in block  # the symbol itself is not a neighbour
+    assert "places" not in block
+    # The next step goes by the full name, which the note does not hold.
+    assert "full name" in block and PAYMENT not in block
     assert f"{_nb(diagram)}.md" not in block
     assert "flowchart" not in block and "orders_db" not in block
     assert diagram.cost(block) <= diagram.NOTE_RESERVE
@@ -753,16 +791,13 @@ def test_a_prompt_naming_a_symbol_carries_its_neighbours(diagram, seen):
 def test_a_symbol_is_offered_once_a_session_and_again_after_a_reindex(diagram, seen):
     cg = diagram._code_graph
     asked: list = []
-
-    def fetch(dataset, code_query):
-        asked.append(code_query["name"])
-        return _answer(operation="explore")
-
+    fetch = _graph(asked=asked)
     prompt = "what calls process_payment?"
     offer = diagram.prompt_offer(prompt, str(seen), SERVER, fetch, environ={})
-    offered = (offer["key"],)
+    offered = tuple(offer["keys"])
+    assert offer["key"] in offered and len(offered) == 2  # the name, and the place drawn
     again = diagram.prompt_offer(prompt, str(seen), SERVER, fetch, environ={}, offered=offered)
-    assert again == {} and asked == ["process_payment"]
+    assert again == {} and _explores(asked) == [PAYMENT]
     # Another symbol is its own offer.
     other = "and refund_order?"
     assert diagram.prompt_offer(other, str(seen), SERVER, fetch, environ={}, offered=offered)
@@ -771,7 +806,26 @@ def test_a_symbol_is_offered_once_a_session_and_again_after_a_reindex(diagram, s
     cg.save_repo_state({**state, "last_index_at": 1234567.0})
     fresh = diagram.prompt_offer(prompt, str(seen), SERVER, fetch, environ={}, offered=offered)
     assert fresh["key"] != offer["key"]
-    assert asked == ["process_payment", "refund_order", "process_payment"]
+    assert _explores(asked) == sorted([PAYMENT, "src/refunds.refund_order", PAYMENT])
+
+
+def test_a_place_drawn_under_one_name_is_not_drawn_again_under_another(diagram, seen):
+    asked: list = []
+    logged: list = []
+    fetch = _graph(asked=asked)
+    first = diagram.prompt_offer("process_payment", str(seen), SERVER, fetch, environ={})
+    offer = diagram.prompt_offer(
+        "payments.process_payment",
+        str(seen),
+        SERVER,
+        fetch,
+        environ={},
+        offered=tuple(first["keys"]),
+        log=lambda kind, detail: logged.append((kind, detail)),
+    )
+    assert _explores(asked) == [PAYMENT]
+    assert "block" not in offer and offer["skipped"] == "offered"
+    assert logged == [("skipped", {"reason": "offered", "matches": 1})]
 
 
 def test_an_ordinary_prompt_asks_for_no_diagram(diagram, seen):
@@ -784,7 +838,7 @@ def test_a_symbol_with_many_neighbours_gets_the_same_note(diagram, seen):
     answer = [{"source": "code", "raw": _raw(_big(40), "explore", stats)}]
     desktop = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
     offer = diagram.prompt_offer(
-        "process_payment", str(seen), SERVER, lambda d, q: answer, environ=desktop
+        "process_payment", str(seen), SERVER, _graph(drawn={PAYMENT: answer}), environ=desktop
     )
     block = offer["block"]
     assert "(39 node(s), 39 link(s))" in block and "showing 40 of 140 nodes" in block
@@ -792,9 +846,156 @@ def test_a_symbol_with_many_neighbours_gets_the_same_note(diagram, seen):
     assert "read the file below" in block
 
 
-def test_a_symbol_the_graph_cannot_resolve_draws_nothing(diagram, seen):
-    fetch = lambda dataset, code_query: {"error": "ambiguous seed", "status": 400}  # noqa: E731
+def test_a_lookup_the_server_refuses_draws_nothing_and_is_asked_again(diagram, seen):
+    fetch = lambda dataset, code_query: {"error": "bad request", "status": 400}  # noqa: E731
     assert diagram.prompt_offer("process_payment", str(seen), SERVER, fetch, environ={}) == {}
+
+
+@pytest.mark.parametrize(
+    ("facts", "explore", "reason"),
+    [
+        # Only names that contain it: nothing to draw, and no explore request.
+        ([_symbol("src/payments.process_payment_later")], None, "unresolved"),
+        # The place answers, without a diagram.
+        ([_symbol(PAYMENT)], [], "no_diagram"),
+    ],
+)
+def test_a_name_that_draws_nothing_says_why_and_is_not_looked_up_again(
+    diagram, seen, facts, explore, reason
+):
+    logged: list = []
+    asked: list = []
+    graph = _graph(facts, asked=asked)
+
+    def fetch(dataset, code_query):
+        if code_query["operation"] == "explore" and explore is not None:
+            asked.append(code_query)
+            return explore
+        return graph(dataset, code_query)
+
+    offer = diagram.prompt_offer(
+        "process_payment",
+        str(seen),
+        SERVER,
+        fetch,
+        environ={},
+        log=lambda kind, detail: logged.append((kind, detail)),
+    )
+    assert "block" not in offer and offer["skipped"] == reason
+    # The hook records the name, so the next prompt naming it costs no request.
+    assert offer["keys"] == [offer["key"]]
+    matches = len(facts) if explore is not None else 0
+    assert logged == [("skipped", {"reason": reason, "matches": matches})]
+    assert len(_explores(asked)) == (0 if explore is None else 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("breaker_open", ["integrations/a/_client.breaker_open"]),
+        ("_client.breaker_open", ["integrations/a/_client.breaker_open"]),
+        ("_client.py", ["integrations/a/_client.py", "integrations/b/_client.py"]),
+        ("a/_client.py", ["integrations/a/_client.py"]),
+        ("integrations/b/_client.py", ["integrations/b/_client.py"]),
+        ("/v1/recall", ["/v1/recall"]),
+        # A route matches by its whole name only, an insight never.
+        ("recall", []),
+        ("client", []),
+    ],
+)
+def test_a_name_matches_a_node_by_its_whole_name_or_its_last_parts(diagram, name, expected):
+    facts = [
+        _symbol("integrations/a/_client.breaker_open"),
+        _symbol("integrations/h/provider.Provider._is_breaker_open"),
+        _file("integrations/a/_client.py"),
+        _file("integrations/b/_client.py"),
+        _fact("route", "/v1/recall", "integrations/n/node.ts"),
+        _fact("insight", "Call-graph hotspot: recall (fan-in 16)"),
+    ]
+    assert [f["name"] for f in diagram.exact_matches(facts, name)] == expected
+
+
+#: The same module copied into four integrations, as this repository does.
+COPIES = [_file(f"integrations/{host}/scripts/_client.py") for host in ("a", "b", "c", "d")]
+
+
+def test_a_name_in_several_places_draws_the_one_nearest_the_working_directory(diagram, seen):
+    asked: list = []
+    here = seen / "integrations" / "b"
+    here.mkdir(parents=True)
+    offer = diagram.prompt_offer(
+        "what does _client.py do?", str(here), SERVER, _graph(COPIES, asked=asked), environ={}
+    )
+    assert asked[0] == _lookup("_client.py")
+    assert _explores(asked) == ["integrations/b/scripts/_client.py"]
+    block = offer["block"]
+    assert (offer["matches"], offer["drawn"]) == (4, 1)
+    assert "4 places in the repository have this name; only this one is drawn" in block
+    # No name from the graph reaches the note: only the one the prompt gave.
+    assert "integrations/" not in block.split("show: ")[0]
+    assert len(offer["keys"]) == 2
+    assert diagram.cost(block) <= diagram.NOTE_RESERVE
+
+
+@pytest.mark.parametrize("environ", [{}, {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}])
+def test_a_name_in_places_none_nearer_than_the_rest_draws_them_in_one_file(diagram, seen, environ):
+    asked: list = []
+    copies = COPIES + [_file(f"integrations/{h}/scripts/_client.py") for h in ("e", "f")]
+    offer = diagram.prompt_offer(
+        "_client.py", str(seen), SERVER, _graph(copies, asked=asked), environ=environ
+    )
+    # At most four places, one explore request each.
+    assert len(_explores(asked)) == diagram.NEIGHBOURHOOD_MAX_MATCHES == 4
+    assert (offer["matches"], offer["drawn"]) == (6, 4)
+    assert len(offer["keys"]) == 5
+    block = offer["block"]
+    assert '6 places in the repository are named "_client.py"' in block
+    assert "Diagrams of 4 of them" in block and "(28 node(s), 24 link(s) in all)" in block
+    assert "integrations/" not in block.split("\n")[0]
+    assert diagram.cost(block) <= diagram.NOTE_RESERVE
+    if environ:
+        saved = block.split("file: ", 1)[1].strip()
+        assert "each of its `mermaid` blocks" in block
+    else:
+        saved = block.split("show: ", 1)[1].strip().replace(".html", ".md")
+        page = open(saved.replace(".md", ".html"), encoding="utf-8").read()
+        assert page.count('<section class="diagram">') == 4
+        assert "<h2>integrations/a/scripts/_client.py</h2>" in page
+        assert "opens the diagrams in a browser" in block
+    text = open(saved, encoding="utf-8").read()
+    assert text.count("## integrations/") == 4 and text.count("```mermaid") == 4
+
+
+def test_a_place_whose_request_fails_costs_only_its_own_diagram(diagram, seen):
+    graph = _graph(COPIES[:2])
+
+    def fetch(dataset, code_query):
+        if code_query.get("name") == "integrations/a/scripts/_client.py":
+            raise TimeoutError("read deadline exhausted")
+        return graph(dataset, code_query)
+
+    logged: list = []
+    offer = diagram.prompt_offer(
+        "_client.py",
+        str(seen),
+        SERVER,
+        fetch,
+        environ={},
+        log=lambda kind, detail: logged.append((kind, detail)),
+    )
+    assert (offer["matches"], offer["drawn"]) == (2, 1)
+    assert "2 places in the repository have this name; only this one is drawn" in offer["block"]
+    assert logged == [
+        ("error", {"step": "neighbourhood request", "error": "read deadline exhausted"})
+    ]
+
+    def down(dataset, code_query):
+        if code_query["operation"] == "explore":
+            raise TimeoutError("read deadline exhausted")
+        return graph(dataset, code_query)
+
+    # Every place failing is no verdict: nothing recorded, asked again later.
+    assert diagram.prompt_offer("_client.py", str(seen), SERVER, down, environ={}) == {}
 
 
 # -- Labels are data --------------------------------------------------------------------
@@ -806,7 +1007,7 @@ def test_no_label_reaches_the_hook_context(diagram, seen):
         'flowchart LR\n    n0(["process_payment"])\n'
         f'    n1[["{hostile}"]]\n    n0 -- "calls" --> n1\n'
     )
-    fetch = lambda d, q: _answer(source, "explore")  # noqa: E731
+    fetch = _graph(drawn={PAYMENT: _answer(source, "explore")})
     desktop = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
     block = diagram.prompt_offer("process_payment", str(seen), SERVER, fetch, environ=desktop)[
         "block"
@@ -909,6 +1110,7 @@ def test_the_hook_looks_the_diagram_up_on_the_server_recall_uses(lookup, monkeyp
     monkeypatch.setattr(_code_diagram, "prompt_offer", prompt_offer)
     monkeypatch.setattr(lookup, "recall_via_http", recall_via_http)
     monkeypatch.setattr(lookup, "resolve_runtime_mode", lambda: {"base_url": SERVER})
+    monkeypatch.setenv("COGNEE_RECALL_BUDGET", "20")
     assert lookup._start_diagram_lookup("p", "/repo")() == {
         "kind": "first_look",
         "block": "DIAGRAM",
@@ -917,7 +1119,31 @@ def test_the_hook_looks_the_diagram_up_on_the_server_recall_uses(lookup, monkeyp
     assert requests[0]["scope"] == ["code"] and requests[0]["dataset"] == "codebase-shop-1234"
     # No session id: the code graph is not bound to the session's dataset.
     assert requests[0]["session_id"] == ""
-    assert requests[0]["timeout"] == lookup._DIAGRAM_TIMEOUT
+    # Up to the recall's own budget: the hook may wait for it as long as the recall runs.
+    assert 19.0 < requests[0]["timeout"] <= 20.0
+
+
+def test_the_diagram_is_waited_for_until_the_recall_returns(lookup, monkeypatch):
+    import threading
+
+    import _code_diagram
+
+    release = threading.Event()
+
+    def prompt_offer(prompt, cwd, service_url, fetch, environ=None, **kwargs):
+        release.wait(5)
+        return {"kind": "first_look", "block": "DIAGRAM"}
+
+    monkeypatch.setattr(_code_diagram, "prompt_offer", prompt_offer)
+    monkeypatch.setattr(lookup, "resolve_runtime_mode", lambda: {"base_url": SERVER})
+    monkeypatch.setattr(lookup, "_DIAGRAM_TIMEOUT", 0.05)
+    # Past its own time with the recall back: the hook stops waiting.
+    assert lookup._start_diagram_lookup("p", "/repo")() == {}
+    release.set()
+    # A recall that outlasted the diagram's time: what the lookup found by then is shown.
+    wait = lookup._start_diagram_lookup("p", "/repo")
+    lookup.time.sleep(0.2)
+    assert wait() == {"kind": "first_look", "block": "DIAGRAM"}
 
 
 def test_a_server_in_trouble_is_asked_for_no_diagram(lookup, monkeypatch):
@@ -965,7 +1191,7 @@ def test_a_slow_server_gets_the_slow_budget_for_its_diagram(lookup, monkeypatch)
     monkeypatch.setattr(lookup, "recall_slow_until", lambda url: lookup.time.time() + 60)
     monkeypatch.setenv("COGNEE_RECALL_SLOW_BUDGET", "2")
     lookup._start_diagram_lookup("p", "/repo")()
-    assert requests[0]["timeout"] == 2.0
+    assert 1.0 < requests[0]["timeout"] <= 2.0
 
 
 def test_a_delivered_diagram_is_recorded_after_the_print(lookup, indexed, monkeypatch):
@@ -1008,6 +1234,38 @@ def test_a_note_left_out_is_not_fetched_again_on_every_prompt(lookup, indexed, m
     assert not _code_diagram.first_look_owed(state["server"], state["dataset"])
     lookup._diagram_dropped({"kind": "neighbourhood", "block": "n", "key": "d|sym|"})
     assert lookup._offered_diagrams() == ("d|sym|",)
+
+
+def test_a_name_that_drew_nothing_is_recorded_with_every_place_and_logged(lookup, monkeypatch):
+    logged: list = []
+    monkeypatch.setattr(lookup, "get_session_key", lambda: "claude_s3")
+    monkeypatch.setattr(
+        lookup, "hook_log", lambda event, detail=None: logged.append((event, detail))
+    )
+    skipped = {"kind": "neighbourhood", "key": "d|x|", "keys": ["d|x|"], "skipped": "unresolved"}
+    assert lookup._with_diagram(None, skipped) == (None, "")
+    lookup._diagram_dropped(skipped)
+    assert lookup._offered_diagrams() == ("d|x|",)
+    # A note for several places records the name and every place it drew.
+    offer = {
+        "kind": "neighbourhood",
+        "block": "NOTE",
+        "key": "d|y|",
+        "keys": ["d|y|", "d|a/y|", "d|b/y|"],
+        "matches": 3,
+        "drawn": 2,
+    }
+    _out, form = lookup._with_diagram(None, offer)
+    assert form == "block"
+    assert logged[-1] == (
+        "code_diagram_offered",
+        {"chars": 4, "form": "block", "kind": "neighbourhood", "matches": 3, "drawn": 2},
+    )
+    lookup._diagram_delivered(offer)
+    assert lookup._offered_diagrams() == ("d|a/y|", "d|b/y|", "d|x|", "d|y|")
+    # Why a name drew nothing reaches the hook log under its own event.
+    lookup._diagram_log("skipped", {"reason": "unresolved", "matches": 0})
+    assert logged[-1] == ("code_diagram_skipped", {"reason": "unresolved", "matches": 0})
 
 
 def test_a_lookup_that_fails_costs_the_diagram_not_the_prompt(lookup, monkeypatch):

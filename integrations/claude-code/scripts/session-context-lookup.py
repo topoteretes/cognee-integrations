@@ -737,7 +737,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # Graph search time grows with the dataset and with the round trip to a
     # remote (cloud) server, so a cap tuned for a small local graph silently
     # drops graph memory once either grows.
-    recall_budget = _float_env("COGNEE_RECALL_BUDGET", 45.0 if cloud_enabled(runtime) else 20.0)
+    recall_budget = _recall_budget(runtime)
     # After slow_streak_threshold() timeout-only prompts the server is treated as
     # slow: recall gets a few seconds until a recall answers or the window ends,
     # so a hung server cannot cost the full budget on every prompt.
@@ -1416,15 +1416,25 @@ def _recall_min_prompt_chars() -> int:
         return 5
 
 
-#: Seconds one code-graph diagram request may take. It runs beside the recall,
-#: so it adds to a prompt only what it takes past the recall itself.
+def _recall_budget(runtime: dict) -> float:
+    """Seconds the per-prompt recall may take on a server that is not marked slow."""
+    return _float_env("COGNEE_RECALL_BUDGET", 45.0 if cloud_enabled(runtime) else 20.0)
+
+
+#: Seconds the code-graph diagram lookup is always given. It runs beside the
+#: recall and is waited for until this much time has passed or the recall has
+#: returned, whichever is later, so it adds to a prompt at most what is left of
+#: this when the recall comes back early.
 _DIAGRAM_TIMEOUT = 6.0
 
 
 def _diagram_log(kind: str, detail: dict) -> None:
-    """What ``_code_diagram`` reports: a failed step, or what became of a first look."""
+    """What ``_code_diagram`` reports: a failed step, what became of a first look,
+    or why a name the prompt gave drew nothing (``skipped``)."""
     if kind == "first_look":
         hook_log("code_diagram_first_look", detail)
+    elif kind == "skipped":
+        hook_log("code_diagram_skipped", detail)
     else:
         hook_log("code_diagram_error", detail)
 
@@ -1463,24 +1473,33 @@ def _start_diagram_lookup(prompt: str, cwd: str):
     its offer ({} for none): the architecture diagram a repository is shown
     once, or the neighbours of a symbol the prompt names. See
     ``_code_diagram.prompt_offer``. It is not part of the recall, and its
-    failure costs the diagram only. One request at most, none to a server the
-    recall's guards hold back from, and no longer than a slow server is given.
+    failure costs the diagram only. None to a server the recall's guards hold
+    back from. Its requests share one deadline, the recall's own budget (the
+    slow budget on a server marked slow), as the lookup can be waited for no
+    longer than the recall runs; ``wait`` stops at ``_DIAGRAM_TIMEOUT`` or when
+    it is called after the recall, whichever is later.
     """
     found: dict = {}
+    started = time.monotonic()
 
     def work():
         try:
             import _code_diagram
             import _code_graph
 
-            service_url = str(resolve_runtime_mode().get("base_url") or "")
+            runtime = resolve_runtime_mode()
+            service_url = str(runtime.get("base_url") or "")
             trouble = _diagram_trouble(service_url)
             if trouble:
                 hook_log("code_diagram_skipped", {"reason": trouble})
                 return
-            timeout = _DIAGRAM_TIMEOUT
+            budget = _recall_budget(runtime)
             if time.time() < recall_slow_until(service_url):
-                timeout = min(timeout, _float_env("COGNEE_RECALL_SLOW_BUDGET", 5.0))
+                budget = min(budget, _float_env("COGNEE_RECALL_SLOW_BUDGET", 5.0))
+            deadline = started + budget
+
+            def left() -> float:
+                return deadline - time.monotonic()
 
             def fetch(dataset: str, code_query: dict):
                 return recall_via_http(
@@ -1490,14 +1509,14 @@ def _start_diagram_lookup(prompt: str, cwd: str):
                     scope=["code"],
                     dataset=dataset,
                     code_query=code_query,
-                    timeout=timeout,
+                    timeout=left(),
                 )
 
             def confirm(state: dict) -> bool:
                 from _plugin_common import _api_key
 
                 return _code_graph.confirm_pending_completed(
-                    state, service_url, _api_key(), request_timeout=min(timeout, 5.0)
+                    state, service_url, _api_key(), request_timeout=min(left(), 5.0)
                 )
 
             found["offer"] = _code_diagram.prompt_offer(
@@ -1516,8 +1535,10 @@ def _start_diagram_lookup(prompt: str, cwd: str):
     thread.start()
 
     def wait() -> dict:
-        # One status check and one request at most.
-        thread.join(_DIAGRAM_TIMEOUT * 2)
+        # Called once the recall has returned: what is left of the diagram's own
+        # time, and nothing past a recall that took longer. A lookup still running
+        # then is a daemon thread, and its late answer is dropped.
+        thread.join(max(0.0, started + _DIAGRAM_TIMEOUT - time.monotonic()))
         offer = found.get("offer")
         return offer if isinstance(offer, dict) else {}
 
@@ -1554,10 +1575,24 @@ def _with_diagram(output: dict | None, offer) -> tuple:
     kind = str(offer.get("kind") or "")
     candidate = _appended(output, text)
     if len(json.dumps(candidate)) + 1 <= injection_limit():
-        hook_log("code_diagram_offered", {"chars": len(text), "form": "block", "kind": kind})
+        detail = {"chars": len(text), "form": "block", "kind": kind}
+        detail.update({k: offer[k] for k in ("matches", "drawn", "has_more") if k in offer})
+        hook_log("code_diagram_offered", detail)
         return candidate, "block"
     hook_log("code_diagram_skipped", {"reason": "no_room", "kind": kind})
     return output, ""
+
+
+def _record_offered(offer: dict) -> None:
+    """Record the offer's name and places as offered for the rest of the session."""
+    keys = offer.get("keys") or ([offer["key"]] if offer.get("key") else [])
+    if not keys:
+        return
+    from _injection_ledger import add_diagram_key
+
+    session = get_session_key()
+    for key in keys:
+        add_diagram_key(session, str(key))
 
 
 def _diagram_delivered(offer: dict) -> None:
@@ -1566,28 +1601,23 @@ def _diagram_delivered(offer: dict) -> None:
         import _code_diagram
 
         _code_diagram.delivered(offer, log=_diagram_log)
-        if offer.get("key"):
-            from _injection_ledger import add_diagram_key
-
-            add_diagram_key(get_session_key(), str(offer["key"]))
+        _record_offered(offer)
     except Exception as exc:
         hook_log("code_diagram_error", {"step": "delivery record", "error": str(exc)[:200]})
 
 
 def _diagram_dropped(offer: dict) -> None:
-    """A note fetched but left out for lack of room: not fetched again on every prompt.
+    """An offer that put no note in: not fetched again on every prompt.
 
-    A symbol counts as offered for the session; a first look counts as one of
-    its attempts.
+    Left out for lack of room, or a name that drew nothing (``skipped``). A
+    name counts as offered for the session; a first look counts as one of its
+    attempts.
     """
     try:
         import _code_diagram
 
         _code_diagram.dropped(offer, log=_diagram_log)
-        if offer.get("key"):
-            from _injection_ledger import add_diagram_key
-
-            add_diagram_key(get_session_key(), str(offer["key"]))
+        _record_offered(offer)
     except Exception as exc:
         hook_log("code_diagram_error", {"step": "drop record", "error": str(exc)[:200]})
 

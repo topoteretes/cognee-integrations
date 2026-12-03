@@ -18,9 +18,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   with the first prompt once the graph is ready; a repository indexed earlier gets it
   once too. A code-graph search whose answer is a graph (`explore`, `traverse`,
   `find_path`, `impact_analysis`, `architecture`, `insights`) comes back with its
-  diagram, and a prompt that names a symbol in an indexed repository carries that
-  symbol's neighbours, once a session, shown when the answer is about how the code is
-  connected. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
+  diagram, and a prompt that names a file or a symbol in an indexed repository carries
+  its neighbours, once a session, shown when the answer is about how the code is
+  connected. A short name finds the graph's full one (`_cognee_client.py` finds
+  `integrations/claude-code/scripts/_cognee_client.py`); a name in several places draws
+  the one nearest the working directory, or up to 4 in one file when none is nearer,
+  and a name that draws nothing says why in the hook log. `COGNEE_CODE_DIAGRAMS=off` turns the unasked diagrams off. A repository
   indexed again after its dataset and the plugin's record of it were deleted is shown
   the diagram again, though the new graph has the old one's dataset name.
 - **An unasked diagram reaches the prompt as a short note, never as the diagram.** The

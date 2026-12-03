@@ -903,12 +903,18 @@ without being asked:
 - **With code-graph searches.** A search whose answer is a graph (`explore`,
   `traverse`, `find_path`, `impact_analysis`, `architecture`, `insights`) comes back
   with its diagram.
-- **With a prompt that names a symbol.** In an indexed repository, a diagram of that
-  symbol's direct neighbours is saved, and Claude shows it only when the answer is
-  about how the code is connected. This is one more request to the Cognee server, sent
-  beside the recall, the first time a session names the symbol; the same symbol is not
-  offered again until the conversation is compacted or cleared, or the repository is
-  indexed again.
+- **With a prompt that names a file or a symbol.** In an indexed repository, a diagram
+  of its direct neighbours is saved, and Claude shows it only when the answer is about
+  how the code is connected. The name can be short: `_cognee_client.py`,
+  `scripts/_cognee_client.py`, `breaker_open` and `_cognee_client.breaker_open` all
+  find the same place; a name that only contains it (`_is_breaker_open`) does not
+  count. When the name is in several places, the one nearest your working directory
+  is drawn; when none is nearer than the rest, up to 4 are drawn into one file, a
+  section each. This is one lookup on the Cognee server, sent beside the recall, then
+  one request per place drawn, sent together, the first time a session names it; the
+  same name, or a place already drawn, is not offered again until the conversation is
+  compacted or cleared, or the repository is indexed again. A name that draws nothing
+  is logged with the reason (`code.diagram_skipped`).
 
 Neither diagram goes into the prompt's context. The plugin adds a short note that
 names the saved diagram and says how to show it: on the desktop app Claude reads the
