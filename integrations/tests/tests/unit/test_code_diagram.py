@@ -28,6 +28,8 @@ import os
 import pytest
 
 SERVER = "https://tenant-a.cognee.example"
+#: Where diagrams are saved, as a native path ends (Windows writes backslashes).
+DIAGRAMS = f"{os.sep}diagrams{os.sep}"
 
 #: What the server's renderer writes: one node or edge per line, shapes by kind.
 MERMAID = """---
@@ -148,16 +150,16 @@ def test_a_terminal_gets_a_link_to_the_page_and_the_file_holds_the_mermaid(diagr
     shown = diagram.view(_raw(), "shop-architecture", "Architecture of shop", environ={})
     assert shown["format"] == "link"
     assert (shown["nodes"], shown["edges"]) == (7, 6)
-    assert shown["page"].endswith("/diagrams/shop-architecture.html")
+    assert shown["page"].endswith(f"{DIAGRAMS}shop-architecture.html")
     assert shown["show"] == diagram.page_link(shown["page"])
     # A bare path: the terminal makes it a link, and prints a file:// URL as plain text.
-    assert shown["show"].startswith("/") and "file://" not in shown["show"]
+    assert os.path.isabs(shown["show"]) and "file://" not in shown["show"]
     assert "opens the diagram in a browser" in shown["how"]
     # The Markdown file goes unnamed, so the page is the one link the user sees.
     assert shown["file"] not in shown["how"] and "Name no other file" in shown["how"]
     assert "do not draw the graph yourself" in shown["how"]
     saved = open(shown["file"], encoding="utf-8").read()
-    assert shown["file"].endswith("/diagrams/shop-architecture.md")
+    assert shown["file"].endswith(f"{DIAGRAMS}shop-architecture.md")
     assert "```mermaid\n---\ntitle:" in saved
     # Only the server's Mermaid: no drawing or text version of it.
     assert "## " not in saved
@@ -183,7 +185,7 @@ def test_the_page_draws_the_mermaid_and_holds_its_source_offline(diagram):
     source = MERMAID.replace('"stripe"', '"</script><b>x</b>"')
     path = diagram.save_html(source, "shop", "Architecture of <shop>", note="showing 7 of 9 nodes")
     page = open(path, encoding="utf-8").read()
-    assert path.endswith("/diagrams/shop.html")
+    assert path.endswith(f"{DIAGRAMS}shop.html")
     assert page.startswith("<!DOCTYPE html>")
     assert diagram.MERMAID_SCRIPT in page
     # A label can neither end the script that holds the source nor add markup.
@@ -255,7 +257,7 @@ def test_a_search_result_carries_its_view(diagram):
     out = diagram.attach_views(results, "codebase-shop-1234", environ={}, code_query=sent)
     stem = diagram.diagram_stem("codebase-shop-1234", "impact_analysis", "process_payment", sent)
     assert stem.startswith("codebase-shop-1234-impact_analysis-process_payment-")
-    assert out[0]["diagram_view"]["file"].endswith(f"/diagrams/{stem}.md")
+    assert out[0]["diagram_view"]["file"].endswith(f"{DIAGRAMS}{stem}.md")
     md = open(out[0]["diagram_view"]["file"], encoding="utf-8").read()
     assert md.startswith("# impact_analysis: process_payment\n")
     assert "diagram_view" not in out[1]
@@ -411,9 +413,9 @@ def test_a_repository_is_shown_its_architecture_once(diagram, indexed):
     first = offer["block"]
     assert "has not seen this repository's architecture diagram" in first
     assert "flowchart" not in first
-    assert f"/diagrams/{_arch(diagram)}.html" in first
+    assert f"{DIAGRAMS}{_arch(diagram)}.html" in first
     assert "file://" not in first
-    assert f"/diagrams/{_arch(diagram)}.md" not in first
+    assert f"{DIAGRAMS}{_arch(diagram)}.md" not in first
     assert asked == [("codebase-shop-1234", {"operation": "architecture", "diagram": "mermaid"})]
     # Not shown until the hook printed it: a block that never reached the agent is owed still.
     assert diagram.first_look_owed(state["server"], state["dataset"])
@@ -433,7 +435,7 @@ def test_the_architecture_note_names_the_saved_diagram_and_fits_the_reserve(diag
     fetch = lambda d, q: _answer(source)  # noqa: E731
     # A terminal: the page's path, nothing of the graph.
     note = diagram.prompt_offer("x", str(repo), SERVER, fetch, environ={})["block"]
-    assert f"/diagrams/{_arch(diagram)}.html" in note
+    assert f"{DIAGRAMS}{_arch(diagram)}.html" in note
     assert "flowchart" not in note and "area_1" not in note
     assert diagram.cost(note) <= diagram.NOTE_RESERVE
     # The desktop app: read the saved Markdown and paste its block, at any size.
@@ -441,7 +443,7 @@ def test_the_architecture_note_names_the_saved_diagram_and_fits_the_reserve(diag
     note = diagram.prompt_offer("x", str(repo), SERVER, fetch, environ=desktop)["block"]
     assert "read the file below" in note and "`mermaid` block" in note
     md = note.split("file: ", 1)[1].strip()
-    assert md.endswith(f"/diagrams/{_arch(diagram)}.md")
+    assert md.endswith(f"{DIAGRAMS}{_arch(diagram)}.md")
     assert "area_79" in open(md, encoding="utf-8").read()
     assert "flowchart" not in note and "terminal" not in note and diagram.DATA_LINE in note
     assert diagram.cost(note) <= diagram.NOTE_RESERVE
@@ -644,7 +646,7 @@ def test_an_index_that_built_the_graph_returns_the_diagram_with_its_result(
     )
     result = {"dataset": "codebase-shop-1234", "queryable": True}
     out = cg._with_first_diagram({**result}, SERVER, "k", str(tmp_path / "shop"))
-    assert out["diagram_view"]["file"].endswith(f"/diagrams/{_arch(diagram)}.md")
+    assert out["diagram_view"]["file"].endswith(f"{DIAGRAMS}{_arch(diagram)}.md")
     # The request the server gets: a code_query is refused under any scope but "code".
     assert len(bodies) == 1 and bodies[0]["scope"] == ["code"]
     assert bodies[0]["code_query"] == {"operation": "architecture", "diagram": "mermaid"}
