@@ -350,6 +350,7 @@ EVENT_NAMES = {
     "hook:telemetry_record_failed": "telemetry.record_failed",
     "hook:telemetry_send_failed": "telemetry.send_failed",
     "hook:telemetry_spawn_failed": "telemetry.spawn_failed",
+    "exit-watcher:telemetry_send_failed": "exit_watcher.telemetry_send_failed",
     "hook:coding_block_delivered": "coding.block_delivered",
     "hook:coding_capture_failed": "coding.capture_failed",
     "hook:coding_capture_no_session_key": "coding.capture_no_session_key",

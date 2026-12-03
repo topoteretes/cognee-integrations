@@ -310,6 +310,30 @@ def _refuse_fallback_venv() -> None:
         hook_log("host_python_marker_write_failed", {"error": str(exc)[:200]})
 
 
+def _apply_telemetry_notice(output: dict) -> dict:
+    """Tell the user once (systemMessage) what the anonymous usage telemetry
+    sends and how to turn it off. ``_telemetry`` queues no event before this
+    has been shown, so an install that updates is told first."""
+    try:
+        import _telemetry
+
+        message = _telemetry.first_run_notice()
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
+        return output
+    if not message:
+        return output
+    result = dict(output or {})
+    hso = dict(result.get("hookSpecificOutput") or {})
+    hso.setdefault("hookEventName", "SessionStart")
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+    result["hookSpecificOutput"] = hso
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
+    return result
+
+
 def _apply_key_limit_warning(output: dict) -> dict:
     """Warn (systemMessage) while this machine runs on the personal key because
     the server refused it a key of its own: the plugin's agent is full (409).
@@ -3415,6 +3439,7 @@ def main():
     else:
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
+    output = _apply_telemetry_notice(output)
     print(json.dumps(output or {}))
     import _telemetry
 

@@ -348,6 +348,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:telemetry_record_failed` | `telemetry.record_failed` |
 | `hook:telemetry_send_failed` | `telemetry.send_failed` |
 | `hook:telemetry_spawn_failed` | `telemetry.spawn_failed` |
+| `exit-watcher:telemetry_send_failed` | `exit_watcher.telemetry_send_failed` |
 
 - `capture.trace_skipped_low_signal`: cloud trace omitted as low signal; counted in stats.
 

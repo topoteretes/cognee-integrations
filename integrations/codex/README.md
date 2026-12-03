@@ -759,12 +759,19 @@ by default, to the same endpoint, and off with the same switch. Set
 also off when `ENV` is `test` or `dev`); the local cognee server reads the same
 variable.
 
+The first session in which telemetry is on shows a notice once that says what
+is sent and how to turn it off; nothing is sent before that notice.
+
 Two events are sent, `Plugin Session Started` (how the session began, whether
 the server is `local` or `cloud`, whether coding memory is on) and
 `Plugin Session Ended`. Each carries the plugin version, `plugin` and
-`platform` (`codex`), the operating system, the Python version, and two random
-ids (`~/.cognee/.persistent_id`, shared with the SDK, and
-`~/.cognee-plugin/.anon_id`). Prompts, answers, tool calls, paths, dataset or
+`platform` (`codex`), the operating system, the Python version, a random id of
+this plugin install (`~/.cognee-plugin/.plugin_id`) and a session token, a
+one-way fingerprint of the session id under that plugin id. The cognee SDK's
+machine id is not sent, so these events cannot be joined to the SDK's events.
+A start event is sent on every startup, resume, clear and compact, and the end
+event by the session-end hook and by the exit watcher, so sessions are counted
+by session token. Prompts, answers, tool calls, paths, dataset or
 session names, memory text and keys are never sent: the code
 (`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of
 words as values. A hook only appends to

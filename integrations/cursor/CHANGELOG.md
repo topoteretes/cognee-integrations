@@ -10,6 +10,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **The plugin now sends anonymous usage telemetry, on by default (SDK-1798).** Earlier
+  versions sent none, and the README said "Nothing is sent anywhere else". Two events per session, `Plugin Session Started` and
+  `Plugin Session Ended`, carry the plugin version, the app running it, the operating
+  system, local or cloud mode, feature switches and a random id of the plugin
+  install; never a prompt, an answer, a path, a name or memory text. The first session
+  shows a notice once, and nothing is sent before it. Turn it off with
+  `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell. See "Telemetry" in the README.
+
 ### Fixed
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every

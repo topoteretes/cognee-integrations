@@ -2,14 +2,17 @@
 
 Same contract as the cognee SDK: on unless ``TELEMETRY_DISABLED`` is set, off
 under ``ENV=test``/``dev``, events posted as a JSON list. The tests pin what an
-event may carry (never text), that a hook only queues, and what a flush keeps
-or drops. The proxy is faked at ``_telemetry._post`` and the detached flush at
-``subprocess.Popen``: no test reaches the network.
+event may carry (never text), that a hook only queues and only after the user
+was shown the notice, which ids an event carries (the plugin's own, never the
+SDK's machine id), and what a flush keeps or drops. The proxy is faked at
+``_telemetry._post`` and the detached flush at ``subprocess.Popen``: no test
+reaches the network.
 """
 
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 from utils.isolation import DETERMINISTIC_ENV
@@ -30,6 +33,10 @@ def tm(suite, isolated_modules, monkeypatch):
         "TRACKING_ID",
         "CLAUDE_CODE_ENTRYPOINT",
         "CLAUDE_CODE_DESKTOP_APP_VERSION",
+        "COGNEE_SESSION_KEY",
+        "COGNEE_BASE_URL",
+        "COGNEE_SERVICE_URL",
+        "COGNEE_BACKEND",
     ):
         monkeypatch.delenv(name, raising=False)
     module.posted = []
@@ -44,6 +51,7 @@ def tm(suite, isolated_modules, monkeypatch):
     monkeypatch.setattr(module, "_post", post)
     monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **k: module.spawned.append(a[0]))
     monkeypatch.setattr(module, "hook_log", lambda *a: module.logged.append(a))
+    assert module.first_run_notice() == module.NOTICE  # the user has been told
     return module
 
 
@@ -84,22 +92,96 @@ def test_an_event_has_the_sdk_shape_and_no_text(tm):
     assert properties["coding_memory"] is True and properties["recalls"] == 3
     assert properties["plugin"] == tm.HOST and properties["telemetry_origin"] == "plugin"
     assert properties["platform"] == tm.HOST and properties["entrypoint"] == ""
+    assert properties["plugin_install_id"] == event["anonymous_id"]
+    assert properties["session_token"] == ""  # no session key was given
     assert not {"cwd", "prompt", "files"} & set(properties)
     assert "secret-project" not in json.dumps(event) and "login" not in json.dumps(event)
     # The hook only queued it and started the detached flush.
     assert tm.posted == [] and len(tm.spawned) == 1 and tm.spawned[0][-1] == "--flush"
 
 
-def test_ids_are_random_stable_and_shared_with_the_sdk(tm, monkeypatch):
+def test_the_id_is_the_plugins_own_and_never_the_sdks_machine_id(tm, monkeypatch):
     first = tm.payload("x", {})
     again = tm.payload("x", {})
-    assert first["anonymous_id"] == again["anonymous_id"]
-    assert first["properties"]["persistent_id"] == again["user_properties"]["persistent_id"]
+    identity = first["anonymous_id"]
+    assert uuid.UUID(identity) and again["anonymous_id"] == identity
+    # Every id field of the SDK's shape holds the plugin id.
+    assert first["user_properties"] == {"persistent_id": identity}
+    assert first["properties"]["persistent_id"] == identity
+    assert first["properties"]["plugin_install_id"] == identity
     home = tm.Path.home()
-    assert (home / ".cognee" / ".persistent_id").read_text() == first["properties"]["persistent_id"]
-    assert (home / ".cognee-plugin" / ".anon_id").read_text() == first["anonymous_id"]
+    assert (home / ".cognee-plugin" / ".plugin_id").read_text() == identity
+    # The SDK's machine id is neither read nor created: nothing joins the two.
+    assert not (home / ".cognee" / ".persistent_id").exists()
+    (home / ".cognee").mkdir(exist_ok=True)
+    (home / ".cognee" / ".persistent_id").write_text("sdk-machine-id")
+    assert "sdk-machine-id" not in json.dumps(tm.payload("x", {}))
     monkeypatch.setenv("TRACKING_ID", "fixed")
     assert tm.payload("x", {})["anonymous_id"] == "fixed"
+
+
+def test_an_install_that_has_an_anon_id_keeps_it(tm):
+    root = tm.Path.home() / ".cognee-plugin"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".anon_id").write_text("11111111-2222-4333-8444-555555555555\n")
+    assert tm.plugin_id() == "11111111-2222-4333-8444-555555555555"
+    assert (root / ".plugin_id").read_text() == "11111111-2222-4333-8444-555555555555"
+
+
+def test_the_events_of_a_session_share_a_token_the_sdk_cannot_match(tm, monkeypatch):
+    one = tm.payload("x", {}, "host-session-1")["properties"]["session_token"]
+    again = tm.payload("y", {}, "host-session-1")["properties"]["session_token"]
+    other = tm.payload("x", {}, "host-session-2")["properties"]["session_token"]
+    assert uuid.UUID(one) and one == again and one != other
+    assert "host-session-1" not in json.dumps(tm.payload("x", {}, "host-session-1"))
+    # The SDK fingerprints a session id under a public namespace; this is not that.
+    assert one != str(uuid.uuid5(uuid.NAMESPACE_OID, "host-session-1"))
+    # An id that is not a UUID still gives a token.
+    monkeypatch.setenv("TRACKING_ID", "not a uuid")
+    assert uuid.UUID(tm.session_token("host-session-1")) and tm.session_token("") == ""
+
+
+def test_nothing_is_queued_before_the_user_was_shown_the_notice(tm):
+    tm._notice_marker().unlink()
+    tm.send("Plugin Session Started", {"mode": "local"})
+    assert queued(tm) == [] and tm.spawned == []
+    assert not (tm.Path.home() / ".cognee-plugin" / ".plugin_id").exists()
+    assert tm.first_run_notice() == tm.NOTICE
+    assert "TELEMETRY_DISABLED=1" in tm.NOTICE and "Never sent" in tm.NOTICE
+    assert tm.first_run_notice() == ""  # once
+    tm.send("Plugin Session Started", {"mode": "local"})
+    assert len(queued(tm)) == 1
+
+
+def test_an_install_that_opted_out_gets_no_notice(tm, monkeypatch):
+    tm._notice_marker().unlink()
+    monkeypatch.setenv("TELEMETRY_DISABLED", "1")
+    assert tm.first_run_notice() == "" and not tm.notice_shown()
+
+
+def test_session_start_shows_the_notice_once(suite, hook_module, monkeypatch):
+    if suite.name not in TELEMETRY_HOSTS:
+        pytest.skip("telemetry ships with Claude Code, Codex and Cursor")
+    start = hook_module(suite, "session-start.py")
+    monkeypatch.delenv("TELEMETRY_DISABLED", raising=False)
+    monkeypatch.delenv("ENV", raising=False)
+    shown = start._apply_telemetry_notice({"systemMessage": "earlier"})
+    assert shown["systemMessage"].startswith("earlier\n\nCognee: this plugin now sends")
+    assert "TELEMETRY_DISABLED=1" in shown["hookSpecificOutput"]["systemMessage"]
+    assert start._apply_telemetry_notice({}) == {}
+
+
+def test_the_exit_watcher_sends_the_end_event_too(suite):
+    """A host may not run SessionEnd; the watcher's exit branch sends it as well."""
+    if suite.name not in TELEMETRY_HOSTS:
+        pytest.skip("telemetry ships with Claude Code, Codex and Cursor")
+    source = (suite.scripts_dir / "exit-watcher.py").read_text(encoding="utf-8")
+    exited = source.index('_log("parent_exited"')
+    branch = source[exited : source.index("_spawn_sync(", exited)]
+    assert "_telemetry.session_ended(session_key)" in branch
+    # A compaction is not the end of a session.
+    compact = suite.scripts_dir / "pre-compact.py"
+    assert not compact.exists() or "_telemetry" not in compact.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -112,7 +194,7 @@ def test_off_switches_queue_and_send_nothing(tm, monkeypatch, name, value):
     tm.session_ended("some-session")
     assert queued(tm) == [] and tm.spawned == [] and tm.posted == []
     # Nothing is created for an install that opted out.
-    assert not (tm.Path.home() / ".cognee" / ".persistent_id").exists()
+    assert not (tm.Path.home() / ".cognee-plugin" / ".plugin_id").exists()
 
 
 def test_turning_it_off_empties_what_was_queued(tm, monkeypatch):
@@ -149,6 +231,43 @@ def test_flush_keeps_what_the_proxy_did_not_answer(tm, answer, expected):
     assert len(queued(tm)) == expected["kept"]
 
 
+def test_a_hook_can_queue_while_a_flush_waits_for_the_proxy(tm, monkeypatch):
+    tm.record("first", {})
+    during = []
+
+    def slow_post(events):
+        # The proxy has not answered yet: another hook records an event.
+        during.append(tm.record("second", {}))
+        return 200
+
+    monkeypatch.setattr(tm, "_post", slow_post)
+    assert tm.flush() == {"sent": 1, "kept": 0, "dropped": 0}
+    assert during == [True]
+    assert [row["event"]["event_name"] for row in queued(tm)] == ["second"]
+
+
+def test_unsent_events_go_back_in_front_of_newer_ones(tm, monkeypatch):
+    tm.record("first", {})
+
+    def unreachable(events):
+        tm.record("second", {})
+        return None
+
+    monkeypatch.setattr(tm, "_post", unreachable)
+    assert tm.flush() == {"sent": 0, "kept": 1, "dropped": 0}
+    assert [row["event"]["event_name"] for row in queued(tm)] == ["first", "second"]
+    assert not tm._sending().exists()
+
+
+def test_a_flush_that_died_leaves_its_events_for_the_next_one(tm):
+    tm.record("taken", {})
+    tm._queue().replace(tm._sending())  # a flush moved them out and was killed
+    tm.record("newer", {})
+    assert tm.flush() == {"sent": 2, "kept": 0, "dropped": 0}
+    assert [event["event_name"] for event in tm.posted[0]] == ["taken", "newer"]
+    assert queued(tm) == [] and not tm._sending().exists()
+
+
 def test_old_and_overflowing_events_are_dropped_and_counted(tm, monkeypatch):
     tm.record("old", {})
     row = queued(tm)[0]
@@ -166,38 +285,71 @@ def test_old_and_overflowing_events_are_dropped_and_counted(tm, monkeypatch):
     assert queued(tm)[0]["event"]["event_name"] == "newer"  # the oldest went first
 
 
-def test_session_events_carry_flags_and_counters(tm, suite):
+def test_session_events_carry_flags_and_counters(tm, suite, monkeypatch):
     if suite.name != CLAUDE.name:
         pytest.skip("only Claude Code keeps session counters")
     import _session_stats as stats
 
+    monkeypatch.setenv("COGNEE_SESSION_KEY", "host-session-1")
     stats.update("host-session-1", recalls=4, hits=3, saves=2)
     tm.session_started("resume")
     tm.session_ended("host-session-1")
     started, ended = (row["event"] for row in queued(tm))
     assert started["event_name"] == "Plugin Session Started"
     assert started["properties"]["source"] == "resume"
-    assert started["properties"]["mode"] in ("local", "cloud")
+    assert started["properties"]["mode"] == "local"
     assert isinstance(started["properties"]["coding_memory"], bool)
     assert ended["event_name"] == "Plugin Session Ended"
     assert (ended["properties"]["recalls"], ended["properties"]["hits"]) == (4, 3)
     assert set(stats.COUNTERS) <= set(ended["properties"])
+    # One session: the same token on its start and its end.
+    token = started["properties"]["session_token"]
+    assert token and ended["properties"]["session_token"] == token
+    # Resumed and ended again: the totals so far under the same token, so the
+    # receiver keeps the latest event and counts nothing twice.
+    stats.update("host-session-1", recalls=2)
+    tm.session_ended("host-session-1")
+    again = queued(tm)[-1]["event"]["properties"]
+    assert (again["recalls"], again["session_token"]) == (6, token)
 
 
-def test_hosts_without_counters_still_send_both_events(tm, suite):
+def test_hosts_without_counters_still_send_both_events(tm, suite, monkeypatch):
     if suite.name == CLAUDE.name:
         pytest.skip("Claude Code keeps session counters")
+    monkeypatch.setenv("COGNEE_SESSION_KEY", "host-session-1")
     tm.session_started("startup")
     tm.session_ended("host-session-1")
     started, ended = (row["event"] for row in queued(tm))
     assert started["properties"]["source"] == "startup"
-    assert started["properties"]["mode"] in ("local", "cloud")
+    assert started["properties"]["mode"] == "local"
+    assert started["properties"]["session_token"] == ended["properties"]["session_token"] != ""
     # Codex has the coding memory switch; Cursor does not, so it is left out.
     assert ("coding_memory" in started["properties"]) == (suite.name == CODEX.name)
     assert ended["event_name"] == "Plugin Session Ended"
     assert ended["properties"]["platform"] == tm.HOST
     assert "recalls" not in ended["properties"]
     assert not [entry for entry in tm.logged if entry[0] == "telemetry_send_failed"]
+
+
+@pytest.mark.parametrize(
+    "url,backend,mode",
+    [
+        ("", "", "local"),
+        # What SessionStart leaves in the environment for a default local install.
+        ("http://localhost:8011", "", "local"),
+        ("http://127.0.0.1:8011", "", "local"),
+        ("https://tenant.aws.cognee.ai", "", "cloud"),
+        ("https://tenant.aws.cognee.ai", "local", "local"),
+        ("", "cloud", "cloud"),
+    ],
+)
+def test_mode_is_cloud_only_for_a_server_on_another_machine(tm, monkeypatch, url, backend, mode):
+    if url:
+        monkeypatch.setenv("COGNEE_BASE_URL", url)
+    if backend:
+        monkeypatch.setenv("COGNEE_BACKEND", backend)
+    tm.session_started("startup")
+    assert queued(tm)[0]["event"]["properties"]["mode"] == mode
 
 
 def test_each_plugin_names_its_own_host(tm, suite):

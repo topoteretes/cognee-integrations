@@ -4,16 +4,26 @@
 Same contract as ``cognee.shared.utils.send_telemetry``: on unless
 ``TELEMETRY_DISABLED`` is set (in the environment or ``~/.cognee/.env``), off
 when ``ENV`` is ``test`` or ``dev``, events posted as a JSON list to the same
-proxy, identified by the same machine id (``~/.cognee/.persistent_id``, which
-the SDK creates and reads too) and best-effort throughout: nothing here raises
-into a hook, and an event that cannot be delivered is dropped.
+proxy in the same shape, and best-effort throughout: nothing here raises into a
+hook, and an event that cannot be delivered is dropped.
+
+The plugin has an id of its own (``plugin_id``, a random UUID in
+``~/.cognee-plugin/.plugin_id``) and does not read or create the SDK's machine
+id (``~/.cognee/.persistent_id``), so a plugin event cannot be joined to the
+SDK's events, which carry the user and the tenant. The events of one session
+share a ``session_token``: a fingerprint of the session key under the plugin id,
+which matches no fingerprint the SDK sends. No event is queued before the user
+has been told what is sent (``first_run_notice``).
 
 What is sent: an event name, when it happened, the plugin version, the plugin
 (``HOST``), the platform running it (``platform_name``), the operating system,
 the runtime mode (local or cloud), which features are on, and counts. Never a
 prompt, an answer, a file path, a dataset or session name, or any memory text:
 ``record`` accepts only numbers, booleans and short strings from
-``ALLOWED_TEXT``.
+``ALLOWED_TEXT``. The counts of ``Plugin Session Ended`` are the session's
+totals so far, and a session can send that event more than once (a resumed
+session, or the session-end hook and the exit watcher): the receiver keeps the
+latest event of a ``session_token``.
 
 The Claude Code, Codex and Cursor plugins ship this same module; ``HOST`` is the
 one line that differs between the copies. What a host lacks (session counters,
@@ -21,9 +31,11 @@ the coding memory switch) is left out of its events.
 
 A hook must not wait on the network, so it only appends the event to a local
 queue (``record``); ``spawn_flush`` starts a detached process that posts the
-queue (``flush``). Events that could not be posted stay queued for the next
-flush, until the queue passes ``QUEUE_BYTES`` (oldest dropped first) or an
-event is older than ``MAX_AGE_SECONDS``.
+queue (``flush``). ``flush`` holds the queue's lock only while it moves events
+between files, never while it waits for the proxy, so a hook can always queue.
+Events that could not be posted stay queued for the next flush, until the queue
+passes ``QUEUE_BYTES`` (oldest dropped first) or an event is older than
+``MAX_AGE_SECONDS``.
 """
 
 from __future__ import annotations
@@ -42,7 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from _file_lock import file_lock
-from _plugin_common import hook_log
+from _plugin_common import get_session_key, hook_log, service_url_is_local
 
 PROXY_URL = "https://test.prometh.ai"
 REQUEST_TIMEOUT = 5
@@ -60,6 +72,17 @@ _FLUSH_ARG = "--flush"
 _ENTRYPOINT_SHAPE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 #: Entrypoints that mean the Claude desktop app is running Claude Code.
 _DESKTOP_ENTRYPOINTS = frozenset({"claude-desktop"})
+#: Shown once, at session start, before the first event is queued.
+NOTICE = (
+    "Cognee: this plugin now sends anonymous usage telemetry to Cognee. "
+    "Sent: two events per session (start and end) with the plugin version, the app "
+    "running it, the operating system and Python version, local or cloud mode, which "
+    "features are on, usage counts, and a random id of this plugin install. "
+    "Never sent: prompts, answers, tool calls, file paths, repository, dataset or "
+    "session names, memory text, keys. "
+    "Turn it off with TELEMETRY_DISABLED=1 in ~/.cognee/.env or your shell. "
+    "This notice is shown once."
+)
 
 
 def enabled() -> bool:
@@ -77,30 +100,78 @@ def _queue() -> Path:
     return _directory() / "queue.jsonl"
 
 
-def _stored_id(path: Path) -> str:
-    """The id in ``path``, created on first use."""
+def _sending() -> Path:
+    """The events a flush has taken out of the queue and is posting."""
+    return _directory() / "sending.jsonl"
+
+
+def _notice_marker() -> Path:
+    return _directory() / "notice-shown"
+
+
+def notice_shown() -> bool:
     try:
-        if path.is_file():
-            value = path.read_text(encoding="utf-8").strip()
-            if value:
-                return value
-        value = str(uuid.uuid4())
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(value, encoding="utf-8")
+        return _notice_marker().is_file()
+    except OSError:
+        return False
+
+
+def first_run_notice() -> str:
+    """``NOTICE`` the first time it is asked for with telemetry on, else "".
+
+    SessionStart shows it to the user; ``record`` queues nothing before that, so
+    an install that updates is told what is sent before anything is sent.
+    """
+    if not enabled() or notice_shown():
+        return ""
+    try:
+        marker = _notice_marker()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+    except OSError:
+        return ""  # it could not be recorded as shown, so nothing is sent either
+    return NOTICE
+
+
+def _stored_id(path: Path, seed: Path | None = None) -> str:
+    """The id in ``path``, created on first use (from ``seed``'s id when it has one)."""
+    try:
+        for candidate in (path, seed):
+            if candidate is not None and candidate.is_file():
+                value = candidate.read_text(encoding="utf-8").strip()
+                if value:
+                    break
+        else:
+            value = str(uuid.uuid4())
+        if not path.is_file() or path.read_text(encoding="utf-8").strip() != value:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value, encoding="utf-8")
         return value
     except OSError:
         return "unknown-anonymous-id"
 
 
-def persistent_id() -> str:
-    """The machine id the SDK uses (``~/.cognee/.persistent_id``), so a machine's
-    plugin and SDK events can be counted as one install."""
-    return _stored_id(Path.home() / ".cognee" / ".persistent_id")
+def plugin_id() -> str:
+    """The id of this plugin install: ``TRACKING_ID`` when set (as in the SDK),
+    else a random UUID in ``~/.cognee-plugin/.plugin_id`` (an install that
+    already has ``.anon_id`` keeps that id). Never the SDK's machine id."""
+    root = Path.home() / ".cognee-plugin"
+    return os.getenv("TRACKING_ID") or _stored_id(root / ".plugin_id", seed=root / ".anon_id")
 
 
-def anonymous_id() -> str:
-    """``TRACKING_ID`` when set (as in the SDK), else the plugin's own id."""
-    return os.getenv("TRACKING_ID") or _stored_id(Path.home() / ".cognee-plugin" / ".anon_id")
+def session_token(session_key: str) -> str:
+    """What the events of one session share: the SDK's fingerprint (a uuid5 of
+    the value) with the plugin id as the namespace, so it is stable across a
+    resume, needs no saved state and matches nothing the SDK sends. "" without
+    a session key."""
+    if not session_key:
+        return ""
+    identity = plugin_id()
+    try:
+        namespace = uuid.UUID(identity)
+    except ValueError:
+        namespace = uuid.uuid5(uuid.NAMESPACE_OID, identity)
+    return str(uuid.uuid5(namespace, session_key))
 
 
 def _ships(module: str) -> bool:
@@ -153,19 +224,20 @@ def _clean(properties: dict) -> dict:
     return kept
 
 
-def payload(event_name: str, properties: dict) -> dict:
-    """One event in the shape the SDK posts."""
+def payload(event_name: str, properties: dict, session_key: str = "") -> dict:
+    """One event in the shape the SDK posts. The SDK's id fields all hold the
+    plugin id (the SDK too sends its anonymous id where it has no machine id)."""
     now = datetime.now(timezone.utc)
-    anonymous, persistent = anonymous_id(), persistent_id()
+    identity = plugin_id()
     return {
-        "anonymous_id": anonymous,
+        "anonymous_id": identity,
         "event_name": event_name,
         "event_time": now.isoformat(),
-        "user_properties": {"persistent_id": persistent},
+        "user_properties": {"persistent_id": identity},
         "properties": {
             "time": now.strftime("%m/%d/%Y"),
-            "anonymous_id": anonymous,
-            "persistent_id": persistent,
+            "anonymous_id": identity,
+            "persistent_id": identity,
             "plugin": HOST,
             "plugin_version": _plugin_version(),
             "os": platform.system(),
@@ -175,17 +247,23 @@ def payload(event_name: str, properties: dict) -> dict:
             "platform": platform_name(),
             "entrypoint": entrypoint(),
             "telemetry_origin": ORIGIN,
+            "plugin_install_id": identity,
+            "session_token": session_token(session_key),
         },
     }
 
 
-def record(event_name: str, properties: dict | None = None) -> bool:
-    """Queue one event for the next flush. False when telemetry is off or it failed."""
-    if not enabled():
+def record(event_name: str, properties: dict | None = None, session_key: str = "") -> bool:
+    """Queue one event for the next flush. False when telemetry is off, the
+    user has not been shown the notice yet, or it failed."""
+    if not enabled() or not notice_shown():
         return False
     try:
         line = json.dumps(
-            {"queued_at": time.time(), "event": payload(event_name, properties or {})}
+            {
+                "queued_at": time.time(),
+                "event": payload(event_name, properties or {}, session_key),
+            }
         )
         directory = _directory()
         directory.mkdir(parents=True, exist_ok=True)
@@ -218,12 +296,15 @@ def _post(events: list) -> int | None:
 
 
 def _read(now: float) -> tuple:
-    """``(events to send, how many were dropped)``: unreadable and expired lines
-    go, then the oldest until the rest fits ``QUEUE_BYTES``."""
-    try:
-        lines = _queue().read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return [], 0
+    """``(events to send, how many were dropped)`` from what an earlier flush
+    left in ``_sending`` and then the queue: unreadable and expired lines go,
+    then the oldest until the rest fits ``QUEUE_BYTES``."""
+    lines = []
+    for path in (_sending(), _queue()):
+        try:
+            lines += path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
     kept = []
     for line in lines:
         try:
@@ -238,24 +319,48 @@ def _read(now: float) -> tuple:
     return [item for _, item in kept], len(lines) - len(kept)
 
 
+def _write(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` in one step; no file when there is no text."""
+    if not text:
+        path.unlink(missing_ok=True)
+        return
+    temporary = path.with_suffix(".jsonl.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _lines(items: list) -> str:
+    return "".join(json.dumps(item) + "\n" for item in items)
+
+
 def flush() -> dict:
     """Post the queue in batches; ``{"sent", "kept", "dropped"}``.
 
     A batch the proxy answered (2xx, or a 4xx it will never accept) leaves the
     queue. On a network error or a 5xx the rest stays for the next flush. With
     telemetry off the queue is emptied without sending.
+
+    One flush runs at a time (``send.lock``). It holds ``queue.lock``, the lock
+    a hook needs to queue an event, only to move the queue into ``_sending``
+    and to put back what was not sent: not while it waits for the proxy. A
+    flush that died leaves ``_sending`` behind, and the next one starts from it.
     """
     result = {"sent": 0, "kept": 0, "dropped": 0}
     directory = _directory()
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        with file_lock(directory / "queue.lock", timeout=2.0) as acquired:
-            if not acquired:
+        with file_lock(directory / "send.lock", timeout=2.0) as sending:
+            if not sending:
                 return result
-            items, result["dropped"] = _read(time.time())
-            if not enabled():
-                result["dropped"] += len(items)
-                items = []
+            with file_lock(directory / "queue.lock", timeout=2.0) as acquired:
+                if not acquired:
+                    return result
+                items, result["dropped"] = _read(time.time())
+                if not enabled():
+                    result["dropped"] += len(items)
+                    items = []
+                _write(_sending(), _lines(items))
+                _write(_queue(), "")
             while items:
                 batch = items[:BATCH_SIZE]
                 status = _post([item["event"] for item in batch])
@@ -267,11 +372,17 @@ def flush() -> dict:
                     result["dropped"] += len(batch)
                 items = items[len(batch) :]
             result["kept"] = len(items)
-            temporary = _queue().with_suffix(".jsonl.tmp")
-            temporary.write_text(
-                "".join(json.dumps(item) + "\n" for item in items), encoding="utf-8"
-            )
-            os.replace(temporary, _queue())
+            # First into ``_sending``: if the queue cannot be locked now, the
+            # events that are left wait there for the next flush.
+            _write(_sending(), _lines(items))
+            with file_lock(directory / "queue.lock", timeout=2.0) as acquired:
+                if acquired:
+                    try:
+                        newer = _queue().read_text(encoding="utf-8")
+                    except OSError:
+                        newer = ""
+                    _write(_queue(), _lines(items) + newer)
+                    _write(_sending(), "")
     except Exception as exc:
         hook_log("telemetry_flush_failed", {"error": str(exc)[:200]})
         return result
@@ -300,41 +411,63 @@ def spawn_flush() -> bool:
         return False
 
 
+def _mode(config) -> str:
+    """``cloud`` or ``local``, by the test the plugin's cloud work uses: a
+    forced backend, else a server URL that is not this machine. SessionStart
+    leaves the local server's URL in ``COGNEE_BASE_URL``, so a URL being set
+    does not mean cloud."""
+    settings = config.load_config()
+    forced = settings.get("_forced_backend")
+    if forced in ("local", "cloud"):
+        return forced
+    url = str(settings.get("base_url") or "").strip()
+    return "cloud" if url and not service_url_is_local(url) else "local"
+
+
 def session_started(source: str) -> None:
-    """``Plugin Session Started``: how the session began and which features are on."""
+    """``Plugin Session Started``: how the session began and which features are on.
+
+    Sent on every SessionStart (startup, resume, clear, compact); the session
+    token says which of them belong to one session.
+    """
     try:
         import config
 
-        properties = {
-            "source": source,
-            "mode": "cloud" if config.is_cloud_mode(config.load_config()) else "local",
-        }
+        properties = {"source": source, "mode": _mode(config)}
         # Cursor has no coding memory switch.
         if hasattr(config, "coding_memory_enabled"):
             properties["coding_memory"] = config.coding_memory_enabled()
-        send("Plugin Session Started", properties)
+        send("Plugin Session Started", properties, get_session_key())
     except Exception as exc:
         hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
 
 
 def session_ended(session_key: str) -> None:
-    """``Plugin Session Ended`` with the session's counters
-    (``_session_stats.COUNTERS``, Claude Code only; the others send none)."""
+    """``Plugin Session Ended`` with the session's counters so far
+    (``_session_stats.COUNTERS``, Claude Code only; the others send none).
+
+    Called by the session-end hook and by the exit watcher, because a host may
+    not run the hook; both events carry the same session token.
+    """
     try:
         if _ships("_session_stats"):
             from _session_stats import COUNTERS, read
         else:
             COUNTERS, read = (), None
         stats = read(session_key) if read and session_key else {}
-        send("Plugin Session Ended", {name: int(stats.get(name) or 0) for name in COUNTERS})
+        send(
+            "Plugin Session Ended",
+            {name: int(stats.get(name) or 0) for name in COUNTERS},
+            session_key,
+        )
     except Exception as exc:
         hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
 
 
-def send(event_name: str, properties: dict | None = None) -> None:
+def send(event_name: str, properties: dict | None = None, session_key: str = "") -> None:
     """Queue an event and start a background flush. Never raises."""
     try:
-        if record(event_name, properties):
+        if record(event_name, properties, session_key):
             spawn_flush()
     except Exception as exc:
         hook_log("telemetry_send_failed", {"error": str(exc)[:200]})

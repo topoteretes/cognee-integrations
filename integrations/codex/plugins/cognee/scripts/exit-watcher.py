@@ -257,6 +257,15 @@ def main() -> None:
             _log("exit_target_resolve_failed", error=str(exc)[:200])
 
     _log("parent_exited", parent_pid=parent_pid, session=session_id, dataset=dataset)
+    # The host may not have run SessionEnd, the other place the end event is
+    # sent from. Both carry the same session token and the totals so far, so
+    # the receiver keeps the latest and a second event does no harm.
+    try:
+        import _telemetry
+
+        _telemetry.session_ended(session_key)
+    except Exception as exc:
+        _log("telemetry_send_failed", error=str(exc)[:200])
     _spawn_sync(
         session_id,
         dataset,

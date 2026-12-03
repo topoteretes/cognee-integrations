@@ -1863,7 +1863,9 @@ criterion is measured across batches and remains a manual rollout acceptance che
 ### Telemetry
 
 The plugin sends anonymous usage telemetry, the same way the cognee SDK does: on by
-default, to the same endpoint, and off with the same switch.
+default, to the same endpoint, and off with the same switch. The first session in which
+telemetry is on shows a notice once that says what is sent and how to turn it off; nothing
+is sent before that notice.
 
 **Turn it off:** set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or in your shell. It is also
 off when `ENV` is `test` or `dev`. The local cognee server the plugin starts reads the same
@@ -1877,12 +1879,19 @@ variable, so one setting covers both.
   `CLAUDE_CODE_ENTRYPOINT` (`cli`, `claude-desktop`, `claude-vscode`, `sdk-py`, ...) when it is
   a short lowercase name. The Codex and Cursor plugins send the same events with `platform`
   `codex` or `cursor`;
-- a random machine id (`~/.cognee/.persistent_id`, shared with the SDK) and a random plugin
-  id (`~/.cognee-plugin/.anon_id`), neither derived from anything about you;
+- a random id of this plugin install (`~/.cognee-plugin/.plugin_id`), not derived from
+  anything about you. The plugin does not send the cognee SDK's machine id
+  (`~/.cognee/.persistent_id`), so its events cannot be joined to the SDK's events;
+- a session token: a one-way fingerprint of the session id under the plugin id. It is the
+  same on every event of one session, and it matches nothing the SDK sends;
 - at start: how the session began (`startup`, `resume`, `clear`, `compact`), whether the
-  server is `local` or `cloud`, and whether coding memory is on;
+  server is `local` or `cloud`, and whether coding memory is on. A start event is sent each
+  of those times, so one session can send several; sessions are counted by session token;
 - at end: the session's counters (recalls, hits, entries injected, saves, improves landed
-  and the others in `_session_stats.COUNTERS`). Numbers only.
+  and the others in `_session_stats.COUNTERS`). Numbers only. They are the session's totals
+  so far. A session can send the end event more than once: when it is resumed and ended
+  again, and because the exit watcher sends it too, for a host that did not run the
+  session-end hook. The latest end event of a session token is the one that counts.
 
 **What is never sent:** prompts, answers, tool calls, file paths, repository, dataset or
 session names, memory text, API keys. The code accepts only numbers, booleans and a fixed
