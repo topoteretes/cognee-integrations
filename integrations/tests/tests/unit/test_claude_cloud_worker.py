@@ -44,6 +44,48 @@ def test_capture_outage_retains_then_recovers_in_order(worker):
     assert not any(path.exists() for path in paths)
 
 
+def test_rejected_key_pause_preserves_queue_past_retention(worker, monkeypatch):
+    path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "retain"}, "answer")
+    before = worker.read(path)
+    monkeypatch.setattr(worker, "auth_paused", lambda: True)
+    assert worker.drain(lambda _: pytest.fail("paused request"), now=10**12) == 0
+    assert worker.read(path) == {**before, "auth_retained": True}
+    monkeypatch.setattr(worker, "auth_paused", lambda: False)
+    assert worker.drain(lambda _: {"entry_id": "saved"}, now=10**12) == 1
+    assert not path.exists()
+
+
+def test_health_probe_runs_fifteen_times_less_often_and_resets_on_target_change(worker):
+    probe = worker.HealthProbe()
+    identity = {"base_url": "https://tenant.example", "principal": "a"}
+    assert [t for t in range(0, 601, 20) if probe.due(identity, t)] == [0, 300, 600]
+    assert probe.due({**identity, "principal": "replacement"}, 601)
+    assert probe.due(identity, 602, "agent-key")
+    assert not probe.due(identity, 603, "agent-key")
+    assert probe.due(identity, 604, "replacement-agent-key")
+
+
+def test_refusal_does_not_forget_an_earlier_ambiguous_write(worker):
+    import urllib.error
+
+    from _api_key_guard import MARKER
+
+    path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "maybe stored"}, "answer")
+    item = worker.read(path)
+    item["ambiguous"] = True
+    worker.atomic_json(path, item)
+
+    def rejected(_):
+        raise urllib.error.HTTPError(
+            "https://tenant.example", 401, "Unauthorized", {"WWW-Authenticate": MARKER}, None
+        )
+
+    assert worker.drain(rejected) == 0
+    assert worker.read(path)["ambiguous"] is True
+    assert worker.drain(lambda _: pytest.fail("duplicate write"), verify=lambda _: True) == 1
+    assert not path.exists()
+
+
 def test_expiry_archives_and_logs_without_silent_deletion(worker, monkeypatch):
     events = []
     monkeypatch.setattr(worker, "log", lambda event, **kw: events.append(event))
@@ -614,3 +656,17 @@ def test_target_follows_an_edit_of_the_env_file(suite, isolated_modules, monkeyp
     monkeypatch.setenv("COGNEE_BASE_URL", "https://exported.example")
     env_file.write_text('COGNEE_BASE_URL="https://tenant-c.aws.cognee.ai"\n', encoding="utf-8")
     assert worker.target()["base_url"] == "https://exported.example"
+
+
+def test_changed_principal_does_not_inherit_the_previous_queue_target(
+    suite, isolated_modules, monkeypatch
+):
+    if suite.name != "claude-code":
+        pytest.skip("Cloud worker")
+    worker = isolated_modules(suite, "_cloud_worker")
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://tenant.example")
+    monkeypatch.setenv("COGNEE_PRINCIPAL_API_KEY", "old-owner")
+    monkeypatch.setenv("COGNEE_API_KEY", "old-owner")
+    old = worker.target()
+    monkeypatch.setenv("COGNEE_API_KEY", "new-owner")
+    assert worker.target()["principal"] != old["principal"]

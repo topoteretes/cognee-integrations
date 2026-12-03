@@ -931,6 +931,10 @@ def _login_failure_message(status: int, body: str) -> str:
 
 
 async def _login_default_user_for_owner_api_key(service_url: str, config: dict) -> str:
+    from _api_key_guard import is_cognee_cloud_url
+
+    if is_cognee_cloud_url(service_url):
+        raise RuntimeError("Cognee Cloud requires COGNEE_API_KEY; password login is not supported")
     base = _normalize_service_url(service_url)
     email = config.get("user_email", "")
     password = config.get("user_password", "")
@@ -1236,6 +1240,10 @@ async def _ensure_agent_credentials_and_register(
         Returns the key to run as ("" when reverted) and the wiring outcome.
         """
         wired = _wire_shared_memory(service_url, config, principal_key, key, session_key)
+        from _api_key_guard import reject_if_blocked
+
+        reject_if_blocked(service_url, key)
+        reject_if_blocked(service_url, principal_key)
         if (
             wired["mode"] != "shared"
             and config.get("_provisioned_now")
@@ -1306,6 +1314,11 @@ async def _ensure_agent_credentials_and_register(
         return bool(reg.get("auth_failed") or reg.get("dataset_refused"))
 
     registered, registration = await _register()
+    # Explicit rejection must not trigger automatic rotation or owner fallback.
+    # A plain 401 retains the legacy recovery path below.
+    from _api_key_guard import reject_if_blocked
+
+    reject_if_blocked(service_url, api_key)
     if not registered and _refused(registration) and agent_key:
         # 401: the key itself is dead — revoked out-of-band (dashboard
         # disconnect or revoke) or pruned server-side. It is blocked so no
@@ -1332,6 +1345,7 @@ async def _ensure_agent_credentials_and_register(
             config["api_key"] = api_key
             user_id = await _user_id_via_api(service_url, api_key)
             registered, registration = await _register()
+            reject_if_blocked(service_url, api_key)
             if not registered and registration.get("status_code") == 401:
                 block_cached_agent_key(agent_key)
         if not registered and _refused(registration):

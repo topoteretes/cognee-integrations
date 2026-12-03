@@ -88,6 +88,12 @@ def _sweep_dir_by_age(directory: Path, max_age: float, now: float, counts: dict,
         except OSError:
             continue
         if age > max_age:
+            if key == "bridge":
+                cache = _pc._load_json_file(path)
+                if any(isinstance(v, dict) and v.get("pending_entries") for v in cache.values()):
+                    # A blocked key can outlive a session. Buffered writes are
+                    # unsent user data, not disposable status markers.
+                    continue
             _sweep_remove(path, counts, key)
 
 

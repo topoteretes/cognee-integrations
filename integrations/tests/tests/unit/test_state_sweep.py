@@ -67,6 +67,19 @@ def test_nothing_to_do_is_silent(pc):
     assert pc.sweep_stale_state() == {}
 
 
+def test_unsent_writes_outlive_status_marker_retention(pc, suite):
+    if suite.name == "antigravity":
+        pytest.skip("Scoped rejected-key client family")
+    path = _write(
+        pc._BRIDGE_DIR / "queued.json",
+        {"session": {"pending_entries": [{"type": "qa", "answer": "keep"}]}},
+        30 * DAY,
+    )
+    before = path.read_bytes()
+    pc.sweep_stale_state()
+    assert path.read_bytes() == before
+
+
 def test_cloud_quarantine_expires_but_pending_work_is_untouched(pc, suite):
     if suite.name != "claude-code":
         pytest.skip("Claude cloud worker")
