@@ -165,7 +165,7 @@ Without it, the same text (without ANSI) is the first line of the context the pl
 
 ## What the plugin sends and stores
 
-Everything goes to the Cognee server at `COGNEE_BASE_URL`: your own local server, or your Cognee Cloud tenant. Nothing is sent anywhere else.
+Everything goes to the Cognee server at `COGNEE_BASE_URL`: your own local server, or your Cognee Cloud tenant. The one exception is usage telemetry (below); nothing else is sent anywhere else.
 
 - **Sent per turn:** your prompt, the agent's final answer, and each tool call with its input and output (truncated), as session memory in the active dataset (`agent_sessions` by default). When the conversation ends, that session memory is turned into graph memory on the server.
 - **Sent per prompt:** the prompt as a recall query, to fetch the memory the agent gets.
@@ -183,6 +183,14 @@ Everything goes to the Cognee server at `COGNEE_BASE_URL`: your own local server
 | `COGNEE_CAPTURE_REDACT=false` | turn the secret patterns off (not recommended); `<private>` spans are removed regardless |
 
 Forget something with the `cognee-forget` skill ("forget what we said about X"), which deletes the matching documents and the graph built from them.
+
+### Telemetry
+
+The plugin sends usage telemetry the same way the cognee SDK does: on by default, to the same endpoint, and off with the same switch. Set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell to turn it off (it is also off when `ENV` is `test` or `dev`); the local cognee server reads the same variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
+
+The first session in which telemetry is on gives a notice once that says what is sent and how to turn it off. Cursor has no channel for showing a hook message to the user (see [Known limitations](#known-limitations)), so the notice is added to the agent's context as `[cognee notice] …` for the agent to pass on. Nothing is sent before that notice, and nothing for the session that gives it: telemetry starts with the next session.
+
+Two events are sent, `Plugin Session Started` (with whether the server is `local` or `cloud`; its `source` is always `startup` in Cursor) and `Plugin Session Ended`. Each carries the plugin version, `plugin` and `platform` (`cursor`), the operating system, the Python version, a random id of your Cognee plugins (`~/.cognee-plugin/.plugin_id`, one id for all of a user's plugins) and a session token, a fingerprint of the session id under that plugin id. An event also carries the cognee SDK's machine id (`~/.cognee/.persistent_id`) when the SDK has created one on this machine, so the plugin's events and the SDK's events of one machine count as one install and can be joined; the plugin only reads that file. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike. Cursor keeps no session counters, so its events carry no usage counts. The end event is sent by the session-end hook and by the exit watcher, so count sessions by distinct session tokens, and take the latest end event of a token. Prompts, answers, tool calls, paths, dataset or session names, memory text and keys are never sent: the code (`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of words as values. A hook only appends to `~/.cognee-plugin/cursor/telemetry/queue.jsonl`; a detached process posts it. See the [Claude Code telemetry section](../claude-code/README.md#telemetry) for the full contract.
 
 ## Known limitations
 

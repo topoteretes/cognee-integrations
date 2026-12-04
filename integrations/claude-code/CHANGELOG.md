@@ -12,6 +12,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
+  versions sent none, and the README said "No telemetry, no analytics". `Plugin Session Started` is sent when a session starts, resumes, is
+  cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin
+  version, the app running it, the operating system and Python version, local or cloud
+  mode, feature switches, usage counts, a random id of your Cognee plugins, a token for the session, and
+  the cognee SDK's machine id when the SDK has created one, which links these events to
+  the SDK's own telemetry; never a prompt, an answer, a path, a name or memory text. The
+  first session shows a notice once; nothing is sent before it or for that session. Turn
+  it off with `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell. See "Telemetry"
+  in the README.
+
 ### Fixed
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every

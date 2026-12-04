@@ -421,6 +421,19 @@ def _payload_keys(payload_raw: str) -> list:
     return sorted(str(key) for key in payload)[:20] if isinstance(payload, dict) else []
 
 
+def _send_session_ended() -> None:
+    """``Plugin Session Ended`` (``_telemetry``) for this session. A failure,
+    the import of the module included, never reaches the hook: the sync that
+    follows must run."""
+    try:
+        import _telemetry
+        from _plugin_common import get_session_key
+
+        _telemetry.session_ended(get_session_key())
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
+
+
 def main():
     detached_final = _DETACHED_ARG in sys.argv
     forced_session_end = _SESSION_END_ARG in sys.argv
@@ -446,6 +459,8 @@ def main():
             "payload_bytes": len(payload_raw.encode("utf-8", "replace")),
         },
     )
+    if is_session_end and not detached_final:
+        _send_session_ended()
 
     if detached_final:
         delay_raw = os.environ.get("COGNEE_SYNC_START_DELAY", "")

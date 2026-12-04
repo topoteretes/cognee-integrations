@@ -3203,9 +3203,17 @@ def _server_pidfile(port: int) -> Path:
 
 
 def write_server_pidfile(
-    port: int, pid: int, version: str = "", coding_memory: Optional[bool] = None
+    port: int,
+    pid: int,
+    version: str = "",
+    coding_memory: Optional[bool] = None,
+    telemetry: Optional[bool] = None,
 ) -> None:
     """Record the uvicorn server spawned on ``port`` (presence evidence).
+
+    ``telemetry`` records whether the server was started with the SDK's
+    telemetry on: it keeps that until it restarts, whatever a later session sets
+    (``_telemetry.server_note``).
 
     ``coding_memory`` records whether the server was spawned with coding
     distillation (DISTILLATION_MODE=coding): a server keeps the mode it booted
@@ -3219,6 +3227,8 @@ def write_server_pidfile(
     }
     if coding_memory is not None:
         record["coding_memory"] = bool(coding_memory)
+    if telemetry is not None:
+        record["telemetry"] = bool(telemetry)
     try:
         _write_json_file(_server_pidfile(port), record)
     except Exception as exc:
