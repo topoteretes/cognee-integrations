@@ -326,6 +326,12 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `idle-watcher:sync_lock_import_error` | `idle_watcher.sync_lock_import_error` |
 | `idle-watcher:throttle_check_failed` | `idle_watcher.throttle_check_failed` |
 | `idle-watcher:update_check_error` | `idle_watcher.update_check_error` |
+| `hook:telemetry_flushed` | `telemetry.flushed` |
+| `hook:telemetry_flush_failed` | `telemetry.flush_failed` |
+| `hook:telemetry_record_failed` | `telemetry.record_failed` |
+| `hook:telemetry_send_failed` | `telemetry.send_failed` |
+| `hook:telemetry_spawn_failed` | `telemetry.spawn_failed` |
+| `exit-watcher:telemetry_send_failed` | `exit_watcher.telemetry_send_failed` |
 | `hook:project_memory_prepared` | `project.memory_prepared` |
 
 | `hook:execution_improve_throttled` | `lifecycle.execution_improve_throttled` |

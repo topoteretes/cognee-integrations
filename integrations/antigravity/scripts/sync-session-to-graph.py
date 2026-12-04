@@ -477,6 +477,15 @@ def main() -> int:
             "payload_bytes": len(payload_raw.encode("utf-8", "replace")),
         },
     )
+    # Antigravity has no SessionEnd hook, so this runs only for a forced
+    # ``--session-end``; the exit watcher sends the end event of a session.
+    if is_session_end and not detached_final:
+        try:
+            import _telemetry
+
+            _telemetry.session_ended(get_session_key())
+        except Exception as exc:
+            hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
 
     if execution_stop:
         if payload.get("fullyIdle") is not True:

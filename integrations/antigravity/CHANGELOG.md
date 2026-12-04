@@ -9,6 +9,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
+  versions sent none. `Plugin Session Started` is sent when a conversation starts, and
+  `Plugin Session Ended` when Antigravity exits. They carry the plugin version, the app
+  running it, the operating system and Python version, local or cloud mode, a random id
+  of your Cognee plugins, a token for the session, and the cognee SDK's machine id when
+  the SDK has created one, which links these events to the SDK's own telemetry; never a
+  prompt, an answer, a path, a name or memory text. The first conversation gets a notice
+  once, in the agent's context; nothing is sent before it or for that conversation. Turn
+  it off with `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell. See "Telemetry"
+  in the README.
+- **A message of the session-start hook now reaches the agent next to the status line.**
+  The adapter dropped it whenever the hook also returned context, so the warnings about
+  the key limit and the host Python never arrived. It is now added to the context as
+  `[cognee notice] …`, which the telemetry notice also relies on.
+
 ### Fixed
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every

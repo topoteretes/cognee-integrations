@@ -27,7 +27,7 @@ totals so far, and a session can send that event more than once (a resumed
 session, or the session-end hook and the exit watcher): the receiver keeps the
 latest event of a ``session_token``.
 
-The Claude Code, Codex and Cursor plugins ship this same module; ``HOST`` is the
+The Claude Code, Codex, Cursor and Antigravity plugins ship this same module; ``HOST`` is the
 one line that differs between the copies. What a host lacks (session counters,
 the coding memory switch) is left out of its events.
 
@@ -214,7 +214,7 @@ def _ships(module: str) -> bool:
 
 def _plugin_version() -> str:
     """The installed plugin's version: ``_update_check`` in Claude Code,
-    ``_plugin_common`` in Codex and Cursor."""
+    ``_plugin_common`` in the other plugins."""
     for module in ("_update_check", "_plugin_common"):
         if not _ships(module):
             continue
@@ -237,7 +237,7 @@ def entrypoint() -> str:
 def platform_name() -> str:
     """The app running the plugin: ``claude-desktop`` when the Claude desktop
     app runs Claude Code, otherwise the plugin's host (``claude-code``,
-    ``codex``, ``cursor``)."""
+    ``codex``, ``cursor``, ``antigravity``)."""
     if HOST == "claude-code" and (
         entrypoint() in _DESKTOP_ENTRYPOINTS or os.getenv("CLAUDE_CODE_DESKTOP_APP_VERSION")
     ):
@@ -489,7 +489,7 @@ def session_started(source: str, session_key: str = "") -> None:
         import config
 
         properties = {"source": source, "mode": _mode(config)}
-        # Cursor has no coding memory switch.
+        # Cursor and Antigravity have no coding memory switch.
         if hasattr(config, "coding_memory_enabled"):
             properties["coding_memory"] = config.coding_memory_enabled()
         send("Plugin Session Started", properties, session_key or get_session_key())

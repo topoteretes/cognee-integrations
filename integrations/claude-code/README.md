@@ -1879,10 +1879,10 @@ variable, so one setting covers both.
 - the app running it: `platform` is `claude-desktop` when the Claude desktop app runs Claude
   Code and `claude-code` otherwise, and `entrypoint` is Claude Code's own
   `CLAUDE_CODE_ENTRYPOINT` (`cli`, `claude-desktop`, `claude-vscode`, `sdk-py`, ...) when it is
-  a short lowercase name. The Codex and Cursor plugins send the same events with `platform`
-  `codex` or `cursor`;
+  a short lowercase name. The Codex, Cursor and Antigravity plugins send the same events with
+  `platform` `codex`, `cursor` or `antigravity`;
 - a random id of your Cognee plugins (`~/.cognee-plugin/.plugin_id`), not derived from
-  anything about you. It is one id for the Claude Code, Codex and Cursor plugins of a user;
+  anything about you. It is one id for the Claude Code, Codex, Cursor and Antigravity plugins of a user;
   `plugin` and `platform` say which of them sent an event. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike.
 - the cognee SDK's machine id (`~/.cognee/.persistent_id`), when the SDK has created one on
   this machine: the local cognee server is the SDK, and it sends that id with its own

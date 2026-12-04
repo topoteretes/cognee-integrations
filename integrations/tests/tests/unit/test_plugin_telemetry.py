@@ -1,4 +1,4 @@
-"""Usage telemetry (``_telemetry.py``, Claude Code, Codex and Cursor).
+"""Usage telemetry (``_telemetry.py``, Claude Code, Codex, Cursor and Antigravity).
 
 Same contract as the cognee SDK: on unless ``TELEMETRY_DISABLED`` is set, off
 under ``ENV=test``/``dev``, events posted as a JSON list. The tests pin what an
@@ -18,16 +18,21 @@ import uuid
 
 import pytest
 from utils.isolation import DETERMINISTIC_ENV
-from utils.suites import CLAUDE, CODEX, CURSOR
+from utils.suites import ANTIGRAVITY, CLAUDE, CODEX, CURSOR
 
 #: The plugins that ship ``_telemetry.py``, and the ``HOST`` each copy names.
-TELEMETRY_HOSTS = {CLAUDE.name: "claude-code", CODEX.name: "codex", CURSOR.name: "cursor"}
+TELEMETRY_HOSTS = {
+    CLAUDE.name: "claude-code",
+    CODEX.name: "codex",
+    CURSOR.name: "cursor",
+    ANTIGRAVITY.name: "antigravity",
+}
 
 
 @pytest.fixture
 def tm(suite, isolated_modules, monkeypatch):
     if suite.name not in TELEMETRY_HOSTS:
-        pytest.skip("telemetry ships with Claude Code, Codex and Cursor")
+        pytest.skip("this plugin ships no telemetry")
     module = isolated_modules(suite, "_telemetry")
     for name in (
         "TELEMETRY_DISABLED",
@@ -182,7 +187,7 @@ def test_an_install_that_opted_out_gets_no_notice(tm, monkeypatch):
 
 def test_session_start_shows_the_notice_once(suite, hook_module, monkeypatch):
     if suite.name not in TELEMETRY_HOSTS:
-        pytest.skip("telemetry ships with Claude Code, Codex and Cursor")
+        pytest.skip("this plugin ships no telemetry")
     start = hook_module(suite, "session-start.py")
     monkeypatch.delenv("TELEMETRY_DISABLED", raising=False)
     monkeypatch.delenv("ENV", raising=False)
@@ -195,7 +200,7 @@ def test_session_start_shows_the_notice_once(suite, hook_module, monkeypatch):
 def test_the_exit_watcher_sends_the_end_event_too(suite):
     """A host may not run SessionEnd; the watcher's exit branch sends it as well."""
     if suite.name not in TELEMETRY_HOSTS:
-        pytest.skip("telemetry ships with Claude Code, Codex and Cursor")
+        pytest.skip("this plugin ships no telemetry")
     source = (suite.scripts_dir / "exit-watcher.py").read_text(encoding="utf-8")
     exited = source.index('_log("parent_exited"')
     branch = source[exited : source.index("_spawn_sync(", exited)]
@@ -364,7 +369,7 @@ def test_hosts_without_counters_still_send_both_events(tm, suite, monkeypatch):
     assert started["properties"]["source"] == "startup"
     assert started["properties"]["mode"] == "local"
     assert started["properties"]["session_token"] == ended["properties"]["session_token"] != ""
-    # Codex has the coding memory switch; Cursor does not, so it is left out.
+    # Codex has the coding memory switch; Cursor and Antigravity do not, so it is left out.
     assert ("coding_memory" in started["properties"]) == (suite.name == CODEX.name)
     assert ended["event_name"] == "Plugin Session Ended"
     assert ended["properties"]["platform"] == tm.HOST
@@ -426,7 +431,7 @@ def test_claude_code_reports_the_app_that_runs_it(
 def test_other_hosts_ignore_claude_code_variables(tm, suite, monkeypatch):
     if suite.name == CLAUDE.name:
         pytest.skip("Claude Code reads them")
-    # A Codex or Cursor session started from a Claude Code terminal inherits these.
+    # A session of another host started from a Claude Code terminal inherits these.
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
     monkeypatch.setenv("CLAUDE_CODE_DESKTOP_APP_VERSION", "1.2.3")
     properties = tm.payload("x", {})["properties"]
@@ -439,10 +444,10 @@ def test_an_event_property_cannot_override_the_platform(tm):
 
 
 def test_the_copies_differ_only_in_host():
-    """One module, three copies: ``HOST`` is the only line that may differ."""
+    """One module, four copies: ``HOST`` is the only line that may differ."""
     copies = {
         name: (suite.scripts_dir / "_telemetry.py").read_text(encoding="utf-8")
-        for name, suite in ((s.name, s) for s in (CLAUDE, CODEX, CURSOR))
+        for name, suite in ((s.name, s) for s in (CLAUDE, CODEX, CURSOR, ANTIGRAVITY))
     }
     normalized = {
         name: text.replace(f'HOST = "{TELEMETRY_HOSTS[name]}"', 'HOST = "<host>"', 1)

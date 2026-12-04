@@ -87,6 +87,9 @@ _TEMPLATE = """\
 ## Optional:
 # COGNEE_PLUGIN_DATASET="agent_sessions"
 # COGNEE_PLUGIN_RECALL_MODE="auto"   # auto | pinned (recall only from the dataset above)
+## The plugins send usage telemetry (see the README, "Telemetry").
+## Uncomment to turn it off, for the plugins and the local server:
+# TELEMETRY_DISABLED=1
 """
 
 
