@@ -52,7 +52,7 @@ in a venv built from a Python 3.10–3.14 already on the machine when there is n
 `uv`. Neither `uv` nor a Python is ever downloaded, and nothing fetched is piped
 into a shell. Cloud mode installs nothing. The background idle watcher fetches this
 repository's `marketplace.json` from `raw.githubusercontent.com` at most hourly to
-offer updates (`COGNEE_UPDATE_CHECK=off`). The plugin sends anonymous usage
+offer updates (`COGNEE_UPDATE_CHECK=off`). The plugin sends usage
 [telemetry](#telemetry) to Cognee unless you turn it off; nothing else is sent to
 Anthropic, Cognee or any third party beyond the calls above.
 
@@ -1862,10 +1862,12 @@ criterion is measured across batches and remains a manual rollout acceptance che
 
 ### Telemetry
 
-The plugin sends anonymous usage telemetry, the same way the cognee SDK does: on by
-default, to the same endpoint, and off with the same switch. The first session in which
-telemetry is on shows a notice once that says what is sent and how to turn it off; nothing
-is sent before that notice.
+The plugin sends usage telemetry, the same way the cognee SDK does: on by default, to the
+same endpoint, and off with the same switch. It carries no content, and it is linked to this
+machine's Cognee install (see the ids below). The first session in which telemetry is on
+shows a notice once that says what is sent and how to turn it off. Nothing is sent before
+that notice, and nothing for the session that shows it: telemetry starts with the next
+session, so turning it off after reading the notice means no event is ever sent.
 
 **Turn it off:** set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or in your shell. It is also
 off when `ENV` is `test` or `dev`. The local cognee server the plugin starts reads the same
@@ -1879,11 +1881,16 @@ variable, so one setting covers both.
   `CLAUDE_CODE_ENTRYPOINT` (`cli`, `claude-desktop`, `claude-vscode`, `sdk-py`, ...) when it is
   a short lowercase name. The Codex and Cursor plugins send the same events with `platform`
   `codex` or `cursor`;
-- a random id of this plugin install (`~/.cognee-plugin/.plugin_id`), not derived from
-  anything about you. The plugin does not send the cognee SDK's machine id
-  (`~/.cognee/.persistent_id`), so its events cannot be joined to the SDK's events;
-- a session token: a one-way fingerprint of the session id under the plugin id. It is the
-  same on every event of one session, and it matches nothing the SDK sends;
+- a random id of your Cognee plugins (`~/.cognee-plugin/.plugin_id`), not derived from
+  anything about you. It is one id for the Claude Code, Codex and Cursor plugins of a user;
+  `plugin` and `platform` say which of them sent an event. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike.
+- the cognee SDK's machine id (`~/.cognee/.persistent_id`), when the SDK has created one on
+  this machine: the local cognee server is the SDK, and it sends that id with its own
+  telemetry. The plugin's events and the SDK's events of one machine therefore count as one
+  install and can be joined. The plugin only reads that file; where it does not exist, the
+  plugin id is sent in its place;
+- a session token: a fingerprint of the session id under the plugin id. It is the same on
+  every event of one session;
 - at start: how the session began (`startup`, `resume`, `clear`, `compact`), whether the
   server is `local` or `cloud`, and whether coding memory is on. A start event is sent each
   of those times, so one session can send several; sessions are counted by session token;

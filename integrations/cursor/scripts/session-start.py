@@ -299,9 +299,10 @@ def _refuse_fallback_venv() -> None:
 
 
 def _apply_telemetry_notice(output: dict) -> dict:
-    """Tell the user once (systemMessage) what the anonymous usage telemetry
-    sends and how to turn it off. ``_telemetry`` queues no event before this
-    has been shown, so an install that updates is told first."""
+    """Tell the user once (systemMessage) what the usage telemetry sends and
+    how to turn it off. ``_telemetry`` queues no event before this has been
+    shown, and none for the session that shows it, so an install that updates
+    is told first and can turn it off before anything is sent."""
     try:
         import _telemetry
 

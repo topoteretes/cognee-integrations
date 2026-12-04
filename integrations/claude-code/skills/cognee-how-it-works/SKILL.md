@@ -30,10 +30,14 @@ Explain the paths relevant to the question:
   still sees the span in the live turn; a `--file` upload is sent unchanged.
 - Cloud calls go to `COGNEE_BASE_URL` using `COGNEE_API_KEY`; local mode uses a local
   server. Cloud credit status comes from the Cognee platform API.
-- Anonymous usage telemetry goes to Cognee's telemetry endpoint, not to
-  `COGNEE_BASE_URL`: two events per session with the plugin version, the app, the
-  operating system, local or cloud mode, feature switches, usage counts and a random
-  id of the plugin install; never prompts, answers, paths, names or memory text.
+- Usage telemetry goes to Cognee's telemetry endpoint, not to
+  `COGNEE_BASE_URL`: an event when a session starts, resumes, is cleared or
+  compacted, and when it ends, with the plugin version, the app, the operating
+  system and Python version, local or cloud mode, feature switches, usage counts,
+  a random id of the user's Cognee plugins, a token for the session, and the
+  cognee SDK's machine id when the SDK has created one (which links the events to
+  the SDK's own telemetry); never prompts, answers, paths, names or memory text.
+  The session that shows the one-time notice sends nothing.
   `TELEMETRY_DISABLED=1` (shell or `~/.cognee/.env`) turns it off. Events wait in
   `~/.cognee-plugin/claude-code/telemetry/queue.jsonl` until a background process
   posts them.

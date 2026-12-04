@@ -299,9 +299,10 @@ def _refuse_fallback_venv() -> None:
 
 
 def _apply_telemetry_notice(output: dict) -> dict:
-    """Tell the user once (systemMessage) what the anonymous usage telemetry
-    sends and how to turn it off. ``_telemetry`` queues no event before this
-    has been shown, so an install that updates is told first."""
+    """Tell the user once (systemMessage) what the usage telemetry sends and
+    how to turn it off. ``_telemetry`` queues no event before this has been
+    shown, and none for the session that shows it, so an install that updates
+    is told first and can turn it off before anything is sent."""
     try:
         import _telemetry
 
@@ -2562,10 +2563,12 @@ def main():
         # compaction keeps the session, so nothing is set up again, and outside
         # coding mode the hook stays the no-op it was before.
         output = {}
+        # The key is set in either mode: the telemetry event below carries the
+        # session's token, as the start event of the same session does.
+        candidate, _source = resolve_session_key_from_payload(payload)
+        if candidate:
+            set_session_key(candidate)
         if coding:
-            candidate, _source = resolve_session_key_from_payload(payload)
-            if candidate:
-                set_session_key(candidate)
             output = _coding_session_start({}, payload)
         print(json.dumps(output))
         _send_session_started(payload)
@@ -2592,7 +2595,7 @@ def main():
 
 
 def _send_session_started(payload: dict) -> None:
-    """Anonymous ``Plugin Session Started`` (``_telemetry``); after the hook's
+    """``Plugin Session Started`` (``_telemetry``); after the hook's
     output, and it only queues, so the session never waits on it."""
     import _telemetry
 

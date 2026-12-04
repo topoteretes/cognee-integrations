@@ -1,16 +1,18 @@
-"""Anonymous usage telemetry (``_telemetry.py``, Claude Code, Codex and Cursor).
+"""Usage telemetry (``_telemetry.py``, Claude Code, Codex and Cursor).
 
 Same contract as the cognee SDK: on unless ``TELEMETRY_DISABLED`` is set, off
 under ``ENV=test``/``dev``, events posted as a JSON list. The tests pin what an
-event may carry (never text), that a hook only queues and only after the user
-was shown the notice, which ids an event carries (the plugin's own, never the
-SDK's machine id), and what a flush keeps or drops. The proxy is faked at
+event may carry (never text), that a hook only queues and only from the session
+after the one that showed the notice, which ids an event carries (the plugin's
+own, and the SDK's machine id when the SDK has created one), and what a flush
+keeps or drops. The proxy is faked at
 ``_telemetry._post`` and the detached flush at ``subprocess.Popen``: no test
 reaches the network.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import uuid
 
@@ -48,10 +50,12 @@ def tm(suite, isolated_modules, monkeypatch):
         module.posted.append(events)
         return module.answer
 
+    module.real_post = module._post
     monkeypatch.setattr(module, "_post", post)
     monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **k: module.spawned.append(a[0]))
     monkeypatch.setattr(module, "hook_log", lambda *a: module.logged.append(a))
     assert module.first_run_notice() == module.NOTICE  # the user has been told
+    module._notice_shown_in_this_run = False  # ... in an earlier session
     return module
 
 
@@ -100,22 +104,29 @@ def test_an_event_has_the_sdk_shape_and_no_text(tm):
     assert tm.posted == [] and len(tm.spawned) == 1 and tm.spawned[0][-1] == "--flush"
 
 
-def test_the_id_is_the_plugins_own_and_never_the_sdks_machine_id(tm, monkeypatch):
+def test_an_event_carries_the_plugin_id_and_the_sdks_machine_id_when_there_is_one(tm, monkeypatch):
     first = tm.payload("x", {})
     again = tm.payload("x", {})
     identity = first["anonymous_id"]
     assert uuid.UUID(identity) and again["anonymous_id"] == identity
-    # Every id field of the SDK's shape holds the plugin id.
+    home = tm.Path.home()
+    assert (home / ".cognee-plugin" / ".plugin_id").read_text() == identity
+    # Without a machine id of the SDK, every id field holds the plugin id, and
+    # the plugin does not create the SDK's file.
     assert first["user_properties"] == {"persistent_id": identity}
     assert first["properties"]["persistent_id"] == identity
     assert first["properties"]["plugin_install_id"] == identity
-    home = tm.Path.home()
-    assert (home / ".cognee-plugin" / ".plugin_id").read_text() == identity
-    # The SDK's machine id is neither read nor created: nothing joins the two.
     assert not (home / ".cognee" / ".persistent_id").exists()
+    # With one, the event carries it, so the plugin and the SDK count as one install.
     (home / ".cognee").mkdir(exist_ok=True)
-    (home / ".cognee" / ".persistent_id").write_text("sdk-machine-id")
-    assert "sdk-machine-id" not in json.dumps(tm.payload("x", {}))
+    (home / ".cognee" / ".persistent_id").write_text("sdk-machine-id\n")
+    linked = tm.payload("x", {})
+    assert linked["user_properties"] == {"persistent_id": "sdk-machine-id"}
+    assert linked["properties"]["persistent_id"] == "sdk-machine-id"
+    assert linked["anonymous_id"] == identity
+    assert linked["properties"]["plugin_install_id"] == identity
+    assert (home / ".cognee" / ".persistent_id").read_text() == "sdk-machine-id\n"
+    # TRACKING_ID is the id of the plugin, as it is the id of the SDK.
     monkeypatch.setenv("TRACKING_ID", "fixed")
     assert tm.payload("x", {})["anonymous_id"] == "fixed"
 
@@ -128,7 +139,7 @@ def test_an_install_that_has_an_anon_id_keeps_it(tm):
     assert (root / ".plugin_id").read_text() == "11111111-2222-4333-8444-555555555555"
 
 
-def test_the_events_of_a_session_share_a_token_the_sdk_cannot_match(tm, monkeypatch):
+def test_the_events_of_a_session_share_a_token(tm, monkeypatch):
     one = tm.payload("x", {}, "host-session-1")["properties"]["session_token"]
     again = tm.payload("y", {}, "host-session-1")["properties"]["session_token"]
     other = tm.payload("x", {}, "host-session-2")["properties"]["session_token"]
@@ -141,16 +152,26 @@ def test_the_events_of_a_session_share_a_token_the_sdk_cannot_match(tm, monkeypa
     assert uuid.UUID(tm.session_token("host-session-1")) and tm.session_token("") == ""
 
 
-def test_nothing_is_queued_before_the_user_was_shown_the_notice(tm):
+def test_nothing_is_queued_before_the_notice_or_for_the_session_that_shows_it(tm, monkeypatch):
     tm._notice_marker().unlink()
-    tm.send("Plugin Session Started", {"mode": "local"})
+    tm.send("Plugin Session Started", {"mode": "local"}, "first-session")
     assert queued(tm) == [] and tm.spawned == []
     assert not (tm.Path.home() / ".cognee-plugin" / ".plugin_id").exists()
+    monkeypatch.setenv("COGNEE_SESSION_KEY", "first-session")
     assert tm.first_run_notice() == tm.NOTICE
     assert "TELEMETRY_DISABLED=1" in tm.NOTICE and "Never sent" in tm.NOTICE
     assert tm.first_run_notice() == ""  # once
-    tm.send("Plugin Session Started", {"mode": "local"})
-    assert len(queued(tm)) == 1
+    # The hook run that shows the notice sends nothing ...
+    tm.send("Plugin Session Started", {"mode": "local"}, "first-session")
+    assert queued(tm) == [] and tm.spawned == []
+    # ... and neither do the session-end hook and the exit watcher of that
+    # session, which are other processes.
+    tm._notice_shown_in_this_run = False
+    tm.session_ended("first-session")
+    assert queued(tm) == [] and tm.spawned == []
+    # Telemetry starts with the next session.
+    tm.send("Plugin Session Started", {"mode": "local"}, "second-session")
+    assert len(queued(tm)) == 1 and len(tm.spawned) == 1
 
 
 def test_an_install_that_opted_out_gets_no_notice(tm, monkeypatch):
@@ -202,6 +223,26 @@ def test_turning_it_off_empties_what_was_queued(tm, monkeypatch):
     monkeypatch.setenv("TELEMETRY_DISABLED", "1")
     assert tm.flush() == {"sent": 0, "kept": 0, "dropped": 1}
     assert queued(tm) == [] and tm.posted == []
+
+
+def test_the_post_uses_the_shared_tls_context_and_names_a_failure(tm, monkeypatch):
+    """A Python without root certificates fails every post under the default
+    context; the plugin's other HTTPS calls pass ``_https_context()``."""
+    monkeypatch.setattr(tm, "_post", tm.real_post)
+    calls = []
+
+    def refused(request, **kwargs):
+        calls.append(kwargs)
+        raise tm.urllib.error.URLError(ConnectionRefusedError("no route"))
+
+    monkeypatch.setattr(tm.urllib.request, "urlopen", refused)
+    tm.record("Plugin Session Ended", {"recalls": 1})
+    assert tm.flush() == {"sent": 0, "kept": 1, "dropped": 0}
+    assert calls[0]["context"] is tm._https_context() and calls[0]["timeout"] == tm.REQUEST_TIMEOUT
+    assert tm.logged[-1] == (
+        "telemetry_flushed",
+        {"sent": 0, "kept": 1, "dropped": 0, "error": "ConnectionRefusedError"},
+    )
 
 
 def test_flush_posts_batches_and_empties_the_queue(tm, monkeypatch):
@@ -414,3 +455,23 @@ def test_a_failure_never_reaches_the_hook(tm, monkeypatch):
     monkeypatch.setattr(tm, "payload", lambda *a: 1 / 0)
     tm.send("x", {})
     assert tm.logged[-1][0] == "telemetry_record_failed"
+
+
+def test_a_codex_compaction_carries_the_token_of_its_session(suite, hook_module, monkeypatch):
+    """The compact branch returns early; with coding memory off it set no
+    session key, and its start event had an empty token."""
+    if suite.name != CODEX.name:
+        pytest.skip("only the Codex SessionStart has a compact branch")
+    start = hook_module(suite, "session-start.py")
+    monkeypatch.delenv("COGNEE_SESSION_KEY", raising=False)
+    monkeypatch.setattr(start, "coding_memory_enabled", lambda: False)
+    monkeypatch.setattr(start.sys, "argv", ["session-start.py"])
+    monkeypatch.setattr(
+        start.sys, "stdin", io.StringIO(json.dumps({"source": "compact", "session_id": "abc-123"}))
+    )
+    seen = []
+    monkeypatch.setattr(
+        start, "_send_session_started", lambda payload: seen.append(start.get_session_key())
+    )
+    start.main()
+    assert seen == ["abc-123"]

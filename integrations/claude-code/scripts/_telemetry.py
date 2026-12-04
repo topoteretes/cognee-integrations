@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Anonymous usage telemetry of the plugin, as the cognee SDK sends it.
+"""Usage telemetry of the plugin, as the cognee SDK sends it.
 
 Same contract as ``cognee.shared.utils.send_telemetry``: on unless
 ``TELEMETRY_DISABLED`` is set (in the environment or ``~/.cognee/.env``), off
@@ -8,12 +8,14 @@ proxy in the same shape, and best-effort throughout: nothing here raises into a
 hook, and an event that cannot be delivered is dropped.
 
 The plugin has an id of its own (``plugin_id``, a random UUID in
-``~/.cognee-plugin/.plugin_id``) and does not read or create the SDK's machine
-id (``~/.cognee/.persistent_id``), so a plugin event cannot be joined to the
-SDK's events, which carry the user and the tenant. The events of one session
-share a ``session_token``: a fingerprint of the session key under the plugin id,
-which matches no fingerprint the SDK sends. No event is queued before the user
-has been told what is sent (``first_run_notice``).
+``~/.cognee-plugin/.plugin_id``, one for all the plugins of a user). An event
+also carries the SDK's machine id (``machine_id``, ``~/.cognee/.persistent_id``)
+when the SDK has created one, so the plugin's events and the SDK's events of a
+machine count as one install and can be joined; the plugin reads that file and
+never creates it. The events of one session share a ``session_token``: a
+fingerprint of the session key under the plugin id. No event is queued before
+the user has been told what is sent (``first_run_notice``), and none for the
+session that shows the notice: telemetry starts with the next session.
 
 What is sent: an event name, when it happened, the plugin version, the plugin
 (``HOST``), the platform running it (``platform_name``), the operating system,
@@ -54,7 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from _file_lock import file_lock
-from _plugin_common import get_session_key, hook_log, service_url_is_local
+from _plugin_common import _https_context, get_session_key, hook_log, service_url_is_local
 
 PROXY_URL = "https://test.prometh.ai"
 REQUEST_TIMEOUT = 5
@@ -74,15 +76,22 @@ _ENTRYPOINT_SHAPE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _DESKTOP_ENTRYPOINTS = frozenset({"claude-desktop"})
 #: Shown once, at session start, before the first event is queued.
 NOTICE = (
-    "Cognee: this plugin now sends anonymous usage telemetry to Cognee. "
-    "Sent: two events per session (start and end) with the plugin version, the app "
-    "running it, the operating system and Python version, local or cloud mode, which "
-    "features are on, usage counts, and a random id of this plugin install. "
+    "Cognee: this plugin now sends usage telemetry to Cognee. "
+    "Sent: an event when a session starts, resumes, is cleared or compacted, and when "
+    "it ends, with the plugin version, the app running it, the operating system and "
+    "Python version, local or cloud mode, which features are on, usage counts where the "
+    "app keeps them, a random id of your Cognee plugins, an id of the session, and the "
+    "id of this machine's Cognee install when the cognee SDK has created one, which "
+    "links these events to the SDK's own telemetry. "
     "Never sent: prompts, answers, tool calls, file paths, repository, dataset or "
     "session names, memory text, keys. "
     "Turn it off with TELEMETRY_DISABLED=1 in ~/.cognee/.env or your shell. "
+    "Nothing is sent for this session; telemetry starts with the next one. "
     "This notice is shown once."
 )
+#: Set by ``first_run_notice`` in the process that shows the notice: that
+#: process queues nothing, so the user reads the notice before anything is sent.
+_notice_shown_in_this_run = False
 
 
 def enabled() -> bool:
@@ -116,20 +125,33 @@ def notice_shown() -> bool:
         return False
 
 
+def _notice_session() -> str:
+    """The key of the session that showed the notice (the marker's content)."""
+    try:
+        return _notice_marker().read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def first_run_notice() -> str:
     """``NOTICE`` the first time it is asked for with telemetry on, else "".
 
-    SessionStart shows it to the user; ``record`` queues nothing before that, so
-    an install that updates is told what is sent before anything is sent.
+    SessionStart shows it to the user; ``record`` queues nothing before that,
+    and nothing for the session that shows it (the marker holds that session's
+    key, for the session-end hook and the exit watcher, which are other
+    processes). An install that updates is therefore told what is sent, and can
+    turn it off, before anything is sent.
     """
+    global _notice_shown_in_this_run
     if not enabled() or notice_shown():
         return ""
     try:
         marker = _notice_marker()
         marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+        marker.write_text(get_session_key() or "-", encoding="utf-8")
     except OSError:
         return ""  # it could not be recorded as shown, so nothing is sent either
+    _notice_shown_in_this_run = True
     return NOTICE
 
 
@@ -152,18 +174,28 @@ def _stored_id(path: Path, seed: Path | None = None) -> str:
 
 
 def plugin_id() -> str:
-    """The id of this plugin install: ``TRACKING_ID`` when set (as in the SDK),
-    else a random UUID in ``~/.cognee-plugin/.plugin_id`` (an install that
-    already has ``.anon_id`` keeps that id). Never the SDK's machine id."""
+    """The id of a user's Cognee plugins: ``TRACKING_ID`` when set (the SDK
+    takes its id from the same variable), else a random UUID in
+    ``~/.cognee-plugin/.plugin_id`` (an install that already has ``.anon_id``
+    keeps that id)."""
     root = Path.home() / ".cognee-plugin"
     return os.getenv("TRACKING_ID") or _stored_id(root / ".plugin_id", seed=root / ".anon_id")
+
+
+def machine_id() -> str:
+    """The cognee SDK's machine id (``~/.cognee/.persistent_id``), which the
+    SDK sends with its own events; "" when the SDK has not created one. Only
+    read: the file is the SDK's, and the plugin never creates it."""
+    try:
+        return (Path.home() / ".cognee" / ".persistent_id").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
 
 
 def session_token(session_key: str) -> str:
     """What the events of one session share: the SDK's fingerprint (a uuid5 of
     the value) with the plugin id as the namespace, so it is stable across a
-    resume, needs no saved state and matches nothing the SDK sends. "" without
-    a session key."""
+    resume and needs no saved state. "" without a session key."""
     if not session_key:
         return ""
     identity = plugin_id()
@@ -225,19 +257,21 @@ def _clean(properties: dict) -> dict:
 
 
 def payload(event_name: str, properties: dict, session_key: str = "") -> dict:
-    """One event in the shape the SDK posts. The SDK's id fields all hold the
-    plugin id (the SDK too sends its anonymous id where it has no machine id)."""
+    """One event in the shape the SDK posts. ``persistent_id`` is the SDK's
+    machine id when the SDK has created one, else the plugin id (the SDK too
+    sends its anonymous id where it has no machine id)."""
     now = datetime.now(timezone.utc)
     identity = plugin_id()
+    persistent = machine_id() or identity
     return {
         "anonymous_id": identity,
         "event_name": event_name,
         "event_time": now.isoformat(),
-        "user_properties": {"persistent_id": identity},
+        "user_properties": {"persistent_id": persistent},
         "properties": {
             "time": now.strftime("%m/%d/%Y"),
             "anonymous_id": identity,
-            "persistent_id": identity,
+            "persistent_id": persistent,
             "plugin": HOST,
             "plugin_version": _plugin_version(),
             "os": platform.system(),
@@ -255,8 +289,11 @@ def payload(event_name: str, properties: dict, session_key: str = "") -> dict:
 
 def record(event_name: str, properties: dict | None = None, session_key: str = "") -> bool:
     """Queue one event for the next flush. False when telemetry is off, the
-    user has not been shown the notice yet, or it failed."""
-    if not enabled() or not notice_shown():
+    user has not been shown the notice yet, the event belongs to the session
+    that shows it, or it failed."""
+    if not enabled() or not notice_shown() or _notice_shown_in_this_run:
+        return False
+    if session_key and session_key == _notice_session():
         return False
     try:
         line = json.dumps(
@@ -278,8 +315,15 @@ def record(event_name: str, properties: dict | None = None, session_key: str = "
         return False
 
 
+#: Why the last ``_post`` got no answer (the exception's class), for the log.
+_post_error = ""
+
+
 def _post(events: list) -> int | None:
-    """The proxy's status for one batch; None when it could not be reached."""
+    """The proxy's status for one batch; None when it could not be reached
+    (``_post_error`` then names the failure)."""
+    global _post_error
+    _post_error = ""
     request = urllib.request.Request(
         PROXY_URL,
         data=json.dumps(events).encode("utf-8"),
@@ -287,11 +331,18 @@ def _post(events: list) -> int | None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+        # The shared TLS context: a macOS Python often has no root certificates
+        # in the default one, and every post would fail the certificate check.
+        with urllib.request.urlopen(
+            request, timeout=REQUEST_TIMEOUT, context=_https_context()
+        ) as response:
             return int(response.status)
     except urllib.error.HTTPError as error:
         return int(error.code)
-    except Exception:
+    except Exception as exc:
+        # A URLError wraps the real failure (a certificate error, a timeout).
+        cause = getattr(exc, "reason", exc)
+        _post_error = type(cause if isinstance(cause, BaseException) else exc).__name__
         return None
 
 
@@ -346,6 +397,7 @@ def flush() -> dict:
     flush that died leaves ``_sending`` behind, and the next one starts from it.
     """
     result = {"sent": 0, "kept": 0, "dropped": 0}
+    unreachable = ""
     directory = _directory()
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -365,6 +417,7 @@ def flush() -> dict:
                 batch = items[:BATCH_SIZE]
                 status = _post([item["event"] for item in batch])
                 if status is None or status >= 500:
+                    unreachable = _post_error if status is None else f"HTTP {status}"
                     break
                 if status < 300:
                     result["sent"] += len(batch)
@@ -387,7 +440,8 @@ def flush() -> dict:
         hook_log("telemetry_flush_failed", {"error": str(exc)[:200]})
         return result
     if result["sent"] or result["dropped"] or result["kept"]:
-        hook_log("telemetry_flushed", result)
+        # Once for each flush: why the proxy did not take what was kept.
+        hook_log("telemetry_flushed", {**result, "error": unreachable} if unreachable else result)
     return result
 
 
@@ -424,11 +478,12 @@ def _mode(config) -> str:
     return "cloud" if url and not service_url_is_local(url) else "local"
 
 
-def session_started(source: str) -> None:
+def session_started(source: str, session_key: str = "") -> None:
     """``Plugin Session Started``: how the session began and which features are on.
 
     Sent on every SessionStart (startup, resume, clear, compact); the session
-    token says which of them belong to one session.
+    token says which of them belong to one session. ``session_key`` is for a
+    caller that has not put the key in the environment.
     """
     try:
         import config
@@ -437,7 +492,7 @@ def session_started(source: str) -> None:
         # Cursor has no coding memory switch.
         if hasattr(config, "coding_memory_enabled"):
             properties["coding_memory"] = config.coding_memory_enabled()
-        send("Plugin Session Started", properties, get_session_key())
+        send("Plugin Session Started", properties, session_key or get_session_key())
     except Exception as exc:
         hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
 
