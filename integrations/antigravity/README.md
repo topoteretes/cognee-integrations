@@ -170,7 +170,7 @@ you can read.
 The plugin sends usage telemetry the same way the cognee SDK does: on by default, to the
 same endpoint, and off with the same switch. Set `TELEMETRY_DISABLED=1` in `~/.cognee/.env`
 or your shell to turn it off (it is also off when `ENV` is `test` or `dev`); the local
-cognee server reads the same variable.
+cognee server reads the same variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
 
 The first conversation in which telemetry is on gets a notice once that says what is sent
 and how to turn it off. Antigravity hooks can only inject a message into the agent's
@@ -182,7 +182,7 @@ Two events are sent. `Plugin Session Started` is sent once for each conversation
 whether the server is `local` or `cloud`; Antigravity names no source for a session start,
 so the event carries none. `Plugin Session Ended` is sent by the exit watcher when
 Antigravity exits, because Antigravity has no session-end hook; it carries the token of the
-conversation that started the watcher. Each event carries the plugin version, `plugin` and
+conversation that was open last. Each event carries the plugin version, `plugin` and
 `platform` (`antigravity`), the operating system, the Python version, a random id of your
 Cognee plugins (`~/.cognee-plugin/.plugin_id`, one id for all of a user's plugins) and a
 session token, a fingerprint of the conversation id under that plugin id. An event also

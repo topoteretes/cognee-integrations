@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import sys
+import types
 import uuid
 
 import pytest
@@ -101,7 +104,6 @@ def test_an_event_has_the_sdk_shape_and_no_text(tm):
     assert properties["coding_memory"] is True and properties["recalls"] == 3
     assert properties["plugin"] == tm.HOST and properties["telemetry_origin"] == "plugin"
     assert properties["platform"] == tm.HOST and properties["entrypoint"] == ""
-    assert properties["plugin_install_id"] == event["anonymous_id"]
     assert properties["session_token"] == ""  # no session key was given
     assert not {"cwd", "prompt", "files"} & set(properties)
     assert "secret-project" not in json.dumps(event) and "login" not in json.dumps(event)
@@ -120,7 +122,6 @@ def test_an_event_carries_the_plugin_id_and_the_sdks_machine_id_when_there_is_on
     # the plugin does not create the SDK's file.
     assert first["user_properties"] == {"persistent_id": identity}
     assert first["properties"]["persistent_id"] == identity
-    assert first["properties"]["plugin_install_id"] == identity
     assert not (home / ".cognee" / ".persistent_id").exists()
     # With one, the event carries it, so the plugin and the SDK count as one install.
     (home / ".cognee").mkdir(exist_ok=True)
@@ -129,7 +130,6 @@ def test_an_event_carries_the_plugin_id_and_the_sdks_machine_id_when_there_is_on
     assert linked["user_properties"] == {"persistent_id": "sdk-machine-id"}
     assert linked["properties"]["persistent_id"] == "sdk-machine-id"
     assert linked["anonymous_id"] == identity
-    assert linked["properties"]["plugin_install_id"] == identity
     assert (home / ".cognee" / ".persistent_id").read_text() == "sdk-machine-id\n"
     # TRACKING_ID is the id of the plugin, as it is the id of the SDK.
     monkeypatch.setenv("TRACKING_ID", "fixed")
@@ -197,17 +197,94 @@ def test_session_start_shows_the_notice_once(suite, hook_module, monkeypatch):
     assert start._apply_telemetry_notice({}) == {}
 
 
-def test_the_exit_watcher_sends_the_end_event_too(suite):
-    """A host may not run SessionEnd; the watcher's exit branch sends it as well."""
+def test_the_exit_watcher_sends_the_end_event_of_the_session_open_last(
+    suite, hook_module, monkeypatch, tmp_path
+):
+    """A host may not run SessionEnd, so the watcher sends the end event too.
+    One watcher serves every session of a host process: it names the session
+    SessionStart recorded last, not the one it was started with. Cursor starts
+    a watcher for each chat, so there the start argument is the session."""
     if suite.name not in TELEMETRY_HOSTS:
         pytest.skip("this plugin ships no telemetry")
-    source = (suite.scripts_dir / "exit-watcher.py").read_text(encoding="utf-8")
-    exited = source.index('_log("parent_exited"')
-    branch = source[exited : source.index("_spawn_sync(", exited)]
-    assert "_telemetry.session_ended(session_key)" in branch
+    watcher = hook_module(suite, "exit-watcher.py")
+    pidfile = tmp_path / "4242.pid"
+    pidfile.with_suffix(".session").write_text("session-b\n", encoding="utf-8")
+    bootstrap = {
+        "parent_pid": 4242,
+        "session_id": "session-123",
+        "session_key": "session-a",
+        "pidfile": str(pidfile),
+    }
+    monkeypatch.setattr(watcher.sys, "argv", ["exit-watcher.py", json.dumps(bootstrap)])
+    monkeypatch.setattr(watcher, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(watcher, "_spawn_sync", lambda *a, **k: None)
+    ended = []
+    fake = types.SimpleNamespace(session_ended=ended.append)
+    monkeypatch.setitem(sys.modules, "_telemetry", fake)
+
+    watcher.main()
+
+    assert ended == ["session-a" if suite.name == CURSOR.name else "session-b"]
     # A compaction is not the end of a session.
     compact = suite.scripts_dir / "pre-compact.py"
     assert not compact.exists() or "_telemetry" not in compact.read_text(encoding="utf-8")
+
+
+def test_session_start_records_its_key_for_the_exit_watcher(suite, hook_module, monkeypatch):
+    if suite.name not in TELEMETRY_HOSTS or suite.name == CURSOR.name:
+        pytest.skip("one watcher for each chat, or no telemetry")
+    start = hook_module(suite, "session-start.py")
+    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: types.SimpleNamespace(pid=1))
+    for key in ("session-a", "session-b"):
+        start._spawn_exit_watcher("session-123", "test-dataset", session_key=key)
+    (recorded,) = start._EXIT_WATCHERS_DIR.glob("*.session")
+    assert recorded.read_text(encoding="utf-8") == "session-b"
+
+
+@pytest.mark.parametrize(
+    "script,helper,arguments",
+    [
+        ("session-start.py", "_send_session_started", ({"source": "startup"},)),
+        ("sync-session-to-graph.py", "_send_session_ended", ()),
+    ],
+)
+def test_a_failed_import_of_the_module_never_stops_a_hook(
+    suite, hook_module, monkeypatch, script, helper, arguments
+):
+    if suite.name not in TELEMETRY_HOSTS:
+        pytest.skip("this plugin ships no telemetry")
+    hook = hook_module(suite, script)
+    logged = []
+    monkeypatch.setattr(hook, "hook_log", lambda *a: logged.append(a))
+    monkeypatch.setitem(sys.modules, "_telemetry", None)  # ``import _telemetry`` now raises
+    getattr(hook, helper)(*arguments)
+    assert [entry[0] for entry in logged] == ["telemetry_send_failed"]
+
+
+def test_session_start_says_when_a_running_server_still_sends(suite, hook_module, monkeypatch):
+    """The switch reaches a local server only when it starts. With telemetry off,
+    SessionStart names a running server that was started with it on."""
+    if suite.name not in TELEMETRY_HOSTS:
+        pytest.skip("this plugin ships no telemetry")
+    start = hook_module(suite, "session-start.py")
+    for name in ("COGNEE_BASE_URL", "COGNEE_SERVICE_URL", "COGNEE_BACKEND", "ENV"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TELEMETRY_DISABLED", "1")
+    common = sys.modules["_plugin_common"]
+    port = common.urllib.parse.urlparse(common._local_api_url()).port
+    # No record of the server, or one that does not say: nothing to tell.
+    assert start._apply_telemetry_notice({}) == {}
+    common.write_server_pidfile(port, os.getpid())
+    assert start._apply_telemetry_notice({}) == {}
+    # Started with telemetry off: nothing to tell either.
+    common.write_server_pidfile(port, os.getpid(), telemetry=False)
+    assert start._apply_telemetry_notice({}) == {}
+    common.write_server_pidfile(port, os.getpid(), telemetry=True)
+    shown = start._apply_telemetry_notice({})["systemMessage"]
+    assert f"pid {os.getpid()}" in shown and "until it restarts" in shown
+    # With telemetry on there is no mismatch; the one-time notice is shown.
+    monkeypatch.delenv("TELEMETRY_DISABLED")
+    assert "until it restarts" not in start._apply_telemetry_notice({})["systemMessage"]
 
 
 @pytest.mark.parametrize(

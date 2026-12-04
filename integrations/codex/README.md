@@ -757,7 +757,7 @@ The plugin sends usage telemetry the same way the cognee SDK does: on by
 default, to the same endpoint, and off with the same switch. Set
 `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell to turn it off (it is
 also off when `ENV` is `test` or `dev`); the local cognee server reads the same
-variable.
+variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
 
 The first session in which telemetry is on shows a notice once that says what
 is sent and how to turn it off. Nothing is sent before that notice, and nothing
@@ -774,8 +774,8 @@ id. An event also carries the cognee SDK's machine id
 the plugin's events and the SDK's events of one machine count as one install
 and can be joined; the plugin only reads that file. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike.
 A start event is sent on every startup, resume, clear and compact, and the end
-event by the session-end hook and by the exit watcher, so sessions are counted
-by session token. Codex keeps no session counters, so its events carry no usage
+event by the session-end hook and by the exit watcher, so count sessions by distinct
+session tokens, and take the latest end event of a token. Codex keeps no session counters, so its events carry no usage
 counts. Prompts, answers, tool calls, paths, dataset or
 session names, memory text and keys are never sent: the code
 (`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of

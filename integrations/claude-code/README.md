@@ -1871,7 +1871,7 @@ session, so turning it off after reading the notice means no event is ever sent.
 
 **Turn it off:** set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or in your shell. It is also
 off when `ENV` is `test` or `dev`. The local cognee server the plugin starts reads the same
-variable, so one setting covers both.
+variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
 
 **What is sent.** Two events, `Plugin Session Started` and `Plugin Session Ended`, each with:
 
@@ -1893,12 +1893,12 @@ variable, so one setting covers both.
   every event of one session;
 - at start: how the session began (`startup`, `resume`, `clear`, `compact`), whether the
   server is `local` or `cloud`, and whether coding memory is on. A start event is sent each
-  of those times, so one session can send several; sessions are counted by session token;
+  of those times, so one session can send several; to count sessions, count distinct session tokens;
 - at end: the session's counters (recalls, hits, entries injected, saves, improves landed
   and the others in `_session_stats.COUNTERS`). Numbers only. They are the session's totals
   so far. A session can send the end event more than once: when it is resumed and ended
   again, and because the exit watcher sends it too, for a host that did not run the
-  session-end hook. The latest end event of a session token is the one that counts.
+  session-end hook. To get a session's totals, take the latest end event of its session token: adding the end events up counts a session more than once.
 
 **What is never sent:** prompts, answers, tool calls, file paths, repository, dataset or
 session names, memory text, API keys. The code accepts only numbers, booleans and a fixed

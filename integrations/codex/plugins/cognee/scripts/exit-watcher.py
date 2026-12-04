@@ -175,6 +175,18 @@ def _reprobe_connection(service_url: str, api_key: str = "") -> None:
         _log("connection_reprobe_error", error=str(exc)[:200])
 
 
+def _current_session_key(pidfile: Path) -> str:
+    """The key of the session that was open when the host exited, or "".
+
+    SessionStart leaves it next to the pid file on every start, because one
+    watcher serves all the sessions of a host process and its own
+    ``session_key`` is the first one's."""
+    try:
+        return pidfile.with_suffix(".session").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         _log("fatal_missing_args")
@@ -258,12 +270,14 @@ def main() -> None:
 
     _log("parent_exited", parent_pid=parent_pid, session=session_id, dataset=dataset)
     # The host may not have run SessionEnd, the other place the end event is
-    # sent from. Both carry the same session token and the totals so far, so
-    # the receiver keeps the latest and a second event does no harm.
+    # sent from. Both carry the same session token and the totals so far, so a
+    # second event does no harm to a reader that takes the latest of a token.
+    # It is sent for the session that was open last, not the one that started
+    # this watcher.
     try:
         import _telemetry
 
-        _telemetry.session_ended(session_key)
+        _telemetry.session_ended(_current_session_key(pidfile) or session_key)
     except Exception as exc:
         _log("telemetry_send_failed", error=str(exc)[:200])
     _spawn_sync(
@@ -278,6 +292,7 @@ def main() -> None:
     try:
         if _owns_pidfile(pidfile):
             pidfile.unlink()
+            pidfile.with_suffix(".session").unlink(missing_ok=True)
     except Exception as exc:
         _log("pidfile_unlink_failed", pidfile=str(pidfile), error=str(exc)[:200])
     _log("exiting", parent_pid=parent_pid, pidfile=str(pidfile))

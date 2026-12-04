@@ -24,8 +24,9 @@ prompt, an answer, a file path, a dataset or session name, or any memory text:
 ``record`` accepts only numbers, booleans and short strings from
 ``ALLOWED_TEXT``. The counts of ``Plugin Session Ended`` are the session's
 totals so far, and a session can send that event more than once (a resumed
-session, or the session-end hook and the exit watcher): the receiver keeps the
-latest event of a ``session_token``.
+session, or the session-end hook and the exit watcher). Whoever reads the events
+has to take the latest end event of a ``session_token``, and count sessions by
+distinct tokens: the plugin cannot enforce either.
 
 The Claude Code, Codex, Cursor and Antigravity plugins ship this same module; ``HOST`` is the
 one line that differs between the copies. What a host lacks (session counters,
@@ -50,6 +51,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -88,6 +90,14 @@ NOTICE = (
     "Turn it off with TELEMETRY_DISABLED=1 in ~/.cognee/.env or your shell. "
     "Nothing is sent for this session; telemetry starts with the next one. "
     "This notice is shown once."
+)
+#: Shown at session start while telemetry is off here and the running local
+#: server, started with telemetry on, still sends the SDK's events.
+SERVER_NOTE = (
+    "Cognee: telemetry is off for this plugin, but the local Cognee server (pid {pid}) "
+    "was started with telemetry on and keeps sending the cognee SDK's usage events "
+    "until it restarts. It stops on its own once every session using it has closed; "
+    "the next session then starts it with telemetry off."
 )
 #: Set by ``first_run_notice`` in the process that shows the notice: that
 #: process queues nothing, so the user reads the notice before anything is sent.
@@ -153,6 +163,37 @@ def first_run_notice() -> str:
         return ""  # it could not be recorded as shown, so nothing is sent either
     _notice_shown_in_this_run = True
     return NOTICE
+
+
+def server_note() -> str:
+    """``SERVER_NOTE`` when telemetry is off here and the running local server
+    was started with it on, else "".
+
+    The switch reaches a local server only when it starts: the server keeps the
+    environment it was started with, and the plugin never restarts a server
+    that other sessions share. Its start record (``write_server_pidfile``) says
+    whether that was with telemetry; a server whose record does not say (another
+    integration or an older plugin started it) gets no note.
+    """
+    if enabled():
+        return ""
+    try:
+        import config
+        from _plugin_common import _local_api_url, _server_pidfile
+        from _proc import pid_alive
+
+        if _mode(config) != "local":
+            return ""
+        url = str(config.load_config().get("base_url") or "").strip() or _local_api_url()
+        port = urllib.parse.urlparse(url if "://" in url else f"http://{url}").port or 80
+        record = json.loads(_server_pidfile(port).read_text(encoding="utf-8"))
+        pid = int(record.get("pid") or 0)
+        if record.get("telemetry") is True and pid and pid_alive(pid):
+            return SERVER_NOTE.format(pid=pid)
+    except Exception:
+        # No record is the usual case (no local server, or not one of ours).
+        return ""
+    return ""
 
 
 def _stored_id(path: Path, seed: Path | None = None) -> str:
@@ -281,7 +322,6 @@ def payload(event_name: str, properties: dict, session_key: str = "") -> dict:
             "platform": platform_name(),
             "entrypoint": entrypoint(),
             "telemetry_origin": ORIGIN,
-            "plugin_install_id": identity,
             "session_token": session_token(session_key),
         },
     }

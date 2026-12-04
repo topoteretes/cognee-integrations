@@ -152,6 +152,7 @@ EVENT_NAMES = {
     "hook:exit_watcher_launch_failed": "exit.watcher_launch_failed",
     "hook:exit_watcher_log_open_failed": "exit.watcher_log_open_failed",
     "hook:exit_watcher_prune_failed": "exit.watcher_prune_failed",
+    "hook:exit_watcher_session_write_failed": "exit.watcher_session_write_failed",
     "hook:exit_watcher_started": "exit.watcher_started",
     "hook:extras_probe_failed": "extras.probe_failed",
     "hook:file_context_error": "file_context.error",

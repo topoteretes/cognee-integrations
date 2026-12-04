@@ -302,11 +302,15 @@ def _apply_telemetry_notice(output: dict) -> dict:
     """Tell the user once (systemMessage) what the usage telemetry sends and
     how to turn it off. ``_telemetry`` queues no event before this has been
     shown, and none for the session that shows it, so an install that updates
-    is told first and can turn it off before anything is sent."""
+    is told first and can turn it off before anything is sent.
+
+    With telemetry off, it says instead when the running local server was
+    started with telemetry on and still sends the SDK's events
+    (``_telemetry.server_note``)."""
     try:
         import _telemetry
 
-        message = _telemetry.first_run_notice()
+        message = _telemetry.first_run_notice() or _telemetry.server_note()
     except Exception as exc:
         hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
         return output
@@ -321,6 +325,18 @@ def _apply_telemetry_notice(output: dict) -> dict:
     top = str(result.get("systemMessage") or "").strip()
     result["systemMessage"] = f"{top}\n\n{message}" if top else message
     return result
+
+
+def _send_session_started(payload: dict) -> None:
+    """``Plugin Session Started`` (``_telemetry``); after the hook's output, and
+    it only queues, so the session never waits on it. A failure, the import of
+    the module included, never reaches the hook."""
+    try:
+        import _telemetry
+
+        _telemetry.session_started(str(payload.get("source") or ""))
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
 
 
 def _apply_key_limit_warning(output: dict) -> dict:
@@ -877,7 +893,13 @@ def _ensure_local_server_running(
             pump.stdin.close()  # the server holds the write end now
         # Presence evidence for future boot points: covers the spawn-to-bind
         # window where neither the health probe nor the TCP listener sees it.
-        write_server_pidfile(port, server_proc.pid, version=_PINNED_COGNEE_VERSION)
+        write_server_pidfile(
+            port,
+            server_proc.pid,
+            version=_PINNED_COGNEE_VERSION,
+            telemetry=not server_env.get("TELEMETRY_DISABLED")
+            and server_env.get("ENV") not in ("test", "dev"),
+        )
 
         health_deadline = time.monotonic() + health_timeout
         while time.monotonic() < health_deadline:
@@ -2455,9 +2477,7 @@ def main():
     output = _apply_recall_mode_notice(output, payload)
     output = _apply_telemetry_notice(output)
     print(json.dumps(output))
-    import _telemetry
-
-    _telemetry.session_started(str(payload.get("source") or ""))
+    _send_session_started(payload)
 
 
 if __name__ == "__main__":

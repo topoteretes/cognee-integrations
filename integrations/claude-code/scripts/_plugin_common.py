@@ -3429,8 +3429,13 @@ def write_server_pidfile(
     version: str = "",
     llm_observer: Optional[bool] = None,
     coding_memory: Optional[bool] = None,
+    telemetry: Optional[bool] = None,
 ) -> None:
     """Record the uvicorn server spawned on ``port`` (presence evidence).
+
+    ``telemetry`` records whether the server was started with the SDK's
+    telemetry on: it keeps that until it restarts, whatever a later session sets
+    (``_telemetry.server_note``).
 
     ``llm_observer`` records whether the server was spawned with the Claude
     observer's environment: a server keeps the LLM config it booted with, so a
@@ -3448,6 +3453,8 @@ def write_server_pidfile(
         record["llm_observer"] = bool(llm_observer)
     if coding_memory is not None:
         record["coding_memory"] = bool(coding_memory)
+    if telemetry is not None:
+        record["telemetry"] = bool(telemetry)
     try:
         _write_json_file(_server_pidfile(port), record)
     except Exception as exc:
