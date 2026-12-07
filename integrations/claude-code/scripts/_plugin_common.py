@@ -5175,11 +5175,13 @@ def recall_via_http(
 ) -> list:
     payload = {
         "query": query,
-        "session_id": session_id,
         "top_k": top_k,
         "scope": scope,
         "only_context": only_context,
     }
+    # The server takes an empty session id as a session and rejects it: omit the key.
+    if session_id:
+        payload["session_id"] = session_id
     if evidence_mode:
         payload["evidence_mode"] = evidence_mode
     # Sources appended to a completion's answer; sent only when asked for, so
@@ -5234,7 +5236,8 @@ def recall_via_http(
         payload.update(fields)
         payload.pop("session_id", None)
     elif routed:
-        payload.pop("session_id", None)
+        # Kept so neither shared-memory ids nor the dataset are sent: the server routes it.
+        pass
     elif ids and write_dataset == dataset:
         # Shared-memory ids describe the primary dataset; a companion-routed
         # session is addressed by its routed name instead.

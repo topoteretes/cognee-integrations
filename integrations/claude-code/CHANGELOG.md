@@ -33,6 +33,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `/api/v1/datasets/` and the open-source server `/api/v1/datasets`, and each answers the
   other spelling with a redirect, a second request. The spelling now follows the server.
 
+## [1.8.15]
+
+### Fixed
+- **Host notifications no longer trigger automatic recall (CLO-1866).** Prompts the host
+  sends on its own (`<task-notification>`, `<system-reminder>`, `<scheduled-task>`,
+  `<cross-session-message>`, slash-command metadata, an interrupted request, a "suggest the
+  next message" request, a Codex file list with no request) were sent to recall as the
+  question: each cost a recall and added unrelated passages to the context, and in coding
+  memory mode used up the turn. The prompt hook now strips these envelopes from the start of
+  the prompt and recalls only on what the user typed (slash-command arguments count), or
+  skips recall when nothing is left and logs `recall.lookup_machine_prompt_skipped` with the
+  tag name only. Explicit searches, session-start recall and prompt capture are unchanged.
+- **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
+  server took the empty string as a session, rejected it and logged a warning on every
+  prompt; the key is now left out when there is no session.
+
 ## [1.8.14]
 
 ### Fixed

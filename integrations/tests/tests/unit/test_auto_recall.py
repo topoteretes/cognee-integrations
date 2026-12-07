@@ -74,6 +74,21 @@ def test_auto_graph_recall_names_no_dataset(pc, sent):
 
 
 @pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({}, id="by-name"),
+        pytest.param({"dataset_ids": [WRITE_ID, OTHER_ID]}, id="shared-memory-ids"),
+    ],
+)
+def test_a_graph_recall_without_a_session_sends_no_session_id(pc, sent, kwargs):
+    """CLO-1780: an empty session id is not "no session" to the server. It reaches
+    the session layer, which rejects it and logs a warning on every graph-only recall."""
+    _graph(pc, **kwargs)
+    (payload,) = sent
+    assert "session_id" not in payload
+
+
+@pytest.mark.parametrize(
     ("kwargs", "read_set", "expected"),
     [
         pytest.param({"auto_route": False}, False, {"datasets": ["agent_sessions"]}, id="not-auto"),
