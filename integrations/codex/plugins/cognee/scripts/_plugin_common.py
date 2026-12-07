@@ -6224,6 +6224,11 @@ def sweep_stale_state(now: Optional[float] = None) -> dict:
                         f"sessions/{directory.name}: {str(exc)[:80]}"
                     )
         _sweep_pending_husks(counts)
+        from _api_key_guard import prune_expired
+
+        pruned = prune_expired(now)
+        if pruned:
+            counts["rejected_keys"] = pruned
         _sweep_launch_records(now, counts)
         for name in _SWEEP_LEGACY_FILES:
             legacy_file = _PLUGIN_DIR / name

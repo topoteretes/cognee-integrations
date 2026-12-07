@@ -64,7 +64,8 @@ files are retained. See [Memory preference](#memory-preference).
 turns, swept automatically; see [Logs and state](#logs-and-state)),
 `~/.cognee-plugin/venv/`, `~/.cognee-plugin/api_key.json`,
 `~/.cognee-plugin/rejected-api-keys/` (one file per key a workspace refused, named by a
-hash of the address and key; delete a file, or the folder, to send that key again), and
+hash of the address and key; the key is paused for 24 hours, and deleting a file, or the
+folder, sends it again at once), and
 your settings in `~/.cognee/.env`.
 
 **Settings it writes.** One entry, and only where it is needed: in a session

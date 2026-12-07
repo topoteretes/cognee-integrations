@@ -35,9 +35,11 @@ Explain the paths relevant to the question:
   is cleared or compacted.
 - A key that a Cognee Cloud workspace refuses (401 with `ApiKey error="api_key_rejected"`)
   is recorded under `~/.cognee-plugin/rejected-api-keys/`, one file per address and key,
-  named by a hash; the key itself is not stored. Nothing is sent with that key again, and
-  buffered writes are kept, until the configured key changes. The user is told once per
-  host. Deleting the file lets the plugin try the key again.
+  named by a hash; the key itself is not stored. Nothing is sent with that key for 24
+  hours, or until the configured key changes; then it is tried once more, and another
+  refusal pauses it for another day. Buffered writes are kept; captures queued during the
+  pause wait up to 30 days, and those of a key the user replaced are dropped after 7 days.
+  The user is told once per host. Deleting the file lets the plugin try the key at once.
 - Local logs and markers live in `~/.cognee-plugin/claude-code/`. Each recall appends a
   body-free receipt (hashes, references, decisions; no prompt or memory text) to
   `sessions/<host id>/recall-receipts.jsonl`, removed with the session folder after a

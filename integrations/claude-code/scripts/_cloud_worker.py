@@ -17,6 +17,10 @@ from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
 
 MAX_AGE = 7 * 86400
+#: A capture kept while its key was refused waits this long for that key to work
+#: again. A kept capture of a key the user has since replaced is never sent, so it
+#: gets the normal MAX_AGE.
+AUTH_RETAIN_MAX_AGE = 30 * 86400
 EXPLICIT_IMPROVES = {"final", "precompact", "manual", "switch"}
 #: Explicit, but nobody waits on them: skipped when nothing was stored since the
 #: last improve (a session that compacts and then ends pays for one improve).
@@ -48,6 +52,13 @@ def auth_paused() -> bool:
         # no verdict to honour, and the pass has to go on to create the key.
         return False
     return is_rejected(_local_api_url(), key)
+
+
+def _expired(item: dict, now: float, identity: dict) -> bool:
+    """Whether a queued capture or improve request has waited too long."""
+    kept = item.get("auth_retained") and item.get("target") == identity
+    limit = AUTH_RETAIN_MAX_AGE if kept else MAX_AGE
+    return now - item.get("created_at", 0) > limit
 
 
 def retain_auth_queue() -> None:
@@ -469,9 +480,7 @@ def drain(send, *, now: float = None, verify=None, prepare=None) -> int:
         if time.monotonic() >= deadline:
             break
         item = read(path)
-        if not item or (
-            not item.get("auth_retained") and now - item.get("created_at", 0) > MAX_AGE
-        ):
+        if not item or _expired(item, now, identity):
             _expire(path, "capture")
             _mark_capture_unsaved(item, buffered=False)
             continue
@@ -765,9 +774,7 @@ def due_improves(*, now: float = None) -> list:
     due = []
     for path in (root() / "improve-wanted").glob("*.json"):
         item = read(path)
-        if not item or (
-            not item.get("auth_retained") and now - item.get("created_at", 0) > MAX_AGE
-        ):
+        if not item or _expired(item, now, identity):
             _expire(path, "improve")
             continue
         if item.get("target") != identity or now < item.get("next_attempt", 0):

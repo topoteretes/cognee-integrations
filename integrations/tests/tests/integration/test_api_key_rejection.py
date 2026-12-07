@@ -36,7 +36,56 @@ def test_rejection_latches_across_paths_and_notice_only_once(guard, httpserver):
     assert guard.take_notice(url, "rejected-key") == ""
     state = guard._path(url, "rejected-key").read_text()
     assert "rejected-key" not in state
-    assert json.loads(state) == {"rejected": True, "notified": [""]}
+    verdict = json.loads(state)
+    assert verdict["rejected"] is True and verdict["notified"] == [""]
+    assert isinstance(verdict["rejected_at"], float)
+
+
+def test_the_block_lasts_twenty_four_hours(guard, httpserver, monkeypatch):
+    """The marker means "refused now": after a day the key is tried once more, and
+    a second refusal blocks it for another day without a second notice."""
+    httpserver.expect_request("/api").respond_with_data(
+        "Unauthorized", status=401, headers={"WWW-Authenticate": guard.MARKER}
+    )
+    url = httpserver.url_for("/api")
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(guard.time, "time", lambda: clock["now"])
+    with pytest.raises(urllib.error.HTTPError):
+        guard.urlopen(request(url), timeout=1)
+    assert guard.take_notice(url, "rejected-key") == guard.MESSAGE
+    clock["now"] += guard.BLOCK_SECONDS - 60
+    assert guard.is_rejected(url, "rejected-key")
+    clock["now"] += 120
+    assert not guard.is_rejected(url, "rejected-key")
+    with pytest.raises(urllib.error.HTTPError):
+        guard.urlopen(request(url), timeout=1)  # one more try, refused again
+    assert len(httpserver.log) == 2
+    assert guard.is_rejected(url, "rejected-key")
+    assert guard.take_notice(url, "rejected-key") == ""
+
+
+def test_a_key_accepted_after_the_block_is_used_again(guard, httpserver, monkeypatch):
+    url = httpserver.url_for("/api")
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(guard.time, "time", lambda: clock["now"])
+    guard._record(url, "rejected-key")
+    clock["now"] += guard.BLOCK_SECONDS + 1
+    httpserver.expect_request("/api").respond_with_json({"ok": True})
+    with guard.urlopen(request(url), timeout=1) as response:
+        assert response.status == 200
+    assert not guard.any_rejected()
+
+
+def test_ended_verdicts_are_pruned_after_a_week(guard, monkeypatch):
+    url = "https://tenant.example"
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(guard.time, "time", lambda: clock["now"])
+    guard._record(url, "rejected-key")
+    path = guard._path(url, "rejected-key")
+    assert guard.prune_expired(clock["now"] + guard.BLOCK_SECONDS + 86400) == 0
+    assert path.exists()
+    assert guard.prune_expired(clock["now"] + guard.BLOCK_SECONDS + 8 * 86400) == 1
+    assert not path.exists()
 
 
 def test_each_host_shows_the_notice_once(guard):
@@ -283,14 +332,15 @@ def test_cloud_spool_survives_refusal_and_agent_key_rotation(
     def send(item):
         return pc._json_http_request(route, item["entry"], timeout=1)
 
+    later = worker.read(paths[0])["created_at"] + 20 * 86400  # past MAX_AGE, kept
     assert worker.drain(send) == 0
-    assert worker.drain(send, now=10**12) == 0
+    assert worker.drain(send, now=later) == 0
     assert all(p.exists() for p in paths)
     assert len(httpserver.log) == 1
     monkeypatch.setenv("COGNEE_API_KEY", "replacement")
     httpserver.expect_request(route, headers={"X-Api-Key": "replacement"}).respond_with_json(
         {"entry_id": "saved"}
     )
-    assert worker.drain(send, now=10**12) == 2
+    assert worker.drain(send, now=later) == 2
     assert [req.json["answer"] for req, _ in httpserver.log[1:]] == ["0", "1"]
     assert not any(p.exists() for p in paths)

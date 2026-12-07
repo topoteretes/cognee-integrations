@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,10 +24,16 @@ from _file_lock import file_lock
 MARKER = 'ApiKey error="api_key_rejected"'
 MESSAGE = (
     "Cognee: this workspace refuses the configured API key. Requests with that key "
-    "are paused and queued captures are retained. Check your workspace membership "
-    "and configure a valid key, then restart the agent. The key may still work in "
-    "another workspace."
+    "are paused for 24 hours and queued captures are kept. Check your workspace "
+    "membership, or configure another key to resume at once. The key may still work "
+    "in another workspace."
 )
+#: How long a refused key is not sent. The marker means "refused now": a member who
+#: is added back gets a working key again, so the block ends and the key is tried
+#: once more; another refusal starts a new block.
+BLOCK_SECONDS = 24 * 3600
+#: An ended verdict is removed after this long (the sweep at session start).
+_VERDICT_KEEP_SECONDS = 7 * 86400
 
 
 def is_cognee_cloud_url(url: str) -> bool:
@@ -72,18 +79,57 @@ def _write(path: Path, data: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _blocked(state: dict, now: float = None) -> bool:
+    """Whether a verdict still blocks its key: refused less than 24 hours ago."""
+    if not state.get("rejected"):
+        return False
+    try:
+        rejected_at = float(state.get("rejected_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    now = time.time() if now is None else now
+    return now - rejected_at < BLOCK_SECONDS
+
+
+def _folder() -> Path:
+    return Path.home() / ".cognee-plugin" / "rejected-api-keys"
+
+
 def is_rejected(url: str, key: str) -> bool:
     path = _path(url, key)
-    return bool(path and _read(path).get("rejected"))
+    return bool(path and _blocked(_read(path)))
 
 
 def any_rejected() -> bool:
     """Whether a server refuses any key on this machine now."""
-    folder = Path.home() / ".cognee-plugin" / "rejected-api-keys"
     try:
-        return any(_read(path).get("rejected") for path in folder.glob("*.json"))
+        return any(_blocked(_read(path)) for path in _folder().glob("*.json"))
     except OSError:
         return False
+
+
+def prune_expired(now: float = None) -> int:
+    """Remove verdicts that ended a week ago or more. Returns how many."""
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        paths = list(_folder().glob("*.json"))
+    except OSError:
+        return 0
+    for path in paths:
+        state = _read(path)
+        try:
+            rejected_at = float(state.get("rejected_at") or 0)
+        except (TypeError, ValueError):
+            rejected_at = 0.0
+        if now - rejected_at >= BLOCK_SECONDS + _VERDICT_KEEP_SECONDS:
+            try:
+                path.unlink()
+                path.with_suffix(".lock").unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 def is_rejection(error) -> bool:
@@ -104,7 +150,10 @@ def _record(url: str, key: str) -> None:
     with file_lock(path.with_suffix(".lock"), timeout=2) as acquired:
         if not acquired:
             raise RuntimeError("Cannot persist the rejected API key verdict")
-        _write(path, {"rejected": True, "notified": _notified(_read(path))})
+        _write(
+            path,
+            {"rejected": True, "rejected_at": time.time(), "notified": _notified(_read(path))},
+        )
 
 
 def _notified(state: dict) -> list:
@@ -127,7 +176,7 @@ def take_notice(url: str, key: str, host: str = "") -> str:
             return ""
         state = _read(path)
         shown = _notified(state)
-        if not state.get("rejected") or host in shown:
+        if not _blocked(state) or host in shown:
             return ""
         state["notified"] = shown + [host]
         _write(path, state)

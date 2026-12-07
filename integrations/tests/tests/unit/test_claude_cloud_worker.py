@@ -47,12 +47,43 @@ def test_capture_outage_retains_then_recovers_in_order(worker):
 def test_rejected_key_pause_preserves_queue_past_retention(worker, monkeypatch):
     path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "retain"}, "answer")
     before = worker.read(path)
+    later = before["created_at"] + 20 * 86400  # past MAX_AGE, inside the 30-day limit
     monkeypatch.setattr(worker, "auth_paused", lambda: True)
-    assert worker.drain(lambda _: pytest.fail("paused request"), now=10**12) == 0
+    assert worker.drain(lambda _: pytest.fail("paused request"), now=later) == 0
     assert worker.read(path) == {**before, "auth_retained": True}
     monkeypatch.setattr(worker, "auth_paused", lambda: False)
-    assert worker.drain(lambda _: {"entry_id": "saved"}, now=10**12) == 1
+    assert worker.drain(lambda _: {"entry_id": "saved"}, now=later) == 1
     assert not path.exists()
+
+
+def test_a_kept_capture_waits_thirty_days_at_most(worker, monkeypatch):
+    path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "kept"}, "answer")
+    created = worker.read(path)["created_at"]
+    monkeypatch.setattr(worker, "auth_paused", lambda: True)
+    worker.retain_auth_queue()
+    monkeypatch.setattr(worker, "auth_paused", lambda: False)
+    worker.drain(lambda _: pytest.fail("expired item sent"), now=created + 31 * 86400)
+    assert not path.exists()
+    assert (path.parent / "expired" / path.name).exists()
+
+
+def test_kept_captures_of_a_replaced_key_are_dropped_after_seven_days(worker, monkeypatch):
+    """They are never sent with another principal's key (it may be another
+    account), so they get the normal limit and are archived, not kept for good."""
+    path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "old key"}, "answer")
+    created = worker.read(path)["created_at"]
+    monkeypatch.setattr(worker, "auth_paused", lambda: True)
+    worker.retain_auth_queue()
+    monkeypatch.setattr(worker, "auth_paused", lambda: False)
+    monkeypatch.setattr(
+        worker, "target", lambda: {"base_url": "https://cloud.example", "principal": "new-key"}
+    )
+    never = lambda _: pytest.fail("sent with another principal's key")  # noqa: E731
+    worker.drain(never, now=created + 6 * 86400)
+    assert path.exists()
+    worker.drain(never, now=created + 8 * 86400)
+    assert not path.exists()
+    assert (path.parent / "expired" / path.name).exists()
 
 
 def test_a_paused_queue_does_not_keep_the_worker_alive(worker, monkeypatch):
