@@ -274,6 +274,7 @@ EVENT_NAMES = {
     "hook:session_map_read_failed": "session.map_read_failed",
     "hook:session_marker_write_failed": "session.marker_write_failed",
     "hook:session_resolved": "session.resolved",
+    "hook:session_start_cloud_check": "session.start_cloud_check",
     "hook:session_start_exception": "session.start_exception",
     "hook:session_stats_failed": "session.stats_failed",
     "hook:shared_memory_agent_select_tenant_failed": "shared_memory.agent_select_tenant_failed",

@@ -4114,6 +4114,88 @@ def read_connection_state() -> dict:
     return raw
 
 
+def session_connection_state(session_key: str) -> dict:
+    """The connection record that one session last wrote, or {}.
+
+    ``read_connection_state`` returns the shared marker, which holds whatever
+    the last writer on this machine saw. This is the per-session copy, the one
+    the status line of that session renders.
+    """
+    if not _session_key_path_safe(session_key):
+        return {}
+    try:
+        raw = json.loads((_CONN_STATE_DIR / f"{session_key}.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+# Failures that describe the server, not the key one session used: a fresher one
+# in the shared marker applies to every session of that server.
+_SERVER_WIDE_FAILURE_STATES = ("unreachable", "server_error")
+
+
+def connection_state_for(service_url: str) -> dict:
+    """The connection record this session should act on for ``service_url``.
+
+    The shared marker holds whatever the last writer on this machine saw, and
+    that writer may be another host (Codex, Cursor) or a session of another
+    server. So a session reads its own record first, the one its status line
+    renders, and the shared marker only in two cases:
+
+    - the session has no record of its own yet;
+    - the shared marker holds a fresher ``unreachable`` / ``server_error`` for
+      this very server: an outage another session has just met is this
+      session's outage too. ``auth_failed`` is left out, it describes the key
+      that session used.
+
+    The caller still compares ``base_url`` with its own server.
+    """
+    shared = read_connection_state()
+    mine = session_connection_state(get_session_key())
+    if not mine:
+        return shared
+    if "state" not in mine and mine.get("ready_at"):
+        mine["state"] = "ready"  # legacy record, as in read_connection_state
+
+    def _at(record: dict) -> float:
+        try:
+            return float(record.get("checked_at") or record.get("ready_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    url = _normalize_service_url(service_url)
+    if (
+        str(shared.get("state") or "") in _SERVER_WIDE_FAILURE_STATES
+        and url
+        and _normalize_service_url(str(shared.get("base_url") or "")) == url
+        and _at(shared) > _at(mine)
+    ):
+        return shared
+    return mine
+
+
+def connection_ready(service_url: str, *, max_age=None) -> bool:
+    """Whether this session's record says ``service_url`` is up, with no request.
+
+    ``max_age`` (seconds) also asks that the record be that recent; ``None``
+    accepts any age. See ``connection_state_for`` for which record is read.
+    """
+    record = connection_state_for(service_url)
+    if str(record.get("state") or "") != "ready":
+        return False
+    marked = _normalize_service_url(str(record.get("base_url") or ""))
+    if marked and marked != _normalize_service_url(service_url):
+        return False
+    if max_age is None:
+        return True
+    try:
+        checked_at = float(record.get("checked_at") or record.get("ready_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    return datetime.now(timezone.utc).timestamp() - checked_at <= max_age
+
+
 def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1.5) -> str:
     """Classify the connection via an AUTHENTICATED probe (GET /api/v1/datasets).
 
@@ -4140,7 +4222,11 @@ def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1
         # No key to authenticate with — can't classify auth; let the caller
         # fall back to an unauthenticated reachability check.
         return "unknown"
-    req = urllib.request.Request(f"{base}/api/v1/datasets/", method="GET")
+    # The bare spelling, on purpose. Cognee Cloud registers the route with a
+    # trailing slash and the open-source server without one, so either spelling
+    # is redirected by one of them; this is the one a self-hosted server answers
+    # directly, where a redirect could name another origin.
+    req = urllib.request.Request(f"{base}/api/v1/datasets", method="GET")
     req.add_header("X-Api-Key", key)
     try:
         with guarded_urlopen(req, timeout=timeout, context=_https_context()) as resp:
@@ -4314,7 +4400,9 @@ def server_ready_hint(service_url: str = "") -> bool:
 
     True iff a readiness marker exists, is within TTL, and (if given) matches
     the service URL. A stale/missing marker returns False so recall fast-skips
-    while the server is still warming.
+    while the server is still warming. This reads the shared marker only; Cloud
+    hooks use ``connection_ready``, which reads the session's own record and
+    sets no age limit.
     """
     try:
         raw = json.loads(_SERVER_READY_MARKER.read_text(encoding="utf-8"))
@@ -4345,9 +4433,18 @@ _PROBE_FAIL_BACKOFF_SECONDS = 10.0
 
 
 def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
-    """Ready hint, refreshed by a cheap /health probe when stale.
+    """Whether a hook should send its requests to this server now.
 
-    ``server_ready_hint`` alone conflates "marker TTL expired" with "server
+    **Cloud mode** sends nothing: it answers from this session's connection
+    record (``connection_ready``), and a "ready" record counts at any age. The
+    background worker does not re-check a server it knows is up, because every
+    check wakes the tenant's database (CLO-1811), so an old "ready" is the
+    normal state there. The record changes when a request records a refusal or
+    an error, or when the worker's own check does. A request that only times
+    out records nothing, so a server that hangs keeps its "ready".
+
+    **Local mode** is the ready hint, refreshed by a cheap /health probe when
+    stale. ``server_ready_hint`` alone conflates "marker TTL expired" with "server
     down": the marker is only refreshed on the prompt path, so during a long
     agent turn it goes stale while the server is healthy — and every write
     hook then buffers to the warmup spillway for no reason, leaving a backlog
@@ -4363,7 +4460,7 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
         return False
 
     if cloud_enabled({"base_url": service_url or _local_api_url()}):
-        return server_ready_hint(service_url)
+        return connection_ready(service_url or _local_api_url())
     if server_ready_hint(service_url):
         return True
     now = datetime.now(timezone.utc).timestamp()

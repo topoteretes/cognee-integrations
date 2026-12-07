@@ -2728,7 +2728,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         # The cloud worker retries registration and prepares on success.
         setup.pop("project_memory", None)
         touch_activity()
-        marker_ready = server_ready_hint(target_url)
+        marker_ready = _cloud_ready_at_start(target_url)
         message = (
             "Cognee cloud memory ready; background synchronization active."
             if marker_ready
@@ -2997,6 +2997,42 @@ def _project_memory_note(dataset: str, session_id: str) -> str:
     except Exception:
         # Best effort: the note never blocks startup.
         return ""
+
+
+# A "ready" record this recent is taken at its word at session start; an older
+# one is checked once. The worker does not re-check a server it knows is up
+# (CLO-1811), so a record can be hours old, and after a long pause it may be
+# wrong.
+_START_CHECK_AFTER_SECONDS = 5 * 60
+
+
+def _cloud_ready_at_start(target_url: str) -> bool:
+    """Whether the Cloud server is up, for the session-start message.
+
+    No request while this session's record (or, for a new session, the shared
+    one) says "ready" and is recent: a second terminal, ``/clear`` or a resume
+    during active work costs nothing. Otherwise one authenticated check with a
+    short timeout. Its answer is recorded for this session, so the worker does
+    not check again on its account. A timeout is no verdict: the message says
+    "connecting" and nothing is recorded.
+    """
+    from _plugin_common import (
+        DEFINITIVE_FAILURE_STATES,
+        authed_liveness,
+        connection_ready,
+        mark_server_ready,
+    )
+
+    if connection_ready(target_url, max_age=_START_CHECK_AFTER_SECONDS):
+        return True
+    verdict = authed_liveness(target_url, timeout=1.5)
+    if verdict == "ready":
+        mark_server_ready(target_url)
+        return True
+    if verdict in DEFINITIVE_FAILURE_STATES:
+        write_connection_state(verdict, target_url, detail="session start check")
+    hook_log("session_start_cloud_check", {"verdict": verdict})
+    return False
 
 
 def _with_system_note(output: dict, note: str) -> dict:

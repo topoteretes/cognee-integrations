@@ -89,7 +89,7 @@ def test_common_read_write_and_liveness_share_guard(
     pc = isolated_modules(suite, "_plugin_common")
     monkeypatch.setenv("COGNEE_API_KEY", "rejected-key")
     monkeypatch.setenv("COGNEE_BASE_URL", httpserver.url_for(""))
-    httpserver.expect_request("/api/v1/datasets/").respond_with_data(
+    httpserver.expect_request(_probe_path(suite)).respond_with_data(
         "Unauthorized", status=401, headers={"WWW-Authenticate": guard.MARKER}
     )
     assert pc.authed_liveness(timeout=1) == "auth_failed"
@@ -111,9 +111,15 @@ def test_cloud_password_login_makes_no_request(guard, suite, hook_module, monkey
         )
 
 
-def test_liveness_uses_canonical_path(guard, suite, isolated_modules, httpserver):
+def _probe_path(suite) -> str:
+    """Claude Code asks for the bare spelling, the one a self-hosted server answers
+    without a redirect (CLO-1811 review); Codex and Cursor still send the slash."""
+    return "/api/v1/datasets" if suite.name == "claude-code" else "/api/v1/datasets/"
+
+
+def test_liveness_is_one_request_on_its_own_path(guard, suite, isolated_modules, httpserver):
     pc = isolated_modules(suite, "_plugin_common")
-    httpserver.expect_request("/api/v1/datasets/").respond_with_json([])
+    httpserver.expect_request(_probe_path(suite)).respond_with_json([])
     assert pc.authed_liveness(httpserver.url_for(""), "valid-key", timeout=1) == "ready"
     assert len(httpserver.log) == 1
 
@@ -124,6 +130,8 @@ def test_ready_hint_cannot_bypass_rejected_key(guard, suite, isolated_modules, m
     monkeypatch.setenv("COGNEE_BASE_URL", url)
     monkeypatch.setenv("COGNEE_API_KEY", "rejected-key")
     monkeypatch.setattr(pc, "server_ready_hint", lambda *a: True)
+    # Claude Code's Cloud mode answers from the session's connection record.
+    monkeypatch.setattr(pc, "connection_ready", lambda *a, **k: True, raising=False)
     guard._record(url, "rejected-key")
     assert pc.server_usable(url) is False
     monkeypatch.setenv("COGNEE_API_KEY", "replacement")

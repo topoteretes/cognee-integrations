@@ -29,7 +29,6 @@ SERVER_WIDE_FAILURES = {401, 402, 403, 408, 429}
 #: The worker exits after this long with no queued work and no active session;
 #: every hook calls ensure_worker(), so the next prompt starts it again.
 IDLE_EXIT_SECONDS = 30 * 60
-HEALTH_POLL_SECONDS = 5 * 60
 #: Failed improves that may already have spent LLM tokens (timeouts, errored or
 #: unexpected results, HTTP errors) are archived after this many attempts.
 #: Busy/running answers and an unreachable server cost nothing and are not counted.
@@ -59,26 +58,6 @@ def retain_auth_queue() -> None:
                 if item.get("target") == identity and not item.get("auth_retained"):
                     item["auth_retained"] = True
                     atomic_json(path, item)
-
-
-class HealthProbe:
-    """Idle health sampling is independent of the worker's local work cadence."""
-
-    def __init__(self):
-        self.identity = None
-        self.checked_at = None
-
-    def due(self, identity, now: float, credential: str = "") -> bool:
-        identity = (identity, hashlib.sha256(credential.encode()).hexdigest())
-        if (
-            self.identity == identity
-            and self.checked_at is not None
-            and now - self.checked_at < HEALTH_POLL_SECONDS
-        ):
-            return False
-        self.identity = identity
-        self.checked_at = now
-        return True
 
 
 def enabled(runtime: dict = None) -> bool:
@@ -337,6 +316,122 @@ def _retry(path: Path, item: dict, now: float, error: str, *, retry_after=None) 
     item["last_error"] = error[:200]
     atomic_json(path, item)
     log("cloud_work_retry", file=path.name, attempts=item["attempts"], error=error[:200])
+    _send_failures.append(now)
+
+
+# Sends that failed since the last server check. A failed send is the worker's
+# own evidence that the server may be down, so it makes the next check due.
+_send_failures: list = []
+
+
+def _recorded_ready(record: dict, url: str) -> bool:
+    from _plugin_common import _normalize_service_url
+
+    state = str(record.get("state") or ("ready" if record.get("ready_at") else ""))
+    marked = _normalize_service_url(str(record.get("base_url") or ""))
+    return state == "ready" and marked == _normalize_service_url(url)
+
+
+def _sessions_on(url: str):
+    """``(session_key, target)`` of every registered session that talks to ``url``.
+
+    Matched on the server address alone. A session keeps the target it was
+    registered with, so after the key in ``~/.cognee/.env`` is corrected an
+    open session still carries the old key's hash while its hooks already send
+    the new key: it is still a session of this server.
+    """
+    from _plugin_common import _normalize_service_url, _session_key_path_safe
+
+    wanted = _normalize_service_url(url)
+    for launch in (root() / "sessions").glob("*/worker.json"):
+        record = read(launch)
+        key = str(record.get("session_key") or "")
+        target_ = record.get("target") if isinstance(record.get("target"), dict) else {}
+        # A session that cannot hold a record of its own can never show "ready".
+        if not _session_key_path_safe(key):
+            continue
+        if _normalize_service_url(str(target_.get("base_url") or "")) == wanted:
+            yield key, target_
+
+
+def server_check_due(identity: dict, checked: dict, health: str) -> bool:
+    """Whether the worker has to ask the server if it is up and accepts the key.
+
+    The check is an authenticated request, and every one wakes the tenant's
+    database or keeps it awake (CLO-1811). So a server that is known to be up
+    is not asked again: real requests keep that knowledge current, and the
+    status line keeps showing the last "ready". The check stays on the
+    20-second cadence in every other case, because in Cloud mode the recall
+    hook skips on a recorded failure without checking again, and only the
+    worker can clear it:
+
+    - the server, the principal key or the key the check is sent with changed,
+      or nothing was checked yet;
+    - the last check did not answer "ready" (a failure, or no verdict);
+    - a send failed since the last check;
+    - a session of this server shows anything but "ready" for it (a hook
+      recorded a failure, or a new session has no record yet);
+    - the shared marker holds a failure that may be this server's. "May be"
+      as the recall hook reads it (``same_connection_target``): a failure
+      recorded with no address counts, because that hook skips recall on it.
+    """
+    from _plugin_common import (
+        DEFINITIVE_FAILURE_STATES,
+        read_connection_state,
+        same_connection_target,
+        session_connection_state,
+    )
+
+    if identity != checked or health != "ready" or _send_failures:
+        return True
+    url = identity["base_url"]
+    shared = read_connection_state()
+    if str(shared.get("state") or "") in DEFINITIVE_FAILURE_STATES and same_connection_target(
+        url, str(shared.get("base_url") or "")
+    ):
+        return True
+    return any(
+        not _recorded_ready(session_connection_state(key), url) for key, _ in _sessions_on(url)
+    )
+
+
+def record_server_verdict(identity: dict, health: str) -> None:
+    """Write a fresh answer of the server check into the connection records.
+
+    Only a fresh answer is ever written, never a remembered one: an old "ready"
+    must not overwrite a failure that a hook has just recorded. "slow" and
+    "unknown" are no verdict and leave every record as it is.
+
+    "ready" and the failures of the server itself go to every session of this
+    server. ``auth_failed`` describes the key the worker sent, so it goes only
+    to the sessions registered with that key. The shared marker is written in
+    every case, also when no session matches: the recall hook skips on a
+    failure there, and nothing else would clear it.
+    """
+    from _plugin_common import (
+        DEFINITIVE_FAILURE_STATES,
+        set_session_key,
+        write_connection_state,
+    )
+
+    if health != "ready" and health not in DEFINITIVE_FAILURE_STATES:
+        return
+    url = identity["base_url"]
+    written = False
+    for key, session_target in _sessions_on(url):
+        if health == "auth_failed" and session_target != identity:
+            continue
+        set_session_key(key)
+        write_connection_state(health, url)
+        written = True
+    if not written:
+        # No session to attribute it to: the shared marker alone.
+        inherited = os.environ.pop("COGNEE_SESSION_KEY", None)
+        try:
+            write_connection_state(health, url)
+        finally:
+            if inherited is not None:
+                os.environ["COGNEE_SESSION_KEY"] = inherited
 
 
 def drain(send, *, now: float = None, verify=None, prepare=None) -> int:
@@ -945,19 +1040,16 @@ def maintain_sessions() -> None:
 
 def run() -> None:
     from _plugin_common import (
-        DEFINITIVE_FAILURE_STATES,
         _api_key,
         _entry_fingerprint,
         _json_http_request,
         _server_session_fingerprints,
         authed_liveness,
         get_session_detail_via_http,
-        mark_server_ready,
         prepare_remember_entry_payload,
         refresh_credits,
         require_typed_dataset_id_support,
         set_session_key,
-        write_connection_state,
     )
 
     state = root()
@@ -971,8 +1063,7 @@ def run() -> None:
         _refresh_console_log()
         last_sweep = time.time()
         last_health = 0.0
-        health_probe = HealthProbe()
-        health = "unknown"
+        health, checked = "", None
         capture_capability = {"checked_at": 0.0, "target": None, "supported": False}
 
         def prepare(item):
@@ -1034,17 +1125,18 @@ def run() -> None:
                     _refresh_console_log()
                     identity = target()
                     url = identity["base_url"]
-                    if health_probe.due(identity, time.monotonic(), _api_key()):
+                    # The key the check is sent with is part of what was checked:
+                    # a replaced agent key has to be asked about once.
+                    try:
+                        credential = hashlib.sha256(_api_key().encode()).hexdigest()
+                    except Exception:
+                        credential = ""
+                    asked = {**identity, "credential": credential}
+                    if server_check_due(asked, checked, health):
                         health = authed_liveness(url, timeout=2)
-                    for launch in (root() / "sessions").glob("*/worker.json"):
-                        record = read(launch)
-                        if record.get("target") != identity:
-                            continue
-                        set_session_key(record["session_key"])
-                        if health == "ready":
-                            mark_server_ready(url)
-                        elif health in DEFINITIVE_FAILURE_STATES:
-                            write_connection_state(health, url)
+                        checked = asked
+                        _send_failures.clear()
+                        record_server_verdict(identity, health)
                     refresh_credits()
                     maintain_sessions()
                 drain(send, verify=verify, prepare=prepare)

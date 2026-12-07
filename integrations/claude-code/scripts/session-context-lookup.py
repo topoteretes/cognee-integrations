@@ -42,6 +42,7 @@ from _plugin_common import (
     buffered_saves_segments,
     clear_payment_required,
     clear_slow_streak,
+    connection_state_for,
     elapsed_ms,
     get_session_key,
     hook_log,
@@ -584,7 +585,10 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # the full budget.
     service_url = runtime.get("base_url", "")
     probe_timeout = _float_env("COGNEE_READY_PROBE_TIMEOUT", 3.0)
-    prior = read_connection_state()
+    # Cloud reads this session's own record: the shared marker may hold what
+    # another host or a session of another server last saw, and the worker no
+    # longer rewrites it every 20 seconds (CLO-1811).
+    prior = connection_state_for(service_url) if cloud_enabled(runtime) else read_connection_state()
     # Permissive on purpose: "same target" unless the two URLs provably differ,
     # so a recorded state still applies when a URL is unknown. Mirrors the
     # renderer's _url_mismatch (equivalence pinned by
