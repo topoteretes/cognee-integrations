@@ -687,6 +687,8 @@ def test_a_traced_hook_logs_its_start_and_end_and_still_gets_its_payload(host, t
     }
     assert finished["detail"]["outcome"] == "ok" and finished["detail"]["printed"] is True
     assert isinstance(finished["detail"]["ms"], int)
+    # Milliseconds, so runs that start within one second keep their order.
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00", started["ts"])
     # Names only: nothing of the prompt or the tool input is written.
     assert "secret" not in json.dumps([started, finished])
 

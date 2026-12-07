@@ -18,7 +18,9 @@ It merges five sources:
 | enola | each enola command the server ran | the server log |
 | Server log | improve, distillation and code-graph lines, and errors | the server log |
 
-Every row shows the session it belongs to. The hook filter narrows the page to one hook
+Every row shows the session it belongs to. An event that names no session takes the
+session of its process when that process named exactly one; an event from a process
+that serves several sessions (the cloud worker) shows none. The hook filter narrows the page to one hook
 (for example `Stop`): its runs and the events those runs logged. Click a session id to show only that
 session, click a row to expand its details. An event that names lessons (the lists a
 session start and a prompt are given) shows their text under the row, read from the
@@ -57,6 +59,7 @@ says whether tracing is on.
 | `INSPECTOR_HOOK_LOG` | `~/.cognee-plugin/claude-code/hook.log` |
 
 It binds to `127.0.0.1`, uses the plugin's cached API key only to ask the server for
-its runs, and replaces the value of any key named like a secret (`api_key`, `token`,
+its runs, and only the server that key was cached for: with `INSPECTOR_SERVER_URL` set
+to another server it sends no key and the page header says so. It replaces the value of any key named like a secret (`api_key`, `token`,
 `password`, ...) in event details before showing them. It uses the Python standard
 library only.

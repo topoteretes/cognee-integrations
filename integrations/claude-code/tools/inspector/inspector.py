@@ -114,6 +114,26 @@ def _session_of(detail) -> str:
     return ""
 
 
+def _stamp(value) -> tuple[str, str]:
+    """A timestamp as (the second the page shows, its fraction of a second).
+
+    The plugin's log has whole seconds; the runner's trace, the server's log
+    and its runs may carry a fraction, which orders rows inside one second.
+    """
+    text = str(value or "")
+    match = re.match(r"\.(\d+)", text[19:])
+    return text[:19], match.group(1) if match else ""
+
+
+def _one_session(named) -> str:
+    """The session a process's unnamed events belong to: the only one it named.
+
+    A hook process runs for one session. A process that serves several (the
+    cloud worker) logs for all of them, so its unnamed events get none.
+    """
+    return next(iter(named)) if named and len(named) == 1 else ""
+
+
 def _json_lines(path: Path) -> list[dict]:
     events = []
     for line in _tail(path):
@@ -132,33 +152,39 @@ def _json_lines(path: Path) -> list[dict]:
 def hook_runs() -> tuple[list[dict], dict]:
     """The hook runner's trace: one row per finished run, one per run still going.
 
-    Also returns ``{pid: [(started ts, hook), ...]}`` so the events a hook
-    process logged can be shown under the hook that ran it.
+    A run is shown at the time it started, so the events it logged come after
+    it. Also returns ``{pid: [(started second, hook, fraction), ...]}`` so the
+    events a hook process logged can be shown under the hook that ran it.
     """
     rows, started, hook_by_pid = [], {}, {}
-    for event in _json_lines(HOOK_TRACE_LOG):
+    for position, event in enumerate(_json_lines(HOOK_TRACE_LOG)):
         detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
-        pid, ts = event.get("pid"), str(event.get("ts") or "")[:19]
+        pid = event.get("pid")
+        ts, fraction = _stamp(event.get("ts"))
         hook = str(detail.get("hook") or "") or "(no event name)"
         if event.get("event") == "hook_started":
-            started[pid] = (ts, detail)
-            hook_by_pid.setdefault(pid, []).append((ts, hook))
+            started[pid] = (ts, fraction, position, detail)
+            hook_by_pid.setdefault(pid, []).append((ts, hook, fraction))
             continue
         if event.get("event") != "hook_finished":
             continue
-        started.pop(pid, None)
+        # Without its start line (rotated away), a run is placed where it ended.
+        ts, fraction, position, _ = started.pop(pid, (ts, fraction, position, None))
         outcome = str(detail.get("outcome") or "")
-        rows.append(_hook_row(ts, pid, hook, detail, f"{detail.get('ms')} ms, {outcome}", outcome))
-    for pid, (ts, detail) in started.items():
+        state = f"{detail.get('ms')} ms, {outcome}"
+        rows.append(_hook_row((ts, fraction, 0, position), pid, hook, detail, state, outcome))
+    for pid, (ts, fraction, position, detail) in started.items():
         hook = str(detail.get("hook") or "") or "(no event name)"
-        rows.append(_hook_row(ts, pid, hook, detail, "started, not finished", ""))
+        row = _hook_row((ts, fraction, 0, position), pid, hook, detail, "started, not finished", "")
+        rows.append(row)
     return rows, hook_by_pid
 
 
-def _hook_row(ts, pid, hook, detail, state, outcome) -> dict:
+def _hook_row(order, pid, hook, detail, state, outcome) -> dict:
     tool = f" [{detail['tool']}]" if detail.get("tool") else ""
     return {
-        "ts": ts,
+        "ts": order[0],
+        "order": order,
         "source": "hook",
         "level": "error" if outcome.startswith("crashed") else "info",
         "title": f"{hook}{tool}: {detail.get('script')} ({state})",
@@ -169,13 +195,14 @@ def _hook_row(ts, pid, hook, detail, state, outcome) -> dict:
     }
 
 
-def _hook_of(hook_by_pid: dict, pid, ts: str) -> str:
-    """The hook whose run (same pid, latest start not after ``ts``) logged an event."""
-    name = ""
-    for started, hook in hook_by_pid.get(pid, []):
-        if started <= ts:
-            name = hook
-    return name
+def _run_of(hook_by_pid: dict, pid, ts: str) -> tuple[str, str, str]:
+    """The run (same pid, latest start not after ``ts``) that logged an event,
+    as (started second, hook, fraction); empty strings when there is none."""
+    run = ("", "", "")
+    for started in hook_by_pid.get(pid, []):
+        if started[0] <= ts:
+            run = started
+    return run
 
 
 def _lesson(data_id: str) -> dict:
@@ -207,9 +234,13 @@ def _lessons_of(detail) -> list[dict]:
     return [_lesson(data_id) for data_id in ids if isinstance(data_id, str)]
 
 
-def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
-    rows, session_by_pid = [], {}
-    for line in _tail(HOOK_LOG):
+def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = None) -> list[dict]:
+    """The plugin's events. ``run_sessions`` is ``{pid: {session, ...}}`` from the
+    runner's trace: a traced run names its session too."""
+    rows, sessions_by_pid = [], {}
+    for pid, named in (run_sessions or {}).items():
+        sessions_by_pid.setdefault(pid, set()).update(named)
+    for position, line in enumerate(_tail(HOOK_LOG)):
         start = line.find("{")
         if start < 0:
             continue
@@ -221,19 +252,24 @@ def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
         pid = event.get("pid")
         session = _session_of(detail)
         if session:
-            session_by_pid[pid] = session
+            sessions_by_pid.setdefault(pid, set()).add(session)
         name = str(event.get("event") or "")
+        ts = _stamp(event.get("ts"))[0]
+        started, hook, fraction = _run_of(hook_by_pid or {}, pid, ts)
         # State lookups that miss are frequent and harmless: not errors on the page.
         noisy = name.startswith("runtime_state_")
         level = "error" if not noisy and re.search(r"fail|error|blocked|denied", name) else "info"
         rows.append(
             {
-                "ts": str(event.get("ts") or "")[:19],
+                "ts": ts,
+                # The log has whole seconds: inside the second its run started in,
+                # an event is placed after that run's start.
+                "order": (ts, fraction if started == ts else "", 1, position),
                 "source": "plugin",
                 "level": level,
                 "title": name,
                 "pid": pid,
-                "hook": _hook_of(hook_by_pid or {}, pid, str(event.get("ts") or "")[:19]),
+                "hook": hook,
                 "session": session,
                 "detail": detail,
                 "lessons": _lessons_of(detail),
@@ -241,21 +277,23 @@ def hook_events(hook_by_pid: dict | None = None) -> list[dict]:
         )
     # A hook process logs several lines and names its session in one of them.
     for row in rows:
-        row["session"] = row["session"] or session_by_pid.get(row["pid"], "")
+        row["session"] = row["session"] or _one_session(sessions_by_pid.get(row["pid"]))
     return rows
 
 
 def server_log() -> list[dict]:
     rows = []
-    for raw in _tail(SERVER_LOG):
+    for position, raw in enumerate(_tail(SERVER_LOG)):
         match = LOG_LINE.match(ANSI.sub("", raw))
         if not match or not SERVER_KEEP.search(match.group(3)):
             continue
         level = match.group(2).lower()
         text = match.group(3).strip()
+        ts, fraction = _stamp(match.group(1))
         rows.append(
             {
-                "ts": match.group(1)[:19],
+                "ts": ts,
+                "order": (ts, fraction, 2, position),
                 "source": "enola"
                 if "Running enola" in text or text.startswith("enola")
                 else "server",
@@ -270,7 +308,15 @@ def server_log() -> list[dict]:
 
 def server_runs() -> tuple[list[dict], str]:
     try:
-        key = json.loads(KEY_FILE.read_text())["api_key"]
+        cache = json.loads(KEY_FILE.read_text())
+        key = cache["api_key"]
+    except Exception as error:
+        return [], f"{type(error).__name__}: {str(error)[:120]}"
+    # The plugin caches the key with the server it is for: it is sent nowhere else.
+    cached_url = str(cache.get("base_url") or "").strip().rstrip("/")
+    if cached_url and cached_url != SERVER:
+        return [], f"the cached API key is for {cached_url}, not for this server"
+    try:
         request = urllib.request.Request(
             f"{SERVER}/api/v1/activity/pipeline-runs?limit=60", headers={"X-Api-Key": key}
         )
@@ -279,14 +325,18 @@ def server_runs() -> tuple[list[dict], str]:
     except Exception as error:  # the page says the server could not be asked
         return [], f"{type(error).__name__}: {str(error)[:120]}"
     rows = []
-    for run in data if isinstance(data, list) else []:
+    for position, run in enumerate(data if isinstance(data, list) else []):
+        if not isinstance(run, dict):
+            continue
+        ts, fraction = _stamp(run.get("started_at") or run.get("created_at"))
         name = run.get("operation_name") or run.get("pipeline_name") or run.get("kind") or "run"
         status = str(run.get("outcome") or run.get("status") or "")
         sessions = run.get("session_ids") or []
         stages = run.get("stages")
         rows.append(
             {
-                "ts": str(run.get("started_at") or run.get("created_at") or "")[:19],
+                "ts": ts,
+                "order": (ts, fraction, 3, position),
                 "source": "run",
                 "level": "error" if re.search(r"error|fail", status, re.IGNORECASE) else "info",
                 "title": f"{name}: {status}"
@@ -325,13 +375,16 @@ def server_health() -> dict:
 def snapshot() -> dict:
     runs, runs_error = server_runs()
     runs_of_hooks, hook_by_pid = hook_runs()
-    plugin_events = hook_events(hook_by_pid)
-    # A traced run names its session; give it to that process's other events too.
-    session_by_pid = {row["pid"]: row["session"] for row in runs_of_hooks if row["session"]}
-    for row in plugin_events:
-        row["session"] = row["session"] or session_by_pid.get(row["pid"], "")
-    events = runs_of_hooks + plugin_events + server_log() + runs
-    events.sort(key=lambda row: row["ts"], reverse=True)
+    # A traced run names its session; that process's other events may take it too.
+    run_sessions: dict = {}
+    for row in runs_of_hooks:
+        if row["session"]:
+            run_sessions.setdefault(row["pid"], set()).add(row["session"])
+    events = runs_of_hooks + hook_events(hook_by_pid, run_sessions) + server_log() + runs
+    # Oldest first by time, then by where the row stands in its own file, then
+    # turned over: rows that share a second stay newest first like the rest.
+    events.sort(key=lambda row: row.pop("order"))
+    events.reverse()
     return {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
         "server": SERVER,

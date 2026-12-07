@@ -62,6 +62,72 @@ def test_hook_events_carry_their_session_and_hide_secrets(inspector):
     assert "sk-secret" not in json.dumps(list(rows.values()))
 
 
+def test_an_unnamed_event_of_a_process_that_serves_several_sessions_gets_none(inspector):
+    """A hook process runs for one session, so its unnamed events take it. A
+    long-lived process (the cloud worker) logs for every session: giving its
+    unnamed events the last session it named moved them from one to the next."""
+    other = "0b0b0b0b-1111-4222-8333-444444444444"
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("trace_stored", {"session": f"claude_{SESSION}"}, pid=50),
+                _hook("context_cache_refresh_failed", {"error": "TimeoutError"}, pid=50),
+                _hook("trace_stored", {"session": f"claude_{other}"}, pid=50),
+                _hook("store_session_key", {"value": SESSION}, pid=51),
+                _hook("coding_unit_captured", {"traces": 1}, pid=51),
+            ]
+        )
+        + "\n"
+    )
+    rows = inspector.snapshot()["events"]
+    by_title = {row["title"]: row for row in rows}
+    assert by_title["context_cache_refresh_failed"]["session"] == ""
+    assert by_title["coding_unit_captured"]["session"] == SESSION
+    # An event that names its session keeps it, whatever process logged it.
+    assert sorted(row["session"] for row in rows if row["title"] == "trace_stored") == sorted(
+        [SESSION, other]
+    )
+
+
+def test_rows_that_share_a_second_are_newest_first_like_the_rest(inspector):
+    """The plugin's log has whole seconds. Inside one second a run stands at its
+    start and the events it logged after it, so the page reads newest first there too."""
+    second = "2026-11-28T13:12:35"
+
+    def run(pid, hook, script, start, end):
+        detail = {"hook": hook, "session": SESSION, "script": script}
+        done = dict(detail, ms=40, outcome="ok")
+        begun, ended = f"{second}.{start}+00:00", f"{second}.{end}+00:00"
+        return [
+            {"ts": begun, "pid": pid, "event": "hook_started", "detail": detail},
+            {"ts": ended, "pid": pid, "event": "hook_finished", "detail": done},
+        ]
+
+    trace = run(7, "PreToolUse", "file-context.py", "100", "140")
+    trace += run(8, "PostToolUse", "store-to-session.py", "300", "340")
+    inspector.HOOK_TRACE_LOG.write_text("\n".join(json.dumps(line) for line in trace) + "\n")
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("earlier_event", {}, pid=3, ts="2026-11-28T13:12:34+00:00"),
+                _hook("file_context_skipped", {}, pid=7, ts=f"{second}+00:00"),
+                _hook("trace_skipped_low_signal", {}, pid=8, ts=f"{second}+00:00"),
+            ]
+        )
+        + "\n"
+    )
+    events = inspector.snapshot()["events"]
+    assert [row["title"] for row in events] == [
+        "trace_skipped_low_signal",
+        "PostToolUse: store-to-session.py (40 ms, ok)",
+        "file_context_skipped",
+        "PreToolUse: file-context.py (40 ms, ok)",
+        "earlier_event",
+    ]
+    # The key the rows were ordered by stays inside the inspector.
+    assert all("order" not in row for row in events)
+
+
 def test_server_log_keeps_the_lines_worth_a_row(inspector):
     lines = [
         # The server colours its log: the codes are stripped before matching.
@@ -122,6 +188,20 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
     assert rows[0]["session"] == SESSION
     assert rows[0]["stages"][0]["stage"] == "distill_sessions"
     assert rows[1]["level"] == "error" and rows[1]["stages"] is None
+
+    # The plugin caches the key with the server it is for. Pointed at another
+    # server, the inspector sends nothing and says why.
+    inspector.KEY_FILE.write_text(
+        json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:8765/"})
+    )
+    seen.clear()
+    rows, error = inspector.server_runs()
+    assert rows == [] and seen == []
+    assert error == "the cached API key is for http://127.0.0.1:8765, not for this server"
+    # Cached for this server: sent as before.
+    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:9"}))
+    rows, error = inspector.server_runs()
+    assert error == "" and len(rows) == 2 and seen[0][1] == "k"
 
 
 def test_hook_runs_are_rows_and_name_the_hook_of_each_plugin_event(inspector):
