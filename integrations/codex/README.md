@@ -500,7 +500,7 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 
 | Hook | Behavior |
 |---|---|
-| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; also matches `compact`, which only [coding memory](#coding-memory-opt-in) uses (otherwise a no-op) |
+| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; also matches `compact`, which only [coding memory](#coding-memory-opt-in) uses (otherwise it only sends the [telemetry](#telemetry) start event) |
 | `UserPromptSubmit` | context lookup + async prompt staging |
 | `PostToolUse` | async trace write |
 | `Stop` | assistant answer write; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
@@ -750,6 +750,39 @@ python3 "${PLUGIN_ROOT}/scripts/cognee-plugin" metrics --json   # JSON
 
 It reports sessions, recalls and hit-rate, saves (prompt/trace/answer), the
 local-vs-cloud mode split, and how often an open recall breaker skipped recall.
+
+## Telemetry
+
+The plugin sends usage telemetry the same way the cognee SDK does: on by
+default, to the same endpoint, and off with the same switch. Set
+`TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell to turn it off (it is
+also off when `ENV` is `test` or `dev`); the local cognee server reads the same
+variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
+
+The first session in which telemetry is on shows a notice once that says what
+is sent and how to turn it off. Nothing is sent before that notice, and nothing
+for the session that shows it: telemetry starts with the next session.
+
+Two events are sent, `Plugin Session Started` (how the session began, whether
+the server is `local` or `cloud`, whether coding memory is on) and
+`Plugin Session Ended`. Each carries the plugin version, `plugin` and
+`platform` (`codex`), the operating system, the Python version, a random id of
+your Cognee plugins (`~/.cognee-plugin/.plugin_id`, one id for all of a user's
+plugins) and a session token, a fingerprint of the session id under a random
+secret that never leaves the machine (`~/.cognee-plugin/.session_secret`). An event also carries the cognee SDK's machine id
+(`~/.cognee/.persistent_id`) when the SDK has created one on this machine, so
+the plugin's events and the SDK's events of one machine count as one install
+and can be joined; the plugin only reads that file. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike.
+A start event is sent on every startup, resume, clear and compact, and the end
+event by the session-end hook and by the exit watcher, so count sessions by distinct
+session tokens, and take the latest end event of a token. Codex keeps no session counters, so its events carry no usage
+counts. Prompts, answers, tool calls, paths, dataset or
+session names, memory text and keys are never sent: the code
+(`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of
+words as values. A hook only appends to
+`~/.cognee-plugin/codex/telemetry/queue.jsonl`; a detached process posts it.
+See the [Claude Code telemetry section](../claude-code/README.md#telemetry) for
+the full contract.
 
 ## Updating
 

@@ -52,7 +52,8 @@ in a venv built from a Python 3.10–3.14 already on the machine when there is n
 `uv`. Neither `uv` nor a Python is ever downloaded, and nothing fetched is piped
 into a shell. Cloud mode installs nothing. The background idle watcher fetches this
 repository's `marketplace.json` from `raw.githubusercontent.com` at most hourly to
-offer updates (`COGNEE_UPDATE_CHECK=off`). No telemetry, no analytics: nothing is sent to
+offer updates (`COGNEE_UPDATE_CHECK=off`). The plugin sends usage
+[telemetry](#telemetry) to Cognee unless you turn it off; nothing else is sent to
 Anthropic, Cognee or any third party beyond the calls above.
 
 **Claude settings.** In cloud mode the plugin disables native auto-memory unless
@@ -1858,6 +1859,57 @@ version number guarantees deployment. Current 1.6.3 tenants fall back to distill
 and measured session statistics. After deployment, manually review ten sessions for
 usefulness; the extractor keeps its five-lesson per-batch cap. The seven useful entries per session
 criterion is measured across batches and remains a manual rollout acceptance check.
+
+### Telemetry
+
+The plugin sends usage telemetry, the same way the cognee SDK does: on by default, to the
+same endpoint, and off with the same switch. It carries no content, and it is linked to this
+machine's Cognee install (see the ids below). The first session in which telemetry is on
+shows a notice once that says what is sent and how to turn it off. Nothing is sent before
+that notice, and nothing for the session that shows it: telemetry starts with the next
+session, so turning it off after reading the notice means no event is ever sent.
+
+**Turn it off:** set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or in your shell. It is also
+off when `ENV` is `test` or `dev`. The local cognee server the plugin starts reads the same
+variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
+
+**What is sent.** Two events, `Plugin Session Started` and `Plugin Session Ended`, each with:
+
+- the plugin version, the plugin (`claude-code`), the operating system and the Python version;
+- the app running it: `platform` is `claude-desktop` when the Claude desktop app runs Claude
+  Code and `claude-code` otherwise, and `entrypoint` is Claude Code's own
+  `CLAUDE_CODE_ENTRYPOINT` (`cli`, `claude-desktop`, `claude-vscode`, `sdk-py`, ...) when it is
+  a short lowercase name. The Codex, Cursor and Antigravity plugins send the same events with
+  `platform` `codex`, `cursor` or `antigravity`;
+- a random id of your Cognee plugins (`~/.cognee-plugin/.plugin_id`), not derived from
+  anything about you. It is one id for the Claude Code, Codex, Cursor and Antigravity plugins of a user;
+  `plugin` and `platform` say which of them sent an event. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike.
+- the cognee SDK's machine id (`~/.cognee/.persistent_id`), when the SDK has created one on
+  this machine: the local cognee server is the SDK, and it sends that id with its own
+  telemetry. The plugin's events and the SDK's events of one machine therefore count as one
+  install and can be joined. The plugin only reads that file; where it does not exist, the
+  plugin id is sent in its place;
+- a session token: a fingerprint of the session id under a random secret that stays on this
+  machine (`~/.cognee-plugin/.session_secret`, never sent), so the token cannot be matched back
+  to a session id. It is the same on every event of one session;
+- at start: how the session began (`startup`, `resume`, `clear`, `compact`), whether the
+  server is `local` or `cloud`, and whether coding memory is on. A start event is sent each
+  of those times, so one session can send several; to count sessions, count distinct session tokens;
+- at end: the session's counters (recalls, hits, entries injected, saves, improves landed
+  and the others in `_session_stats.COUNTERS`). Numbers only. They are the session's totals
+  so far. A session can send the end event more than once: when it is resumed and ended
+  again, and because the exit watcher sends it too, for a host that did not run the
+  session-end hook. To get a session's totals, take the latest end event of its session token: adding the end events up counts a session more than once.
+
+**What is never sent:** prompts, answers, tool calls, file paths, repository, dataset or
+session names, memory text, API keys. The code accepts only numbers, booleans and a fixed
+list of words as event values (`scripts/_telemetry.py`), so a new event cannot carry text
+by accident.
+
+**How.** A hook never waits on the network: it appends the event to
+`~/.cognee-plugin/claude-code/telemetry/queue.jsonl` and starts a detached process that
+posts the queue. Events that could not be posted are tried again at the next session start
+or end; they are dropped after seven days or when the queue passes 256 KB, oldest first.
 
 ### Evaluating memory delivery
 
