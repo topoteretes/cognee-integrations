@@ -2647,7 +2647,7 @@ def user_me_via_http(api_key: str) -> dict:
 def list_datasets_via_http(api_key: str, *, timeout: float = 15.0) -> list[dict]:
     """Every dataset the key can READ: ``[{"id", "name", "owner_id", "created_at"}]``."""
     status, body = _control_plane_request(
-        "/api/v1/datasets/", api_key=api_key, method="GET", timeout=timeout
+        datasets_path(), api_key=api_key, method="GET", timeout=timeout
     )
     if status != 200 or not isinstance(body, list):
         return []
@@ -4090,9 +4090,28 @@ def with_base_url_notice(
 
 
 def rejected_key_notice() -> str:
+    """The notice for a key of the user's that this workspace refuses, once per host.
+
+    Asked for every principal key the session can resolve, not for the key it
+    sends: session start aborts on a refused principal key while the hooks still
+    send a working agent key. A refused agent key gets no notice: it is not the
+    user's to fix, and session start replaces it.
+    """
     from _api_key_guard import take_notice
 
-    return take_notice(_local_api_url(), _api_key())
+    url = _local_api_url()
+    agent_key = load_cached_agent_key(_normalize_service_url(url))
+    keys = [
+        str(os.environ.get("COGNEE_API_KEY", "") or "").strip(),
+        str(os.environ.get("COGNEE_PRINCIPAL_API_KEY", "") or "").strip(),
+        load_cached_api_key(_normalize_service_url(url)),
+    ]
+    for key in dict.fromkeys(keys):
+        if key and key != agent_key:
+            text = take_notice(url, key, PLUGIN_KEY)
+            if text:
+                return text
+    return ""
 
 
 def read_connection_state() -> dict:
@@ -4196,6 +4215,20 @@ def connection_ready(service_url: str, *, max_age=None) -> bool:
     return datetime.now(timezone.utc).timestamp() - checked_at <= max_age
 
 
+def datasets_path(service_url: str = "") -> str:
+    """The path of the dataset collection as ``service_url`` routes it.
+
+    Cognee Cloud registers the collection with a trailing slash and the
+    open-source server without one, and each answers the other spelling with a
+    307, which costs a second request. Decided by host name: a Cloud tenant on
+    a domain of its own gets the bare path and that one redirect.
+    """
+    from _api_key_guard import is_cognee_cloud_url
+
+    cloud = is_cognee_cloud_url(service_url or _local_api_url())
+    return "/api/v1/datasets/" if cloud else "/api/v1/datasets"
+
+
 def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1.5) -> str:
     """Classify the connection via an AUTHENTICATED probe (GET /api/v1/datasets).
 
@@ -4217,16 +4250,15 @@ def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1
     base = _normalize_service_url(service_url or _local_api_url())
     if not base:
         return "unknown"
-    key = str(api_key or _api_key() or "").strip()
+    try:
+        key = str(api_key or _api_key() or "").strip()
+    except Exception:
+        key = ""  # plugin identity is required and not connected yet
     if not key:
         # No key to authenticate with — can't classify auth; let the caller
         # fall back to an unauthenticated reachability check.
         return "unknown"
-    # The bare spelling, on purpose. Cognee Cloud registers the route with a
-    # trailing slash and the open-source server without one, so either spelling
-    # is redirected by one of them; this is the one a self-hosted server answers
-    # directly, where a redirect could name another origin.
-    req = urllib.request.Request(f"{base}/api/v1/datasets", method="GET")
+    req = urllib.request.Request(base + datasets_path(base), method="GET")
     req.add_header("X-Api-Key", key)
     try:
         with guarded_urlopen(req, timeout=timeout, context=_https_context()) as resp:
@@ -5715,7 +5747,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
     if dataset_id_for(dataset):
         return
     try:
-        _json_http_request("/api/v1/datasets", {"name": dataset}, timeout=15.0)
+        _json_http_request(datasets_path(), {"name": dataset}, timeout=15.0)
         hook_log("dataset_ensured", {"dataset": dataset})
         return
     except urllib.error.HTTPError as exc:
@@ -5725,7 +5757,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
         if exc.code in (301, 302, 307, 308):
             base_url = _local_api_url().rstrip("/")
             target = urllib.parse.urljoin(
-                f"{base_url}/api/v1/datasets", str(exc.headers.get("Location") or "")
+                base_url + datasets_path(base_url), str(exc.headers.get("Location") or "")
             )
             if urllib.parse.urlparse(target).netloc == urllib.parse.urlparse(base_url).netloc:
                 headers = {"Content-Type": "application/json"}

@@ -36,7 +36,98 @@ def test_rejection_latches_across_paths_and_notice_only_once(guard, httpserver):
     assert guard.take_notice(url, "rejected-key") == ""
     state = guard._path(url, "rejected-key").read_text()
     assert "rejected-key" not in state
-    assert json.loads(state) == {"rejected": True, "notified": True}
+    assert json.loads(state) == {"rejected": True, "notified": [""]}
+
+
+def test_each_host_shows_the_notice_once(guard):
+    """The verdict is shared by the hosts on a machine; the notice is not."""
+    url = "https://tenant.example"
+    guard._record(url, "rejected-key")
+    assert guard.take_notice(url, "rejected-key", "claude-code") == guard.MESSAGE
+    assert guard.take_notice(url, "rejected-key", "claude-code") == ""
+    assert guard.take_notice(url, "rejected-key", "codex") == guard.MESSAGE
+    guard._record(url, "rejected-key")  # a later refusal keeps who was told
+    assert guard.take_notice(url, "rejected-key", "codex") == ""
+
+
+@pytest.mark.parametrize("damage", ["", "{", "[]"])
+def test_a_damaged_verdict_reads_as_no_verdict(guard, httpserver, damage):
+    httpserver.expect_request("/api").respond_with_json({"ok": True})
+    url = httpserver.url_for("/api")
+    path = guard._path(url, "rejected-key")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(damage)
+    assert not guard.is_rejected(url, "rejected-key")
+    assert guard.take_notice(url, "rejected-key") == ""
+    with guard.urlopen(request(url), timeout=1) as response:
+        assert response.status == 200
+    guard._record(url, "rejected-key")  # a refusal repairs the file
+    assert guard.is_rejected(url, "rejected-key")
+
+
+def test_a_verdict_that_cannot_be_saved_leaves_the_401_to_the_caller(
+    guard, httpserver, monkeypatch
+):
+    import contextlib
+
+    @contextlib.contextmanager
+    def busy(*args, **kwargs):
+        yield False
+
+    monkeypatch.setattr(guard, "file_lock", busy)
+    httpserver.expect_request("/first").respond_with_data(
+        "Unauthorized", status=401, headers={"WWW-Authenticate": guard.MARKER}
+    )
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        guard.urlopen(request(httpserver.url_for("/first")), timeout=1)
+    assert caught.value.code == 401
+
+
+def test_the_notice_is_for_the_principal_key_not_the_agent_key(
+    guard, suite, isolated_modules, monkeypatch
+):
+    pc = isolated_modules(suite, "_plugin_common")
+    url = "https://tenant.example"
+    monkeypatch.setenv("COGNEE_BASE_URL", url)
+    monkeypatch.setenv("COGNEE_API_KEY", "agent-key")
+    monkeypatch.setenv("COGNEE_PRINCIPAL_API_KEY", "principal-key")
+    monkeypatch.setattr(pc, "load_cached_agent_key", lambda *a: "agent-key")
+    monkeypatch.setattr(pc, "load_cached_api_key", lambda *a: "")
+    # A refused agent key is replaced at session start: nothing for the user to do.
+    guard._record(url, "agent-key")
+    assert pc.rejected_key_notice() == ""
+    # The principal key is refused while the hooks send a working agent key.
+    guard._record(url, "principal-key")
+    assert pc.rejected_key_notice() == guard.MESSAGE
+    assert pc.rejected_key_notice() == ""
+
+
+def test_liveness_without_a_usable_key_is_no_verdict(guard, suite, isolated_modules, monkeypatch):
+    """Plugin identity required and not connected yet: ``_api_key`` raises."""
+    pc = isolated_modules(suite, "_plugin_common")
+
+    def not_connected():
+        raise RuntimeError("Plugin identity is enabled but not connected; run SessionStart")
+
+    monkeypatch.setattr(pc, "_api_key", not_connected)
+    assert pc.authed_liveness("https://tenant.example", timeout=1) == "unknown"
+
+
+@pytest.mark.parametrize(
+    "url,path",
+    [
+        ("https://tenant-x.aws.cognee.ai", "/api/v1/datasets/"),
+        ("https://cognee.ai", "/api/v1/datasets/"),
+        ("http://localhost:8011", "/api/v1/datasets"),
+        ("https://memory.example.com", "/api/v1/datasets"),
+        ("https://notcognee.ai", "/api/v1/datasets"),
+    ],
+)
+def test_the_dataset_collection_is_spelled_as_the_server_routes_it(
+    guard, suite, isolated_modules, url, path
+):
+    pc = isolated_modules(suite, "_plugin_common")
+    assert pc.datasets_path(url) == path
 
 
 @pytest.mark.parametrize(
@@ -112,9 +203,9 @@ def test_cloud_password_login_makes_no_request(guard, suite, hook_module, monkey
 
 
 def _probe_path(suite) -> str:
-    """Claude Code asks for the bare spelling, the one a self-hosted server answers
-    without a redirect (CLO-1811 review); Codex and Cursor still send the slash."""
-    return "/api/v1/datasets" if suite.name == "claude-code" else "/api/v1/datasets/"
+    """The test server is not a Cognee Cloud host, so every host asks for the bare
+    spelling, the one an open-source server answers without a redirect."""
+    return "/api/v1/datasets"
 
 
 def test_liveness_is_one_request_on_its_own_path(guard, suite, isolated_modules, httpserver):

@@ -67,17 +67,53 @@ def test_nothing_to_do_is_silent(pc):
     assert pc.sweep_stale_state() == {}
 
 
-def test_unsent_writes_outlive_status_marker_retention(pc, suite):
+_UNSENT = {"session": {"pending_entries": [{"type": "qa", "answer": "keep"}]}}
+
+
+def _refuse_a_key():
+    import _api_key_guard as guard
+
+    guard._record("https://tenant.example", "rejected-key")
+
+
+def test_unsent_writes_outlive_the_week_while_a_key_is_refused(pc, suite):
     if suite.name == "antigravity":
         pytest.skip("Scoped rejected-key client family")
-    path = _write(
-        pc._BRIDGE_DIR / "queued.json",
-        {"session": {"pending_entries": [{"type": "qa", "answer": "keep"}]}},
-        30 * DAY,
-    )
+    _refuse_a_key()
+    path = _write(pc._BRIDGE_DIR / "queued.json", _UNSENT, 20 * DAY)
     before = path.read_bytes()
     pc.sweep_stale_state()
     assert path.read_bytes() == before
+
+
+def test_unsent_writes_go_after_the_week_when_no_key_is_refused(pc, suite):
+    """The buffer of an ended session is never sent, so without a refused key it
+    is swept as it was before."""
+    if suite.name == "antigravity":
+        pytest.skip("Scoped rejected-key client family")
+    path = _write(pc._BRIDGE_DIR / "queued.json", _UNSENT, 20 * DAY)
+    pc.sweep_stale_state()
+    assert not path.exists()
+
+
+def test_unsent_writes_are_not_kept_past_thirty_days(pc, suite):
+    if suite.name == "antigravity":
+        pytest.skip("Scoped rejected-key client family")
+    _refuse_a_key()
+    path = _write(pc._BRIDGE_DIR / "queued.json", _UNSENT, 31 * DAY)
+    pc.sweep_stale_state()
+    assert not path.exists()
+
+
+def test_a_bridge_file_that_is_not_an_object_does_not_stop_the_sweep(pc, suite):
+    if suite.name == "antigravity":
+        pytest.skip("Scoped rejected-key client family")
+    _refuse_a_key()
+    odd = _write(pc._BRIDGE_DIR / "a-list.json", [1, 2], 20 * DAY)
+    later = _write(pc._BRIDGE_DIR / "z-plain.json", {"session": {}}, 20 * DAY)
+    counts = pc.sweep_stale_state()
+    assert not odd.exists() and not later.exists()
+    assert not counts.get("errors")
 
 
 def test_cloud_quarantine_expires_but_pending_work_is_untouched(pc, suite):

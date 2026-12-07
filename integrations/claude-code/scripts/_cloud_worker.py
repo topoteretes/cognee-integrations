@@ -39,7 +39,13 @@ def auth_paused() -> bool:
     from _api_key_guard import is_rejected
     from _plugin_common import _api_key, _local_api_url
 
-    return is_rejected(_local_api_url(), _api_key())
+    try:
+        key = _api_key()
+    except Exception:
+        # Plugin identity is required and no agent key exists yet. No key means
+        # no verdict to honour, and the pass has to go on to create the key.
+        return False
+    return is_rejected(_local_api_url(), key)
 
 
 def retain_auth_queue() -> None:

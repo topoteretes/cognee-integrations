@@ -1260,7 +1260,8 @@ async def _ensure_agent_credentials_and_register(
         wired = _wire_shared_memory(service_url, config, principal_key, key, session_key)
         from _api_key_guard import reject_if_blocked
 
-        reject_if_blocked(service_url, key)
+        # Only a refused principal key ends the launch here. A refused agent key
+        # is replaced after registration, below.
         reject_if_blocked(service_url, principal_key)
         if (
             wired["mode"] != "shared"
@@ -1332,11 +1333,13 @@ async def _ensure_agent_credentials_and_register(
         return bool(reg.get("auth_failed") or reg.get("dataset_refused"))
 
     registered, registration = await _register()
-    # Explicit rejection must not trigger automatic rotation or owner fallback.
-    # A plain 401 retains the legacy recovery path below.
+    # A workspace that refuses the principal key ends the launch: there is no
+    # other credential to recover with, and none is tried. A refused agent key
+    # takes the path below: it is blocked, so nothing sends it again, and one
+    # new key is created with the principal key, which the workspace accepts.
     from _api_key_guard import reject_if_blocked
 
-    reject_if_blocked(service_url, api_key)
+    reject_if_blocked(service_url, principal_key)
     if not registered and _refused(registration) and agent_key:
         # 401: the key itself is dead — revoked out-of-band (dashboard
         # disconnect or revoke) or pruned server-side. It is blocked so no
@@ -1363,7 +1366,7 @@ async def _ensure_agent_credentials_and_register(
             config["api_key"] = api_key
             user_id = await _user_id_via_api(service_url, api_key)
             registered, registration = await _register()
-            reject_if_blocked(service_url, api_key)
+            reject_if_blocked(service_url, principal_key)
             if not registered and registration.get("status_code") == 401:
                 block_cached_agent_key(agent_key)
         if not registered and _refused(registration):
@@ -2728,7 +2731,11 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         # The cloud worker retries registration and prepares on success.
         setup.pop("project_memory", None)
         touch_activity()
-        marker_ready = _cloud_ready_at_start(target_url)
+        try:
+            marker_ready = _cloud_ready_at_start(target_url)
+        except Exception as exc:  # the check only words the message below
+            hook_log("session_start_cloud_check", {"error": str(exc)[:200]})
+            marker_ready = False
         message = (
             "Cognee cloud memory ready; background synchronization active."
             if marker_ready
@@ -3400,6 +3407,18 @@ def main():
             output["systemMessage"] = hso["systemMessage"]
     except Exception as exc:
         hook_log("auto_memory_setup_failed", {"error": str(exc)[:200]})
+    try:
+        # A refused principal key ends the launch above, so this is where the
+        # user is told why (once per host).
+        from _plugin_common import rejected_key_notice
+
+        refused = rejected_key_notice()
+        if refused:
+            hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
+            hso["systemMessage"] = (str(hso.get("systemMessage") or "") + "\n" + refused).strip()
+            output["systemMessage"] = hso["systemMessage"]
+    except Exception as exc:
+        hook_log("hook_notice_failed", {"source": "rejected_key_notice", "error": str(exc)[:200]})
     coding = coding_memory_enabled()
     try:
         if payload.get("source") != "resume":

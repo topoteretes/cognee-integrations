@@ -51,7 +51,9 @@ def _read(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
+    except (OSError, ValueError):
+        # A damaged or unreadable verdict is no verdict, like a missing one: if
+        # the key is still refused, the next marked 401 writes it again.
         return {}
 
 
@@ -69,6 +71,15 @@ def _write(path: Path, data: dict) -> None:
 def is_rejected(url: str, key: str) -> bool:
     path = _path(url, key)
     return bool(path and _read(path).get("rejected"))
+
+
+def any_rejected() -> bool:
+    """Whether a server refuses any key on this machine now."""
+    folder = Path.home() / ".cognee-plugin" / "rejected-api-keys"
+    try:
+        return any(_read(path).get("rejected") for path in folder.glob("*.json"))
+    except OSError:
+        return False
 
 
 def is_rejection(error) -> bool:
@@ -89,12 +100,21 @@ def _record(url: str, key: str) -> None:
     with file_lock(path.with_suffix(".lock"), timeout=2) as acquired:
         if not acquired:
             raise RuntimeError("Cannot persist the rejected API key verdict")
-        previous = _read(path)
-        _write(path, {"rejected": True, "notified": previous.get("notified", False)})
+        _write(path, {"rejected": True, "notified": _notified(_read(path))})
 
 
-def take_notice(url: str, key: str) -> str:
-    """Claim the user-visible notice once across all hooks and host processes."""
+def _notified(state: dict) -> list:
+    """The hosts that have shown the notice for this verdict."""
+    hosts = state.get("notified")
+    return [str(host) for host in hosts] if isinstance(hosts, list) else []
+
+
+def take_notice(url: str, key: str, host: str = "") -> str:
+    """Claim the user-visible notice once per host, across its hooks and processes.
+
+    The verdict is shared by every host on this machine, the notice is not: a
+    host that pauses on a verdict another host met first still says why.
+    """
     path = _path(url, key)
     if not path or not path.exists():
         return ""
@@ -102,9 +122,10 @@ def take_notice(url: str, key: str) -> str:
         if not acquired:
             return ""
         state = _read(path)
-        if not state.get("rejected") or state.get("notified"):
+        shown = _notified(state)
+        if not state.get("rejected") or host in shown:
             return ""
-        state["notified"] = True
+        state["notified"] = shown + [host]
         _write(path, state)
         return MESSAGE
 
@@ -134,7 +155,12 @@ def guarded_open(request, opener, **kwargs):
         return opener(request, **kwargs)
     except urllib.error.HTTPError as error:
         if key and is_rejection(error):
-            _record(url, key)
+            try:
+                _record(url, key)
+            except Exception:
+                # The verdict is bookkeeping. A lock that is busy or a disk that
+                # is full must not replace the 401 the caller is handling.
+                pass
         raise
 
 

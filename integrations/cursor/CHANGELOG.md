@@ -8,6 +8,23 @@ The version here matches the `version` field in `.cursor-plugin/plugin.json` and
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A key the workspace refuses is not sent again (CLO-1938).** When Cognee Cloud answers
+  401 with `WWW-Authenticate: ApiKey error="api_key_rejected"`, the plugin records that this
+  workspace refuses that key (a hash under `~/.cognee-plugin/rejected-api-keys/`, never the
+  key) and sends nothing more with it: recall, saves and code-graph calls all stop, and the
+  writes that were buffered stay buffered. Requests resume when the key resolved from your
+  configuration changes. A plain 401 without the marker behaves as before. A refused key of
+  your own is reported once per host, at session start and on the next prompt; a refused
+  per-machine agent key is replaced with your key at session start, with no message. On a
+  Cognee Cloud address the plugin never tries a password login.
+- **The dataset list is asked for at the address each server answers.** Cognee Cloud routes
+  `/api/v1/datasets/` and the open-source server `/api/v1/datasets`, and each answers the
+  other spelling with a redirect, a second request. The spelling now follows the server.
+
 ## [0.1.2]
 
 ### Added

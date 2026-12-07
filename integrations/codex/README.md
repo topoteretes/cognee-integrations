@@ -732,7 +732,9 @@ where a boot that failed before the server could open its own log explains itsel
 
 At every SessionStart the plugin also sweeps its own state directory: per-session
 files whose session is over (status markers, bridge caches and pending buffers
-untouched for a week; launch records a week after their host process died, or
+untouched for a week, except that while a server refuses a key on this machine a
+bridge cache holding unsent writes is kept for up to 30 days; launch records a week
+after their host process died, or
 after 30 days), improve-state files untouched for a week, and files and
 directories older versions left behind (such as `improve-locks/`). It
 never touches another plugin's subdirectory. One `state_sweep` line in

@@ -346,9 +346,11 @@ def test_shared_memory_registration_binds_the_dataset_by_uuid_only(
         assert ident.dataset_rows[dataset_id]["ownerId"] == ident.principal_id
 
 
-def test_explicit_rejection_never_reprovisions_or_falls_back(
+def test_a_refused_agent_key_is_replaced_and_not_sent_again(
     suite, bootstrap, mock_server, monkeypatch
 ):
+    """The workspace refuses the cached agent key and still accepts the user's own:
+    the agent key is blocked and one new key is created with the principal key."""
     if suite.name == "antigravity":
         pytest.skip("Scoped rejected-key client family")
     import _api_key_guard as guard
@@ -357,14 +359,43 @@ def test_explicit_rejection_never_reprovisions_or_falls_back(
     _module, run = bootstrap
     _u, key, _n, ok = run({})
     assert ok and key.startswith("agentkey-")
-    before = pc._load_json_file(pc._AGENT_KEY_CACHE)
     mock_server.calls.clear()
+    register = pc.register_agent_via_http
+    attempts = []
 
-    def refuse(**kwargs):
-        guard._record(mock_server.url, key)
-        return False, {"auth_failed": True, "status_code": 401}
+    def refuse_the_old_key(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            guard._record(mock_server.url, key)
+            return False, {"auth_failed": True, "status_code": 401}
+        return register(**kwargs)
 
-    monkeypatch.setattr(pc, "register_agent_via_http", refuse)
+    monkeypatch.setattr(pc, "register_agent_via_http", refuse_the_old_key)
+    _u, replacement, _n, ok = run({})
+    assert ok and replacement.startswith("agentkey-") and replacement != key
+    assert pc._load_json_file(pc._AGENT_KEY_CACHE)["api_key"] == replacement
+    assert len([c for c in mock_server.calls if c["path"] == PROVISION_PATH[suite.name]]) == 1
+    assert guard.is_rejected(mock_server.url, key)
+    assert not guard.is_rejected(mock_server.url, replacement)
+
+
+def test_a_refused_principal_key_ends_the_launch_and_creates_no_key(
+    suite, bootstrap, mock_server, monkeypatch
+):
+    """Nothing can recover a refused principal key: no rotation, no other credential."""
+    if suite.name == "antigravity":
+        pytest.skip("Scoped rejected-key client family")
+    import _api_key_guard as guard
+    import _plugin_common as pc
+
+    module, run = bootstrap
+    _u, key, _n, ok = run({})
+    assert ok and key.startswith("agentkey-")
+    before = pc._load_json_file(pc._AGENT_KEY_CACHE)
+    principal = module.os.environ["COGNEE_PRINCIPAL_API_KEY"]
+    assert principal and principal != key
+    guard._record(mock_server.url, principal)
+    mock_server.calls.clear()
     with pytest.raises(urllib.error.HTTPError):
         run({})
     assert pc._load_json_file(pc._AGENT_KEY_CACHE) == before

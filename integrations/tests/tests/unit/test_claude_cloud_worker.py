@@ -55,6 +55,21 @@ def test_rejected_key_pause_preserves_queue_past_retention(worker, monkeypatch):
     assert not path.exists()
 
 
+def test_no_key_yet_is_not_a_paused_key(worker, monkeypatch):
+    """Plugin identity is required and the agent key does not exist yet: asking
+    for the key raises. The worker must go on to the pass that creates the key."""
+    import _plugin_common as common
+
+    def not_connected():
+        raise RuntimeError("Plugin identity is enabled but not connected; run SessionStart")
+
+    monkeypatch.setattr(common, "_api_key", not_connected)
+    assert worker.auth_paused() is False
+    path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "sent"}, "answer")
+    assert worker.drain(lambda _: {"entry_id": "saved"}) == 1
+    assert not path.exists()
+
+
 def test_refusal_does_not_forget_an_earlier_ambiguous_write(worker):
     import urllib.error
 
