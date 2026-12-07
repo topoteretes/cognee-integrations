@@ -185,7 +185,8 @@ Antigravity exits, because Antigravity has no session-end hook; it carries the t
 conversation that was open last. Each event carries the plugin version, `plugin` and
 `platform` (`antigravity`), the operating system, the Python version, a random id of your
 Cognee plugins (`~/.cognee-plugin/.plugin_id`, one id for all of a user's plugins) and a
-session token, a fingerprint of the conversation id under that plugin id. An event also
+session token, a fingerprint of the conversation id under a random secret that never leaves
+the machine (`~/.cognee-plugin/.session_secret`). An event also
 carries the cognee SDK's machine id (`~/.cognee/.persistent_id`) when the SDK has created
 one on this machine, so the plugin's events and the SDK's events of one machine count as
 one install and can be joined; the plugin only reads that file. `TRACKING_ID`, when set, is

@@ -13,7 +13,9 @@ also carries the SDK's machine id (``machine_id``, ``~/.cognee/.persistent_id``)
 when the SDK has created one, so the plugin's events and the SDK's events of a
 machine count as one install and can be joined; the plugin reads that file and
 never creates it. The events of one session share a ``session_token``: a
-fingerprint of the session key under the plugin id. No event is queued before
+fingerprint of the session key under a random secret that stays on this machine
+(``~/.cognee-plugin/.session_secret``, never sent), so nothing an event carries
+lets the token be recomputed or matched to a session id. No event is queued before
 the user has been told what is sent (``first_run_notice``), and none for the
 session that shows the notice: telemetry starts with the next session.
 
@@ -70,6 +72,8 @@ ORIGIN = "plugin"
 #: String values an event property may carry; anything else is left out.
 ALLOWED_TEXT = frozenset({"local", "cloud", "startup", "resume", "clear", "compact"})
 _FLUSH_ARG = "--flush"
+#: Statuses that mean "not now" rather than "never": the batch stays queued.
+_RETRY_STATUSES = frozenset({408, 429})
 #: Claude Code names its caller in ``CLAUDE_CODE_ENTRYPOINT`` (``cli``,
 #: ``claude-desktop``, ``claude-vscode``, ``sdk-py``, ...). Only a short
 #: lowercase name is sent; anything else is left out.
@@ -162,6 +166,9 @@ def first_run_notice() -> str:
     except OSError:
         return ""  # it could not be recorded as shown, so nothing is sent either
     _notice_shown_in_this_run = True
+    # Now, while nothing else can queue: two processes of a later session that
+    # created it at once could otherwise give that session two tokens.
+    _session_secret()
     return NOTICE
 
 
@@ -196,19 +203,27 @@ def server_note() -> str:
     return ""
 
 
-def _stored_id(path: Path, seed: Path | None = None) -> str:
-    """The id in ``path``, created on first use (from ``seed``'s id when it has one)."""
+def _read_id(path: Path | None) -> str:
+    """The id stored in ``path``; "" when there is none or it cannot be read
+    (a file damaged into bytes that are not UTF-8 included)."""
     try:
-        for candidate in (path, seed):
-            if candidate is not None and candidate.is_file():
-                value = candidate.read_text(encoding="utf-8").strip()
-                if value:
-                    break
-        else:
-            value = str(uuid.uuid4())
-        if not path.is_file() or path.read_text(encoding="utf-8").strip() != value:
+        return path.read_text(encoding="utf-8").strip() if path and path.is_file() else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def _stored_id(path: Path, seed: Path | None = None, private: bool = False) -> str:
+    """The id in ``path``, created on first use (from ``seed``'s id when it has
+    one). A file that cannot be read is replaced, so a damaged id file costs the
+    id, not every later event. ``private`` makes a new file readable by its
+    owner only."""
+    value = _read_id(path) or _read_id(seed) or str(uuid.uuid4())
+    try:
+        if _read_id(path) != value:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(value, encoding="utf-8")
+            if private:
+                os.chmod(path, 0o600)
         return value
     except OSError:
         return "unknown-anonymous-id"
@@ -233,17 +248,31 @@ def machine_id() -> str:
         return ""
 
 
+def _session_secret() -> uuid.UUID | None:
+    """The namespace of session tokens: a random id in
+    ``~/.cognee-plugin/.session_secret``, shared by the plugins of a user and
+    never sent. None when it cannot be stored."""
+    value = _stored_id(Path.home() / ".cognee-plugin" / ".session_secret", private=True)
+    if value == "unknown-anonymous-id":
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return uuid.uuid5(uuid.NAMESPACE_OID, value)
+
+
 def session_token(session_key: str) -> str:
     """What the events of one session share: the SDK's fingerprint (a uuid5 of
-    the value) with the plugin id as the namespace, so it is stable across a
-    resume and needs no saved state. "" without a session key."""
+    the value) under ``_session_secret``, so it is stable across a resume and
+    the processes of a session. The namespace is not the plugin id: that is
+    sent with every event, and anyone holding the events and a session id (the
+    Cognee server holds them in cloud mode) could recompute the token. ""
+    without a session key, or when the secret cannot be stored."""
     if not session_key:
         return ""
-    identity = plugin_id()
-    try:
-        namespace = uuid.UUID(identity)
-    except ValueError:
-        namespace = uuid.uuid5(uuid.NAMESPACE_OID, identity)
+    namespace = _session_secret()
+    if namespace is None:
+        return ""
     return str(uuid.uuid5(namespace, session_key))
 
 
@@ -376,6 +405,11 @@ def _post(events: list) -> int | None:
         with urllib.request.urlopen(
             request, timeout=REQUEST_TIMEOUT, context=_https_context()
         ) as response:
+            if response.geturl() != PROXY_URL:
+                # urllib followed a redirect, as a captive portal sends: the
+                # answer is not the proxy's, so the batch was not delivered.
+                _post_error = "Redirected"
+                return None
             return int(response.status)
     except urllib.error.HTTPError as error:
         return int(error.code)
@@ -398,13 +432,19 @@ def _read(now: float) -> tuple:
             continue
     kept = []
     for line in lines:
+        # A damaged line is dropped, never raised: one would otherwise stop
+        # every later flush while the queue keeps growing.
         try:
             item = json.loads(line)
-        except ValueError:
+            fresh = (
+                isinstance(item, dict)
+                and isinstance(item.get("event"), dict)
+                and now - float(item.get("queued_at") or 0) <= MAX_AGE_SECONDS
+            )
+        except (TypeError, ValueError):
             continue
-        if isinstance(item, dict) and isinstance(item.get("event"), dict):
-            if now - float(item.get("queued_at") or 0) <= MAX_AGE_SECONDS:
-                kept.append((len(line) + 1, item))
+        if fresh:
+            kept.append((len(line) + 1, item))
     while kept and sum(size for size, _ in kept) > QUEUE_BYTES:
         kept.pop(0)
     return [item for _, item in kept], len(lines) - len(kept)
@@ -428,8 +468,8 @@ def flush() -> dict:
     """Post the queue in batches; ``{"sent", "kept", "dropped"}``.
 
     A batch the proxy answered (2xx, or a 4xx it will never accept) leaves the
-    queue. On a network error or a 5xx the rest stays for the next flush. With
-    telemetry off the queue is emptied without sending.
+    queue. On a network error, a redirect, a 5xx, a 408 or a 429 the rest stays
+    for the next flush. With telemetry off the queue is emptied without sending.
 
     One flush runs at a time (``send.lock``). It holds ``queue.lock``, the lock
     a hook needs to queue an event, only to move the queue into ``_sending``
@@ -456,7 +496,12 @@ def flush() -> dict:
             while items:
                 batch = items[:BATCH_SIZE]
                 status = _post([item["event"] for item in batch])
-                if status is None or status >= 500:
+                if (
+                    status is None
+                    or status >= 500
+                    or 300 <= status < 400
+                    or status in _RETRY_STATUSES
+                ):
                     unreachable = _post_error if status is None else f"HTTP {status}"
                     break
                 if status < 300:

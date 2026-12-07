@@ -768,8 +768,8 @@ the server is `local` or `cloud`, whether coding memory is on) and
 `Plugin Session Ended`. Each carries the plugin version, `plugin` and
 `platform` (`codex`), the operating system, the Python version, a random id of
 your Cognee plugins (`~/.cognee-plugin/.plugin_id`, one id for all of a user's
-plugins) and a session token, a fingerprint of the session id under that plugin
-id. An event also carries the cognee SDK's machine id
+plugins) and a session token, a fingerprint of the session id under a random
+secret that never leaves the machine (`~/.cognee-plugin/.session_secret`). An event also carries the cognee SDK's machine id
 (`~/.cognee/.persistent_id`) when the SDK has created one on this machine, so
 the plugin's events and the SDK's events of one machine count as one install
 and can be joined; the plugin only reads that file. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike.

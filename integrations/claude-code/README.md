@@ -1889,8 +1889,9 @@ variable when it starts. A local server that is already running keeps sending th
   telemetry. The plugin's events and the SDK's events of one machine therefore count as one
   install and can be joined. The plugin only reads that file; where it does not exist, the
   plugin id is sent in its place;
-- a session token: a fingerprint of the session id under the plugin id. It is the same on
-  every event of one session;
+- a session token: a fingerprint of the session id under a random secret that stays on this
+  machine (`~/.cognee-plugin/.session_secret`, never sent), so the token cannot be matched back
+  to a session id. It is the same on every event of one session;
 - at start: how the session began (`startup`, `resume`, `clear`, `compact`), whether the
   server is `local` or `cloud`, and whether coding memory is on. A start event is sent each
   of those times, so one session can send several; to count sessions, count distinct session tokens;

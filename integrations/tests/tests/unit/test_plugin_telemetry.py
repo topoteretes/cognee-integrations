@@ -157,6 +157,44 @@ def test_the_events_of_a_session_share_a_token(tm, monkeypatch):
     assert uuid.UUID(tm.session_token("host-session-1")) and tm.session_token("") == ""
 
 
+def test_the_session_token_cannot_be_recomputed_from_an_event(tm):
+    """The plugin id is sent with every event. A token derived from it could be
+    recomputed by anyone holding the events and a session id (the Cognee server
+    holds them in cloud mode), so the namespace is a secret that is never sent."""
+    event = tm.payload("x", {}, "host-session-1")
+    token = event["properties"]["session_token"]
+    sent_id = event["anonymous_id"]
+    assert token != str(uuid.uuid5(uuid.UUID(sent_id), "host-session-1"))
+    secret_file = tm.Path.home() / ".cognee-plugin" / ".session_secret"
+    secret = secret_file.read_text().strip()
+    assert uuid.UUID(secret) and secret not in json.dumps(event)
+    assert token == str(uuid.uuid5(uuid.UUID(secret), "host-session-1"))
+    if os.name == "posix":
+        assert secret_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_notice_creates_the_session_secret_before_anything_is_queued(tm):
+    """Created by the session that shows the notice, which queues nothing, so two
+    processes of a later session cannot each create one and split its token."""
+    assert (tm.Path.home() / ".cognee-plugin" / ".session_secret").is_file()
+
+
+def test_without_a_stored_secret_an_event_carries_no_token(tm, monkeypatch):
+    monkeypatch.setattr(tm, "_stored_id", lambda *a, **k: "unknown-anonymous-id")
+    assert tm.session_token("host-session-1") == ""
+
+
+def test_a_damaged_id_file_is_replaced_not_fatal(tm):
+    """An id file that is not UTF-8 used to raise inside every payload, so no
+    event was ever queued again."""
+    path = tm.Path.home() / ".cognee-plugin" / ".plugin_id"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff\xfe\x00garbage")
+    assert tm.record("Plugin Session Started", {}, "host-session-1")
+    new_id = path.read_text(encoding="utf-8").strip()
+    assert uuid.UUID(new_id) and queued(tm)[0]["event"]["anonymous_id"] == new_id
+
+
 def test_nothing_is_queued_before_the_notice_or_for_the_session_that_shows_it(tm, monkeypatch):
     tm._notice_marker().unlink()
     tm.send("Plugin Session Started", {"mode": "local"}, "first-session")
@@ -327,6 +365,68 @@ def test_the_post_uses_the_shared_tls_context_and_names_a_failure(tm, monkeypatc
     )
 
 
+def test_a_redirected_post_is_not_counted_as_sent(tm, monkeypatch):
+    """urllib follows a 302 as a GET, so a captive portal answers 200 for the
+    proxy. The answer is not the proxy's: the batch stays queued."""
+    monkeypatch.setattr(tm, "_post", tm.real_post)
+
+    class Portal:
+        status = 200
+
+        def geturl(self):
+            return "http://portal.example/login"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(tm.urllib.request, "urlopen", lambda request, **kwargs: Portal())
+    tm.record("Plugin Session Ended", {"recalls": 1})
+    assert tm.flush() == {"sent": 0, "kept": 1, "dropped": 0}
+    assert tm.logged[-1] == (
+        "telemetry_flushed",
+        {"sent": 0, "kept": 1, "dropped": 0, "error": "Redirected"},
+    )
+
+
+def test_a_post_the_proxy_answers_itself_is_sent(tm, monkeypatch):
+    monkeypatch.setattr(tm, "_post", tm.real_post)
+
+    class Proxy:
+        status = 200
+
+        def geturl(self):
+            return tm.PROXY_URL
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(tm.urllib.request, "urlopen", lambda request, **kwargs: Proxy())
+    tm.record("Plugin Session Ended", {"recalls": 1})
+    assert tm.flush() == {"sent": 1, "kept": 0, "dropped": 0}
+
+
+def test_a_damaged_queue_line_is_dropped_not_fatal(tm):
+    """A row whose ``queued_at`` is not a number used to raise in every flush,
+    so nothing was sent again and the queue only grew."""
+    tm.record("good", {})
+    good = tm._queue().read_text()
+    tm._queue().write_text(
+        json.dumps({"queued_at": "yesterday", "event": {}})
+        + "\n"
+        + json.dumps({"queued_at": {"a": 1}, "event": {}})
+        + "\n"
+        + good
+    )
+    assert tm.flush() == {"sent": 1, "kept": 0, "dropped": 2}
+    assert [event["event_name"] for event in tm.posted[0]] == ["good"]
+
+
 def test_flush_posts_batches_and_empties_the_queue(tm, monkeypatch):
     monkeypatch.setattr(tm, "BATCH_SIZE", 2)
     for index in range(5):
@@ -343,6 +443,9 @@ def test_flush_posts_batches_and_empties_the_queue(tm, monkeypatch):
     [
         (None, {"sent": 0, "kept": 2, "dropped": 0}),  # unreachable: try again later
         (503, {"sent": 0, "kept": 2, "dropped": 0}),
+        (429, {"sent": 0, "kept": 2, "dropped": 0}),  # rate limited: not now
+        (408, {"sent": 0, "kept": 2, "dropped": 0}),
+        (307, {"sent": 0, "kept": 2, "dropped": 0}),  # a redirect urllib did not follow
         (400, {"sent": 0, "kept": 0, "dropped": 2}),  # rejected for good
     ],
 )
