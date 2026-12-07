@@ -10,7 +10,7 @@ Code only offers an update when that string changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.8.16]
 
 ### Fixed
 
@@ -28,7 +28,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   configuration changes. A plain 401 without the marker behaves as before. A refused key of
   your own is reported once per host, at session start and on the next prompt; a refused
   per-machine agent key is replaced with your key at session start, with no message. On a
-  Cognee Cloud address the plugin never tries a password login.
+  Cognee Cloud address the plugin never tries a password login. While a key is refused, the
+  Cloud worker marks its queue once, looks again for a changed key every 30 seconds, and
+  exits when no session is active.
 - **The dataset list is asked for at the address each server answers.** Cognee Cloud routes
   `/api/v1/datasets/` and the open-source server `/api/v1/datasets`, and each answers the
   other spelling with a redirect, a second request. The spelling now follows the server.
