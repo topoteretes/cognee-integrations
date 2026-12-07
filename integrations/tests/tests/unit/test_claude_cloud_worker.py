@@ -55,6 +55,41 @@ def test_rejected_key_pause_preserves_queue_past_retention(worker, monkeypatch):
     assert not path.exists()
 
 
+def test_a_paused_queue_does_not_keep_the_worker_alive(worker, monkeypatch):
+    """Nothing queued can be sent while the key is refused, so it must not stop
+    the idle exit; once the key works, the queue counts again."""
+    worker.enqueue("ds", "sid", {"type": "qa", "answer": "held"}, "answer")
+    old = 0.0  # no session active
+    monkeypatch.setattr(worker, "auth_paused", lambda: True)
+    assert worker.has_pending_work(now=old + worker.IDLE_EXIT_SECONDS * 10) is False
+    monkeypatch.setattr(worker, "auth_paused", lambda: False)
+    assert worker.has_pending_work(now=old + worker.IDLE_EXIT_SECONDS * 10) is True
+
+
+def test_retained_items_of_another_principal_do_not_keep_the_worker_alive(worker, monkeypatch):
+    path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "old key"}, "answer")
+    monkeypatch.setattr(worker, "auth_paused", lambda: True)
+    worker.retain_auth_queue()
+    assert worker.read(path)["auth_retained"] is True
+    monkeypatch.setattr(worker, "auth_paused", lambda: False)
+    monkeypatch.setattr(
+        worker, "target", lambda: {"base_url": "https://cloud.example", "principal": "new-key"}
+    )
+    assert worker.has_pending_work(now=10**12) is False
+    assert path.exists()  # kept, not sent: it waits for its own key
+
+
+def test_marking_skips_items_already_marked(worker, monkeypatch):
+    """Already-retained items are read but take no lock and are not rewritten."""
+    path = worker.enqueue("ds", "sid", {"type": "qa", "answer": "once"}, "answer")
+    worker.retain_auth_queue()
+    locks = []
+    real_lock = worker.file_lock
+    monkeypatch.setattr(worker, "file_lock", lambda *a, **k: locks.append(a) or real_lock(*a, **k))
+    worker.retain_auth_queue()
+    assert locks == [] and worker.read(path)["auth_retained"] is True
+
+
 def test_no_key_yet_is_not_a_paused_key(worker, monkeypatch):
     """Plugin identity is required and the agent key does not exist yet: asking
     for the key raises. The worker must go on to the pass that creates the key."""

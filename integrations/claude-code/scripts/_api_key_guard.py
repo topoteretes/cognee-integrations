@@ -30,7 +30,11 @@ MESSAGE = (
 
 
 def is_cognee_cloud_url(url: str) -> bool:
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    """True for a Cognee Cloud host (``*.cognee.ai``). The plugin's one copy of the rule."""
+    try:
+        host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
     return host == "cognee.ai" or host.endswith(".cognee.ai")
 
 

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 import _proc
+from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
 from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
@@ -3709,8 +3710,6 @@ def datasets_path(service_url: str = "") -> str:
     307, which costs a second request. Decided by host name: a Cloud tenant on
     a domain of its own gets the bare path and that one redirect.
     """
-    from _api_key_guard import is_cognee_cloud_url
-
     cloud = is_cognee_cloud_url(service_url or _local_api_url())
     return "/api/v1/datasets/" if cloud else "/api/v1/datasets"
 

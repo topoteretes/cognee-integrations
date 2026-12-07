@@ -29,6 +29,8 @@ SERVER_WIDE_FAILURES = {401, 402, 403, 408, 429}
 #: The worker exits after this long with no queued work and no active session;
 #: every hook calls ensure_worker(), so the next prompt starts it again.
 IDLE_EXIT_SECONDS = 30 * 60
+#: How often a worker whose key is refused looks again for a changed key.
+PAUSED_POLL_SECONDS = 30
 #: Failed improves that may already have spent LLM tokens (timeouts, errored or
 #: unexpected results, HTTP errors) are archived after this many attempts.
 #: Busy/running answers and an unreachable server cost nothing and are not counted.
@@ -57,6 +59,10 @@ def retain_auth_queue() -> None:
     identity = target()
     for folder in ("spool", "improve-wanted"):
         for path in (root() / folder).glob("*.json"):
+            # Read first: only an item that still needs the mark takes its lock.
+            item = read(path)
+            if item.get("target") != identity or item.get("auth_retained"):
+                continue
             with file_lock(path.with_suffix(".lock"), timeout=0.2) as acquired:
                 if not acquired:
                     continue
@@ -616,11 +622,32 @@ def _after_delivery(item: dict, verified: bool) -> None:
         )
 
 
+def _queue_needs_worker() -> bool:
+    """Whether a queued capture or improve request is one this worker can send.
+
+    Nothing is sendable while the key is refused, and a retained item of another
+    principal is never sent (it waits for its own key). Counting those kept the
+    worker alive for good once a key was refused.
+    """
+    folders = [root() / "spool", root() / "improve-wanted"]
+    if not any(any(folder.glob("*.json")) for folder in folders):
+        return False
+    if auth_paused():
+        return False
+    identity = target()
+    for folder in folders:
+        for path in folder.glob("*.json"):
+            item = read(path)
+            if not item.get("auth_retained") or item.get("target") == identity:
+                return True
+    return False
+
+
 def has_pending_work(*, now: float = None) -> bool:
     """Queued captures/improves/digest refreshes, or a session active recently."""
     now = time.time() if now is None else now
     state = root()
-    if any((state / "spool").glob("*.json")) or any((state / "improve-wanted").glob("*.json")):
+    if _queue_needs_worker():
         return True
     if any((state / "context-cache").glob("*.wanted.json")):
         return True
@@ -1070,6 +1097,7 @@ def run() -> None:
         last_sweep = time.time()
         last_health = 0.0
         health, checked = "", None
+        paused = False
         capture_capability = {"checked_at": 0.0, "target": None, "supported": False}
 
         def prepare(item):
@@ -1119,9 +1147,14 @@ def run() -> None:
             try:
                 identity = target()  # refresh edited .env/config before testing the verdict
                 if auth_paused():
-                    retain_auth_queue()
-                    time.sleep(2)
+                    # Mark the queue once per pause, then wait at a slow pace: the
+                    # verdict changes only when the configured key does.
+                    if not paused:
+                        retain_auth_queue()
+                        paused = True
+                    time.sleep(PAUSED_POLL_SECONDS)
                     continue
+                paused = False
                 _bootstrap_sessions()
                 if time.time() - last_health >= 20:
                     last_health = time.time()
