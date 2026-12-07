@@ -137,6 +137,27 @@ def test_our_fresher_ready_beats_a_stale_shared_failure(sl):
     assert sl._health_prefix(_MINE) == ok_glyph(sl)
 
 
+@pytest.mark.parametrize("state", ["unreachable", "ready"])
+def test_another_servers_shared_marker_does_not_hide_our_ready(sl, suite, state):
+    """The Cloud worker no longer rewrites the shared marker every 20 seconds
+    (CLO-1811), so what a session of another server wrote there can stay."""
+    if suite.name != "claude-code":
+        pytest.skip("Cloud worker")
+    other = _rec(state, _THEIRS, age=1, base_url="http://127.0.0.1:8011")
+    _markers(sl, shared=other, mine=_rec("ready", _MINE, age=600))
+    assert sl._health_prefix(_MINE) == ok_glyph(sl)
+
+
+def test_a_fresher_shared_failure_without_an_address_still_overrides(sl):
+    """Unknown address: it may be this server, as the recall hook reads it."""
+    _markers(
+        sl,
+        shared=_rec("unreachable", _THEIRS, age=1, base_url=""),
+        mine=_rec("ready", _MINE, age=600),
+    )
+    assert sl._health_prefix(_MINE) == fail_glyph(sl, "unreachable")
+
+
 def test_a_fresher_shared_ready_does_not_clear_our_failure(sl):
     """Only failures cross session boundaries — their working key is not ours."""
     _markers(sl, shared=_rec("ready", _THEIRS, age=1), mine=_rec("auth_failed", _MINE, age=600))

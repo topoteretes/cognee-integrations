@@ -197,3 +197,23 @@ def test_bad_lines_are_skipped_when_reading(evidence):
     path.write_text('{"receipt_id": "a"}\nnot json\n{"receipt_id": "b"}\n', encoding="utf-8")
     assert [r["receipt_id"] for r in evidence.read_receipts(KEY)] == ["a", "b"]
     assert evidence.last_receipt(KEY)["receipt_id"] == "b"
+
+
+def test_cloud_recall_reads_this_sessions_record_not_the_shared_marker(
+    lookup, evidence, monkeypatch
+):
+    """Another host's failure in the shared marker must not skip a Cloud recall,
+    now that the worker no longer rewrites that marker every 20 seconds (CLO-1811)."""
+    from utils.recall import URL, drive_recall
+
+    monkeypatch.setattr(lookup, "cloud_enabled", lambda *_: True)
+    run = drive_recall(
+        lookup,
+        monkeypatch,
+        recall=passages(1),
+        prior_state={"state": "ready", "base_url": URL},
+        shared_state={"state": "unreachable", "base_url": ""},
+        prompt=PROMPT,
+    )
+    assert "passage 0" in run.output["hookSpecificOutput"]["additionalContext"]
+    assert evidence.last_receipt(KEY).get("skipped") != "skipped_outage"
