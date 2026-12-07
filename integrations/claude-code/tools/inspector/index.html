@@ -31,14 +31,37 @@
   .enola .dot, .dot.enola { background: var(--enola); }
   .run .dot, .dot.run { background: var(--run); }
   .hook .dot, .dot.hook { background: var(--hook); }
-  .hooktag { color: var(--dim); font-size: 12px; margin-left: 8px; }
   button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
            border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
   button:hover { border-color: var(--dim); }
   main { padding: 6px 20px 40px; }
-  .row { display: grid; grid-template-columns: 78px 70px 84px 1fr; gap: 10px; padding: 5px 6px;
+  /* Columns: time, source, session, hook, event, details, duration. */
+  .row { display: grid; gap: 10px; padding: 5px 6px;
+         grid-template-columns: 78px 70px 84px 118px minmax(200px, 1fr) minmax(0, 1.5fr) 72px;
          border-bottom: 1px solid var(--line); cursor: pointer; align-items: baseline; }
   .row:hover { background: var(--panel); }
+  .row.head { margin-top: 10px; padding: 0 6px; border-bottom: 0; cursor: default;
+              color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  .row.head:hover { background: none; }
+  .row.head .took { color: var(--dim); }
+  .hookname { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden;
+              text-overflow: ellipsis; }
+  .title.wide { grid-column: span 2; }
+  .more { color: var(--dim); font-size: 12px; min-width: 0; white-space: nowrap; overflow: hidden;
+          text-overflow: ellipsis; }
+  .more b { color: #aab1bd; font-weight: 400; }
+  .took { color: var(--dim); font-size: 12px; text-align: right; white-space: nowrap;
+          font-variant-numeric: tabular-nums; }
+  .took.slow { color: var(--enola); }
+  @media (max-width: 1000px) {
+    .row { grid-template-columns: 78px 70px 84px 118px minmax(0, 1fr) 72px; }
+    .more { display: none; }
+    .title.wide { grid-column: auto; }
+  }
+  @media (max-width: 640px) {
+    .row { grid-template-columns: 78px 84px minmax(0, 1fr); }
+    .src, .hookname, .took { display: none; }
+  }
   .time { color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12px; }
   .src { font-size: 12px; color: var(--dim); white-space: nowrap; }
   .title { overflow-wrap: anywhere; }
@@ -58,7 +81,7 @@
   table.stages td.s-completed { color: var(--run); }
   table.stages td.s-errored { color: var(--error); }
   table.stages td.name { color: var(--text); }
-  .lessons { grid-column: 4; margin: 2px 0 4px; padding: 0; list-style: none; cursor: default; }
+  .lessons { grid-column: 5 / -1; margin: 2px 0 4px; padding: 0; list-style: none; cursor: default; }
   .lessons li { color: #cfd4dc; font-size: 13px; padding: 2px 0 2px 14px; text-indent: -14px; }
   .lessons li::before { content: "\21B3\00a0"; color: var(--dim); }
   .lessons .kind { color: var(--dim); font-size: 12px; margin-right: 6px; }
@@ -82,6 +105,10 @@
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
     <button id="pause">Pause</button>
   </div>
+  <div class="row head" aria-hidden="true">
+    <span>Time</span><span>Source</span><span>Session</span><span>Hook</span><span>Event</span>
+    <span class="more">Details</span><span class="took">Duration</span>
+  </div>
 </header>
 <main id="list"><div class="empty">Loading…</div></main>
 <script>
@@ -90,6 +117,32 @@ let data = { events: [] }, paused = false, open = new Set();
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const local = ts => { const d = new Date(ts + "Z"); return isNaN(d) ? ts : d; };
+
+// What the row is, without the hook name and the duration its own columns show.
+function eventOf(e) {
+  if (e.source !== "hook") return e.title;
+  const d = e.detail || {};
+  return (d.script || e.title) + (d.tool ? ` [${d.tool}]` : "");
+}
+
+// One line of the event's detail: its plain values, without the session ids the
+// session column already shows. Click the row for all of it.
+const SESSION_KEY = /^(session|session_id|host_session_id|value|hook|script|tool|ms|line)$/;
+function detailsOf(e) {
+  const d = e.detail || {};
+  if (e.source === "hook") return d.outcome ? [["outcome", d.outcome]] : [["outcome", "not finished"]];
+  return Object.entries(d).filter(([k, v]) => !SESSION_KEY.test(k) && v !== "" && v !== null)
+    .map(([k, v]) => [k, typeof v === "object" ? (Array.isArray(v) ? `[${v.length}]` : "{…}") : String(v)]);
+}
+
+// How long it took: a hook run's own count, a server run's start to end.
+function tookOf(e) {
+  const d = e.detail || {};
+  let ms = e.source === "hook" ? d.ms : null;
+  if (e.source === "run" && d.started_at && d.ended_at) ms = new Date(d.ended_at) - new Date(d.started_at);
+  if (typeof ms !== "number" || isNaN(ms) || ms < 0) return null;
+  return { ms, text: ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min` };
+}
 
 function render() {
   const q = $("q").value.trim().toLowerCase(), session = $("session").value, hook = $("hook").value;
@@ -108,13 +161,18 @@ function render() {
     const dayLabel = d instanceof Date ? d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) : "";
     if (dayLabel !== day) { day = dayLabel; html += `<div class="day">${esc(day)}</div>`; }
     const time = d instanceof Date ? d.toLocaleTimeString([], { hour12: false }) : e.ts;
+    const details = detailsOf(e), took = tookOf(e);
+    const line = details.map(([k, v]) => `${k}: ${v}`).join(" · ");
     html += `<div class="row ${e.level === "error" ? "error" : ""}" data-key="${esc(key)}">
       <span class="time">${esc(time)}</span>
       <span class="src"><span class="dot ${e.source}"></span> ${esc(e.source)}</span>
       ${e.session
         ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
-      <span class="title">${esc(e.title)}${e.hook && e.source !== "hook" ? `<span class="hooktag">${esc(e.hook)}</span>` : ""}</span>`;
+      <span class="hookname" title="${esc(e.hook || "")}">${esc(e.hook || "")}</span>
+      <span class="title ${details.length ? "" : "wide"}">${esc(eventOf(e))}</span>
+      ${details.length ? `<span class="more" title="${esc(line)}">${details.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</span>` : ""}
+      <span class="took ${took && took.ms >= 5000 ? "slow" : ""}">${took ? esc(took.text) : ""}</span>`;
     if (e.lessons && e.lessons.length) {
       html += `<ul class="lessons">` + e.lessons.map(l =>
         `<li>${l.type ? `<span class="kind">${esc(l.type)}</span>` : ""}${esc(l.text)}</li>`).join("") + `</ul>`;

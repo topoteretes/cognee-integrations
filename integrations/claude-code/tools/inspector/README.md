@@ -18,7 +18,9 @@ It merges five sources:
 | enola | each enola command the server ran | the server log |
 | Server log | improve, distillation and code-graph lines, and errors | the server log |
 
-Every row shows the session it belongs to. An event that names no session takes the
+Each row has seven columns: time, source, session, hook, event, a one-line summary of
+the event's details, and the duration of a hook run or a server run (5 seconds or more
+is highlighted). Every row shows the session it belongs to. An event that names no session takes the
 session of its process when that process named exactly one; an event from a process
 that serves several sessions (the cloud worker) shows none. The hook filter narrows the page to one hook
 (for example `Stop`): its runs and the events those runs logged. Click a session id to show only that
