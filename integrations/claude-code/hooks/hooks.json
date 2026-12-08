@@ -9,9 +9,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.py\"",
+            "command": "python3",
             "timeout": 120,
-            "statusMessage": "Initializing Cognee memory..."
+            "statusMessage": "Initializing Cognee memory...",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/session-start.py"
+            ]
           }
         ]
       }
@@ -21,14 +24,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/session-context-lookup.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/session-context-lookup.py\"",
+            "command": "python3",
             "timeout": 120,
-            "statusMessage": "Searching session memory..."
+            "statusMessage": "Searching session memory...",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/session-context-lookup.py"
+            ]
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/store-user-prompt.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/store-user-prompt.py\"",
-            "async": true
+            "command": "python3",
+            "async": true,
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/store-user-prompt.py"
+            ]
           }
         ]
       }
@@ -39,9 +48,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/file-context.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/file-context.py\"",
+            "command": "python3",
             "timeout": 10,
-            "statusMessage": "Cognee: file context..."
+            "statusMessage": "Cognee: file context...",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/file-context.py"
+            ]
           }
         ]
       }
@@ -52,8 +64,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/store-to-session.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/store-to-session.py\"",
-            "async": true
+            "command": "python3",
+            "async": true,
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/store-to-session.py"
+            ]
           }
         ]
       }
@@ -63,19 +78,29 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/store-to-session.py\" --stop || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/store-to-session.py\" --stop",
-            "async": true
-          },
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/send-unit.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/send-unit.py\"",
+            "command": "python3",
             "async": true,
-            "timeout": 60
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/store-to-session.py",
+              "--stop"
+            ]
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/credits-refresh.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/credits-refresh.py\"",
-            "async": true
+            "command": "python3",
+            "async": true,
+            "timeout": 60,
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/send-unit.py"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "python3",
+            "async": true,
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/credits-refresh.py"
+            ]
           }
         ]
       }
@@ -85,8 +110,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/credits-refresh.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/credits-refresh.py\"",
-            "async": true
+            "command": "python3",
+            "async": true,
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/credits-refresh.py"
+            ]
           }
         ]
       }
@@ -96,9 +124,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-compact.py\" || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-compact.py\"",
+            "command": "python3",
             "timeout": 120,
-            "statusMessage": "Building memory anchor..."
+            "statusMessage": "Building memory anchor...",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/pre-compact.py"
+            ]
           }
         ]
       }
@@ -108,7 +139,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/sync-session-to-graph.py\" --session-end || python \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_runner.py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/sync-session-to-graph.py\" --session-end"
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/sync-session-to-graph.py",
+              "--session-end"
+            ]
           }
         ]
       }
