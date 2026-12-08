@@ -27,12 +27,18 @@ that serves several sessions (the cloud worker) shows none. The hook filter narr
 session, click a row to expand its details. An event that names lessons (the lists a
 session start and a prompt are given, and the first-prompt block) shows their text under the row, read from the
 plugin's lesson cache. "Hide routine events" drops the plugin's
-bookkeeping events; "Errors only" keeps failures; "Late answers only" keeps the enola
-runs that missed their time limit (the server's `enola timed out after N seconds` log
-line), which are also marked "late" in the list. A server run that failed with
-`EnolaSnapshotError` is marked "enola failed": the run does not say whether enola timed
-out or crashed, so it is not counted as late. The header shows the plugin's capture
-backlog: how many captures are still waiting to be sent, and how old the oldest is.
+bookkeeping events; "Errors only" keeps failures; "enola failures only" keeps the server
+runs that failed in enola.
+
+A server run that failed with `EnolaSnapshotError` carries a badge that says which enola
+failure it was, read from the run's `error_message`: timed out (with the limit), crashed
+(with the exit code), repository path is not a directory, no `facts.jsonl`, or an
+unsupported snapshot format. The full message is in the row's details, and the duration
+column shows how long the run took. A message the page does not recognise keeps the
+"enola failed" badge, and so does a server that does not send `error_message`.
+
+The header shows the plugin's capture backlog: how many captures are still waiting to be
+sent, and how old the oldest is.
 
 ## Hook tracing
 
@@ -51,11 +57,14 @@ says whether tracing is on.
 
 ## What it does not do
 
-- It is read-only: it changes no plugin state and writes nothing to the server.
+- It is read-only: it changes no plugin state and writes nothing to the server. It
+  counts the backlog itself instead of importing the plugin's `_plugin_common`, which
+  loads `~/.cognee/.env` and can restart the process in the plugin's venv.
 - It shows events and runs, not each raw HTTP request and response.
 - It reads the Claude Code plugin's log only, and about the last 600 KB of each log.
 - Improve stages appear only on a server that stores them on the run row.
-- It shows no duration for an enola run: the server logs only its start, and its timeout.
+- The reason for an enola failure needs a server that returns `error_message` on its
+  runs; an older one shows only that enola failed.
 - The backlog is read from `~/.cognee-plugin/claude-code/`; `INSPECTOR_HOOK_LOG` does not move it.
 
 ## Settings
@@ -77,4 +86,14 @@ secrets are masked, in free text (API keys, tokens, auth headers, connection URL
 `key=value` credentials, private keys) as well as under keys named like a secret. The
 page always masks: `COGNEE_CAPTURE_REDACT=false` does not turn it off here. Extra
 patterns in `COGNEE_CAPTURE_REDACT_PATTERNS` apply when set in the inspector's
-environment. It uses the Python standard library and the plugin's own scripts only.
+environment; an invalid one stops the inspector at start, with a message naming it.
+It uses the Python standard library and the plugin's own sanitizer only.
+
+What the sanitizer does not catch, the page shows:
+
+- A key is treated as secret only when its name ends in a secret word (`api_key`,
+  `token`, `password`, ...): `accessToken` or `password_hash` are not.
+- A `<private>` span that opens on one server log line and closes on the next is not
+  removed: each line is masked on its own.
+- It sometimes hides harmless text that looks like a credential, such as the first word
+  of a skipped command (`first_token`).

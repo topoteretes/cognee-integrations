@@ -104,7 +104,7 @@
     <label class="chip enola"><input type="checkbox" data-src="enola" checked><span class="dot"></span>enola</label>
     <label class="chip server"><input type="checkbox" data-src="server" checked><span class="dot"></span>Server log</label>
     <label class="chip"><input type="checkbox" id="errors">Errors only</label>
-    <label class="chip" title="enola runs that missed their time limit"><input type="checkbox" id="late">Late answers only</label>
+    <label class="chip" title="Server runs that failed in enola: timeout, crash, bad path, no output, format"><input type="checkbox" id="enolafail">enola failures only</label>
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
     <button id="pause">Pause</button>
   </div>
@@ -150,18 +150,22 @@ function tookOf(e) {
 function render() {
   const q = $("q").value.trim().toLowerCase(), session = $("session").value, hook = $("hook").value;
   const sources = new Set([...document.querySelectorAll("[data-src]")].filter(c => c.checked).map(c => c.dataset.src));
-  const errorsOnly = $("errors").checked, lateOnly = $("late").checked, quiet = $("quiet").checked;
+  const errorsOnly = $("errors").checked, enolaOnly = $("enolafail").checked, quiet = $("quiet").checked;
   const rows = data.events.filter(e =>
     sources.has(e.source) &&
     (!session || e.session === session) &&
     (!hook || e.hook === hook) &&
     (!errorsOnly || e.level === "error") &&
-    (!lateOnly || e.late) &&
+    (!enolaOnly || e.enola_failed) &&
     (!quiet || e.source !== "plugin" || e.level === "error" || !ROUTINE.test(e.title)) &&
     (!q || (e.title + " " + JSON.stringify(e.detail || {})).toLowerCase().includes(q)));
+  // Rows with the same time, source and title get a count, so each has its own key.
   let html = "", day = "";
+  const seenKeys = new Map();
   rows.forEach((e, i) => {
-    const d = local(e.ts), key = e.ts + "|" + e.source + "|" + e.title;
+    const base = e.ts + "|" + e.source + "|" + e.title, nth = seenKeys.get(base) || 0;
+    seenKeys.set(base, nth + 1);
+    const d = local(e.ts), key = base + "|" + nth;
     const dayLabel = d instanceof Date ? d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) : "";
     if (dayLabel !== day) { day = dayLabel; html += `<div class="day">${esc(day)}</div>`; }
     const time = d instanceof Date ? d.toLocaleTimeString([], { hour12: false }) : e.ts;
@@ -174,7 +178,7 @@ function render() {
         ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
       <span class="hookname" title="${esc(e.hook || "")}">${esc(e.hook || "")}</span>
-      <span class="title ${details.length ? "" : "wide"}">${e.late ? `<span class="badge">late</span>` : ""}${e.enola_failed ? `<span class="badge">enola failed</span>` : ""}${esc(eventOf(e))}</span>
+      <span class="title ${details.length ? "" : "wide"}">${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${esc(eventOf(e))}</span>
       ${details.length ? `<span class="more" title="${esc(line)}">${details.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</span>` : ""}
       <span class="took ${took && took.ms >= 5000 ? "slow" : ""}">${took ? esc(took.text) : ""}</span>`;
     if (e.lessons && e.lessons.length) {
@@ -213,9 +217,11 @@ function fillSessions() {
 function backlogOf(b) {
   if (!b) return ` · backlog <span class="bad">not readable</span>`;
   if (!b.pending) return ` · backlog <b>0</b>`;
-  const s = Math.round(b.oldest_age_seconds || 0);
+  const waiting = ` · backlog <b class="bad">${esc(b.pending)} waiting</b>`;
+  if (typeof b.oldest_age_seconds !== "number") return waiting;
+  const s = Math.round(b.oldest_age_seconds);
   const age = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
-  return ` · backlog <b class="bad">${esc(b.pending)} waiting</b> (oldest ${esc(age)})`;
+  return `${waiting} (oldest ${esc(age)})`;
 }
 
 async function refresh() {
@@ -243,7 +249,7 @@ $("list").addEventListener("click", ev => {
   const row = ev.target.closest(".row"); if (!row) return;
   const key = row.dataset.key; open.has(key) ? open.delete(key) : open.add(key); render();
 });
-["q", "session", "hook", "errors", "late", "quiet"].forEach(id => $(id).addEventListener("input", render));
+["q", "session", "hook", "errors", "enolafail", "quiet"].forEach(id => $(id).addEventListener("input", render));
 document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", render));
 $("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; if (!paused) refresh(); });
 refresh(); setInterval(refresh, 2500);

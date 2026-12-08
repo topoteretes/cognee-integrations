@@ -24,9 +24,13 @@ Everything the page receives goes through the plugin's own sanitizer
 (``_capture_policy.sanitize``): ``<private>`` spans are removed and secrets
 (API keys, tokens, auth headers, connection URLs, ...) are masked, in free
 text as well as under secret-named keys. The page always masks: the plugin's
-``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. The page header
-also shows the plugin's capture backlog (``_plugin_common.warmup_backlog``),
-read without changing it.
+``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. An invalid
+``COGNEE_CAPTURE_REDACT_PATTERNS`` stops the inspector at start.
+
+The page header also shows the plugin's capture backlog: the entries in its
+bridge files and spool, counted here as the plugin's ``warmup_backlog`` counts
+them. The inspector does not import ``_plugin_common``: importing it loads
+``~/.cognee/.env`` and can re-exec the process into the plugin's venv.
 
 Hook runs ("which hook fired, for how long, how it ended") come from the hook
 runner's trace, which is off by default. Turn it on and off with:
@@ -58,15 +62,20 @@ LESSON_CACHE = HOOK_LOG.with_name("coding") / "lessons"
 HOOK_TRACE_LOG = HOOK_LOG.with_name("hook-trace.log")
 HOOK_TRACE_SWITCH = HOOK_LOG.with_name("hook-trace.on")
 PAGE = Path(__file__).with_name("index.html")
-# The plugin's scripts: the sanitizer and the backlog count come from there, so
-# the page masks and counts exactly as the plugin does.
+# The plugin's capture backlog (``_plugin_common``: ``_BRIDGE_DIR``, the spool,
+# ``_BUFFERED_AT_KEY``). A test checks this count against ``warmup_backlog``.
+BRIDGE_DIR = PLUGIN_DIR / "claude-code" / "bridge"
+SPOOL_DIR = PLUGIN_DIR / "claude-code" / "spool"
+BUFFERED_AT_KEY = "_buffered_at"
+# The plugin's scripts: the sanitizer comes from there, so the page masks
+# exactly as the plugin does. ``_capture_policy`` has no import-time effects.
 PLUGIN_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 # First on the path: the other hosts' plugins have modules of the same names.
 if str(PLUGIN_SCRIPTS) in sys.path:
     sys.path.remove(str(PLUGIN_SCRIPTS))
 sys.path.insert(0, str(PLUGIN_SCRIPTS))
 
-from _capture_policy import sanitize  # noqa: E402
+from _capture_policy import _list_env, sanitize  # noqa: E402
 
 
 def _server_url() -> str:
@@ -92,10 +101,19 @@ SERVER_KEEP = re.compile(
     r"Building memory|is indexed|memory is fully built",
     re.IGNORECASE,
 )
-# The one enola timeout the server reports (cognee/tasks/code_graph/enola.py).
-ENOLA_LATE = re.compile(r"enola timed out after [\d.]+ seconds", re.IGNORECASE)
-# What the server raises when an enola run fails: a timeout or a non-zero exit.
+# What the server raises when an enola run fails (cognee/tasks/code_graph/enola.py):
+# a timeout, a non-zero exit, a path that is not a directory, no facts.jsonl, or
+# an unsupported snapshot format. The run's ``error_message`` says which.
 ENOLA_ERROR_CLASS = "EnolaSnapshotError"
+# A short label for each of those messages. The page always shows the full
+# message too, so a reworded message loses only the label.
+ENOLA_REASONS = (
+    (re.compile(r"timed out after ([\d.]+) seconds"), "enola timed out after {0} s"),
+    (re.compile(r"exited with code (-?\d+)"), "enola crashed (exit {0})"),
+    (re.compile(r"is not a directory"), "repository path is not a directory"),
+    (re.compile(r"no facts\.jsonl"), "enola wrote no facts.jsonl"),
+    (re.compile(r"format_version"), "unsupported enola snapshot format"),
+)
 
 
 def _tail(path: Path) -> list[str]:
@@ -119,6 +137,25 @@ def _mask(value):
     """
     os.environ.pop("COGNEE_CAPTURE_REDACT", None)
     return sanitize(value)
+
+
+def check_redact_patterns() -> None:
+    """Exit with a message when ``COGNEE_CAPTURE_REDACT_PATTERNS`` cannot be used.
+
+    The sanitizer compiles the patterns on every call, so a bad one would fail
+    every request and the page would only say the inspector is not reachable.
+    The inspector never falls back to unmasked output.
+    """
+    name = "COGNEE_CAPTURE_REDACT_PATTERNS"
+    try:
+        patterns = _list_env(name, separator="\n")
+    except ValueError as error:
+        raise SystemExit(f"{name} cannot be read: {error}") from None
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            raise SystemExit(f"{name} has an invalid pattern {pattern!r}: {error}") from None
 
 
 def _session_of(detail) -> str:
@@ -302,42 +339,48 @@ def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = Non
 def server_log() -> list[dict]:
     """The server log lines worth a row.
 
-    An enola run that missed its time limit is marked ``late``. Its message can
-    sit in a traceback, on a line with no timestamp: such a line takes the time
-    of the last stamped line above it.
+    Each line is masked before its title is cut, so a ``<private>`` span or a
+    key that crosses the cut is still recognised.
     """
-    rows, last = [], ("", "", "info")
+    rows = []
     for position, raw in enumerate(_tail(SERVER_LOG)):
-        plain = ANSI.sub("", raw)
-        match = LOG_LINE.match(plain)
-        if match:
-            ts, fraction = _stamp(match.group(1))
-            last = (ts, fraction, match.group(2).lower())
-            text = match.group(3).strip()
-            if not SERVER_KEEP.search(text):
-                continue
-        elif last[0] and ENOLA_LATE.search(plain):
-            ts, fraction = last[0], last[1]
-            text = plain.strip()
-        else:
+        match = LOG_LINE.match(ANSI.sub("", raw))
+        if not match:
             continue
-        level = last[2]
-        late = bool(ENOLA_LATE.search(text))
-        row = {
-            "ts": ts,
-            "order": (ts, fraction, 2, position),
-            "source": "enola"
-            if late or "Running enola" in text or text.startswith("enola")
-            else "server",
-            "level": "error" if late or level in ("error", "critical") else level,
-            "title": text[:160],
-            "session": (re.search(r"claude_([0-9a-f-]{36})", text) or [None, ""])[1],
-            "detail": {"line": text},
-        }
-        if late:
-            row["late"] = True
-        rows.append(row)
+        raw_text = match.group(3).strip()
+        if not SERVER_KEEP.search(raw_text):
+            continue
+        ts, fraction = _stamp(match.group(1))
+        level = match.group(2).lower()
+        text = _mask(raw_text)
+        rows.append(
+            {
+                "ts": ts,
+                "order": (ts, fraction, 2, position),
+                "source": "enola"
+                if "Running enola" in text or text.startswith("enola")
+                else "server",
+                "level": "error" if level in ("error", "critical") else level,
+                "title": text[:160],
+                "session": (re.search(r"claude_([0-9a-f-]{36})", raw_text) or [None, ""])[1],
+                "detail": {"line": text},
+            }
+        )
     return rows
+
+
+def _enola_reason(message: str) -> str:
+    """The short label for an enola failure's message; empty when none fits."""
+    for pattern, label in ENOLA_REASONS:
+        found = pattern.search(message)
+        if found:
+            return label.format(*found.groups())
+    return ""
+
+
+def _error_text(error: Exception) -> str:
+    """An error for the page's header: masked first, then cut."""
+    return _mask(f"{type(error).__name__}: {error}")[:120]
 
 
 def server_runs() -> tuple[list[dict], str]:
@@ -345,7 +388,7 @@ def server_runs() -> tuple[list[dict], str]:
         cache = json.loads(KEY_FILE.read_text())
         key = cache["api_key"]
     except Exception as error:
-        return [], f"{type(error).__name__}: {str(error)[:120]}"
+        return [], _error_text(error)
     # The plugin caches the key with the server it is for: it is sent nowhere else.
     cached_url = str(cache.get("base_url") or "").strip().rstrip("/")
     if cached_url and cached_url != SERVER:
@@ -357,7 +400,7 @@ def server_runs() -> tuple[list[dict], str]:
         with urllib.request.urlopen(request, timeout=8) as response:
             data = json.loads(response.read())
     except Exception as error:  # the page says the server could not be asked
-        return [], f"{type(error).__name__}: {str(error)[:120]}"
+        return [], _error_text(error)
     rows = []
     for position, run in enumerate(data if isinstance(data, list) else []):
         if not isinstance(run, dict):
@@ -367,6 +410,10 @@ def server_runs() -> tuple[list[dict], str]:
         status = str(run.get("outcome") or run.get("status") or "")
         sessions = run.get("session_ids") or []
         stages = run.get("stages")
+        enola_failed = run.get("error_class") == ENOLA_ERROR_CLASS
+        # The server's error_message is scrubbed and capped at 512 characters;
+        # a server older than that field sends none, and the row keeps the class.
+        message = str(run.get("error_message") or "")
         rows.append(
             {
                 "ts": ts,
@@ -388,14 +435,16 @@ def server_runs() -> tuple[list[dict], str]:
                         "tokens_in",
                         "tokens_out",
                         "error_class",
+                        "error_message",
                         "session_ids",
                     )
                     if run.get(key) not in (None, "", [])
                 },
                 "stages": stages if isinstance(stages, list) else None,
-                # The class covers a timeout and a crash alike, so the run is
-                # not called late: only the log line says which it was.
-                "enola_failed": run.get("error_class") == ENOLA_ERROR_CLASS,
+                "enola_failed": enola_failed,
+                # Which enola failure it was, from the message; the run's
+                # duration comes from its started_at and ended_at.
+                "enola_reason": _enola_reason(message) if enola_failed else "",
             }
         )
     return rows, ""
@@ -409,15 +458,55 @@ def server_health() -> dict:
         return {"status": "unreachable", "error": f"{type(error).__name__}"}
 
 
+def _read_object(path: Path) -> tuple[dict | None, float]:
+    """A JSON object file and its modification time; ``None`` when it is not one."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        mtime = path.stat().st_mtime
+    except (OSError, ValueError):
+        return None, 0.0
+    return (value, mtime) if isinstance(value, dict) else (None, 0.0)
+
+
+def _seconds(value, fallback: float) -> float:
+    try:
+        return float(value) if value else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
 def capture_backlog() -> dict | None:
     """The plugin's capture backlog: entries still waiting to be sent, and the
-    age of the oldest. Read-only; ``None`` when it cannot be read."""
-    try:
-        from _plugin_common import warmup_backlog
+    age of the oldest. ``None`` when it cannot be read.
 
-        return warmup_backlog()
-    except Exception:
+    Counted as the plugin's ``warmup_backlog`` counts it: the ``pending_entries``
+    of every session in the bridge files, and one per spool file. Read-only. A
+    file that is not a JSON object is skipped, and an entry without a usable
+    time takes its file's modification time.
+    """
+    try:
+        bridges = sorted(BRIDGE_DIR.glob("*.json")) if BRIDGE_DIR.is_dir() else []
+        spooled = sorted(SPOOL_DIR.glob("*.json")) if SPOOL_DIR.is_dir() else []
+    except OSError:
         return None
+    now, pending, stamps = time.time(), 0, []
+    for path in bridges:
+        cache, mtime = _read_object(path)
+        for state in (cache or {}).values():
+            if not isinstance(state, dict):
+                continue
+            for entry in state.get("pending_entries") or []:
+                pending += 1
+                stamp = entry.get(BUFFERED_AT_KEY) if isinstance(entry, dict) else None
+                stamps.append(_seconds(stamp, mtime))
+    for path in spooled:
+        item, mtime = _read_object(path)
+        if item is None:
+            continue
+        pending += 1
+        stamps.append(_seconds(item.get("created_at"), mtime))
+    oldest = max((max(0.0, now - stamp) for stamp in stamps), default=None)
+    return {"pending": pending, "oldest_age_seconds": oldest}
 
 
 def snapshot() -> dict:
@@ -469,6 +558,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    check_redact_patterns()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Cognee inspector: http://127.0.0.1:{PORT}  (server {SERVER})", file=sys.stderr)
     server.serve_forever()
