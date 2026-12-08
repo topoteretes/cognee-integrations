@@ -27,7 +27,12 @@ that serves several sessions (the cloud worker) shows none. The hook filter narr
 session, click a row to expand its details. An event that names lessons (the lists a
 session start and a prompt are given, and the first-prompt block) shows their text under the row, read from the
 plugin's lesson cache. "Hide routine events" drops the plugin's
-bookkeeping events; "Errors only" keeps failures.
+bookkeeping events; "Errors only" keeps failures; "Late answers only" keeps the enola
+runs that missed their time limit (the server's `enola timed out after N seconds` log
+line), which are also marked "late" in the list. A server run that failed with
+`EnolaSnapshotError` is marked "enola failed": the run does not say whether enola timed
+out or crashed, so it is not counted as late. The header shows the plugin's capture
+backlog: how many captures are still waiting to be sent, and how old the oldest is.
 
 ## Hook tracing
 
@@ -50,6 +55,8 @@ says whether tracing is on.
 - It shows events and runs, not each raw HTTP request and response.
 - It reads the Claude Code plugin's log only, and about the last 600 KB of each log.
 - Improve stages appear only on a server that stores them on the run row.
+- It shows no duration for an enola run: the server logs only its start, and its timeout.
+- The backlog is read from `~/.cognee-plugin/claude-code/`; `INSPECTOR_HOOK_LOG` does not move it.
 
 ## Settings
 
@@ -62,6 +69,12 @@ says whether tracing is on.
 
 It binds to `127.0.0.1`, uses the plugin's cached API key only to ask the server for
 its runs, and only the server that key was cached for: with `INSPECTOR_SERVER_URL` set
-to another server it sends no key and the page header says so. It replaces the value of any key named like a secret (`api_key`, `token`,
-`password`, ...) in event details before showing them. It uses the Python standard
-library only.
+to another server it sends no key and the page header says so.
+
+Everything it shows goes through the plugin's own sanitizer (`_capture_policy.sanitize`,
+the one the plugin runs on what it logs and sends): `<private>` spans are removed, and
+secrets are masked, in free text (API keys, tokens, auth headers, connection URLs,
+`key=value` credentials, private keys) as well as under keys named like a secret. The
+page always masks: `COGNEE_CAPTURE_REDACT=false` does not turn it off here. Extra
+patterns in `COGNEE_CAPTURE_REDACT_PATTERNS` apply when set in the inspector's
+environment. It uses the Python standard library and the plugin's own scripts only.

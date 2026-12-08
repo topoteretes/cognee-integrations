@@ -86,6 +86,8 @@
   .lessons li::before { content: "\21B3\00a0"; color: var(--dim); }
   .lessons .kind { color: var(--dim); font-size: 12px; margin-right: 6px; }
   .empty { color: var(--dim); padding: 30px 6px; }
+  .badge { font-size: 11px; padding: 0 6px; border: 1px solid var(--error); border-radius: 999px;
+           color: var(--error); margin-right: 6px; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -102,6 +104,7 @@
     <label class="chip enola"><input type="checkbox" data-src="enola" checked><span class="dot"></span>enola</label>
     <label class="chip server"><input type="checkbox" data-src="server" checked><span class="dot"></span>Server log</label>
     <label class="chip"><input type="checkbox" id="errors">Errors only</label>
+    <label class="chip" title="enola runs that missed their time limit"><input type="checkbox" id="late">Late answers only</label>
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
     <button id="pause">Pause</button>
   </div>
@@ -147,12 +150,13 @@ function tookOf(e) {
 function render() {
   const q = $("q").value.trim().toLowerCase(), session = $("session").value, hook = $("hook").value;
   const sources = new Set([...document.querySelectorAll("[data-src]")].filter(c => c.checked).map(c => c.dataset.src));
-  const errorsOnly = $("errors").checked, quiet = $("quiet").checked;
+  const errorsOnly = $("errors").checked, lateOnly = $("late").checked, quiet = $("quiet").checked;
   const rows = data.events.filter(e =>
     sources.has(e.source) &&
     (!session || e.session === session) &&
     (!hook || e.hook === hook) &&
     (!errorsOnly || e.level === "error") &&
+    (!lateOnly || e.late) &&
     (!quiet || e.source !== "plugin" || e.level === "error" || !ROUTINE.test(e.title)) &&
     (!q || (e.title + " " + JSON.stringify(e.detail || {})).toLowerCase().includes(q)));
   let html = "", day = "";
@@ -170,7 +174,7 @@ function render() {
         ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
       <span class="hookname" title="${esc(e.hook || "")}">${esc(e.hook || "")}</span>
-      <span class="title ${details.length ? "" : "wide"}">${esc(eventOf(e))}</span>
+      <span class="title ${details.length ? "" : "wide"}">${e.late ? `<span class="badge">late</span>` : ""}${e.enola_failed ? `<span class="badge">enola failed</span>` : ""}${esc(eventOf(e))}</span>
       ${details.length ? `<span class="more" title="${esc(line)}">${details.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</span>` : ""}
       <span class="took ${took && took.ms >= 5000 ? "slow" : ""}">${took ? esc(took.text) : ""}</span>`;
     if (e.lessons && e.lessons.length) {
@@ -205,6 +209,15 @@ function fillSessions() {
   $("session").value = seen.has(current) ? current : "";
 }
 
+// The plugin's capture backlog: captures not sent yet, and how old the oldest is.
+function backlogOf(b) {
+  if (!b) return ` · backlog <span class="bad">not readable</span>`;
+  if (!b.pending) return ` · backlog <b>0</b>`;
+  const s = Math.round(b.oldest_age_seconds || 0);
+  const age = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+  return ` · backlog <b class="bad">${esc(b.pending)} waiting</b> (oldest ${esc(age)})`;
+}
+
 async function refresh() {
   if (paused) return;
   try {
@@ -215,6 +228,7 @@ async function refresh() {
       (ok ? ` · ${esc(h.version || "")} · ${caps}` : "") +
       (data.runs_error ? ` · <span class="bad">runs not loaded: ${esc(data.runs_error)}</span>` : "") +
       ` · hook tracing <b>${data.hook_tracing ? "on" : "off"}</b>` +
+      backlogOf(data.backlog) +
       ` · ${data.events.length} events · updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
     fillSessions(); fillHooks(); render();
   } catch (error) {
@@ -229,7 +243,7 @@ $("list").addEventListener("click", ev => {
   const row = ev.target.closest(".row"); if (!row) return;
   const key = row.dataset.key; open.has(key) ? open.delete(key) : open.add(key); render();
 });
-["q", "session", "hook", "errors", "quiet"].forEach(id => $(id).addEventListener("input", render));
+["q", "session", "hook", "errors", "late", "quiet"].forEach(id => $(id).addEventListener("input", render));
 document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", render));
 $("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; if (!paused) refresh(); });
 refresh(); setInterval(refresh, 2500);

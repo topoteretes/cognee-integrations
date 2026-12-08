@@ -20,6 +20,14 @@ Settings (environment):
 An event that names lessons by id (the lists a session start and a prompt are
 given) is shown with their text, read from the plugin's lesson cache.
 
+Everything the page receives goes through the plugin's own sanitizer
+(``_capture_policy.sanitize``): ``<private>`` spans are removed and secrets
+(API keys, tokens, auth headers, connection URLs, ...) are masked, in free
+text as well as under secret-named keys. The page always masks: the plugin's
+``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. The page header
+also shows the plugin's capture backlog (``_plugin_common.warmup_backlog``),
+read without changing it.
+
 Hook runs ("which hook fired, for how long, how it ended") come from the hook
 runner's trace, which is off by default. Turn it on and off with:
 
@@ -50,6 +58,15 @@ LESSON_CACHE = HOOK_LOG.with_name("coding") / "lessons"
 HOOK_TRACE_LOG = HOOK_LOG.with_name("hook-trace.log")
 HOOK_TRACE_SWITCH = HOOK_LOG.with_name("hook-trace.on")
 PAGE = Path(__file__).with_name("index.html")
+# The plugin's scripts: the sanitizer and the backlog count come from there, so
+# the page masks and counts exactly as the plugin does.
+PLUGIN_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+# First on the path: the other hosts' plugins have modules of the same names.
+if str(PLUGIN_SCRIPTS) in sys.path:
+    sys.path.remove(str(PLUGIN_SCRIPTS))
+sys.path.insert(0, str(PLUGIN_SCRIPTS))
+
+from _capture_policy import sanitize  # noqa: E402
 
 
 def _server_url() -> str:
@@ -75,7 +92,10 @@ SERVER_KEEP = re.compile(
     r"Building memory|is indexed|memory is fully built",
     re.IGNORECASE,
 )
-SECRET = re.compile(r"(api[_-]?key|token|secret|password|authorization)", re.IGNORECASE)
+# The one enola timeout the server reports (cognee/tasks/code_graph/enola.py).
+ENOLA_LATE = re.compile(r"enola timed out after [\d.]+ seconds", re.IGNORECASE)
+# What the server raises when an enola run fails: a timeout or a non-zero exit.
+ENOLA_ERROR_CLASS = "EnolaSnapshotError"
 
 
 def _tail(path: Path) -> list[str]:
@@ -90,17 +110,15 @@ def _tail(path: Path) -> list[str]:
     return lines[1:] if size > TAIL_BYTES else lines
 
 
-def _redact(value):
-    if isinstance(value, dict):
-        return {
-            key: (
-                "<redacted>" if SECRET.search(str(key)) and isinstance(item, str) else _redact(item)
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_redact(item) for item in value]
-    return value
+def _mask(value):
+    """The plugin's sanitizer, always on: ``<private>`` spans removed, secrets masked.
+
+    The plugin lets ``COGNEE_CAPTURE_REDACT`` turn its secret patterns off. The
+    page never shows a secret, so the switch is dropped from this process (the
+    plugin's own processes are not touched).
+    """
+    os.environ.pop("COGNEE_CAPTURE_REDACT", None)
+    return sanitize(value)
 
 
 def _session_of(detail) -> str:
@@ -191,7 +209,7 @@ def _hook_row(order, pid, hook, detail, state, outcome) -> dict:
         "pid": pid,
         "hook": hook,
         "session": str(detail.get("session") or "").replace("claude_", ""),
-        "detail": _redact(detail),
+        "detail": detail,
     }
 
 
@@ -248,7 +266,7 @@ def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = Non
             event = json.loads(line[start:])
         except json.JSONDecodeError:
             continue
-        detail = _redact(event.get("detail"))
+        detail = event.get("detail")
         pid = event.get("pid")
         session = _session_of(detail)
         if session:
@@ -282,27 +300,43 @@ def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = Non
 
 
 def server_log() -> list[dict]:
-    rows = []
+    """The server log lines worth a row.
+
+    An enola run that missed its time limit is marked ``late``. Its message can
+    sit in a traceback, on a line with no timestamp: such a line takes the time
+    of the last stamped line above it.
+    """
+    rows, last = [], ("", "", "info")
     for position, raw in enumerate(_tail(SERVER_LOG)):
-        match = LOG_LINE.match(ANSI.sub("", raw))
-        if not match or not SERVER_KEEP.search(match.group(3)):
+        plain = ANSI.sub("", raw)
+        match = LOG_LINE.match(plain)
+        if match:
+            ts, fraction = _stamp(match.group(1))
+            last = (ts, fraction, match.group(2).lower())
+            text = match.group(3).strip()
+            if not SERVER_KEEP.search(text):
+                continue
+        elif last[0] and ENOLA_LATE.search(plain):
+            ts, fraction = last[0], last[1]
+            text = plain.strip()
+        else:
             continue
-        level = match.group(2).lower()
-        text = match.group(3).strip()
-        ts, fraction = _stamp(match.group(1))
-        rows.append(
-            {
-                "ts": ts,
-                "order": (ts, fraction, 2, position),
-                "source": "enola"
-                if "Running enola" in text or text.startswith("enola")
-                else "server",
-                "level": "error" if level in ("error", "critical") else level,
-                "title": text[:160],
-                "session": (re.search(r"claude_([0-9a-f-]{36})", text) or [None, ""])[1],
-                "detail": {"line": text},
-            }
-        )
+        level = last[2]
+        late = bool(ENOLA_LATE.search(text))
+        row = {
+            "ts": ts,
+            "order": (ts, fraction, 2, position),
+            "source": "enola"
+            if late or "Running enola" in text or text.startswith("enola")
+            else "server",
+            "level": "error" if late or level in ("error", "critical") else level,
+            "title": text[:160],
+            "session": (re.search(r"claude_([0-9a-f-]{36})", text) or [None, ""])[1],
+            "detail": {"line": text},
+        }
+        if late:
+            row["late"] = True
+        rows.append(row)
     return rows
 
 
@@ -359,6 +393,9 @@ def server_runs() -> tuple[list[dict], str]:
                     if run.get(key) not in (None, "", [])
                 },
                 "stages": stages if isinstance(stages, list) else None,
+                # The class covers a timeout and a crash alike, so the run is
+                # not called late: only the log line says which it was.
+                "enola_failed": run.get("error_class") == ENOLA_ERROR_CLASS,
             }
         )
     return rows, ""
@@ -370,6 +407,17 @@ def server_health() -> dict:
             return json.loads(response.read())
     except Exception as error:
         return {"status": "unreachable", "error": f"{type(error).__name__}"}
+
+
+def capture_backlog() -> dict | None:
+    """The plugin's capture backlog: entries still waiting to be sent, and the
+    age of the oldest. Read-only; ``None`` when it cannot be read."""
+    try:
+        from _plugin_common import warmup_backlog
+
+        return warmup_backlog()
+    except Exception:
+        return None
 
 
 def snapshot() -> dict:
@@ -385,14 +433,18 @@ def snapshot() -> dict:
     # turned over: rows that share a second stay newest first like the rest.
     events.sort(key=lambda row: row.pop("order"))
     events.reverse()
-    return {
-        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
-        "server": SERVER,
-        "health": server_health(),
-        "runs_error": runs_error,
-        "hook_tracing": HOOK_TRACE_SWITCH.exists(),
-        "events": events[:1500],
-    }
+    # Masked last, all at once: titles, details, lessons, stages and errors.
+    return _mask(
+        {
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
+            "server": SERVER,
+            "health": server_health(),
+            "runs_error": runs_error,
+            "hook_tracing": HOOK_TRACE_SWITCH.exists(),
+            "backlog": capture_backlog(),
+            "events": events[:1500],
+        }
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
