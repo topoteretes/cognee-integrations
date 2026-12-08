@@ -215,7 +215,7 @@ test('the search tool runs the search script and hands the model the hits as tex
   expect(shown.isError).toBe(false)
   // No recall mode listed: an unknown mode does not claim the active dataset,
   // since the server may have routed the search.
-  expect(shown.text).toContain('2 results from memory.')
+  expect(shown.text).toContain('Cognee · found 2 results in memory')
   // Trimmed the way the prompt hook trims, by the plugin's own script, with the query.
   expect(shown.text).toContain('Project tempo replicates with raft. [trimmed]')
   const trim = argvOf(calls, 'recall-trim.py')
@@ -237,7 +237,7 @@ test('the search tool reads another dataset by id and the code graph by scope', 
   calls.length = 0
   const ran = await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'process_payment', scope: 'code' })
   expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['process_payment', '10', '--code'])
-  expect(resultText(ran).text).toContain('from the code graph')
+  expect(resultText(ran).text).toContain('in the code graph')
 })
 
 test('a restricted recall refuses another dataset the person did not pick, as an error result', async ($, on) => {
@@ -287,7 +287,7 @@ test('the remember tool maps the category to its node set and reports the write'
   ])
   const shown = resultText(ran)
   expect(shown.isError).toBe(false)
-  expect(shown.text).toContain('Stored in agent_sessions')
+  expect(shown.text).toContain('Cognee · stored in agent_sessions')
   expect(shown.text).toContain('recall will find it')
 })
 
@@ -300,7 +300,7 @@ test('the remember tool reports the dataset the wrapper wrote to, not a stale ba
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__remember`, content: 'note' }))
-  expect(shown.text).toContain('Stored in demo')
+  expect(shown.text).toContain('Cognee · stored in demo')
 })
 
 test('the remember tool stores a file under its real name', async ($, on) => {
@@ -446,7 +446,7 @@ test('/cognee-dataset <name> switches from the prompt', async ($, on) => {
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
-  expect(answer.text).toBe('Cognee: switched to demo.')
+  expect(answer.text).toBe('Cognee · switched to demo')
   expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual(['demo', '--json', '--session-key', SESSION])
   expect(toasts.some(t => t.includes('switched to demo'))).toBe(true)
   // The status row is re-read after a switch.
@@ -478,7 +478,7 @@ test('a switch the script refuses is reported, not hidden', async ($, on) => {
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
-  expect(answer.text).toBe('Cognee: Selected dataset is not writable.')
+  expect(answer.text).toBe('Cognee · Selected dataset is not writable')
   expect(toasts.some(t => t.includes('✕ Selected dataset is not writable'))).toBe(true)
 })
 
@@ -663,7 +663,7 @@ for (const [action, reason, recall, message] of [
     await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
     const answer = await $.command.run({ command: 'cognee-dataset', args: action })
-    expect(answer.text).toBe(`Cognee: ${message}`)
+    expect(answer.text).toBe(`Cognee · ${message.replace(/\.$/u, '')}`)
     expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual([action, '--json', '--session-key', SESSION])
   })
 }
@@ -682,11 +682,11 @@ test('the search tool names the active dataset only when recall is restricted', 
 
   // Auto recall: the server may have read another dataset.
   let shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from memory.')
+  expect(shown.text).toContain('Cognee · found 2 results in memory')
 
   await $.command.run({ command: 'cognee-dataset', args: 'agent_sessions' })
   shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from the active dataset.')
+  expect(shown.text).toContain('Cognee · found 2 results in the active dataset')
 })
 
 for (const [listed, said] of [
@@ -795,7 +795,7 @@ test('an auto that leaves recall restricted keeps the search tool on the active 
   await $.command.run({ command: 'cognee-dataset', args: 'auto' })
   // The mode follows the answer, not the action: still restricted.
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from the active dataset.')
+  expect(shown.text).toContain('Cognee · found 2 results in the active dataset')
 })
 test('a switch made outside the picker relists, so the row shows the new dataset', async ($, on) => {
   const calls: Call[] = []
@@ -838,10 +838,10 @@ test('a switch answered with an error leaves the recall mode as it was', async (
   await $.command.run({ command: 'cognee-dataset', args: '' })
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
-  expect(answer.text).toBe('Cognee: Selected dataset is not writable.')
+  expect(answer.text).toBe('Cognee · Selected dataset is not writable')
   // Still restricted: an error carries no mode, and an unknown one would read "memory".
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from the active dataset.')
+  expect(shown.text).toContain('Cognee · found 2 results in the active dataset')
 })
 
 test('"auto" is reserved: a dataset so named is not offered, and the namer refuses it', async ($, on) => {
@@ -1185,7 +1185,7 @@ test('a remember call cut off by its timeout is reported as outcome unknown, nev
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__remember`, content: 'keep this' }))
   expect(shown.isError).toBe(true)
   expect(shown.text).toContain('may have landed')
-  expect(shown.text).toContain('Do not resubmit')
+  expect(shown.text).toContain('do not resubmit')
   expect(shown.text).not.toContain('nothing was stored')
 })
 

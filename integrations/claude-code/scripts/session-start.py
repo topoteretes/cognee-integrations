@@ -31,6 +31,7 @@ from pathlib import Path
 
 # Add scripts dir to path for config import
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 from _logfiles import console_capture_tail as _console_capture_tail
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _logfiles import start_console_capture as _start_console_capture
@@ -284,8 +285,8 @@ def _refuse_fallback_venv() -> None:
     log when detached, the terminal when not), and the marker the next
     SessionStart turns into a systemMessage via ``_apply_host_python_warning``.
     """
-    message = (
-        "Cognee Memory: cannot start the local Cognee server. Cognee requires Python 3.10 or "
+    message = _messages.line(
+        "cannot start the local Cognee server. Cognee requires Python 3.10 or "
         "newer (up to 3.14), and no such interpreter is installed on this machine: the hook "
         "runs under {}, none of {} on PATH qualifies, and the plugin does not download "
         "interpreters. Install Python 3.10+ (python.org, Homebrew, or `uv python install "
@@ -1528,9 +1529,9 @@ def _spawn_idle_watcher(
             start_new_session=True,
             close_fds=True,
         )
-        print("cognee-plugin: idle watcher started", file=sys.stderr)
+        print(_messages.line("idle watcher started"), file=sys.stderr)
     except Exception as e:
-        print(f"cognee-plugin: idle watcher launch failed ({e})", file=sys.stderr)
+        print(_messages.line(f"idle watcher launch failed ({e})"), file=sys.stderr)
 
 
 def _find_claude_parent_pid() -> int:
@@ -1877,7 +1878,7 @@ async def _run_heavy(
     try:
         await ensure_cognee_ready(config)
     except Exception as e:
-        print(f"cognee-plugin: init warning ({e})", file=sys.stderr)
+        print(_messages.line(f"init warning ({e})"), file=sys.stderr)
         if is_cloud_mode(config):
             status = _status_from_error(e)
             _conn_state = _classify_conn_status(status) if status else "unreachable"
@@ -1907,7 +1908,7 @@ async def _run_heavy(
         except Exception as exc:
             message = str(exc)[:300]
             hook_log("agent_lifecycle_error", {"error": message})
-            print(f"cognee-plugin: agent lifecycle failed ({message})", file=sys.stderr)
+            print(_messages.line(f"agent lifecycle failed ({message})"), file=sys.stderr)
             # Classify for the status line. Preserve an earlier health-derived
             # state; otherwise a reachable server rejecting registration is almost
             # always auth, while a positively-absent one is a connection failure.
@@ -1953,7 +1954,7 @@ async def _run_heavy(
                 dataset,
             )
     except Exception as e:
-        print(f"cognee-plugin: dataset warning ({e})", file=sys.stderr)
+        print(_messages.line(f"dataset warning ({e})"), file=sys.stderr)
         if is_cloud_mode(config):
             status = _status_from_error(e)
             # An authed 401/403 here is a definitive auth failure — let it win.
@@ -2275,18 +2276,20 @@ def _observer_note(observer: dict) -> str:
         # Nothing records how this server booted (another integration, an older
         # build, or a server started outside the plugin). The env this launch
         # applied does not reach it, so do not claim the observer serves it.
-        return (
-            "Cognee Memory: a Cognee server was already running and it is unknown which "
+        return _messages.line(
+            "a Cognee server was already running and it is unknown which "
             "LLM it was started with, so the Claude observer may not be serving it. If it "
             f"is, cognify/improve use your Claude subscription. {restart}"
         )
     if active:
         lines = [
-            f"⚠ LLM: Claude Code (observer), model {observer.get('model')}. {SPEND_WARNING}",
+            _messages.line(
+                f"LLM: Claude Code (observer), model {observer.get('model')}. {SPEND_WARNING}"
+            ),
             embedding_warning(),
         ]
         if observer.get("model_warning"):
-            lines.append(f"Warning: {observer['model_warning']}")
+            lines.append(_messages.line(observer["model_warning"]))
         if server_running and server_observer is True and not wanted:
             lines.append(
                 "The running Cognee server was started on the observer, so it still uses "
@@ -2299,17 +2302,17 @@ def _observer_note(observer: dict) -> str:
             )
         if not observer.get("shim_running"):
             lines.append(
-                "Warning: the observer shim is not running — check "
+                "Cognee · the observer shim is not running; check "
                 "~/.cognee-plugin/observer/observer.log; the server has no LLM until it runs."
             )
         return "\n".join(lines)
     if wanted and server_running and server_observer is False:
-        return (
-            "Cognee Memory: the Claude observer was not applied — the running Cognee "
+        return _messages.line(
+            "the Claude observer was not applied: the running Cognee "
             f"server was started with its own LLM config. {restart}"
         )
     if observer.get("error"):
-        return f"Cognee Memory: {observer['error']}"
+        return _messages.line(observer["error"])
     return ""
 
 
@@ -2357,8 +2360,10 @@ def _mode_word(config: dict) -> str:
 def _session_start_guidance(mode: str, dataset: str, session_id: str, ready: bool) -> dict:
     if ready:
         message = (
-            "## Cognee Memory Connected\n"
-            f"Mode: {mode} | Dataset: {dataset} | Session: {session_id}\n\n"
+            _messages.line(
+                "connected", f"mode: {mode}", f"dataset: {dataset}", f"session: {session_id}"
+            )
+            + "\n\n"
             "Cognee organizes knowledge into three categories.\n"
             "- user_context: user preferences and personal facts\n"
             "- project_docs: repository and project knowledge\n"
@@ -2368,8 +2373,10 @@ def _session_start_guidance(mode: str, dataset: str, session_id: str, ready: boo
         )
     else:
         message = (
-            "## Cognee Memory Connecting\n"
-            f"Mode: {mode} | Dataset: {dataset} | Session: {session_id}\n\n"
+            _messages.line(
+                "connecting", f"mode: {mode}", f"dataset: {dataset}", f"session: {session_id}"
+            )
+            + "\n\n"
             "The local Cognee server is starting up (first run or database "
             "migrations can take a little while). Your prompts work normally now; "
             "memory recall activates automatically once the server is ready."
@@ -2586,9 +2593,10 @@ def _apply_update_nudge(output: dict) -> dict:
         plugin_id = installed_plugin_id()
     except Exception:
         plugin_id = "cognee-memory@cognee"
-    message = (
-        f"Cognee update available {installed} → {latest} — run "
-        f"`/plugin update {plugin_id}` (or enable marketplace auto-update)."
+    message = _messages.line(
+        "update available",
+        f"{installed} → {latest}",
+        reason=f"run `/plugin update {plugin_id}`, or enable marketplace auto-update",
     )
     result = dict(output or {})
     hso = dict(result.get("hookSpecificOutput") or {})
@@ -2682,13 +2690,13 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     if not session_key:
         hook_log("missing_payload_session_id", {"cwd": cwd, "payload": payload})
         print(
-            "cognee-plugin: missing payload session_id; refusing to register",
+            _messages.line("missing payload session_id; refusing to register"),
             file=sys.stderr,
         )
         return {
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "systemMessage": "Cognee Memory: session key missing in SessionStart payload.",
+                "systemMessage": _messages.line("session key missing in SessionStart payload"),
             }
         }
     os.environ["COGNEE_SESSION_KEY"] = session_key
@@ -2852,7 +2860,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         # Managed deployment is down: fail loudly, never fork a fallback brain.
         hook_log("managed_endpoint_down", {"base_url": target_url})
         print(
-            f"cognee-plugin: managed endpoint {target_url} unreachable — memory OFFLINE",
+            _messages.line(f"managed endpoint {target_url} unreachable; memory is offline"),
             file=sys.stderr,
         )
         # The status line and the recall gate read the shared marker, not this
@@ -2860,8 +2868,11 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         write_connection_state("unreachable", target_url)
         phase_end("connecting", session_key=session_key, ok=False)
         offline_message = (
-            "## ⚠ Cognee Memory OFFLINE\n"
-            f"The managed Cognee endpoint {target_url} is unreachable. "
+            _messages.line(
+                "memory is offline",
+                f"the managed Cognee endpoint {target_url} is unreachable",
+            )
+            + "\n"
             "COGNEE_MANAGED_ENDPOINT is set, so no local fallback server was "
             "started — memory recall and capture are disabled for this session.\n"
             "Start the deployment, then start a new session (or /clear)."
@@ -2952,8 +2963,10 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
 
     mode = _mode_word(config)
     print(
-        f"cognee-plugin: session ready (mode={mode}, "
-        f"session={session_id}, dataset={dataset}, user={user_id[:8]}...)",
+        _messages.line(
+            f"session ready (mode={mode}, "
+            f"session={session_id}, dataset={dataset}, user={user_id[:8]}...)"
+        ),
         file=sys.stderr,
     )
 
@@ -3100,7 +3113,7 @@ def _apply_sync_notice(output: dict, payload: dict | None = None) -> dict:
 #: Said once per machine and dataset (SDK-1393): recall is auto by default, so
 #: a configured dataset no longer restricts it.
 RECALL_MODE_NOTICE = (
-    "Cognee: recall now searches every dataset you can read, not only `{dataset}` "
+    "Cognee · recall now searches every dataset you can read, not only `{dataset}` "
     "(saves still go there). To keep recall on `{dataset}`, set "
     "`COGNEE_PLUGIN_RECALL_MODE=pinned`, or ask to pin recall for this session. To "
     "search one dataset once, name it in your request."
@@ -3516,7 +3529,7 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
         with quiet_hook_output("session-start"):
             support = _coding_memory.check_server_support(refresh=True, timeout=3.0)
         if support.get("ok") is False:
-            notice = "Cognee coding memory is off: " + str(support.get("reason") or "")
+            notice = _messages.problem("coding memory is off", str(support.get("reason") or ""))
             top = str(result.get("systemMessage") or "").strip()
             result["systemMessage"] = f"{top}\n{notice}".strip()
         elif payload.get("source") == "compact" and key:

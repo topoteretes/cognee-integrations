@@ -248,7 +248,7 @@ Then launch `claude`. All setup happens in the `SessionStart` hook, which fires 
 
 If you instead installed **from inside the chat** with the `/plugin` slash commands, you must **restart Claude Code** (start a new session) before memory connects: `/reload-plugins` makes the skills and agents available in the current session but does not run `SessionStart`. On a first-run marketplace install the marketplace is also fetched asynchronously, so `SessionStart` may not fire that session even with a reload. Either way, make sure your configuration is in `~/.cognee/.env` (or exported in the shell you launch from).
 
-On startup you should see a "Cognee Memory Connected" system message.
+On startup you should see a "Cognee · connected" system message.
 
 ## Auth
 
@@ -675,7 +675,7 @@ See [Claude Code's auto-memory settings](https://code.claude.com/docs/en/memory#
 When an answer uses recalled memory, the agent says so in one line at the end:
 
 ```
-> Cognee memory: Maya's orders and support chat, from the live_context_support_agent_demo dataset
+> Cognee · Maya's orders and support chat, from the live_context_support_agent_demo dataset
 ```
 
 Claude Code draws that line under the answer with the Cognee mark in place of the label.
@@ -1362,7 +1362,7 @@ The module also adds, on both surfaces:
   in the background (saving, learning from the session, indexing, session sync), because the
   recall and compaction hooks already show their own status message there.
 
-The credit inside an answer that used memory (`> Cognee memory: …`) is the
+The credit inside an answer that used memory (`> Cognee · …`) is the
 agent's own, asked for by the recall hook; see [Credit in the answer](#credit-in-the-answer).
 The module only redraws that line: the wave mark on the desktop, the display
 logotype in a terminal (see [Dataset picker and tools](#dataset-picker-and-tools)).
@@ -1460,11 +1460,11 @@ does not load mods and for the judgement the skill text carries.
 
 | Tool | Arguments | Runs | Returns |
 |---|---|---|---|
-| `search` | `query` (required), `top_k` (1–50, default 10), `scope` (`graph` default, or `code` for the indexed repository), `dataset_id` (read another readable dataset by UUID; the session stays on the active one), `user_picked` (the person chose that dataset; required for another dataset while recall is restricted) | `cognee_search.py "<query>" <top_k> --graph\|--code [--dataset-id <id> [--user-picked]]`, its output trimmed by `recall-trim.py` the way the prompt hook trims a graph hit | `N results from memory.` (`from the active dataset.` once recall is restricted to it) then each hit as `### n. <source>` and its text. An empty list from a reachable server is `No memories matched.`; an unreachable server is an error result, never an empty answer. |
-| `remember` | `content` (the text, up to 16,000 characters) or `file` (a path, stored under its real name so code rides the code path, up to 64,000 bytes), `category` (`user` default, `project`, `agent`) mapped to the node set the skill documents. Past either cap, or past the session's allowance of 5 calls and 64,000 bytes in all, the call is refused with a pointer to the `cognee-remember` skill, which has neither: each call runs a cognify on your key. The description tells Claude to store only what you asked to remember, never its own working notes | `cognee_remember.py "<content>" --node-set <set>` or `--file <path> --node-set <set>` | One line: stored and already in the graph, stored and still being built, or an error (the server unreachable, the write rejected, the cognify failed). |
+| `search` | `query` (required), `top_k` (1–50, default 10), `scope` (`graph` default, or `code` for the indexed repository), `dataset_id` (read another readable dataset by UUID; the session stays on the active one), `user_picked` (the person chose that dataset; required for another dataset while recall is restricted) | `cognee_search.py "<query>" <top_k> --graph\|--code [--dataset-id <id> [--user-picked]]`, its output trimmed by `recall-trim.py` the way the prompt hook trims a graph hit | `Cognee · found N results in memory` (`in the active dataset` once recall is restricted to it) then each hit as `### n. <source>` and its text. An empty list from a reachable server is `No memories matched.`; an unreachable server is an error result, never an empty answer. |
+| `remember` | `content` (the text, up to 16,000 characters) or `file` (a path, stored under its real name so code rides the code path, up to 64,000 bytes), `category` (`user` default, `project`, `agent`) mapped to the node set the skill documents. Past either cap, or past the session's allowance of 5 calls and 64,000 bytes in all, the call is refused with a pointer to the `cognee-remember` skill, which has neither: each call runs a cognify on your key. The description tells Claude to store only what you asked to remember, never its own working notes | `cognee_remember.py "<content>" --node-set <set>` or `--file <path> --node-set <set>` | One `Cognee · …` line: stored and already in the graph, stored and still being built, or an error (the server unreachable, the write rejected, the cognify failed). |
 
 The credit line the model writes under an answer that used memory
-(`> Cognee memory: …`) is drawn as the mark and the note alone, the
+(`> Cognee · …`) is drawn as the mark and the note alone, the
 label left to the stored line: the engine still draws the reply,
 with the line taken off its text, and the mod draws the row under it. The mark
 is the wave on the desktop; a terminal draws no vector image, so there it is
@@ -1597,8 +1597,9 @@ configuration needed to receive them:
 
 - **Status line:** an amber `⬆ Cognee update available <installed>→<latest>`
   segment appears, and disappears once you update.
-- **SessionStart:** a one-time message per new version, e.g. *"Cognee update
-  available 1.0.0 → 1.1.0 — run `/plugin update cognee-memory@cognee`."* (the id
+- **SessionStart:** a one-time message per new version, e.g. *"Cognee · update
+  available · 1.0.0 → 1.1.0 (run `/plugin update cognee-memory@cognee`, or enable
+  marketplace auto-update)"* (the id
   names whichever marketplace you installed from, e.g. `@anthropic-plugin-directory`)
 
 A background check in the idle watcher runs **at most once per day** and fetches a

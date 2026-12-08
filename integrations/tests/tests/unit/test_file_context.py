@@ -176,7 +176,7 @@ def test_read_in_indexed_repo_injects_code_context(fc, repo, wire, capsys, monke
     hso = out["hookSpecificOutput"]
     assert hso["hookEventName"] == "PreToolUse"
     assert "permissionDecision" not in hso  # additive only: never blocks the read
-    assert hso["additionalContext"].startswith("## Cognee: about mod.py")
+    assert hso["additionalContext"].startswith("## Cognee · about mod.py")
     assert "Widget:10" in hso["additionalContext"]
     assert "\n  classes: Widget:10\n" in hso["additionalContext"]
     assert 'cognee-search.sh "<symbol>" --code' in hso["additionalContext"]

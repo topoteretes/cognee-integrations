@@ -54,7 +54,7 @@ def test_cloud_precompact_queues_the_improve_and_prints_the_anchor(compact, monk
     asyncio.run(compact._run())
     anchor = capsys.readouterr().out
     assert requested == [("ds", "claude_sid", "precompact")]
-    assert "Cognee Memory Anchor" in anchor
+    assert "## Cognee · memory anchor" in anchor
     assert "orion-7" in anchor
 
 

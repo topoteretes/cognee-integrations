@@ -230,7 +230,7 @@ def test_session_start_shows_the_notice_once(suite, hook_module, monkeypatch):
     monkeypatch.delenv("TELEMETRY_DISABLED", raising=False)
     monkeypatch.delenv("ENV", raising=False)
     shown = start._apply_telemetry_notice({"systemMessage": "earlier"})
-    assert shown["systemMessage"].startswith("earlier\n\nCognee: this plugin now sends")
+    assert shown["systemMessage"].startswith("earlier\n\nCognee · this plugin now sends")
     assert "TELEMETRY_DISABLED=1" in shown["hookSpecificOutput"]["systemMessage"]
     assert start._apply_telemetry_notice({}) == {}
 

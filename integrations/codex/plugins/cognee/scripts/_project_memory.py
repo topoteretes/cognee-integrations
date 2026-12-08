@@ -8,6 +8,8 @@ import re
 import time
 from pathlib import Path
 
+import _messages
+
 
 def project_tag(cwd: str, setting: str) -> str:
     if not setting or setting.lower() in ("0", "false", "off", "no"):
@@ -85,8 +87,8 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
 # 408, 429 or a 5xx), instead of being persisted as a permanent error: 30 s,
 # 2 min, then every 10 min. Any other HTTP status is an answer.
 _RETRY_BACKOFF_SECONDS = (30.0, 120.0, 600.0)
-PENDING_NOTICE = (
-    "Cognee couldn't confirm that the server stores project tags, so this session's "
+PENDING_NOTICE = _messages.line(
+    "couldn't confirm that the server stores project tags, so this session's "
     "memory is queued and will be sent once it can."
 )
 

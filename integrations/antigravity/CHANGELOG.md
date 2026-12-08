@@ -10,6 +10,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- The telemetry notice starts with `Cognee · `, as in the Claude Code and Codex plugins
+  (SDK-2022).
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none. `Plugin Session Started` is sent when a conversation starts, and
   `Plugin Session Ended` when Antigravity exits. They carry the plugin version, the app

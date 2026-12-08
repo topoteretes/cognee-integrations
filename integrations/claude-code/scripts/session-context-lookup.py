@@ -32,6 +32,7 @@ from _logfiles import log_stamp
 
 # Add scripts dir to path for helper imports
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 import _plugin_common
 from _cloud_worker import enabled as cloud_enabled
 from _evidence import append_receipt, evidence_items, render_item
@@ -345,7 +346,7 @@ def _injection_sections(
 
     for source, title, priority in (
         ("code", "=== Code graph facts ===", 50),
-        ("graph_context", "=== Cognee memory ===", 40),
+        ("graph_context", _messages.header("memory"), 40),
         ("session_context", "=== Active agent guidance ===", 30),
         ("session", "=== Prior session turns ===", 20),
         ("trace", "=== Prior agent trace ===", 10),
@@ -377,7 +378,7 @@ def _injection_sections(
                         ("passages", "## Relevant passages", 40),
                     ):
                         if parts.get(kind):
-                            label_ = f"=== Cognee memory: {kind} ===\n[cognee-memory]"
+                            label_ = _messages.header(f"memory: {kind}") + "\n[cognee-memory]"
                             if heading:
                                 label_ += "\n" + heading
                             if kind != "passages":
@@ -409,8 +410,8 @@ def _injection_sections(
                             add(
                                 source,
                                 "transcripts",
-                                "=== Cognee memory: transcripts ===\n[cognee-memory]\n"
-                                "## Passages from other sessions",
+                                _messages.header("memory: transcripts")
+                                + "\n[cognee-memory]\n## Passages from other sessions",
                                 rank - 1,
                                 [p for p, transcript in passages if transcript],
                                 result_id,
@@ -479,7 +480,9 @@ def _bounded_notice(header: str, notice: str) -> str:
     if len(json.dumps(_recall_output(header, notice))) + 1 <= injection_limit():
         return notice
     hook_log("hook_notice_failed", {"source": "injection_budget", "error": notice})
-    return "Cognee: configuration notice omitted to fit context; inspect hook.log for details."
+    return _messages.line(
+        "configuration notice omitted to fit context; inspect hook.log for details."
+    )
 
 
 def _outage_output(state: str, notice: str = "") -> dict:
@@ -1080,8 +1083,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # Build a one-line visibility header so the user (via the assistant's
     # context) can tell that memory fired on this turn — both what it
     # recalled right now and what the previous turn persisted.
-    header = (
-        "Cognee memory: recall "
+    header = _messages.line(
+        "recall "
         f"{counts['graph_context']} memory"
         + (f" / {counts['code']} code" if code_lane else "")
         + "; "
@@ -1462,7 +1465,7 @@ def main():
         hook_log("context_lookup_exception", {"error": str(exc)[:200]})
         phase_end("recalling", count=0, ok=False)
     if output is None and notice:
-        header = "Cognee memory: recall unavailable"
+        header = _messages.line("recall unavailable")
         output = _recall_output(header, _bounded_notice(header, notice))
     if output:
         print(json.dumps(output))

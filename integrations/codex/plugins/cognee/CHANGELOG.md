@@ -24,6 +24,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and its warm-up while the rest of coding memory keeps running.
 
 ### Changed
+- **One voice for the plugin's lines (SDK-2022).** The lines the plugin shows (system
+  messages, stderr lines, spinner texts, the memory header) and the headers of the text it
+  adds for Codex come from `_messages.py` and read `Cognee · <what happened> (<reason>)`,
+  e.g. `Cognee · 3 memory hits · 1/1 turns had hits this session`. What each line says
+  is unchanged.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none. `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin

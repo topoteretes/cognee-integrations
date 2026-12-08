@@ -186,7 +186,7 @@ def test_final_recall_json_includes_notices_within_budget(lookup, monkeypatch, l
     rendered = json.dumps(run.output) + "\n"
     assert len(rendered) <= budget.injection_limit()
     context = run.output["hookSpecificOutput"]["additionalContext"]
-    assert "Cognee memory:" in context
+    assert "Cognee · recall" in context
     if notice and len(notice) < 1000:
         assert notice in context
         assert notice in run.output["systemMessage"]
@@ -343,8 +343,8 @@ def test_graph_sections_render_shared_headings_once(lookup):
     text, stats = budget.fit_sections(sections, 9000)
     assert text.count("## Related facts") == 1
     assert text.count("## Relevant passages") == 1
-    assert text.count("=== Cognee memory: facts ===") == 1
-    assert text.count("=== Cognee memory: passages ===") == 1
+    assert text.count("## Cognee · memory: facts") == 1
+    assert text.count("## Cognee · memory: passages") == 1
     assert stats["source_hits"]["graph_context"] == 1
     assert all(
         "[cognee-memory]" not in entry for section in sections for entry in section["entries"]
@@ -409,5 +409,5 @@ def test_instruction_asks_for_the_dataset_line(lookup):
     text = lookup.credit_instruction(False, 2)
     assert "Cognee found 2 memories for this prompt" in text
     assert "as [dataset <name>]" in text
-    assert "> Cognee memory: <what you remembered>, from the <dataset> dataset" in text
+    assert "> Cognee · <what you remembered>, from the <dataset> dataset" in text
     assert "<document>" not in text and "[mN]" not in text and "🧠" not in text

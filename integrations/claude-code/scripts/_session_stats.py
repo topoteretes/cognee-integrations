@@ -7,6 +7,7 @@ import json
 import time
 from pathlib import Path
 
+import _messages
 from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
 
@@ -98,8 +99,8 @@ def summary(data: dict) -> str:
         return ""
     recalls, hits = int(data.get("recalls", 0)), int(data.get("hits", 0))
     rate = f"{hits}/{recalls} ({hits / recalls:.0%})" if recalls else "unmeasured"
-    return (
-        f"Last session: Cognee saved {int(data.get('saves', 0))} entries; "
+    return _messages.line(
+        f"last session: saved {int(data.get('saves', 0))} entries; "
         f"{int(data.get('improves_landed', 0))} improves landed; "
         f"{int(data.get('distillation_entries', 0))} distillation entries confirmed; "
         f"recall hit rate {rate}."

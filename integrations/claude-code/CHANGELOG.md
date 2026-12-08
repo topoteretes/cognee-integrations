@@ -50,6 +50,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **One voice for the plugin's lines (SDK-2022).** The lines the plugin shows (system
+  messages, stderr lines, spinner texts, the replies of the `search` and `remember`
+  tools, the answers of `/cognee-tour` and `/cognee-dataset`) and the headers of the
+  text it adds for Claude come from `_messages.py` and read `Cognee · <what happened>
+  (<reason>)`, e.g. `Cognee · connected · mode: local · dataset: agent_sessions ·
+  session: …`. What each line says is unchanged. Claude is asked to credit memory with `> Cognee · …`; answers with the older
+  `> Cognee memory: …` still count and are still drawn under the answer.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "No telemetry, no analytics". `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin

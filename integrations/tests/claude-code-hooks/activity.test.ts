@@ -124,7 +124,7 @@ test('a prompt shows recalling while the recall hook runs, then what it recalled
     seenWhileRecalling = JSON.stringify(await ui.drawn())
     await ui.unmount()
     state.marker = marker(now, { active: null, results: { recalled: { count: 2, at: now / 1000, ok: true } } })
-    return { text: e.text, context: ['Cognee memory: recall 2 memory; saved last turn 1 prompt / 0 trace / 1 answer'] }
+    return { text: e.text, context: ['Cognee · recall 2 memory; saved last turn 1 prompt / 0 trace / 1 answer'] }
   })
   await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
   await $.prompt.submit({ text: 'what did we decide about the cache?' })
@@ -446,7 +446,24 @@ test('in a terminal the credit line under an answer carries the display logotype
   await ui.unmount()
 })
 
-test('an untagged credit line without the brain (auto recall) is drawn under the answer too', async ($, on) => {
+test('the credit line the recall hook asks for is drawn under the answer', async ($, on) => {
+  const state = { marker: '' }
+  wire(on, state)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({
+    plugin: 'cognee-memory',
+    surface: 'terminal',
+    component: 'AssistantMessage',
+    props: { text: 'Maya kept EU 40.\n\n> Cognee · her orders, from the demo dataset', isFirstOfReply: true },
+  })
+  expect(await ui.find({ type: 'Text', text: /^⡏⠁⡏⡇/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Her orders, from the demo dataset/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Cognee ·/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('an older untagged credit line without the brain (auto recall) is drawn under the answer too', async ($, on) => {
   const state = { marker: '' }
   wire(on, state)
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })

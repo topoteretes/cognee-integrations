@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   as Claude Code.
 
 ### Changed
+- The telemetry notice and the line shown when a hook fails start with `Cognee · `, as
+  in the Claude Code and Codex plugins (SDK-2022).
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "Nothing is sent anywhere else". `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin

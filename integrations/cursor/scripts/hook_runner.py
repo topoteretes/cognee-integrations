@@ -219,9 +219,9 @@ def _report(script: str, summary: str, detail: str, stdout: _WriteTracker) -> in
     log_dir = _log_dir()
     log_path = _append_crash_log(log_dir, script, detail)
     name = os.path.basename(script)
-    message = "Cognee memory: hook {} failed ({}). Details: {}".format(name, summary, log_path)
+    message = "Cognee · hook {} failed ({}); details in {}".format(name, summary, log_path)
     try:
-        sys.stderr.write("cognee-plugin: {}\n".format(message))
+        sys.stderr.write(message + "\n")
     except Exception:
         pass
     if not stdout.written and _should_report(log_dir, "{}|{}".format(name, summary)):

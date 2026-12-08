@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 from _injection_budget import fit_sections, injection_limit
 from _plugin_common import (  # noqa: E402
     DEFINITIVE_FAILURE_STATES,
@@ -497,7 +498,7 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
     if not sections:
         return "", stats
     fitted, budget_stats = fit_sections(
-        [{"entries": [f"## Cognee: about {os.path.basename(file_path)}"], "required": True}]
+        [{"entries": [_messages.header(f"about {os.path.basename(file_path)}")], "required": True}]
         + sections
         + [
             {

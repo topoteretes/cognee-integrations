@@ -82,7 +82,7 @@ _ENTRYPOINT_SHAPE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _DESKTOP_ENTRYPOINTS = frozenset({"claude-desktop"})
 #: Shown once, at session start, before the first event is queued.
 NOTICE = (
-    "Cognee: this plugin now sends usage telemetry to Cognee. "
+    "Cognee · this plugin now sends usage telemetry to Cognee. "
     "Sent: an event when a session starts, resumes, is cleared or compacted, and when "
     "it ends, with the plugin version, the app running it, the operating system and "
     "Python version, local or cloud mode, which features are on, usage counts where the "
@@ -98,7 +98,7 @@ NOTICE = (
 #: Shown at session start while telemetry is off here and the running local
 #: server, started with telemetry on, still sends the SDK's events.
 SERVER_NOTE = (
-    "Cognee: telemetry is off for this plugin, but the local Cognee server (pid {pid}) "
+    "Cognee · telemetry is off for this plugin, but the local Cognee server (pid {pid}) "
     "was started with telemetry on and keeps sending the cognee SDK's usage events "
     "until it restarts. It stops on its own once every session using it has closed; "
     "the next session then starts it with telemetry off."

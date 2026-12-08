@@ -132,7 +132,7 @@ To target Cognee Cloud or a remote server instead, set `COGNEE_BASE_URL` and
 wins by default, and `export COGNEE_BACKEND=local` (or `=cloud`) flips a single
 terminal without touching the file; see
 [Which mode wins, and how to switch](integrations/claude-code/README.md#which-mode-wins-and-how-to-switch).
-On startup you should see a **"Cognee Memory Connected"** message.
+On startup you should see a **"Cognee · connected"** message.
 
 **3. Use Claude Code as usual**
 

@@ -53,6 +53,7 @@ ISOLATED_MODULES = (
     "_injection_ledger",
     "_context_record",
     "_adhoc",
+    "_messages",
     "_evidence",
     "_auto_memory",
     "_session_stats",

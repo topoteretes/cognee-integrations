@@ -820,8 +820,8 @@ When a newer version is published, the plugin surfaces it automatically:
 - **In-context status:** a short `⬆ Cognee update available <installed>→<latest>`
   segment appears in Cognee's status line (which Codex injects into the model's
   context) and disappears once you update.
-- **SessionStart:** a one-time note per new version — *"Cognee update available
-  1.0.3 → 1.1.0 — run `codex plugin marketplace upgrade cognee`."*
+- **SessionStart:** a one-time note per new version — *"Cognee · update available
+  · 1.0.3 → 1.1.0 (run `codex plugin marketplace upgrade cognee`)"*
 
 A background check in the idle watcher runs **at most once per day** and fetches a
 single public file — the plugin manifest on `main`, via `raw.githubusercontent.com`

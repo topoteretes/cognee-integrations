@@ -13,6 +13,7 @@ import os
 import sys
 from pathlib import Path
 
+import _messages
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from _plugin_common import is_observer_child
@@ -89,7 +90,7 @@ def main() -> int:
         return 0
 
     output = {
-        "systemMessage": "Cognee demo: Claude transcript context was emptied.",
+        "systemMessage": _messages.line("emptied Claude's transcript context", reason="demo"),
         "suppressOutput": True,
     }
     print(json.dumps(output))
