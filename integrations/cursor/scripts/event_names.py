@@ -349,6 +349,8 @@ EVENT_NAMES = {
     "hook:telemetry_send_failed": "telemetry.send_failed",
     "hook:telemetry_spawn_failed": "telemetry.spawn_failed",
     "exit-watcher:telemetry_send_failed": "exit_watcher.telemetry_send_failed",
+    # Written by hook_runner.py itself (stdlib only, so it spells the name out).
+    "hook_runner:hook_run": "runner.hook_run",
 }
 
 

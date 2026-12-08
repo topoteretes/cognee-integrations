@@ -309,6 +309,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:watcher_sigterm_failed` | `watcher.sigterm_failed` |
 | `hook:watcher_stop_unlink_failed` | `watcher.stop_unlink_failed` |
 | `hook:watcher_stop_write_failed` | `watcher.stop_write_failed` |
+| `hook_runner:hook_run` | `runner.hook_run` |
 | `idle-watcher:activity_read_failed` | `idle_watcher.activity_read_failed` |
 | `idle-watcher:bridge_failed` | `idle_watcher.bridge_failed` |
 | `idle-watcher:bridge_done` | `idle_watcher.bridge_done` |

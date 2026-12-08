@@ -12,6 +12,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
+  `hook_run` line per run: the hook and its tool, session and subagent, how long it
+  held Claude Code (counted from the first start, a re-exec into the plugin venv
+  included), how it ended, the line the user was shown or that it stayed silent, and
+  the full text added for Claude (cut at 64 KiB, and the record says so). It never
+  holds the prompt or the tool input, and it stays in the local log. The Codex and
+  Cursor runners do the same. Fields in `EVENTS.md` ("Hook runs").
+
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "No telemetry, no analytics". `Plugin Session Started` is sent when a session starts, resumes, is
