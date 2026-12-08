@@ -17,6 +17,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `hook_run` line per run: the hook, how long it took, how it ended, the line shown and
   the full text added for the model (cut at 64 KiB). Never the prompt or the tool input;
   it stays in the local log. Same runner as Claude Code.
+- **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
+  `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
+  on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
+  and its warm-up while the rest of coding memory keeps running.
 
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier

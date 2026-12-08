@@ -20,6 +20,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the full text added for Claude (cut at 64 KiB, and the record says so). It never
   holds the prompt or the tool input, and it stays in the local log. The Codex and
   Cursor runners do the same. Fields in `EVENTS.md` ("Hook runs").
+- **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
+  `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
+  on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
+  and its warm-up at session start while the rest of coding memory keeps running. The
+  other three switch the reads, edits and review features as they are added.
 
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
