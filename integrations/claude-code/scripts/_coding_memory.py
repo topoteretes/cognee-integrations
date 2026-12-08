@@ -99,6 +99,13 @@ def enabled() -> bool:
     return coding_memory_enabled()
 
 
+def lessons_enabled() -> bool:
+    """False when the user switched lessons off (``COGNEE_CODING_LESSONS``)."""
+    from config import coding_area_enabled
+
+    return coding_area_enabled("lessons")
+
+
 def agent() -> str:
     from _plugin_common import _PLUGIN_DIR
 
@@ -1983,9 +1990,10 @@ def deliver(session_key: str, query: str, cwd: str, *, force: bool = False) -> s
     One attempt per session: a completed lookup marks the session even when it
     found no lessons, so a dataset without lessons costs one listing, not one per
     prompt. A failed lookup (server down, timeout) is not marked and is retried on
-    the next prompt.
+    the next prompt. With lessons switched off nothing is marked either, so the
+    block comes on the first prompt after they are switched back on.
     """
-    if not session_key or not server_supported():
+    if not session_key or not lessons_enabled() or not server_supported():
         return ""
     if not force and read_state(session_key).get("delivered"):
         return ""
@@ -2022,6 +2030,8 @@ def last_request(session_key: str) -> str:
 def warm_lessons(project_cwd: str) -> int:
     """Fill the lesson cache in the background (SessionStart), so the first prompt
     only lists the dataset and fetches nothing. Returns the lessons cached."""
+    if not lessons_enabled():
+        return 0
     deadline = time.monotonic() + 60.0
     session_id, dataset = _session()
     if not dataset:

@@ -216,6 +216,22 @@ def coding_memory_enabled() -> bool:
     )
 
 
+#: Areas of coding memory with an off switch of their own, ``COGNEE_CODING_<AREA>``.
+CODING_AREAS = ("lessons", "reads", "edits", "review")
+
+
+def coding_area_enabled(area: str) -> bool:
+    """False when ``COGNEE_CODING_<AREA>`` switches this area off; unset means on.
+
+    Only the area's own switch: whether coding memory runs at all is
+    ``coding_memory_enabled``, which callers check as before.
+    """
+    if area not in CODING_AREAS:
+        raise ValueError("unknown coding-memory area: {!r}".format(area))
+    value = str(os.environ.get("COGNEE_CODING_" + area.upper(), "")).strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
 def get_session_id(config: dict, cwd: Optional[str] = None) -> str:
     """Resolve the Cognee session id for this launch.
 

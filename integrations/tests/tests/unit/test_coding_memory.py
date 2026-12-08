@@ -338,6 +338,31 @@ def test_a_failed_lookup_is_retried_on_the_next_prompt(cm, monkeypatch):
     assert cm.deliver(SESSION_KEY, "second", "/x") == "BLOCK"
 
 
+def test_switching_lessons_off_stops_the_block_and_the_warm_up(cm, monkeypatch):
+    monkeypatch.setattr(cm, "build_block", lambda q, cwd: "BLOCK")
+    monkeypatch.setattr(cm, "list_lessons", lambda *a, **k: pytest.fail("listed while off"))
+    monkeypatch.setenv("COGNEE_CODING_LESSONS", "off")
+    assert cm.deliver(SESSION_KEY, "first", "/x") == ""
+    assert cm.warm_lessons("/x") == 0
+    # Nothing was marked while off: the block comes once lessons are back on.
+    monkeypatch.delenv("COGNEE_CODING_LESSONS")
+    assert cm.deliver(SESSION_KEY, "second", "/x") == "BLOCK"
+
+
+def test_each_coding_area_has_its_own_off_switch(suite, isolated_modules, monkeypatch):
+    require_coding(suite)
+    config = isolated_modules(suite, "config")
+    for area in config.CODING_AREAS:
+        monkeypatch.delenv("COGNEE_CODING_" + area.upper(), raising=False)
+    assert all(config.coding_area_enabled(area) for area in config.CODING_AREAS)
+    for value in ("false", "0", "no", "OFF"):
+        monkeypatch.setenv("COGNEE_CODING_READS", value)
+        assert not config.coding_area_enabled("reads")
+        assert config.coding_area_enabled("lessons")
+    with pytest.raises(ValueError):
+        config.coding_area_enabled("writes")
+
+
 def test_build_block_lists_lessons_of_this_project_and_renders(
     cm, suite, isolated_modules, monkeypatch, repo
 ):
