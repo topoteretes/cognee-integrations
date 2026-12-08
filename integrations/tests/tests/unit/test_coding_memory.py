@@ -336,9 +336,15 @@ def test_lesson_documents_parse_headers_title_and_statement(cm):
 # -- Delivery -------------------------------------------------------------------------
 
 
+def _block(text):
+    return lambda q, cwd: (text, {"lesson_ids": []})
+
+
 def test_the_block_is_given_once_per_session_and_again_after_compaction(cm, monkeypatch):
     calls = []
-    monkeypatch.setattr(cm, "build_block", lambda q, cwd: calls.append(q) or "BLOCK")
+    monkeypatch.setattr(
+        cm, "build_block_with_lessons", lambda q, cwd: calls.append(q) or _block("BLOCK")(q, cwd)
+    )
     assert cm.deliver(SESSION_KEY, "first", "/x") == "BLOCK"
     assert cm.deliver(SESSION_KEY, "second", "/x") == ""
     cm.reset_delivery(SESSION_KEY)
@@ -350,10 +356,43 @@ def test_a_failed_lookup_is_retried_on_the_next_prompt(cm, monkeypatch):
     def boom(q, cwd):
         raise TimeoutError("slow server")
 
-    monkeypatch.setattr(cm, "build_block", boom)
+    monkeypatch.setattr(cm, "build_block_with_lessons", boom)
     assert cm.deliver(SESSION_KEY, "first", "/x") == ""
-    monkeypatch.setattr(cm, "build_block", lambda q, cwd: "BLOCK")
+    monkeypatch.setattr(cm, "build_block_with_lessons", _block("BLOCK"))
     assert cm.deliver(SESSION_KEY, "second", "/x") == "BLOCK"
+
+
+def test_a_delivered_block_logs_its_lessons_by_id_and_never_their_text(cm, monkeypatch):
+    """The block is the only delivery on a cold lesson cache and after a
+    compaction: its event names the lessons, as the start and prompt lists do."""
+    logged = []
+    monkeypatch.setattr(cm, "hook_log", lambda event, detail=None: logged.append((event, detail)))
+    lessons = [
+        {"data_id": "id-1", "body": "Totals are rounded half up.", "session_id": "s"},
+        {"data_id": "id-2", "body": "Run the unit suite first.", "session_id": "s"},
+    ]
+    monkeypatch.setattr(cm, "list_lessons", lambda *a, **k: ("ds-1", [dict(x) for x in lessons]))
+    monkeypatch.setattr(cm, "recall_passages", lambda *a: [x["body"] for x in lessons])
+    monkeypatch.setattr(cm, "project_scope", lambda *a: [])
+    monkeypatch.setattr(cm, "git_root", lambda cwd: "")
+
+    block = cm.deliver(SESSION_KEY, "rounding", "/x", force=True)
+    assert "Totals are rounded half up." in block
+    assert logged == [
+        (
+            "coding_block_delivered",
+            {
+                "chars": len(block),
+                "force": True,
+                "available": 2,
+                "selected": 2,
+                "delivered": 2,
+                "full": 2,
+                "lesson_ids": ["id-1", "id-2"],
+            },
+        )
+    ]
+    assert "rounded" not in json.dumps(logged)
 
 
 def test_build_block_lists_lessons_of_this_project_and_renders(
