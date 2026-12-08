@@ -87,6 +87,10 @@ ISOLATED_MODULES = (
 #:     the observer tests opt back in.
 #:   - TELEMETRY_DISABLED=1: no test may post to the telemetry proxy or start
 #:     the detached flush; the telemetry tests opt back in with the post faked.
+#:   - CLAUDE_PLUGIN_OPTION_LOCAL_MODELS=true is Claude Code's local models
+#:     option: with no LLM chosen its SessionStart starts no local server, so
+#:     the tests that boot one choose this (the mock server has no LLM). The
+#:     tests of the no-LLM pause remove it.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -95,6 +99,7 @@ DETERMINISTIC_ENV = {
     "PYTHONIOENCODING": "utf-8",
     "COGNEE_LLM_OBSERVER": "false",
     "TELEMETRY_DISABLED": "1",
+    "CLAUDE_PLUGIN_OPTION_LOCAL_MODELS": "true",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's
@@ -142,7 +147,7 @@ def build_env(
         env["COGNEE_BASE_URL"] = service_url
         env.setdefault("COGNEE_PLATFORM_API_URL", service_url)
     if api_key is not None:
-        env["COGNEE_API_KEY"] = api_key
+        env[suite.api_key_env] = api_key
     if extra:
         env.update(extra)
     return env

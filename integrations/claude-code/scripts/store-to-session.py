@@ -25,6 +25,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(__file__))
 from _cloud_worker import enabled as cloud_enabled
 from _plugin_common import (
+    _api_key,
     append_warmup_entry,
     bump_save_counter,
     bump_turn_counter,
@@ -563,7 +564,7 @@ def _maybe_reingest_code_repo(payload: dict) -> None:
         outcome = reingest_if_changed(
             cwd,
             service_url,
-            os.environ.get("COGNEE_API_KEY", ""),
+            _api_key(),
             # A checkout indexed on Cognee Cloud has a graph built from a clone:
             # this server never saw it, and its URL is not this server's to pull.
             is_local_server=service_url_is_local(service_url),

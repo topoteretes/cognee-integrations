@@ -44,6 +44,7 @@ def tm(suite, isolated_modules, monkeypatch):
         "CLAUDE_CODE_ENTRYPOINT",
         "CLAUDE_CODE_DESKTOP_APP_VERSION",
         "COGNEE_SESSION_KEY",
+        "COGNEE_SESSION_REF",
         "COGNEE_BASE_URL",
         "COGNEE_SERVICE_URL",
         "COGNEE_BACKEND",
@@ -201,6 +202,7 @@ def test_nothing_is_queued_before_the_notice_or_for_the_session_that_shows_it(tm
     assert queued(tm) == [] and tm.spawned == []
     assert not (tm.Path.home() / ".cognee-plugin" / ".plugin_id").exists()
     monkeypatch.setenv("COGNEE_SESSION_KEY", "first-session")
+    monkeypatch.setenv("COGNEE_SESSION_REF", "first-session")
     assert tm.first_run_notice() == tm.NOTICE
     assert "TELEMETRY_DISABLED=1" in tm.NOTICE and "Never sent" in tm.NOTICE
     assert tm.first_run_notice() == ""  # once
@@ -517,6 +519,7 @@ def test_session_events_carry_flags_and_counters(tm, suite, monkeypatch):
     import _session_stats as stats
 
     monkeypatch.setenv("COGNEE_SESSION_KEY", "host-session-1")
+    monkeypatch.setenv("COGNEE_SESSION_REF", "host-session-1")
     stats.update("host-session-1", recalls=4, hits=3, saves=2)
     tm.session_started("resume")
     tm.session_ended("host-session-1")
@@ -543,6 +546,7 @@ def test_hosts_without_counters_still_send_both_events(tm, suite, monkeypatch):
     if suite.name == CLAUDE.name:
         pytest.skip("Claude Code keeps session counters")
     monkeypatch.setenv("COGNEE_SESSION_KEY", "host-session-1")
+    monkeypatch.setenv("COGNEE_SESSION_REF", "host-session-1")
     tm.session_started("startup")
     tm.session_ended("host-session-1")
     started, ended = (row["event"] for row in queued(tm))

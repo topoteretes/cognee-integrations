@@ -28,7 +28,7 @@ Explain the paths relevant to the question:
   logged, stored, sent as a query or uploaded. This covers explicit remember
   (`/cognee-remember`, `/cognee-handoff`) too, and no setting turns it off. Claude
   still sees the span in the live turn; a `--file` upload is sent unchanged.
-- Cloud calls go to `COGNEE_BASE_URL` using `COGNEE_API_KEY`; local mode uses a local
+- Cloud calls go to the configured server URL using the Cognee API key option (keys are plugin options, never read from the shell or `~/.cognee/.env`); local mode uses a local
   server. Cloud credit status comes from the Cognee platform API.
 - Usage telemetry goes to Cognee's telemetry endpoint, not to
   `COGNEE_BASE_URL`: an event when a session starts, resumes, is cleared or
