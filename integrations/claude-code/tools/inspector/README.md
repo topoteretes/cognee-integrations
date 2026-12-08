@@ -25,7 +25,7 @@ session of its process when that process named exactly one; an event from a proc
 that serves several sessions (the cloud worker) shows none. The hook filter narrows the page to one hook
 (for example `Stop`): its runs and the events those runs logged. Click a session id to show only that
 session, click a row to expand its details. An event that names lessons (the lists a
-session start and a prompt are given) shows their text under the row, read from the
+session start and a prompt are given, and the first-prompt block) shows their text under the row, read from the
 plugin's lesson cache. "Hide routine events" drops the plugin's
 bookkeeping events; "Errors only" keeps failures.
 

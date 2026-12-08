@@ -226,9 +226,9 @@ def _lesson(data_id: str) -> dict:
 
 
 def _lessons_of(detail) -> list[dict]:
-    """The lessons an event names: a ``lessons`` list of ids. Other events use the
-    same key for a count (``coding_lessons_warmed``), which names none."""
-    ids = detail.get("lessons") if isinstance(detail, dict) else None
+    """The lessons an event names: its ``lesson_ids`` (``coding_start_lessons``,
+    ``coding_prompt_lessons``, ``coding_block_delivered``)."""
+    ids = detail.get("lesson_ids") if isinstance(detail, dict) else None
     if not isinstance(ids, list):
         return []
     return [_lesson(data_id) for data_id in ids if isinstance(data_id, str)]

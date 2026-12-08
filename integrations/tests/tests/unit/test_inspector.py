@@ -271,11 +271,13 @@ def test_an_event_that_names_lessons_shows_their_text_from_the_cache(inspector):
         "# Session learning (session claude_x)\n\nTotals are rounded to two decimals.\n"
     )
     inspector.HOOK_LOG.write_text(
-        _hook("coding_start_lessons", {"shown": 2, "cached": 2, "lessons": ["id-1", "../x"]})
+        _hook("coding_start_lessons", {"delivered": 2, "lesson_ids": ["id-1", "../x"]})
+        + "\n"
+        + _hook("coding_block_delivered", {"chars": 90, "delivered": 1, "lesson_ids": ["id-1"]})
         + "\n"
         + _hook("coding_unit_captured", {"traces": 1})
         + "\n"
-        # Another event uses the same key for a count: it names no lessons.
+        # Other events have a ``lessons`` count: it names no lessons.
         + _hook("coding_lessons_warmed", {"lessons": 2, "graph_current": True})
         + "\n"
     )
@@ -285,5 +287,6 @@ def test_an_event_that_names_lessons_shows_their_text_from_the_cache(inspector):
         # An id is only ever a file name inside the cache directory.
         {"id": "x", "type": "", "text": "(not in the plugin's lesson cache)"},
     ]
+    assert [lesson["id"] for lesson in rows["coding_block_delivered"]["lessons"]] == ["id-1"]
     assert rows["coding_unit_captured"]["lessons"] == []
     assert rows["coding_lessons_warmed"]["lessons"] == []
