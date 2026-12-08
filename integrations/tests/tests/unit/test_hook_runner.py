@@ -33,7 +33,8 @@ from pathlib import Path
 
 import pytest
 from utils import host_launch as hl
-from utils.suites import ALL_SUITES
+from utils.hooklog import hook_events
+from utils.suites import ALL_SUITES, state_dir
 
 _RUNNER = hl.RUNNER
 
@@ -157,6 +158,168 @@ def test_script_runs_as_main_with_its_own_argv_and_utf8_stdio(host, temp_home, t
     assert out["argv"] == [str(script), "--stop"]
     assert out["prompt"] == prompt
     assert Path(out["runner"]).name == _RUNNER
+
+
+# --- the hook_run record in hook.log -------------------------------------------
+
+_PAYLOAD = {
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Read",
+    "session_id": "session-1",
+    "agent_id": "agent-7",
+    "prompt": "SENTINEL-PROMPT-6d1f",
+    "tool_input": {"file_path": "/repo/SENTINEL-PATH-6d1f/queue.py"},
+}
+
+
+def _runs(suite, home: Path) -> list[dict]:
+    return [detail for event, detail in hook_events(suite, home) if event == "hook_run"]
+
+
+def test_a_run_records_what_the_host_received(host, temp_home, tmp_path):
+    script = tmp_path / "inject-hook.py"
+    script.write_text(
+        "import json, sys\n"
+        "json.loads(sys.stdin.read())\n"
+        "print(json.dumps({'systemMessage': 'Cognee · 2 lessons for queue.py',\n"
+        "                  'hookSpecificOutput': {'hookEventName': 'PreToolUse',\n"
+        "                                         'additionalContext': 'Lessons:\\n- one'}}))\n",
+        encoding="utf-8",
+    )
+    result = _run_runner(host, temp_home, script, stdin=json.dumps(_PAYLOAD))
+    assert result.returncode == 0, result.stderr
+
+    [run] = _runs(host, temp_home)
+    assert run["script"] == "inject-hook.py"
+    assert (run["hook"], run["tool"], run["session"], run["agent_id"]) == (
+        "PreToolUse",
+        "Read",
+        "session-1",
+        "agent-7",
+    )
+    assert run["outcome"] == "ok"
+    assert isinstance(run["duration_ms"], int) and run["duration_ms"] >= 0
+    assert run["shown"] == "Cognee · 2 lessons for queue.py"
+    assert run["added_for_claude"] == "Lessons:\n- one"
+    assert run["added_chars"] == len("Lessons:\n- one")
+    assert not {"silent", "truncated", "reexec"} & set(run)
+    # The payload says which hook ran; what the user typed and what the tool read stay out.
+    log = (state_dir(host, temp_home) / "hook.log").read_text(encoding="utf-8")
+    assert "SENTINEL-PROMPT-6d1f" not in log and "SENTINEL-PATH-6d1f" not in log
+
+
+def test_a_hook_that_hands_back_nothing_is_recorded_as_silent(host, temp_home, tmp_path):
+    script = tmp_path / "quiet-hook.py"
+    script.write_text("import sys\nsys.stdin.read()\n", encoding="utf-8")
+    result = _run_runner(host, temp_home, script, "--stop", stdin=json.dumps(_PAYLOAD))
+    assert result.returncode == 0, result.stderr
+
+    [run] = _runs(host, temp_home)
+    assert run["silent"] is True
+    assert run["args"] == ["--stop"]
+    assert not {"shown", "added_for_claude", "decision"} & set(run)
+
+
+def test_exits_crashes_and_denials_are_recorded_with_their_outcome(host, temp_home, tmp_path):
+    exits = tmp_path / "exits.py"
+    exits.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    crashes = tmp_path / "crashes.py"
+    crashes.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    denies = tmp_path / "denies.py"
+    denies.write_text(
+        "import json\n"
+        "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',\n"
+        "    'permissionDecision': 'deny', 'permissionDecisionReason': 'read lines 1-200'}}))\n",
+        encoding="utf-8",
+    )
+    for script in (exits, crashes, denies):
+        _run_runner(host, temp_home, script)
+
+    by_script = {run["script"]: run for run in _runs(host, temp_home)}
+    assert (by_script["exits.py"]["outcome"], by_script["exits.py"]["exit_code"]) == ("exit", 3)
+    crash = by_script["crashes.py"]
+    assert crash["outcome"] == "crash" and "RuntimeError: boom" in crash["error"]
+    assert "crashes.py failed" in crash["shown"]  # the crash message the user saw
+    deny = by_script["denies.py"]
+    assert (deny["decision"], deny["reason"]) == ("deny", "read lines 1-200")
+
+
+def test_long_model_text_is_capped_and_says_so(host, temp_home, tmp_path):
+    script = tmp_path / "long-hook.py"
+    script.write_text(
+        "import json\n"
+        "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',\n"
+        "    'additionalContext': 'x' * 70000}}))\n",
+        encoding="utf-8",
+    )
+    _run_runner(host, temp_home, script)
+
+    [run] = _runs(host, temp_home)
+    assert run["added_chars"] == 70000
+    assert len(run["added_for_claude"]) == 65536
+    assert run["truncated"] == ["added_for_claude"]
+
+
+def test_plain_stdout_of_a_prompt_hook_is_recorded_as_model_text(host, temp_home, tmp_path):
+    script = tmp_path / "plain-hook.py"
+    script.write_text(
+        "import sys\nsys.stdin.read()\nprint('Relevant memory: one')\n", encoding="utf-8"
+    )
+    _run_runner(host, temp_home, script, stdin=json.dumps({"hook_event_name": "UserPromptSubmit"}))
+
+    [run] = _runs(host, temp_home)
+    assert run["added_for_claude"] == "Relevant memory: one"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.execv starts a new process on Windows")
+def test_a_reexec_keeps_stdin_whole_counts_from_the_first_start_and_records_once(
+    host, temp_home, tmp_path
+):
+    # What _plugin_common._reexec_into_venv does: the process image is replaced by
+    # the runner again, with the same pid and environment, before stdin is read.
+    script = tmp_path / "reexec-hook.py"
+    script.write_text(
+        "import json, os, sys, time\n"
+        "if os.environ.get('TEST_REEXECED') != '1':\n"
+        "    os.environ['TEST_REEXECED'] = '1'\n"
+        "    time.sleep(0.3)\n"
+        "    os.execv(sys.executable,\n"
+        "             [sys.executable, os.environ['COGNEE_HOOK_RUNNER'], *sys.argv])\n"
+        "payload = json.loads(sys.stdin.read())\n"
+        "print(json.dumps({'systemMessage': 'got ' + payload['hook_event_name']}))\n",
+        encoding="utf-8",
+    )
+    result = _run_runner(host, temp_home, script, stdin=json.dumps(_PAYLOAD))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.decode("utf-8")) == {"systemMessage": "got PreToolUse"}
+
+    [run] = _runs(host, temp_home)
+    assert run["reexec"] is True
+    assert run["duration_ms"] >= 300
+
+
+def test_a_start_mark_left_by_another_process_is_ignored(host, temp_home, tmp_path):
+    script = tmp_path / "quick-hook.py"
+    script.write_text("", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, str(host.scripts_dir / _RUNNER), str(script)],
+        input=b"{}",
+        env=_env(temp_home, COGNEE_HOOK_STARTED_AT="1:1000.0"),
+        capture_output=True,
+        timeout=60,
+    )
+    [run] = _runs(host, temp_home)
+    assert "reexec" not in run
+    assert run["duration_ms"] < 60_000
+
+
+def test_an_unwritable_log_never_fails_the_hook(host, temp_home, tmp_path):
+    (temp_home / ".cognee-plugin").write_text("not a directory", encoding="utf-8")
+    script = tmp_path / "ok-hook.py"
+    script.write_text("import json\nprint(json.dumps({'ok': True}))\n", encoding="utf-8")
+    result = _run_runner(host, temp_home, script)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.decode("utf-8")) == {"ok": True}
 
 
 # --- hooks.json, executed the way the host executes it -----------------------

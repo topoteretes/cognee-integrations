@@ -345,6 +345,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:watcher_sigterm_failed` | `watcher.sigterm_failed` |
 | `hook:watcher_stop_unlink_failed` | `watcher.stop_unlink_failed` |
 | `hook:watcher_stop_write_failed` | `watcher.stop_write_failed` |
+| `hook_runner:hook_run` | `runner.hook_run` |
 | `idle-watcher:activity_read_failed` | `idle_watcher.activity_read_failed` |
 | `idle-watcher:bridge_done` | `idle_watcher.bridge_done` |
 | `idle-watcher:bridge_error` | `idle_watcher.bridge_error` |
@@ -438,3 +439,25 @@ and allowlisted first token; neither event includes command text.
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
 
 `recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
+
+## Hook runs
+
+`runner.hook_run`: one record per hook run, written by `hook_runner.py` when the hook
+finishes, whatever its outcome. Its `detail`:
+
+- `script`, `args`: the hook script and its arguments (`--stop`).
+- `hook`, `tool`, `session`, `agent_id`, `agent_type`: from the hook's stdin payload,
+  when the hook read it. Never the prompt or the tool input.
+- `duration_ms`: from the first start of the hook process to its end, including a
+  re-exec into the plugin venv (`reexec: true`), not the interpreter's own start-up.
+- `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
+- What the host received: `shown` (the `systemMessage` the user saw),
+  `added_for_claude` and `added_chars` (the full `additionalContext`, or the plain
+  stdout of a SessionStart or UserPromptSubmit hook), `decision` and `reason` (a
+  `deny`, `ask` or `block` and the text that goes with it), `continue: false`, or
+  `silent: true` when the hook handed the host nothing. Output that is neither JSON nor
+  context is kept as `stdout`.
+- `truncated`: the fields cut at their cap (64 KiB for model text, 4 KiB for a line).
+
+The record stays in the local log and is never sent anywhere. A hook the host kills at
+its timeout leaves no record.

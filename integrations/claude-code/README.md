@@ -1487,6 +1487,17 @@ tail -f ~/.cognee-plugin/claude-code/exit-watcher.log
 tail -f ~/.cognee-plugin/claude-code/recall-audit.log
 ```
 
+Every hook run leaves one `hook_run` line in `hook.log`: which hook ran, how long it
+took, the line you were shown (or that it stayed silent) and the full text it added for
+Claude. To see only those:
+
+```bash
+grep '"event": "hook_run"' ~/.cognee-plugin/claude-code/hook.log | tail -5
+```
+
+The line holds neither your prompt nor a tool's input, and it is never sent anywhere.
+The fields are listed in [`EVENTS.md`](EVENTS.md#hook-runs).
+
 Every log is capped: when one passes `COGNEE_PLUGIN_LOG_MAX_BYTES` (default 20 MiB) it
 is rotated to `<name>.1` and started fresh, so a log is never bigger than twice
 the cap and the stretch just before a failure survives in the `.1` file. Set the
