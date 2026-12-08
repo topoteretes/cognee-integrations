@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""cognee-adhoc: run one check script from ``.cognee/adhoc/`` with a time limit.
+
+cognee-adhoc [--timeout SECONDS] <script> [args...]
+    Run a script that is in the checkout's .cognee/adhoc/, from the checkout's
+    root: .py with the checkout's .venv Python when there is one, else this
+    Python; .sh with bash. Stopped after SECONDS (COGNEE_ADHOC_TIMEOUT, default
+    120); a stopped script exits 124.
+cognee-adhoc --allow | --decline
+    The user's answer to the session-start question: add the allow rules to
+    .claude/settings.local.json, or not. Either answer is remembered.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import _adhoc
+
+
+def _command(root: str, script: Path) -> list:
+    if script.suffix == ".sh":
+        return ["bash"]
+    if script.suffix == ".py":
+        for venv in (
+            Path(root, ".venv", "bin", "python"),
+            Path(root, ".venv", "Scripts", "python.exe"),
+        ):
+            if venv.exists():
+                return [str(venv)]
+        return [sys.executable]
+    return []
+
+
+def _stop(process: subprocess.Popen) -> None:
+    """Stop the script and anything it started (its own process group on POSIX)."""
+    try:
+        if os.name == "nt":
+            process.kill()
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # it ended on its own meanwhile
+    process.wait()
+
+
+def run(root: str, name: str, args: list, timeout: float) -> int:
+    folder = (Path(root) / _adhoc.ADHOC).resolve()
+    script = Path(name) if Path(name).exists() else folder / name
+    script = script.resolve()
+    command = _command(root, script)
+    if folder not in script.parents or not script.is_file() or not command:
+        print(f"cognee-adhoc: {name} is not a .py or .sh script in {folder}", file=sys.stderr)
+        return 2
+    try:
+        _adhoc.ensure_excluded(root)
+    except Exception:
+        pass  # not a git checkout: nothing to exclude from
+    process = subprocess.Popen(
+        [*command, str(script), *args], cwd=root, start_new_session=os.name != "nt"
+    )
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop(process)
+        print(f"cognee-adhoc: {script.name} stopped after {timeout:g} s", file=sys.stderr)
+        return 124
+
+
+def answer(root: str, allow: bool) -> int:
+    try:
+        _adhoc.ensure_excluded(root)
+        if allow:
+            _adhoc.add_allow_rules(root)
+        _adhoc.record_decision(root, "allowed" if allow else "declined")
+    except Exception as exc:
+        print(f"cognee-adhoc: the answer was not saved: {exc}", file=sys.stderr)
+        return 1
+    if allow:
+        print("Check scripts in .cognee/adhoc/ now run without a permission prompt.")
+    else:
+        print("Check scripts will ask for permission each time; not asked again here.")
+    return 0
+
+
+def main(argv: list) -> int:
+    root = _adhoc.git_root(os.getcwd()) or os.getcwd()
+    if argv[:1] in (["--allow"], ["--decline"]):
+        return answer(root, argv[0] == "--allow")
+    try:
+        timeout = float(os.environ.get("COGNEE_ADHOC_TIMEOUT") or 120)
+        if argv[:1] == ["--timeout"]:
+            timeout, argv = float(argv[1]), argv[2:]
+    except (IndexError, ValueError):
+        argv = []
+    if not argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return run(root, argv[0], argv[1:], timeout)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

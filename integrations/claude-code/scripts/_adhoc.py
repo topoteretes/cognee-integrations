@@ -1,0 +1,114 @@
+"""Check scripts: throwaway scripts Cognee's subagents run from ``.cognee/adhoc/``.
+
+The folder is kept out of git through ``info/exclude``. ``cognee-adhoc`` runs one
+script with a time limit, through a launcher at a fixed path: the plugin's own path
+changes with each version, and a permission rule names the exact command. Whether
+check scripts may run without a permission prompt is asked once per checkout, and
+the answer is remembered here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shlex
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+ADHOC = Path(".cognee") / "adhoc"
+EXCLUDE_LINE = "/.cognee/adhoc/"
+
+
+def _state_dir() -> Path:
+    return Path.home() / ".cognee-plugin" / "claude-code"
+
+
+def launcher() -> Path:
+    return _state_dir() / "bin" / "cognee-adhoc"
+
+
+def _git(root: str, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, text=True, timeout=5, check=True
+    )
+    return result.stdout.strip()
+
+
+def git_root(cwd: str) -> str:
+    """The checkout containing ``cwd``, or "" outside git."""
+    try:
+        return os.path.normpath(_git(cwd, "rev-parse", "--show-toplevel"))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def ensure_excluded(root: str) -> None:
+    """Add ``/.cognee/adhoc/`` to the checkout's ``info/exclude`` once (worktrees too)."""
+    path = Path(root) / _git(root, "rev-parse", "--git-path", "info/exclude")
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if EXCLUDE_LINE in text.splitlines():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(("\n" if text and not text.endswith("\n") else "") + EXCLUDE_LINE + "\n")
+
+
+def install_launcher(script: str) -> Path:
+    """Point the fixed launcher at this plugin's ``cognee-adhoc.py``; rewrite only on change."""
+    path = launcher()
+    body = (
+        "#!/bin/sh\n"
+        "# Written by the Cognee plugin at session start: runs this version's cognee-adhoc.\n"
+        f"S={shlex.quote(script)}\n"
+        'command -v python3 >/dev/null 2>&1 && exec python3 "$S" "$@"\n'
+        'exec python "$S" "$@"\n'
+    )
+    if not path.exists() or path.read_text(encoding="utf-8") != body:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+    return path
+
+
+def allow_rules(root: str) -> list:
+    """Run the launcher, and write files under the checkout's ``.cognee/adhoc/``."""
+    folder = Path(root, ADHOC).as_posix()
+    return [f"Bash({launcher()} *)", f"Edit(/{folder}/**)"]  # "//" = absolute path
+
+
+def add_allow_rules(root: str) -> Path:
+    """Add the rules to ``<root>/.claude/settings.local.json``, keeping everything else."""
+    path = Path(root) / ".claude" / "settings.local.json"
+    settings = json.loads(path.read_text(encoding="utf-8") or "{}") if path.exists() else {}
+    allow = settings.setdefault("permissions", {}).setdefault("allow", [])
+    allow.extend(rule for rule in allow_rules(root) if rule not in allow)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".settings.local-")
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(settings, stream, indent=2)
+        stream.write("\n")
+    os.replace(temporary, path)
+    return path
+
+
+def _decision_path(root: str) -> Path:
+    digest = hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16]
+    return _state_dir() / "adhoc" / f"{digest}.json"
+
+
+def decision(root: str) -> str:
+    """``allowed``, ``declined``, or "" when the user was not asked yet."""
+    try:
+        return str(json.loads(_decision_path(root).read_text(encoding="utf-8"))["decision"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def record_decision(root: str, value: str) -> None:
+    path = _decision_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    path.write_text(json.dumps({"root": root, "decision": value, "at": stamp}), encoding="utf-8")

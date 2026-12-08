@@ -574,6 +574,15 @@ permission while coding mode is on.
 delays the send, never the session. Events are logged as `coding.*` (see `EVENTS.md`); state is in
 `~/.cognee-plugin/claude-code/coding/`.
 
+**Check scripts.** Cognee's subagents test changes with short throwaway scripts in
+`.cognee/adhoc/`, which the plugin adds to `.git/info/exclude` so git never lists them. They run
+through `~/.cognee-plugin/claude-code/bin/cognee-adhoc <script>`, which stops a script after 120
+seconds (`--timeout`, `COGNEE_ADHOC_TIMEOUT`). In the first session in a repository, Claude asks
+once whether they may run without a permission prompt. A yes adds two allow rules to the
+repository's `.claude/settings.local.json` (run that command; write files under `.cognee/adhoc/`),
+which let Claude and its subagents run any script there without asking; remove the two rules to
+undo it. A no is remembered too, and each script then asks for permission as usual.
+
 ## Hooks
 
 | Hook | Behavior |

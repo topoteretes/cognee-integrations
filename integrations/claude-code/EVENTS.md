@@ -44,6 +44,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:users_me_lookup_failed` | `config.users_me_lookup_failed` |
 | `hook:activity_log_write_failed` | `activity.log_write_failed` |
 | `hook:activity_touch_failed` | `activity.touch_failed` |
+| `hook:adhoc_offer_failed` | `adhoc.offer_failed` |
+| `hook:adhoc_offered` | `adhoc.offered` |
 | `hook:agent_lifecycle_error` | `agent.lifecycle_error` |
 | `hook:agent_lifecycle_unsupported` | `agent.lifecycle_unsupported` |
 | `hook:agent_register_failed` | `agent.register_failed` |
