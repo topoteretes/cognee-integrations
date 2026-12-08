@@ -1,7 +1,7 @@
 """sync-session-to-graph.py run from the agent's shell, outside any hook.
 
 ``cognee-forget.sh sync`` and the cognee-sync skill run the sync from Claude
-Code's Bash tool: no hook payload on stdin and no ``COGNEE_SESSION_KEY``. The
+Code's Bash tool: no hook payload on stdin and no ``COGNEE_SESSION_REF``. The
 sync must still find the launch it belongs to (the way ``switch-dataset.py``
 does) instead of minting a fresh session id — in cloud mode that empty key
 reached ``session_dir("")`` and the command died with ``unsafe session id``
@@ -34,7 +34,7 @@ def test_shell_sync_resolves_the_live_launch(suite, hook_module, monkeypatch):
         monkeypatch.setattr(module, "hook_log", lambda *a, **k: None)
 
     # The launch as SessionStart left it; the shell only carries Claude's own id.
-    monkeypatch.delenv("COGNEE_SESSION_KEY", raising=False)
+    monkeypatch.delenv("COGNEE_SESSION_REF", raising=False)
     monkeypatch.delenv("COGNEE_SESSION_ID", raising=False)
     monkeypatch.delenv("COGNEE_SYNC_SESSION_ID", raising=False)
     monkeypatch.delenv("COGNEE_SYNC_DATASET", raising=False)
@@ -57,4 +57,5 @@ def test_shell_sync_resolves_the_live_launch(suite, hook_module, monkeypatch):
     sync.main()  # must not raise
 
     assert requested == [("a", session_id, "manual")]
-    assert os.environ["COGNEE_SESSION_KEY"] == HOST
+    # Claude Code names the launch COGNEE_SESSION_REF (SDK-1411).
+    assert os.environ["COGNEE_SESSION_REF"] == HOST
