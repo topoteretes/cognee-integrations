@@ -167,28 +167,106 @@ def test_new_lessons_are_full_lines_and_known_ones_a_reference(cl, monkeypatch):
     assert len(reference) == len("- ") + cl.REFERENCE_CHARS + len(" (shown earlier)")
 
 
-def test_the_event_log_names_the_lessons_offered_by_id_and_never_their_text(cl, monkeypatch):
-    """A log line says which lessons a prompt or a session start was given, so a
-    reader can look them up; the statements stay out of the log."""
+def test_the_event_log_names_the_lessons_delivered_by_id_and_never_their_text(cl, monkeypatch):
+    """A log line says which lessons a session start or a prompt put into the
+    context, so a reader can look them up; the statements stay out of the log."""
     logged = []
     monkeypatch.setattr(cl, "hook_log", lambda event, detail=None: logged.append((event, detail)))
     store(cl, monkeypatch, [pricing(3), pricing(2)])
 
-    cl.for_prompt(SESSION_KEY, "pricing totals", cl.cwd, deadline())
+    items = cl.for_prompt(SESSION_KEY, "pricing totals", cl.cwd, deadline())
+    assert logged == []  # the hook logs the prompt's lessons once it knows which fit
+    cl.log_prompt_lessons(items, items)
     assert logged == [
-        ("coding_prompt_lessons", {"shown": 2, "full": 2, "lessons": ["id-3", "id-2"]})
+        (
+            "coding_prompt_lessons",
+            {
+                "available": 2,
+                "selected": 2,
+                "delivered": 2,
+                "full": 2,
+                "lesson_ids": ["id-3", "id-2"],
+            },
+        )
     ]
     logged.clear()
     cl.at_session_start(SESSION_KEY, cl.cwd)
     assert logged == [
-        ("coding_start_lessons", {"shown": 2, "cached": 2, "lessons": ["id-3", "id-2"]})
+        (
+            "coding_start_lessons",
+            {
+                "available": 2,
+                "selected": 2,
+                "delivered": 2,
+                "full": 2,
+                "lesson_ids": ["id-3", "id-2"],
+            },
+        )
     ]
     assert "rounded" not in json.dumps(logged)
 
     logged.clear()
     store(cl, monkeypatch, [pricing(3)], recalled=[])
-    assert cl.for_prompt(SESSION_KEY, "kubernetes ingress", cl.cwd, deadline()) == []
-    assert logged == []  # nothing offered, nothing logged
+    nothing = cl.for_prompt(SESSION_KEY, "kubernetes ingress", cl.cwd, deadline())
+    assert nothing == []
+    cl.log_prompt_lessons(nothing, [])
+    assert logged == []  # nothing selected, nothing logged
+
+
+def test_the_prompt_event_names_only_the_lessons_that_fit(cl, monkeypatch):
+    """The hook cuts lesson lines to fit its size limit after ``for_prompt``:
+    the event counts the cut ones as selected, never as delivered."""
+    logged = []
+    monkeypatch.setattr(cl, "hook_log", lambda event, detail=None: logged.append((event, detail)))
+    store(cl, monkeypatch, [pricing(3), pricing(2), pricing(1)])
+    cl.mark_shown(SESSION_KEY, [pricing(2)])
+    items = cl.for_prompt(SESSION_KEY, "pricing totals", cl.cwd, deadline())
+    assert [item["full"] for item in items] == [True, False, True]
+
+    cl.log_prompt_lessons(items, items[:2])
+    assert logged == [
+        (
+            "coding_prompt_lessons",
+            {
+                "available": 3,
+                "selected": 3,
+                "delivered": 2,
+                "full": 1,
+                "lesson_ids": ["id-3", "id-2"],
+            },
+        )
+    ]
+
+
+def test_a_start_lesson_too_long_to_fit_is_dropped_with_its_line(cl, monkeypatch):
+    """The cap skips a line that does not fit and keeps shorter ones after it:
+    the lessons marked shown and logged are the ones whose lines were printed."""
+    logged = []
+    monkeypatch.setattr(cl, "hook_log", lambda event, detail=None: logged.append((event, detail)))
+    lessons = [
+        lesson(f"Lesson {n}: " + "x" * (690 if n < 3 else 90), date=f"2026-11-{10 - n:02d}")
+        | {"data_id": f"id-{n}"}
+        for n in range(5)
+    ]
+    store(cl, monkeypatch, lessons)
+    listed = cl.at_session_start(SESSION_KEY, cl.cwd)
+
+    lines = listed["context"].splitlines()[1:]
+    printed = [line[len("- Lesson ") :].split(":")[0] for line in lines]
+    assert printed == ["0", "1", "3", "4"]  # lesson 2 did not fit, 3 and 4 still did
+    message = listed["message"].splitlines()[1:]
+    assert [line.split(":")[0] for line in message] == [f"- Lesson {n}" for n in printed]
+    assert logged[-1] == (
+        "coding_start_lessons",
+        {
+            "available": 5,
+            "selected": 5,
+            "delivered": 4,
+            "full": 4,
+            "lesson_ids": ["id-0", "id-1", "id-3", "id-4"],
+        },
+    )
+    assert cl._shown(SESSION_KEY)["ids"] == ["id-0", "id-1", "id-3", "id-4"]
 
 
 def test_a_lesson_of_the_first_prompt_block_counts_as_shown(cl, monkeypatch):
@@ -433,6 +511,12 @@ def coding(lookup, monkeypatch, lines: list, full=None) -> types.SimpleNamespace
     stub.mark_shown = lambda key, lessons=(), **k: stub.marked.extend(
         lesson["data_id"] for lesson in lessons
     )
+    stub.logged = []
+
+    def ids(chosen):
+        return [item["lesson"]["data_id"] for item in chosen]
+
+    stub.log_prompt_lessons = lambda items, kept: stub.logged.append((ids(items), ids(kept)))
     monkeypatch.setitem(sys.modules, "_coding_lessons", stub)
     return stub
 
@@ -459,6 +543,7 @@ def test_a_later_prompt_gets_recall_and_its_lessons(lookup, monkeypatch):
     assert "Lesson-Type: state" not in context
     # Only what was printed in full is remembered as shown.
     assert stub.marked == ["id-0"]
+    assert stub.logged == [(["id-0", "id-1"], ["id-0", "id-1"])]
     assert run.detail("context_lookup_hit")["lessons"] == 2
 
 
@@ -488,6 +573,8 @@ def test_lessons_over_the_budget_are_left_out_and_counted(lookup, monkeypatch):
     assert kept == lines[: len(kept)]  # the most relevant ones stay
     assert f"; lessons {len(kept)} ({5 - len(kept)} left out to fit)" in context.splitlines()[0]
     assert stub.marked == [f"id-{n}" for n in range(len(kept))]
+    # The event is logged after the fit: the lines cut are selected, not delivered.
+    assert stub.logged == [([f"id-{n}" for n in range(5)], [f"id-{n}" for n in range(len(kept))])]
     assert len(json.dumps(run.output)) + 1 <= 1024
 
 

@@ -371,4 +371,6 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 
 - `capture.trace_skipped_low_signal`: cloud trace omitted as low signal; counted in stats.
 
+`coding.block_delivered`: the lessons block put into the agent's context on the first prompt (again after a compaction), `{chars, force, available, selected, delivered, full, lesson_ids}`: `available` lessons to pick from, `selected` how many were picked, `delivered` how many of those reached the context, `full` how many were printed in full (all of them, in the block) and `lesson_ids` the ids of the delivered lessons. Ids only: a lesson's text stays in the lesson cache.
+
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line (`logo_exact` is added for the ChatGPT app's credit: whether its icon was copied exactly). Only a credit on an injected turn is counted. Logged when either is true.

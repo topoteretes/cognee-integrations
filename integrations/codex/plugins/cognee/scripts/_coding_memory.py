@@ -2004,16 +2004,46 @@ def project_scope(dataset: str, session_id: str, cwd: str) -> list:
         return []
 
 
+def lesson_ids(lessons: list) -> list:
+    """The stored document ids of these lessons, for the event log."""
+    return [str(lesson.get("data_id") or "") for lesson in lessons if lesson.get("data_id")]
+
+
+def lessons_event(available: int, selected: int, delivered: list, full: int) -> dict:
+    """The fields of every event that puts lessons into the agent's context
+    (``coding_start_lessons``, ``coding_prompt_lessons``, ``coding_block_delivered``).
+
+    ``available``: the lessons there were to pick from; ``selected``: how many
+    were picked, before anything was cut to fit; ``delivered``: of those, how
+    many reached the context; ``full``: of those, how many were printed in full
+    (the rest are "shown earlier" references); ``lesson_ids``: the delivered
+    lessons. Ids only: a lesson's text stays in the lesson cache.
+    """
+    return {
+        "available": available,
+        "selected": selected,
+        "delivered": len(delivered),
+        "full": full,
+        "lesson_ids": lesson_ids(delivered),
+    }
+
+
 def build_block(query: str, cwd: str) -> str:
     """The memory block for ``query``; "" when there is nothing to show or on any error."""
+    return build_block_with_lessons(query, cwd)[0]
+
+
+def build_block_with_lessons(query: str, cwd: str) -> tuple:
+    """``(block, fields)``: the block of ``build_block`` and the ``lessons_event``
+    fields of the lessons it prints (all of them, in full)."""
     deadline = time.monotonic() + DELIVERY_BUDGET_SECONDS
     session_id, dataset = _session()
     if not dataset:
-        return ""
+        return "", lessons_event(0, 0, [], 0)
     project = project_scope(dataset, session_id, cwd)
     dataset_id, lessons = list_lessons(dataset, project, deadline)
     if not lessons:
-        return ""
+        return "", lessons_event(0, 0, [], 0)
     recalled = recall_passages(query, dataset, dataset_id, deadline) if query.strip() else []
     # The repository root, from this call's cwd: git prints root-relative paths
     # from there, as lessons name them (cwd can change mid-session: no cache).
@@ -2044,7 +2074,9 @@ def build_block(query: str, cwd: str) -> str:
             if item["session_id"] and item["session_id"] != session_id
         }
     )
-    return render_block(dataset, max(1, sessions), chosen, root, in_git, line_for)
+    block = render_block(dataset, max(1, sessions), chosen, root, in_git, line_for)
+    shown = chosen if block else []
+    return block, lessons_event(len(lessons), len(chosen), shown, len(shown))
 
 
 def deliver(session_key: str, query: str, cwd: str, *, force: bool = False) -> str:
@@ -2060,7 +2092,7 @@ def deliver(session_key: str, query: str, cwd: str, *, force: bool = False) -> s
     if not force and read_state(session_key).get("delivered"):
         return ""
     try:
-        block = build_block(query, cwd)
+        block, lessons = build_block_with_lessons(query, cwd)
     except Exception as exc:
         hook_log("coding_delivery_failed", {"error": str(exc)[:200]})
         return ""
@@ -2068,7 +2100,7 @@ def deliver(session_key: str, query: str, cwd: str, *, force: bool = False) -> s
         if state.acquired:
             state.data["delivered"] = True
             state.save()
-    hook_log("coding_block_delivered", {"chars": len(block), "force": force})
+    hook_log("coding_block_delivered", {"chars": len(block), "force": force, **lessons})
     return block
 
 

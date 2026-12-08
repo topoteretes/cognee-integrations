@@ -186,16 +186,16 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
     try:
         dataset, _, lessons = _project_lessons(cwd, deadline, 0)
         if not lessons:
-            hook_log("coding_start_lessons", {"shown": 0, "cached": 0})
+            hook_log("coding_start_lessons", _coding_memory.lessons_event(0, 0, [], 0))
             return {}
         # No query: after the baseline and the pitfalls, the newest lessons.
-        chosen = ranked(lessons, [lesson["body"] for lesson in lessons])[:MAX_LESSONS]
-        line_for = _line_for(cwd, chosen, deadline)
-        lines = _coding_memory._cap_lines(
-            [line_for(lesson) for lesson in chosen], _coding_memory.LESSON_LINES_CAP
-        )
-        chosen = chosen[: len(lines)]
+        selected = ranked(lessons, [lesson["body"] for lesson in lessons])[:MAX_LESSONS]
+        chosen, lines = _cap_pairs(selected, _line_for(cwd, selected, deadline))
         if not lines:
+            hook_log(
+                "coding_start_lessons",
+                _coding_memory.lessons_event(len(lessons), len(selected), [], 0),
+            )
             return {}
         head = (
             "Cognee lessons for this project (%d of %d, from earlier sessions in the %s dataset)"
@@ -215,7 +215,7 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
         mark_shown(session_key, chosen, at_start=True)
         hook_log(
             "coding_start_lessons",
-            {"shown": len(lines), "cached": len(lessons), "lessons": _ids(chosen)},
+            _coding_memory.lessons_event(len(lessons), len(selected), chosen, len(chosen)),
         )
         return {
             "context": "\n".join([head + ". Check them before exploring:", *lines]),
@@ -228,16 +228,53 @@ def at_session_start(session_key: str, cwd: str, budget: float = START_BUDGET_SE
         return {}
 
 
-def _ids(lessons: list) -> list:
-    """The stored document ids of these lessons, for the event log."""
-    return [str(lesson.get("data_id") or "") for lesson in lessons if lesson.get("data_id")]
+def _cap_pairs(lessons: list, line_for) -> tuple:
+    """``(lessons, lines)`` that fit ``LESSON_LINES_CAP``, in order and still paired.
+
+    A line that does not fit is skipped and a later, shorter one may still fit,
+    as ``_coding_memory._cap_lines`` does; the lessons are dropped with their
+    lines, so the list printed, the lessons marked shown and the event log agree.
+    """
+    kept, lines, used = [], [], 0
+    for lesson in lessons:
+        line = line_for(lesson)
+        if used + len(line) + 1 > _coding_memory.LESSON_LINES_CAP:
+            continue
+        kept.append(lesson)
+        lines.append(line)
+        used += len(line) + 1
+    return kept, lines
+
+
+class PromptLessons(list):
+    """The items of ``for_prompt``; ``available`` is how many lessons it picked from."""
+
+    available = 0
+
+
+def log_prompt_lessons(items: list, kept: list) -> None:
+    """``coding_prompt_lessons`` for one prompt: ``items`` as ``for_prompt``
+    returned them, ``kept`` those whose line is in the injected context (the hook
+    fits every section into its size limit after ``for_prompt``)."""
+    if not items:
+        return
+    hook_log(
+        "coding_prompt_lessons",
+        _coding_memory.lessons_event(
+            getattr(items, "available", len(items)),
+            len(items),
+            [item["lesson"] for item in kept],
+            sum(1 for item in kept if item["full"]),
+        ),
+    )
 
 
 def for_prompt(session_key: str, prompt: str, cwd: str, deadline: float) -> list:
     """The prompt's lessons as ``{"lesson", "line", "full"}``, most relevant first.
 
     ``full`` lines carry the statement and its markers; a lesson the session
-    already holds is a reference line. [] when no lesson is relevant.
+    already holds is a reference line. [] when no lesson is relevant. The hook
+    logs them (``log_prompt_lessons``) once it knows which fit its size limit.
     """
     if not prompt.strip() or not _coding_memory.server_supported():
         return []
@@ -251,19 +288,14 @@ def for_prompt(session_key: str, prompt: str, cwd: str, deadline: float) -> list
         shown = _shown(session_key)
         new = [lesson for lesson in chosen if not already_shown(lesson, shown)]
         line_for = _line_for(cwd, new, deadline) if new else None
-        if chosen:
-            # Ids only, like the session-start list: a log line names which lessons
-            # were offered, and their text stays in the lesson cache.
-            hook_log(
-                "coding_prompt_lessons",
-                {"shown": len(chosen), "full": len(new), "lessons": _ids(chosen)},
-            )
-        return [
+        items = PromptLessons(
             {"lesson": lesson, "line": line_for(lesson), "full": True}
             if any(lesson is item for item in new)
             else {"lesson": lesson, "line": reference_line(lesson), "full": False}
             for lesson in chosen
-        ]
+        )
+        items.available = len(lessons)
+        return items
     except Exception as exc:
         hook_log("coding_prompt_lessons_failed", {"error": str(exc)[:200]})
         return []

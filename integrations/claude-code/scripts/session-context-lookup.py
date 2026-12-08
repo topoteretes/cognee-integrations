@@ -1172,6 +1172,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             reserved_lessons, _lessons_segment(lessons_kept, len(lesson_lines) - lessons_kept), 1
         )
         _coding_lessons.mark_shown(_key, [i["lesson"] for i in kept_lessons if i["full"]])
+        _coding_lessons.log_prompt_lessons(prompt_lessons, kept_lessons)
     full_context = actual_header + full_context[len(full_context.split("\n", 1)[0]) :]
     if reserved_instruction and reserved_instruction in full_context:
         # Only what survived the budget and the dedupe was injected on this turn.

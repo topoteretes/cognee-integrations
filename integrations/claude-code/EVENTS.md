@@ -385,8 +385,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:auto_review_started` | `code_review.auto_started` |
 | `hook:coding_lessons_mark_failed` | `coding.lessons_mark_failed` |
 | `hook:coding_prompt_lessons_failed` | `coding.prompt_lessons_failed` |
-| `hook:coding_start_lessons` | `coding.start_lessons` |
 | `hook:coding_prompt_lessons` | `coding.prompt_lessons` |
+| `hook:coding_start_lessons` | `coding.start_lessons` |
 | `hook:coding_start_lessons_failed` | `coding.start_lessons_failed` |
 | `hook:code_review_notice_deferred` | `code_review.notice_deferred` |
 | `hook:code_review_notice_failed` | `code_review.notice_failed` |
@@ -443,5 +443,7 @@ Bash capture decisions contain only host session identity and `captured`,
 not server acknowledgement. Self skips log an allowlisted `first_token` and
 `plugin_path`, `plugin_script` or `cognee_cli` reason. Low-signal skips log the tool
 and allowlisted first token; neither event includes command text.
+
+`coding.start_lessons`, `coding.prompt_lessons`, `coding.block_delivered`: lessons put into the agent's context by the session-start list, a prompt's list and the first-prompt block (again after a compaction). Each carries `{available, selected, delivered, full, lesson_ids}`: `available` lessons to pick from, `selected` how many were picked before anything was cut to fit, `delivered` how many of those reached the context, `full` how many of those were printed in full (the rest are "shown earlier" references) and `lesson_ids` the ids of the delivered lessons. Ids only: a lesson's text stays in the lesson cache. `coding.block_delivered` also carries `{chars, force}`.
 
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
