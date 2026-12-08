@@ -51,6 +51,7 @@ ISOLATED_MODULES = (
     "_recall_prompt",
     "_injection_budget",
     "_injection_ledger",
+    "_context_record",
     "_evidence",
     "_auto_memory",
     "_session_stats",
