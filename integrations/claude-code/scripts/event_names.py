@@ -424,6 +424,7 @@ EVENT_NAMES = {
     "hook:coding_unit_drained": "coding.unit_drained",
     # Written by hook_runner.py itself (stdlib only, so it spells the name out).
     "hook_runner:hook_run": "runner.hook_run",
+    "context-record:failed": "context_record.failed",
 }
 
 

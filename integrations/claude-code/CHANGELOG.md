@@ -25,6 +25,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
   and its warm-up at session start while the rest of coding memory keeps running. The
   other three switch the reads, edits and review features as they are added.
+- **A record of what each context has read (SDK-2022).** In coding mode, each `Read`
+  adds the file and the lines it returned to a record kept per context: the main
+  conversation and each subagent apart (`sessions/<id>/contexts/` in the state dir).
+  A compaction or `/clear` empties the main conversation's record; subagents keep
+  theirs. The record also holds the lessons a context received. It keeps paths, line
+  numbers and lesson ids, never content; the later reads, lessons and edits features
+  read it.
 
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
