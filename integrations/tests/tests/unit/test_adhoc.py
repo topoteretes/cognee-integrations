@@ -1,0 +1,109 @@
+"""Check scripts in ``.cognee/adhoc/`` and ``cognee-adhoc`` (SDK-2022), Claude Code only."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+
+import pytest
+from utils.suites import state_dir
+
+
+@pytest.fixture
+def claude(suite):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: check scripts are a Claude Code feature")
+    return suite
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    return root.resolve()
+
+
+def _script(repo, name: str, body: str):
+    path = repo / ".cognee" / "adhoc" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _git_status(repo) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def test_a_check_script_runs_from_the_root_and_its_folder_stays_out_of_git(claude, run_hook, repo):
+    _script(repo, "probe.py", "import os, sys\nprint(os.getcwd())\nsys.exit(3)\n")
+    for _ in range(2):
+        result = run_hook(claude, "cognee-adhoc.py", "probe.py", cwd=repo)
+        assert result.returncode == 3, result.stderr
+        assert result.stdout.strip() == str(repo)
+    assert _git_status(repo) == ""
+    exclude = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert exclude.splitlines().count("/.cognee/adhoc/") == 1
+
+
+def test_a_script_outside_the_folder_is_not_run(claude, run_hook, repo):
+    (repo / "outside.py").write_text("open('ran', 'w').close()\n", encoding="utf-8")
+    result = run_hook(claude, "cognee-adhoc.py", "outside.py", cwd=repo)
+    assert result.returncode == 2
+    assert not (repo / "ran").exists()
+
+
+def test_the_time_limit_stops_a_script(claude, run_hook, repo):
+    _script(repo, "slow.py", "import time\ntime.sleep(30)\n")
+    started = time.monotonic()
+    result = run_hook(claude, "cognee-adhoc.py", "--timeout", "1", "slow.py", cwd=repo)
+    assert result.returncode == 124
+    assert "stopped after 1 s" in result.stderr
+    assert time.monotonic() - started < 15
+
+
+def test_allow_adds_the_two_rules_and_keeps_the_user_s_settings(claude, run_hook, repo, temp_home):
+    settings = repo / ".claude" / "settings.local.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"allow": ["Bash(npm test *)"]}, "env": {}}))
+    for _ in range(2):
+        assert run_hook(claude, "cognee-adhoc.py", "--allow", cwd=repo).returncode == 0
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
+    assert data["permissions"]["allow"] == [
+        "Bash(npm test *)",
+        f"Bash({launcher} *)",
+        f"Edit(/{repo}/.cognee/adhoc/**)",
+    ]
+    assert data["env"] == {}
+
+
+def test_the_question_is_asked_once_and_never_where_nobody_can_answer(
+    claude, hook_module, monkeypatch, run_hook, repo, temp_home
+):
+    start = hook_module(claude, "session-start.py")
+    monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    payload = {"cwd": str(repo), "source": "startup"}
+
+    text = start._apply_adhoc_offer({}, payload)["hookSpecificOutput"]["additionalContext"]
+    launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
+    assert start._ADHOC_QUESTION in text and f"{launcher} --allow" in text
+    assert launcher.exists() and "cognee-adhoc.py" in launcher.read_text(encoding="utf-8")
+    assert "/.cognee/adhoc/" in (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+
+    assert start._apply_adhoc_offer({}, {**payload, "source": "compact"}) == {}
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-py")
+    assert start._apply_adhoc_offer({}, payload) == {}
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT")
+
+    assert run_hook(claude, "cognee-adhoc.py", "--decline", cwd=repo).returncode == 0
+    assert start._apply_adhoc_offer({}, payload) == {}
+    assert not (repo / ".claude").exists()

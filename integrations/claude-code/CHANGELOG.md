@@ -32,6 +32,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   theirs. The record also holds the lessons a context received. It keeps paths, line
   numbers and lesson ids, never content; the later reads, lessons and edits features
   read it.
+- **Check scripts in `.cognee/adhoc/` and `cognee-adhoc` (SDK-2022).** In coding mode the
+  plugin keeps `.cognee/adhoc/` out of git (`.git/info/exclude`) and installs
+  `~/.cognee-plugin/claude-code/bin/cognee-adhoc`, which runs one script from that folder
+  with a time limit (120 s by default). In the first session in a repository Claude asks
+  once whether check scripts may run without a permission prompt; a yes adds two allow
+  rules to the repository's `.claude/settings.local.json`, a no is remembered. Nothing is
+  asked where nobody can answer. See "Check scripts" in the README.
 
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
