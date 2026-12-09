@@ -224,6 +224,26 @@ def test_a_hook_that_hands_back_nothing_is_recorded_as_silent(host, temp_home, t
     assert not {"shown", "added_for_claude", "decision"} & set(run)
 
 
+def test_only_what_the_host_uses_is_recorded_as_shown_or_added(host, temp_home, tmp_path):
+    # The recall hook's shape: a systemMessage inside hookSpecificOutput, which Claude
+    # Code does not show, and an additionalContext at the top level, which it ignores.
+    script = tmp_path / "misplaced-hook.py"
+    script.write_text(
+        "import json, sys\n"
+        "sys.stdin.read()\n"
+        "print(json.dumps({'additionalContext': 'ignored by the host',\n"
+        "                  'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',\n"
+        "                                         'systemMessage': 'never shown',\n"
+        "                                         'additionalContext': 'memory'}}))\n",
+        encoding="utf-8",
+    )
+    _run_runner(host, temp_home, script, stdin=json.dumps({"hook_event_name": "UserPromptSubmit"}))
+
+    [run] = _runs(host, temp_home)
+    assert "shown" not in run
+    assert run["added_for_claude"] == "memory"
+
+
 def test_exits_crashes_and_denials_are_recorded_with_their_outcome(host, temp_home, tmp_path):
     exits = tmp_path / "exits.py"
     exits.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")

@@ -316,10 +316,12 @@ def _output_fields(text: str, hook: str) -> dict:
         return detail
     specific = document.get("hookSpecificOutput")
     specific = specific if isinstance(specific, dict) else {}
-    shown = document.get("systemMessage") or specific.get("systemMessage")
+    # Claude Code shows only the top-level systemMessage and reads additionalContext
+    # only inside hookSpecificOutput; a field in the other place reaches nobody.
+    shown = document.get("systemMessage")
     if isinstance(shown, str) and shown:
         _capped(detail, "shown", shown, _RUN_LINE_CAP)
-    added = specific.get("additionalContext") or document.get("additionalContext")
+    added = specific.get("additionalContext")
     if isinstance(added, str) and added:
         detail["added_chars"] = len(added)
         _capped(detail, "added_for_claude", added, _RUN_TEXT_CAP)

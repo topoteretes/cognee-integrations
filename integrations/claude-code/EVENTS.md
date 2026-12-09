@@ -457,9 +457,11 @@ finishes, whatever its outcome. Its `detail`:
 - `duration_ms`: from `started_at` to the end of the hook, including a re-exec into the
   plugin venv (`reexec: true`), not the interpreter's own start-up.
 - `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
-- What the host received: `shown` (the `systemMessage` the user saw),
-  `added_for_claude` and `added_chars` (the full `additionalContext`, or the plain
-  stdout of a SessionStart or UserPromptSubmit hook), `decision` and `reason` (a
+- What the host received: `shown` (the top-level `systemMessage`, the only one the
+  user sees: one inside `hookSpecificOutput` is not shown and not recorded),
+  `added_for_claude` and `added_chars` (the full `additionalContext` inside
+  `hookSpecificOutput`, where Claude Code reads it, or the plain stdout of a
+  SessionStart or UserPromptSubmit hook), `decision` and `reason` (a
   `deny`, `ask` or `block` and the text that goes with it), `continue: false`, or
   `silent: true` when the hook handed the host nothing. Output that is neither JSON nor
   context is kept as `stdout`.
