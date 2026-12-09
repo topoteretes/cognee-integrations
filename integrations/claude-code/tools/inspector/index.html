@@ -86,6 +86,22 @@
   .lessons li::before { content: "\21B3\00a0"; color: var(--dim); }
   .lessons .kind { color: var(--dim); font-size: 12px; margin-right: 6px; }
   .empty { color: var(--dim); padding: 30px 6px; }
+  /* Live controls left, paging centred, where the page is right. */
+  .nav { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center;
+         margin-top: 10px; }
+  .nav .group { display: flex; gap: 8px; align-items: center; }
+  .nav .paging { gap: 96px; }
+  .nav .paging button { min-width: 110px; }
+  .nav .where { justify-self: end; text-align: right; }
+  @media (max-width: 1000px) {
+    .nav { grid-template-columns: auto 1fr; }
+    .nav .paging { justify-self: end; }
+    .nav .where { grid-column: 1 / -1; justify-self: start; text-align: left; }
+  }
+  .nav button:disabled { opacity: .4; cursor: default; }
+  .nav button:disabled:hover { border-color: var(--line); }
+  .nav button.on { border-color: var(--run); color: var(--run); }
+  .where { color: var(--dim); font-size: 12px; }
   .added { grid-column: 1 / -1; color: var(--dim); font-size: 12px; margin-top: 4px; }
   pre.text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .badge { font-size: 11px; padding: 0 6px; border: 1px solid var(--error); border-radius: 999px;
@@ -108,7 +124,17 @@
     <label class="chip"><input type="checkbox" id="errors">Errors only</label>
     <label class="chip" title="Server runs that failed in enola: timeout, crash, bad path, no output, format"><input type="checkbox" id="enolafail">enola failures only</label>
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
-    <button id="pause">Pause</button>
+  </div>
+  <div class="nav">
+    <div class="group">
+      <button id="newest" title="The newest rows, refreshed every 2.5 s">Newest (live)</button>
+      <button id="pause">Pause</button>
+    </div>
+    <div class="group paging">
+      <button id="newer" title="The page above this one">&larr; Newer</button>
+      <button id="older" title="The rows just older than these">Older &rarr;</button>
+    </div>
+    <span class="where" id="where"></span>
   </div>
   <div class="row head" aria-hidden="true">
     <span>Time</span><span>Source</span><span>Session</span><span>Hook</span><span>Event</span>
@@ -165,17 +191,7 @@ function tookOf(e) {
 }
 
 function render() {
-  const q = $("q").value.trim().toLowerCase(), session = $("session").value, hook = $("hook").value;
-  const sources = new Set([...document.querySelectorAll("[data-src]")].filter(c => c.checked).map(c => c.dataset.src));
-  const errorsOnly = $("errors").checked, enolaOnly = $("enolafail").checked, quiet = $("quiet").checked;
-  const rows = data.events.filter(e =>
-    sources.has(e.source) &&
-    (!session || e.session === session) &&
-    (!hook || e.hook === hook) &&
-    (!errorsOnly || e.level === "error") &&
-    (!enolaOnly || e.enola_failed) &&
-    (!quiet || e.source !== "plugin" || e.level === "error" || !ROUTINE.test(e.title)) &&
-    (!q || (e.title + " " + JSON.stringify(e.detail || {})).toLowerCase().includes(q)));
+  const rows = data.events;
   // Rows with the same time, source and title get a count, so each has its own key.
   let html = "", day = "";
   const seenKeys = new Map();
@@ -219,20 +235,22 @@ function render() {
   $("list").innerHTML = html || `<div class="empty">Nothing matches. Clear the filters, or run something in Claude Code.</div>`;
 }
 
+// Hooks and sessions come from everything read, not only this page.
 function fillHooks() {
-  const current = $("hook").value, names = [...new Set(data.events.map(e => e.hook).filter(Boolean))].sort();
+  const current = $("hook").value, names = data.hooks || [];
+  if (current && !names.includes(current)) names.push(current);
   $("hook").innerHTML = `<option value="">All hooks</option>` + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
-  $("hook").value = names.includes(current) ? current : "";
+  $("hook").value = current;
 }
 
 function fillSessions() {
-  const current = $("session").value, seen = new Map();
-  data.events.forEach(e => { if (e.session && !seen.has(e.session)) seen.set(e.session, e.ts); });
-  $("session").innerHTML = `<option value="">All sessions</option>` + [...seen].slice(0, 40).map(([id, ts]) => {
-    const d = local(ts);
-    return `<option value="${esc(id)}">${esc(id.slice(0, 8))} · last ${d instanceof Date ? esc(d.toLocaleTimeString([], { hour12: false })) : ""}</option>`;
+  const current = $("session").value, seen = new Map(data.sessions || []);
+  if (current && !seen.has(current)) seen.set(current, "");
+  $("session").innerHTML = `<option value="">All sessions</option>` + [...seen].map(([id, ts]) => {
+    const d = ts ? local(ts) : "";
+    return `<option value="${esc(id)}">${esc(id.slice(0, 8))}${d instanceof Date ? " · last " + esc(d.toLocaleString([], { hour12: false, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })) : ""}</option>`;
   }).join("");
-  $("session").value = seen.has(current) ? current : "";
+  $("session").value = current;
 }
 
 // The plugin's capture backlog: captures not sent yet, and how old the oldest is.
@@ -246,34 +264,138 @@ function backlogOf(b) {
   return `${waiting} (oldest ${esc(age)})`;
 }
 
-async function refresh() {
-  if (paused) return;
+// Where the page is: page 0 is the newest rows (live); page N is N presses of
+// Older from there. cursors[i] is the cursor that opened page i + 1 (the row it
+// starts after), so the pages do not shift while new rows arrive. The URL keeps
+// N only: a reload presses Older N times again, from the newest rows then.
+let pageNo = 0, cursors = [], request = 0;
+
+function filterQuery() {
+  const p = new URLSearchParams();
+  p.set("src", [...document.querySelectorAll("[data-src]")].filter(c => c.checked).map(c => c.dataset.src).join(","));
+  const q = $("q").value.trim(); if (q) p.set("q", q);
+  if ($("session").value) p.set("session", $("session").value);
+  if ($("hook").value) p.set("hook", $("hook").value);
+  if ($("errors").checked) p.set("errors", "1");
+  if ($("enolafail").checked) p.set("enola", "1");
+  if ($("quiet").checked) p.set("quiet", "1");
+  return p;
+}
+
+function statusLine(h) {
+  const ok = h.status === "ready";
+  const caps = (h.capabilities || []).includes("coding_distillation_v1") ? "coding mode on" : "coding mode not reported";
+  return `Server <b>${esc(data.server)}</b>: <b class="${ok ? "" : "bad"}">${esc(h.status || "?")}</b>` +
+    (ok ? ` · ${esc(h.version || "")} · ${caps}` : "") +
+    (data.runs_error ? ` · <span class="bad">runs not loaded: ${esc(data.runs_error)}</span>` : "") +
+    backlogOf(data.backlog) + ` · updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
+}
+
+const when = ts => { const d = local(ts); return d instanceof Date ? d.toLocaleString([], { hour12: false }) : ts; };
+
+function showPlace() {
+  const page = data.page || {}, rows = data.events, live = pageNo === 0;
+  $("newest").classList.toggle("on", live);
+  $("pause").disabled = !live;
+  $("newer").disabled = live;
+  $("older").disabled = !page.older;
+  let where = live ? (paused ? "live, paused" : "live") : `page ${pageNo + 1} (${pageNo} × Older)`;
+  where += ` · ${rows.length} rows`;
+  if (rows.length) where += ` · ${when(rows[rows.length - 1].ts)} – ${when(rows[0].ts)}`;
+  if (page.partial) where += ` · <span class="bad">text search stopped at ${esc(when(page.older[0]))}: Older searches on</span>`;
+  else if (!page.older) where += " · the oldest rows read";
+  $("where").innerHTML = where;
+}
+
+// The page ``pageNo`` shows: the newest rows, or those older than its cursor.
+async function fetchPage(cursor) {
+  const query = filterQuery();
+  if (cursor) query.set("before", JSON.stringify(cursor));
+  const reply = await fetch("/api/events?" + query);
+  const body = await reply.json();
+  if (!reply.ok) throw new Error(body.error || reply.status);
+  return body;
+}
+
+function show(body) {
+  data = body;
+  history.replaceState(null, "", pageNo ? "#page=" + pageNo : location.pathname + location.search);
+  $("status").innerHTML = statusLine(data.health || {});
+  fillSessions(); fillHooks(); render(); showPlace();
+}
+
+async function load() {
+  const mine = ++request;
   try {
-    data = await (await fetch("/api/events")).json();
-    const h = data.health || {}, ok = h.status === "ready";
-    const caps = (h.capabilities || []).includes("coding_distillation_v1") ? "coding mode on" : "coding mode not reported";
-    $("status").innerHTML = `Server <b>${esc(data.server)}</b>: <b class="${ok ? "" : "bad"}">${esc(h.status || "?")}</b>` +
-      (ok ? ` · ${esc(h.version || "")} · ${caps}` : "") +
-      (data.runs_error ? ` · <span class="bad">runs not loaded: ${esc(data.runs_error)}</span>` : "") +
-      backlogOf(data.backlog) +
-      ` · ${data.events.length} events · updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
-    fillSessions(); fillHooks(); render();
+    const body = await fetchPage(cursors[pageNo - 1]);
+    if (mine === request) show(body);  // else a later request was made meanwhile
+  } catch (error) {
+    if (mine === request) $("status").innerHTML = `<span class="bad">Inspector server not reachable: ${esc(error.message)}</span>`;
+  }
+}
+
+// Page ``target``: from the newest rows, press Older that many times (fewer
+// when the oldest rows come first).
+async function walkTo(target) {
+  const mine = ++request;
+  pageNo = 0; cursors = [];
+  try {
+    let body = await fetchPage(null);
+    while (pageNo < target && body.page.older) {
+      if (mine !== request) return;
+      cursors.push(body.page.older);
+      pageNo += 1;
+      body = await fetchPage(body.page.older);
+    }
+    if (mine === request) show(body);
+  } catch (error) {
+    if (mine === request) $("status").innerHTML = `<span class="bad">Inspector server not reachable: ${esc(error.message)}</span>`;
+  }
+}
+
+// Off the live page the rows stay put; the header still refreshes.
+async function header() {
+  try {
+    Object.assign(data, await (await fetch("/api/status")).json());
+    $("status").innerHTML = statusLine(data.health || {});
   } catch (error) {
     $("status").innerHTML = `<span class="bad">Inspector server not reachable.</span>`;
   }
 }
 
+function newest() { pageNo = 0; cursors = []; paused = false; $("pause").textContent = "Pause"; load(); window.scrollTo(0, 0); }
+
 $("list").addEventListener("click", ev => {
   if (window.getSelection().toString()) return;
   const pick = ev.target.closest("[data-session]");
-  if (pick) { const select = $("session"); select.value = select.value === pick.dataset.session ? "" : pick.dataset.session; render(); return; }
+  if (pick) { const select = $("session"); select.value = select.value === pick.dataset.session ? "" : pick.dataset.session; newest(); return; }
   const row = ev.target.closest(".row"); if (!row) return;
   const key = row.dataset.key; open.has(key) ? open.delete(key) : open.add(key); render();
 });
-["q", "session", "hook", "errors", "enolafail", "quiet"].forEach(id => $(id).addEventListener("input", render));
-document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", render));
-$("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; if (!paused) refresh(); });
-refresh(); setInterval(refresh, 2500);
+// A filter change starts again from the newest rows that match.
+let typing;
+$("q").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(newest, 350); });
+["session", "hook", "errors", "enolafail", "quiet"].forEach(id => $(id).addEventListener("input", newest));
+document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", newest));
+$("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; showPlace(); if (!paused) load(); });
+$("newest").addEventListener("click", newest);
+// Newer reopens the page above with the cursor that opened it; page 1 is live.
+$("newer").addEventListener("click", () => {
+  if (pageNo === 0) return;
+  if (pageNo === 1) { newest(); return; }
+  pageNo -= 1; cursors.length = pageNo;
+  load(); window.scrollTo(0, 0);
+});
+$("older").addEventListener("click", () => {
+  if (!data.page || !data.page.older) return;
+  cursors[pageNo] = data.page.older; cursors.length = pageNo + 1; pageNo += 1;
+  load(); window.scrollTo(0, 0);
+});
+
+const start = Number(new URLSearchParams(location.hash.slice(1)).get("page")) || 0;
+start > 0 ? walkTo(Math.floor(start)) : load();
+// Off the live page the rows stay put; only the header refreshes.
+setInterval(() => { if (pageNo) header(); else if (!paused) load(); }, 2500);
 </script>
 </body>
 </html>

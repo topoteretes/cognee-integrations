@@ -204,7 +204,7 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
     monkeypatch.setattr(inspector.urllib.request, "urlopen", fake_urlopen)
     rows, error = inspector.server_runs()
     assert error == ""
-    assert seen == [("http://127.0.0.1:9/api/v1/activity/pipeline-runs?limit=60", "k")]
+    assert seen == [("http://127.0.0.1:9/api/v1/activity/pipeline-runs?limit=100&offset=0", "k")]
     assert rows[0]["title"] == "improve: succeeded (agent_sessions)"
     assert rows[0]["session"] == SESSION
     assert rows[0]["stages"][0]["stage"] == "distill_sessions"
@@ -715,3 +715,245 @@ def test_a_spool_file_that_is_not_an_object_is_not_counted(tmp_path, monkeypatch
     # The file with an unusable time is counted, aged by its modification time.
     assert backlog["pending"] == 1
     assert backlog["oldest_age_seconds"] is not None
+
+
+# -- Paging: a time cursor over every row the logs hold -------------------------
+
+
+def _events(count: int, start: int = 0, pid: int = 1, name: str = "event") -> str:
+    """``count`` plugin events, one per second from 10:00:``start``."""
+    return "".join(
+        _hook(
+            f"{name}_{i}", {"i": i}, pid=pid, ts=f"2026-11-28T10:{i // 60:02d}:{i % 60:02d}+00:00"
+        )
+        + "\n"
+        for i in range(start, start + count)
+    )
+
+
+def _titles(payload) -> list[str]:
+    return [row["title"] for row in payload["events"]]
+
+
+def _walk_older(inspector, **query):
+    """Every page from the newest to the oldest, as lists of titles."""
+    pages = [inspector.events(query=query)]
+    while pages[-1]["page"]["older"]:
+        cursor = inspector._cursor(json.dumps(pages[-1]["page"]["older"]))
+        pages.append(inspector.events(before=cursor, query=query))
+    return pages
+
+
+def test_pages_reach_every_row_once_newest_first(inspector, monkeypatch):
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 3)
+    inspector.HOOK_LOG.write_text(_events(8))
+    pages = _walk_older(inspector)
+    assert [_titles(page) for page in pages] == [
+        ["event_7", "event_6", "event_5"],
+        ["event_4", "event_3", "event_2"],
+        ["event_1", "event_0"],
+    ]
+    assert pages[0]["page"]["live"] is True
+    assert [page["page"]["live"] for page in pages[1:]] == [False, False]
+    # The cursor travels with the page, not with its rows.
+    assert all("order" not in row for page in pages for row in page["events"])
+
+
+def test_a_cursor_names_the_same_row_while_the_log_grows(inspector, monkeypatch):
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 2)
+    inspector.HOOK_LOG.write_text(_events(4))
+    older = inspector._cursor(json.dumps(inspector.events()["page"]["older"]))
+    with inspector.HOOK_LOG.open("a") as log:
+        log.write(_events(3, start=4))
+    assert _titles(inspector.events(before=older)) == ["event_1", "event_0"]
+    assert _titles(inspector.events()) == ["event_6", "event_5"]
+
+
+def test_paging_goes_on_into_the_rotated_log_and_survives_a_rotation(inspector, monkeypatch):
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 4)
+    rotated = inspector.HOOK_LOG.with_name("hook.log.1")
+    rotated.write_text(_events(3))
+    inspector.HOOK_LOG.write_text(_events(3, start=3))
+    pages = _walk_older(inspector)
+    assert sum((_titles(page) for page in pages), []) == [f"event_{i}" for i in range(5, -1, -1)]
+    # The plugin rotates: the log becomes .1 (the old .1 is gone), a new log starts.
+    rotated.unlink()
+    inspector.HOOK_LOG.rename(rotated)
+    inspector.HOOK_LOG.write_text(_events(2, start=6))
+    pages = _walk_older(inspector)
+    assert sum((_titles(page) for page in pages), []) == [f"event_{i}" for i in range(7, 2, -1)]
+    # A log rewritten from the start (not appended to) is read again from scratch.
+    inspector.HOOK_LOG.write_text(_events(1, start=40, name="fresh"))
+    assert _titles(inspector.events())[0] == "fresh_40"
+    assert "event_6" not in _titles(inspector.events())
+
+
+def test_filters_are_applied_before_the_page_is_cut(inspector, monkeypatch):
+    """A filtered page holds the rows that match, however far apart they are."""
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 2)
+    lines = [_hook("sync_failed", {"n": 0}, ts="2026-11-28T09:00:00+00:00")]
+    lines += [_events(30, start=1)]
+    lines += [_hook("sync_failed", {"n": 1}, ts="2026-11-28T11:00:00+00:00")]
+    lines += [_hook("sync_failed", {"n": 2}, ts="2026-11-28T11:00:01+00:00")]
+    inspector.HOOK_LOG.write_text("\n".join(line.rstrip("\n") for line in lines) + "\n")
+    pages = _walk_older(inspector, src=["plugin"], errors=["1"])
+    assert [[row["detail"]["n"] for row in page["events"]] for page in pages] == [[2, 1], [0]]
+    # A source left out shows nothing of it; routine events can be hidden.
+    assert inspector.events(query={"src": ["server"]})["events"] == []
+    inspector.HOOK_LOG.write_text(
+        _hook("store_session_key", {"value": SESSION}) + "\n" + _hook("prompt_stored", {}) + "\n"
+    )
+    assert _titles(inspector.events(query={"src": ["plugin"], "quiet": ["1"]})) == ["prompt_stored"]
+    # The session filter takes the session a process named for its unnamed events.
+    found = inspector.events(query={"src": ["plugin"], "session": [SESSION]})
+    assert _titles(found) == ["prompt_stored", "store_session_key"]
+
+
+def test_a_text_filter_matches_the_masked_row_never_a_secret(inspector):
+    _write_secrets(inspector)
+    everything = {"src": ["hook,plugin,run,enola,server"]}
+    assert _titles(inspector.events(query=dict(everything, q=["redacted:vendor"])))
+    assert inspector.events(query=dict(everything, q=[VENDOR_KEY[:14]]))["events"] == []
+    assert inspector.events(query=dict(everything, q=["my pin"]))["events"] == []
+    assert _titles(inspector.events(query=dict(everything, q=["RUN WITH"]))) == ["recall_injected"]
+
+
+def test_a_text_filter_that_runs_out_of_budget_says_where_it_stopped(inspector, monkeypatch):
+    monkeypatch.setattr(inspector, "TEXT_CHECKS", 3)
+    inspector.HOOK_LOG.write_text(_events(1, name="needle") + _events(5, start=1))
+    first = inspector.events(query={"src": ["plugin"], "q": ["needle"]})
+    assert first["events"] == [] and first["page"]["partial"] is True
+    assert first["page"]["older"][0] == "2026-11-28T10:00:03"
+    cursor = inspector._cursor(json.dumps(first["page"]["older"]))
+    rest = inspector.events(before=cursor, query={"src": ["plugin"], "q": ["needle"]})
+    assert _titles(rest) == ["needle_0"] and rest["page"]["partial"] is False
+
+
+def test_a_cursor_that_is_not_a_rows_order_is_refused(inspector):
+    with pytest.raises(ValueError):
+        inspector._cursor('{"not": "a cursor"}')
+    with pytest.raises(ValueError):
+        inspector._cursor("[]")
+
+
+def test_older_runs_are_fetched_when_a_page_reaches_back_past_them(inspector, monkeypatch):
+    monkeypatch.setattr(inspector, "RUNS_NEWEST", 2)
+    monkeypatch.setattr(inspector, "RUNS_PAGE", 2)
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 3)
+    runs = [
+        {
+            "id": f"r{i}",
+            "pipeline_name": f"run_{i}",
+            "status": "ok",
+            "started_at": f"2026-11-28T10:00:{i:02d}.5",
+        }
+        for i in range(9, -1, -1)
+    ]
+    asked = []
+
+    class Reply:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    def fake_urlopen(request, timeout=None):
+        query = dict(part.split("=") for part in request.full_url.split("?")[1].split("&"))
+        offset, limit = int(query["offset"]), int(query["limit"])
+        asked.append((offset, limit))
+        return Reply(runs[offset : offset + limit])
+
+    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
+    monkeypatch.setattr(inspector.urllib.request, "urlopen", fake_urlopen)
+    pages = _walk_older(inspector, src=["run"])
+    assert sum((_titles(page) for page in pages), []) == [f"run_{i}: ok" for i in range(9, -1, -1)]
+    # The newest runs on every refresh, older ones only as far as the pages reached.
+    assert asked[0] == (0, 2) and len(asked) < 20
+
+
+def test_one_failure_logged_by_several_layers_is_one_row(inspector):
+    """A server error is logged by each layer that re-raises it, then as a
+    traceback whose exception line has no timestamp: one row, which names the
+    exception, where it was raised and the request it failed."""
+    site = "/venv/lib/python3.14/site-packages/cognee"
+    lines = [
+        "2026-12-08T14:04:45.102136 [warning  ] Search attempt on an empty knowledge graph",
+        "2026-12-08T14:04:45.105773 [error    ] NoDataError raised (Status code: 404): "
+        "The knowledge graph is empty. [cognee.shared.logging_utils]",
+        "2026-12-08T14:04:45.106197 [error    ] NoDataError raised (Status code: 404): "
+        "No searchable memory in dataset 'agent_sessions'. [cognee.shared.logging_utils]",
+        "2026-12-08T14:04:45.112492 [error    ] Traceback (most recent call last):",
+        f'  File "{site}/api/v1/recall/recall.py", line 894, in _search',
+        "    return await authorized_search(",
+        f'  File "{site}/modules/retrieval/graph.py", line 77, in get_context',
+        "    raise NoDataError(",
+        # cognee's exceptions repeat their class name in their message.
+        "cognee.modules.retrieval.exceptions.exceptions.NoDataError: NoDataError: "
+        "No searchable memory in dataset 'agent_sessions'.",
+        "",
+        'INFO:     127.0.0.1:51007 - "POST /api/v1/recall?top_k=5 HTTP/1.1" 404 Not Found',
+        'INFO:     127.0.0.1:51012 - "POST /api/v1/remember/entry HTTP/1.1" 200 OK',
+        "2026-12-08T14:04:49.806758 [error    ] PermissionDeniedError raised (Status code: 403)",
+    ]
+    inspector.SERVER_LOG.write_text("\n".join(lines) + "\n")
+    rows = inspector.server_log()
+    assert len(rows) == 2
+    failure = rows[0]
+    assert failure["ts"] == "2026-12-08T14:04:45" and failure["level"] == "error"
+    assert failure["title"] == (
+        "NoDataError: No searchable memory in dataset 'agent_sessions'. · POST /api/v1/recall → 404"
+    )
+    assert failure["detail"]["raised at"] == "cognee/modules/retrieval/graph.py:77 in get_context"
+    assert failure["detail"]["messages"] == [
+        "NoDataError raised (Status code: 404): The knowledge graph is empty.",
+        "NoDataError raised (Status code: 404): No searchable memory in dataset 'agent_sessions'.",
+    ]
+    assert len(failure["detail"]["traceback"]) == 2
+    # A later error is its own row; without a traceback its message is the title.
+    assert rows[1]["title"] == "PermissionDeniedError raised (Status code: 403)"
+
+
+def test_the_enola_failures_filter_keeps_only_runs_enola_failed(inspector, monkeypatch):
+    runs = [
+        {
+            "id": "a",
+            "pipeline_name": "code_graph",
+            "outcome": "failed",
+            "error_class": "EnolaSnapshotError",
+            "started_at": "2026-11-28T13:17:00",
+        },
+        {
+            "id": "b",
+            "pipeline_name": "cognify",
+            "outcome": "failed",
+            "error_class": "ValueError",
+            "started_at": "2026-11-28T13:18:00",
+        },
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    inspector.HOOK_LOG.write_text(_hook("sync_failed", {}) + "\n")
+    found = inspector.events(query={"enola": ["1"]})
+    assert _titles(found) == ["code_graph: failed"]
+
+
+def test_a_hook_filter_finds_the_events_a_run_logged_on_every_page(inspector, monkeypatch):
+    """A run's record comes after the events it logged; they take its hook then,
+    so the hook filter pages through them like any other filter."""
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 2)
+    lines = [_hook(f"step_{i}", {}, pid=7, ts=f"2026-11-28T13:12:3{i}+00:00") for i in range(4)]
+    lines += [_hook("other", {}, pid=8, ts="2026-11-28T13:12:35+00:00")]
+    lines += [_run(7, "2026-11-28T13:12:36+00:00", hook="Stop", script="s.py", duration_ms=7000)]
+    inspector.HOOK_LOG.write_text("\n".join(lines) + "\n")
+    pages = _walk_older(inspector, hook=["Stop"])
+    assert [_titles(page) for page in pages] == [
+        ["step_3", "step_2"],
+        ["step_1", "step_0"],
+        ["Stop: s.py (7000 ms, ok)"],
+    ]

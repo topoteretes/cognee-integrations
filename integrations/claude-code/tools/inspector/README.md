@@ -1,7 +1,8 @@
 # Cognee inspector
 
 A small local page for watching what the Claude Code plugin and the Cognee server do
-while you test: one timeline, newest first, refreshed every 2.5 seconds.
+while you test: one timeline, newest first, refreshed every 2.5 seconds, and every
+older row the logs still hold, a page at a time.
 
 ```bash
 python3 integrations/claude-code/tools/inspector/inspector.py
@@ -48,8 +49,44 @@ from the plugin's `improve_fired` event. The run and the event share no id: an e
 goes to the latest improve run of its session that started at or before it, so two
 improves of one session close together can be matched wrongly.
 
+A server error is one row even though the server logs it several times (each layer that
+re-raises it logs it, then the traceback): error lines within two seconds of each other
+are merged, and the row names the exception, the request it failed (for example
+`POST /api/v1/recall → 404`) and, in its details, the messages, where it was raised and
+the last frames of the traceback. The log has no request id, so two errors from
+concurrent requests in the same two seconds can share a row.
+
 The header shows the plugin's capture backlog: how many captures are still waiting to be
 sent, and how old the oldest is.
+
+## Paging through history
+
+The page shows 1500 rows at a time. "Newest (live)" is the newest rows, refreshed every
+2.5 seconds; "Older" moves one page back and "Newer" one page forward (from the first
+older page, back to the live one). Off the live page the rows stay put and only the
+header refreshes. The URL keeps how many times Older was pressed (`#page=5`): a
+reload presses it that many times again, from the newest rows at that moment.
+
+- **A cursor on a row.** "Older" asks for the rows just older than the last one shown,
+  so rows arriving meanwhile do not shift the pages already open. Rows are ordered by
+  time, then by source and by where they stand in their log, so rows that share a
+  second are not lost or shown twice at a page boundary.
+- **The whole of each log.** The inspector reads `hook.log` and the server log in full,
+  their rotated copies (`.1`) included: once, on the first request (a second or so for
+  a 20 MB log), then only what was appended. A rotation keeps what was read; a log
+  rewritten from the start is read again. History goes back as far as the oldest copy,
+  and a rotated copy that the next rotation replaces drops off.
+- **Filters choose the page.** The source chips, session, hook, "Errors only", "enola
+  failures only", "Hide routine events" and the text filter are applied by the
+  inspector before the page is cut, so a page holds 1500 rows that match, however far
+  apart they are. Changing a filter goes back to the newest rows that match. The
+  session and hook lists offer every session and hook read, not only those on the page.
+- **The text filter matches what the page shows**, after masking: a secret or a
+  `<private>` span cannot be found by typing it. To keep a request quick it reads at
+  most 50,000 rows; when it stops there, the page says how far back it looked, and
+  "Older" searches on from there.
+- **Server runs** are asked for newest first: the newest 100 on every refresh, and older
+  ones only when a page reaches back past them.
 
 ## Hook runs
 
@@ -78,7 +115,9 @@ that is still running has no row yet.
   counts the backlog itself instead of importing the plugin's `_plugin_common`, which
   loads `~/.cognee/.env` and can restart the process in the plugin's venv.
 - It shows events and runs, not each raw HTTP request and response.
-- It reads the Claude Code plugin's log only, and about the last 600 KB of each log.
+- It reads the Claude Code plugin's logs only, not the Codex or Cursor plugins'.
+- It keeps what it read in memory: about 1 KB per plugin event, so a full 20 MB
+  `hook.log` and its `.1` copy take a few hundred MB.
 - Improve stages appear only on a server that stores them on the run row.
 - The reason for an enola failure needs a server that returns `error_message` on its
   runs; an older one shows only that enola failed.

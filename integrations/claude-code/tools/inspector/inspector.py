@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Cognee inspector: one live timeline of what the plugin and the server did.
+"""Cognee inspector: one timeline of what the plugin and the server did.
 
-A development tool, not part of the plugin's hooks. Read-only: it tails the
+A development tool, not part of the plugin's hooks. Read-only: it reads the
 Claude Code plugin's hook event log and the Cognee server's log, and asks the
 server for its pipeline/operation runs (improve stages included). It changes
 nothing, sends requests only to the Cognee server the plugin already uses, and
@@ -13,9 +13,15 @@ Settings (environment):
     INSPECTOR_PORT         port to listen on (default 8030)
     INSPECTOR_SERVER_URL   Cognee server (default: the plugin's cached base URL,
                            else http://localhost:8011)
-    INSPECTOR_SERVER_LOG   server log to tail (default: the console log of the
+    INSPECTOR_SERVER_LOG   server log to read (default: the console log of the
                            server the plugin starts)
     INSPECTOR_HOOK_LOG     hook event log (default: the plugin's hook.log)
+
+The whole of each log is read, its rotated copy (``<name>.1``) included: once
+on the first request, then only what was appended. The page shows 1500 rows at
+a time: "Older" asks for the rows just older than the last one shown (a cursor
+on that row, ``before``), so rows arriving meanwhile do not shift the pages.
+Its filters are applied here, so a page holds 1500 rows that match.
 
 An event that names lessons by id (the lists a session start and a prompt are
 given) is shown with their text, read from the plugin's lesson cache.
@@ -25,7 +31,8 @@ Everything the page receives goes through the plugin's own sanitizer
 (API keys, tokens, auth headers, connection URLs, ...) are masked, in free
 text as well as under secret-named keys. The page always masks: the plugin's
 ``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. An invalid
-``COGNEE_CAPTURE_REDACT_PATTERNS`` stops the inspector at start.
+``COGNEE_CAPTURE_REDACT_PATTERNS`` stops the inspector at start. A text filter
+matches what the page would show, after masking.
 
 The page header also shows the plugin's capture backlog: the entries in its
 bridge files and spool, counted here as the plugin's ``warmup_backlog`` counts
@@ -40,13 +47,19 @@ hook runner writes to the hook event log, one per run.
 from __future__ import annotations
 
 import calendar
+import heapq
 import json
 import os
 import re
 import sys
+import threading
 import time
+import urllib.parse
 import urllib.request
+from bisect import bisect_left
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from operator import itemgetter
 from pathlib import Path
 
 HOME = Path.home()
@@ -72,7 +85,17 @@ if str(PLUGIN_SCRIPTS) in sys.path:
     sys.path.remove(str(PLUGIN_SCRIPTS))
 sys.path.insert(0, str(PLUGIN_SCRIPTS))
 
+import _capture_policy  # noqa: E402
 from _capture_policy import _list_env, sanitize  # noqa: E402
+
+# What masking writes in place of what it hides. A text filter compares with
+# the masked row; it may look at the raw line first only for a query that
+# cannot overlap one of these (no bracket, and not inside one).
+MARKERS = [f"[redacted:{kind}]" for kind, _ in getattr(_capture_policy, "_COMPILED", [])] + [
+    "[redacted:custom]",
+    "[redacted:credential]",
+    getattr(_capture_policy, "PRIVATE_PLACEHOLDER", "[private]"),
+]
 
 
 def _server_url() -> str:
@@ -88,7 +111,21 @@ def _server_url() -> str:
 
 SERVER = _server_url()
 
-TAIL_BYTES = 600_000
+# Rows on one page.
+PAGE_ROWS = 1500
+# Rows a text filter reads and masks to answer one request. A filter that
+# matches rarely stops there, and the page says how far back it looked.
+TEXT_CHECKS = 50_000
+# Server runs asked for on every refresh, and per request when a page reaches
+# further back than the runs fetched so far (at most RUN_FETCHES of those).
+RUNS_NEWEST = 100
+RUNS_PAGE = 500
+RUN_FETCHES = 20
+# A pid names one process only for a while: pids are reused. Events of one pid
+# more than this many seconds apart are not taken as the same process.
+PID_GAP = 900
+READ_BLOCK = 4 << 20
+
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)\s+\[(\w+)\s*\]\s+(.*)$")
 # Server log lines worth a row: enola, improve, distillation, code graph, reviews, failures.
@@ -111,18 +148,40 @@ ENOLA_REASONS = (
     (re.compile(r"no facts\.jsonl"), "enola wrote no facts.jsonl"),
     (re.compile(r"format_version"), "unsupported enola snapshot format"),
 )
+# The record the hook runner writes for each run (hook_runner._log_run), under
+# its legacy and its canonical event name.
+HOOK_RUN_EVENTS = ("hook_run", "runner.hook_run")
+# How far back in the log a run's record looks for the events the run logged:
+# the record is written when the run ends, after them.
+RUN_LOOKBACK = 60
+# The capture counts in the line a prompt's hook shows (the plugin's
+# ``saves_segment`` and ``buffered_saves_segments``). The last two parts are
+# left out by the plugin when nothing was held back and nothing awaits replay.
+CAPTURES_SAVED = re.compile(r"saved last turn (\d+) prompt / (\d+) trace / (\d+) answer")
+CAPTURES_HELD = re.compile(r"buffered last turn (\d+) trace / (\d+) answer")
+CAPTURES_BACKLOG = re.compile(r"(\d+) awaiting replay")
+# Error lines this close together are one failure logged by several layers.
+BURST_SECONDS = 2.0
+# uvicorn's access line: the request an error burst failed, which ends it.
+ACCESS_LINE = re.compile(r'^INFO:\s+\S+ - "(\w+) (\S+) HTTP/[\d.]+" (\d{3})')
+TRACE_FRAME = re.compile(r'^\s+File "([^"]+)", line (\d+), in (\S+)')
+TRACE_EXCEPTION = re.compile(
+    r"^[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Timeout)\w*(?::|$)"
+)
+# The frames kept for an error row: the last ones, nearest to where it was raised.
+TRACE_FRAMES = 8
+# The logger name cognee appends to a line: ``[cognee.shared.logging_utils]``.
+LOGGER_SUFFIX = re.compile(r"\s*\[[\w.()<>]+\]$")
+# Plugin events the page hides with "Hide routine events" (unless an error).
+ROUTINE = re.compile(
+    r"^(store_session_key|mode_decision|prompt_session_key|context_lookup_session_key|"
+    r"sync_session_key|sync_payload|runtime_state_|state_sweep|observer_skipped|"
+    r"exit_watcher_started|bootstrap_|endpoint_mode_selected|final_sync_once|"
+    r"sync_start_delayed|sync_detached)"
+)
+SOURCES = ("hook", "plugin", "run", "enola", "server")
 
-
-def _tail(path: Path) -> list[str]:
-    try:
-        size = path.stat().st_size
-        with open(path, "rb") as handle:
-            handle.seek(max(0, size - TAIL_BYTES))
-            data = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return []
-    lines = data.splitlines()
-    return lines[1:] if size > TAIL_BYTES else lines
+_order = itemgetter("order")
 
 
 def _mask(value):
@@ -177,6 +236,14 @@ def _stamp(value) -> tuple[str, str]:
     return text[:19], match.group(1) if match else ""
 
 
+def _seconds(ts: str) -> float:
+    """A shown second (UTC, as every log writes it) as a Unix time; 0 when unreadable."""
+    try:
+        return datetime.fromisoformat(ts[:19]).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def _one_session(named) -> str:
     """The session a process's unnamed events belong to: the only one it named.
 
@@ -186,29 +253,31 @@ def _one_session(named) -> str:
     return next(iter(named)) if named and len(named) == 1 else ""
 
 
-# The record the hook runner writes for each run (hook_runner._log_run), under
-# its legacy and its canonical event name.
-HOOK_RUN_EVENTS = ("hook_run", "runner.hook_run")
+def _json_of(line: str) -> dict | None:
+    start = line.find("{")
+    if start < 0:
+        return None
+    try:
+        event = json.loads(line[start:])
+    except json.JSONDecodeError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def _raw_says(q: str) -> bool:
+    """Whether a query's absence from a raw line proves its absence once masked."""
+    if not q.isascii() or any(c in q for c in '"\\[]'):
+        return False
+    return not any(q in marker.lower() for marker in MARKERS)
 
 
 def _is_hook_run(event: dict) -> bool:
     return event.get("event") in HOOK_RUN_EVENTS or event.get("legacy_event") in HOOK_RUN_EVENTS
 
 
-def _json_lines(path: Path) -> list[tuple[int, dict]]:
-    """The JSON objects in a log's tail, each with its line's position."""
-    events = []
-    for position, line in enumerate(_tail(path)):
-        start = line.find("{")
-        if start < 0:
-            continue
-        try:
-            event = json.loads(line[start:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict):
-            events.append((position, event))
-    return events
+def _event_names(event: dict) -> tuple[str, ...]:
+    """An event's names: the one it was logged under, and its legacy one if any."""
+    return tuple(str(event.get(key) or "") for key in ("event", "legacy_event"))
 
 
 def _run_start(ended: str, duration_ms) -> tuple[str, str]:
@@ -233,35 +302,6 @@ def _run_outcome(detail: dict) -> str:
     return "crashed" if outcome == "crash" else outcome
 
 
-def hook_runs() -> tuple[list[dict], dict]:
-    """The hook runner's ``hook_run`` records: one row per finished run.
-
-    A run is shown at the time it started, so the events it logged come after
-    it. Also returns ``{pid: [(started second, hook, fraction, ended second), ...]}``
-    so the events a hook process logged can be shown under the hook that ran it.
-    """
-    rows, hook_by_pid = [], {}
-    for position, event in _json_lines(HOOK_LOG):
-        if not _is_hook_run(event):
-            continue
-        detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
-        pid = event.get("pid")
-        ended = _stamp(event.get("ts"))[0]
-        ts, fraction = _run_start(ended, detail.get("duration_ms"))
-        hook = str(detail.get("hook") or "") or "(no event name)"
-        hook_by_pid.setdefault(pid, []).append((ts, hook, fraction, ended))
-        rows.append(_hook_row((ts, fraction, 0, position), pid, hook, detail))
-    return rows, hook_by_pid
-
-
-# The capture counts in the line a prompt's hook shows (the plugin's
-# ``saves_segment`` and ``buffered_saves_segments``). The last two parts are
-# left out by the plugin when nothing was held back and nothing awaits replay.
-CAPTURES_SAVED = re.compile(r"saved last turn (\d+) prompt / (\d+) trace / (\d+) answer")
-CAPTURES_HELD = re.compile(r"buffered last turn (\d+) trace / (\d+) answer")
-CAPTURES_BACKLOG = re.compile(r"(\d+) awaiting replay")
-
-
 def _captures(detail: dict) -> dict | None:
     """The turn's capture counts, read from the line the hook showed: how many
     captures were saved, how many were held back, and the backlog. ``None`` when
@@ -279,7 +319,9 @@ def _captures(detail: dict) -> dict | None:
     }
 
 
-def _hook_row(order, pid, hook, detail) -> dict:
+def _hook_row(order, pid, hook, detail, ref) -> dict:
+    """A hook run's row. Its detail (with the text added for Claude, which can be
+    long) is read back from the log when the row is shown."""
     tool = f" [{detail['tool']}]" if detail.get("tool") else ""
     args = detail.get("args") if isinstance(detail.get("args"), list) else []
     script = " ".join([str(detail.get("script") or ""), *map(str, args)])
@@ -293,20 +335,46 @@ def _hook_row(order, pid, hook, detail) -> dict:
         "pid": pid,
         "hook": hook,
         "session": str(detail.get("session") or "").replace("claude_", ""),
-        "detail": detail,
         "captures": _captures(detail),
+        "_ref": ref,
     }
 
 
-def _run_of(hook_by_pid: dict, pid, ts: str) -> tuple[str, str, str]:
-    """The run (same pid, started not after ``ts`` and ended not before it) that
-    logged an event, as (started second, hook, fraction); empty strings when
-    there is none."""
-    run = ("", "", "")
-    for started, hook, fraction, ended in hook_by_pid.get(pid, []):
-        if started <= ts <= ended:
-            run = (started, hook, fraction)
-    return run
+def _enola_question(event: dict, detail) -> int | float | None:
+    """How long a code-graph question to the server took, in milliseconds; ``None``
+    when the event is not one.
+
+    The plugin asks the server, which answers from the graph enola built. Three
+    events record a question that was sent: an answer (``file_context_injected``),
+    no answer (``file_context_skipped``, reason ``empty``) and a failure
+    (``file_context_error`` at stage ``code``). The first two carry the time of
+    the code-graph answer (``code_ms``); the failure only that of the whole lookup.
+    """
+    if not isinstance(detail, dict):
+        return None
+    names = _event_names(event)
+    took = None
+    if "file_context_injected" in names or (
+        "file_context_skipped" in names and detail.get("reason") == "empty"
+    ):
+        took = detail.get("code_ms")
+    elif "file_context_error" in names and detail.get("stage") == "code":
+        took = detail.get("elapsed_ms")
+    return took if isinstance(took, (int, float)) and not isinstance(took, bool) else None
+
+
+def _enola_reason(message: str) -> str:
+    """The short label for an enola failure's message; empty when none fits."""
+    for pattern, label in ENOLA_REASONS:
+        found = pattern.search(message)
+        if found:
+            return label.format(*found.groups())
+    return ""
+
+
+def _error_text(error: Exception) -> str:
+    """An error for the page's header: masked first, then cut."""
+    return _mask(f"{type(error).__name__}: {error}")[:120]
 
 
 def _lesson(data_id: str) -> dict:
@@ -338,128 +406,123 @@ def _lessons_of(detail) -> list[dict]:
     return [_lesson(data_id) for data_id in ids if isinstance(data_id, str)]
 
 
-def _event_names(event: dict) -> tuple[str, ...]:
-    """An event's names: the one it was logged under, and its legacy one if any."""
-    return tuple(str(event.get(key) or "") for key in ("event", "legacy_event"))
+class _Log:
+    """One log and its rotated copy (``<name>.1``), read forward: all of it
+    once, then only the lines appended since.
 
-
-def _enola_question(event: dict, detail) -> int | float | None:
-    """How long a code-graph question to the server took, in milliseconds; ``None``
-    when the event is not one.
-
-    The plugin asks the server, which answers from the graph enola built. Three
-    events record a question that was sent: an answer (``file_context_injected``),
-    no answer (``file_context_skipped``, reason ``empty``) and a failure
-    (``file_context_error`` at stage ``code``). The first two carry the time of
-    the code-graph answer (``code_ms``); the failure only that of the whole lookup.
+    Files are known by inode, so a rotation (the log renamed to ``.1``, a new
+    log started) keeps what was read. ``consistent()`` says whether the files
+    still continue what was read; when they do not (truncated, rewritten), the
+    owner clears its rows and calls ``restart()``. Each complete line goes to
+    ``feed(line, (inode, offset, length))``; ``drop(inode)`` is called for a
+    file that is gone (a rotated copy replaced by the next rotation).
     """
-    if not isinstance(detail, dict):
-        return None
-    names = _event_names(event)
-    took = None
-    if "file_context_injected" in names or (
-        "file_context_skipped" in names and detail.get("reason") == "empty"
-    ):
-        took = detail.get("code_ms")
-    elif "file_context_error" in names and detail.get("stage") == "code":
-        took = detail.get("elapsed_ms")
-    return took if isinstance(took, (int, float)) and not isinstance(took, bool) else None
+
+    HEAD = 64
+
+    def __init__(self, path_of, feed, drop):
+        self.path_of, self.feed, self.drop = path_of, feed, drop
+        self.read: list[list] = []  # [inode, offset read up to, first bytes], oldest first
+
+    def files(self) -> list[tuple[int, int, Path]]:
+        """(inode, size, path) of the rotated copy and the log, oldest first."""
+        path = self.path_of()
+        found = []
+        for candidate in (path.with_name(path.name + ".1"), path):
+            try:
+                stat = candidate.stat()
+            except OSError:
+                continue
+            found.append((stat.st_ino, stat.st_size, candidate))
+        return found
+
+    def path_for(self, inode: int) -> Path | None:
+        return next((path for ino, _, path in self.files() if ino == inode), None)
+
+    @staticmethod
+    def _head(path: Path) -> bytes:
+        try:
+            with open(path, "rb") as handle:
+                return handle.read(_Log.HEAD)
+        except OSError:
+            return b""
+
+    def consistent(self) -> bool:
+        files = self.files()
+        current = {ino: (size, path) for ino, size, path in files}
+        kept = [entry for entry in self.read if entry[0] in current]
+        # Only the oldest files may be gone, and what was read is still the
+        # oldest of what is there, in the same order, and only grew.
+        if self.read[len(self.read) - len(kept) :] != kept:
+            return False
+        if [ino for ino, _, _ in files[: len(kept)]] != [entry[0] for entry in kept]:
+            return False
+        for ino, offset, head in kept:
+            size, path = current[ino]
+            if size < offset or self._head(path)[: len(head)] != head:
+                return False
+        return True
+
+    def restart(self) -> None:
+        self.read = []
+
+    def poll(self) -> None:
+        files = self.files()
+        inodes = {ino for ino, _, _ in files}
+        for entry in [entry for entry in self.read if entry[0] not in inodes]:
+            self.read.remove(entry)
+            self.drop(entry[0])
+        known = {entry[0]: entry for entry in self.read}
+        for ino, size, path in files:
+            entry = known.get(ino)
+            if entry is None:
+                entry = [ino, 0, b""]
+                self.read.append(entry)
+            if size > entry[1]:
+                entry[1] = self._read(path, ino, entry[1])
+            if len(entry[2]) < self.HEAD:
+                entry[2] = self._head(path)[: min(entry[1], self.HEAD)]
+
+    def _read(self, path: Path, inode: int, offset: int) -> int:
+        """Feed the complete lines from ``offset``; return where the next read starts."""
+        try:
+            with open(path, "rb") as handle:
+                if os.fstat(handle.fileno()).st_ino != inode:
+                    return offset
+                handle.seek(offset)
+                pending, base = b"", offset
+                while True:
+                    block = handle.read(READ_BLOCK)
+                    if not block:
+                        return base
+                    data, start = pending + block, 0
+                    while True:
+                        end = data.find(b"\n", start)
+                        if end < 0:
+                            break
+                        text = data[start:end].decode("utf-8", errors="replace").rstrip("\r")
+                        self.feed(text, (inode, base + start, end - start))
+                        start = end + 1
+                    base += start
+                    pending = data[start:]
+        except OSError:
+            return offset
+
+    def line(self, ref) -> str:
+        """The line at ``(inode, offset, length)``, if its file is still there."""
+        path = self.path_for(ref[0])
+        if path is None:
+            return ""
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(ref[1])
+                return handle.read(ref[2]).decode("utf-8", errors="replace").rstrip("\r")
+        except OSError:
+            return ""
 
 
-def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = None) -> list[dict]:
-    """The plugin's events, without the runner's ``hook_run`` records (those are
-    the hook rows). ``run_sessions`` is ``{pid: {session, ...}}`` from those
-    records: a run names its session too."""
-    rows, sessions_by_pid = [], {}
-    for pid, named in (run_sessions or {}).items():
-        sessions_by_pid.setdefault(pid, set()).update(named)
-    for position, event in _json_lines(HOOK_LOG):
-        if _is_hook_run(event):
-            continue
-        detail = event.get("detail")
-        pid = event.get("pid")
-        session = _session_of(detail)
-        if session:
-            sessions_by_pid.setdefault(pid, set()).add(session)
-        name = str(event.get("event") or "")
-        ts = _stamp(event.get("ts"))[0]
-        started, hook, fraction = _run_of(hook_by_pid or {}, pid, ts)
-        # State lookups that miss are frequent and harmless: not errors on the page.
-        noisy = name.startswith("runtime_state_")
-        level = "error" if not noisy and re.search(r"fail|error|blocked|denied", name) else "info"
-        question_ms = _enola_question(event, detail)
-        row = {
-            "ts": ts,
-            # The log has whole seconds: inside the second its run started in,
-            # an event is placed after that run's start.
-            "order": (ts, fraction if started == ts else "", 1, position),
-            "source": "plugin" if question_ms is None else "enola",
-            "level": level,
-            "title": name,
-            "names": _event_names(event),
-            "pid": pid,
-            "hook": hook,
-            "session": session,
-            "detail": detail,
-            "lessons": _lessons_of(detail),
-        }
-        if question_ms is not None:
-            row["took_ms"] = question_ms
-        rows.append(row)
-    # A hook process logs several lines and names its session in one of them.
-    for row in rows:
-        row["session"] = row["session"] or _one_session(sessions_by_pid.get(row["pid"]))
-    return rows
-
-
-def server_log() -> list[dict]:
-    """The server log lines worth a row.
-
-    Each line is masked before its title is cut, so a ``<private>`` span or a
-    key that crosses the cut is still recognised.
-    """
-    rows = []
-    for position, raw in enumerate(_tail(SERVER_LOG)):
-        match = LOG_LINE.match(ANSI.sub("", raw))
-        if not match:
-            continue
-        raw_text = match.group(3).strip()
-        if not SERVER_KEEP.search(raw_text):
-            continue
-        ts, fraction = _stamp(match.group(1))
-        level = match.group(2).lower()
-        text = _mask(raw_text)
-        rows.append(
-            {
-                "ts": ts,
-                "order": (ts, fraction, 2, position),
-                "source": "enola"
-                if "Running enola" in text or text.startswith("enola")
-                else "server",
-                "level": "error" if level in ("error", "critical") else level,
-                "title": text[:160],
-                "session": (re.search(r"claude_([0-9a-f-]{36})", raw_text) or [None, ""])[1],
-                "detail": {"line": text},
-            }
-        )
-    return rows
-
-
-def _enola_reason(message: str) -> str:
-    """The short label for an enola failure's message; empty when none fits."""
-    for pattern, label in ENOLA_REASONS:
-        found = pattern.search(message)
-        if found:
-            return label.format(*found.groups())
-    return ""
-
-
-def _error_text(error: Exception) -> str:
-    """An error for the page's header: masked first, then cut."""
-    return _mask(f"{type(error).__name__}: {error}")[:120]
-
-
-def server_runs() -> tuple[list[dict], str]:
+def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], str]:
+    """One page of the server's runs, newest first, as rows; and an error, if any."""
     try:
         cache = json.loads(KEY_FILE.read_text())
         key = cache["api_key"]
@@ -471,14 +534,15 @@ def server_runs() -> tuple[list[dict], str]:
         return [], f"the cached API key is for {cached_url}, not for this server"
     try:
         request = urllib.request.Request(
-            f"{SERVER}/api/v1/activity/pipeline-runs?limit=60", headers={"X-Api-Key": key}
+            f"{SERVER}/api/v1/activity/pipeline-runs?limit={limit}&offset={offset}",
+            headers={"X-Api-Key": key},
         )
         with urllib.request.urlopen(request, timeout=8) as response:
             data = json.loads(response.read())
     except Exception as error:  # the page says the server could not be asked
         return [], _error_text(error)
     rows = []
-    for position, run in enumerate(data if isinstance(data, list) else []):
+    for run in data if isinstance(data, list) else []:
         if not isinstance(run, dict):
             continue
         ts, fraction = _stamp(run.get("started_at") or run.get("created_at"))
@@ -490,12 +554,17 @@ def server_runs() -> tuple[list[dict], str]:
         # The server's error_message is scrubbed and capped at 512 characters;
         # a server older than that field sends none, and the row keeps the class.
         message = str(run.get("error_message") or "")
+        # Runs are told apart by id; a server that sends none, by what they are.
+        identity = str(
+            run.get("id")
+            or f"{ts}.{fraction}|{name}|{run.get('dataset_name')}|{','.join(map(str, sessions))}"
+        )
         rows.append(
             {
                 "ts": ts,
-                "order": (ts, fraction, 3, position),
+                "order": (ts, fraction, 3, ("run", identity)),
                 "source": "run",
-                "operation": str(name),
+                "_operation": str(name),
                 "level": "error" if re.search(r"error|fail", status, re.IGNORECASE) else "info",
                 "title": f"{name}: {status}"
                 + (f" ({run.get('dataset_name')})" if run.get("dataset_name") else ""),
@@ -527,47 +596,506 @@ def server_runs() -> tuple[list[dict], str]:
     return rows, ""
 
 
-def link_improves(runs: list[dict], events: list[dict]) -> None:
-    """Say on each improve run what started it: the plugin's ``improve_fired`` event.
+class _Index:
+    """Every row the logs and the server's runs hold, kept sorted, for paging.
 
-    The server's run and the plugin's event share no id, so they are matched by
-    session and time. The plugin logs the event once the server has answered, so
-    an event belongs to the latest improve run of its session that started at or
-    before it; a run keeps the first event matched to it. An automatic improve
-    also logs why it ran (``auto_improve_fired``, same process and session).
-    Two improves of one session close together can be matched wrongly.
+    Rows are ordered by ``(second, fraction, source rank, position)``; the
+    position of a log row is ``(inode, offset)`` of its line, so a cursor names
+    the same row across refreshes and rotations. A plugin event or a hook run
+    keeps only what filtering needs: its detail is read back from the log when
+    it is shown.
     """
-    improves = [row for row in runs if row.get("operation") == "improve"]
-    if not improves:
-        return
 
-    def session_of(row) -> str:
-        detail = row["detail"] if isinstance(row["detail"], dict) else {}
-        return str(detail.get("session") or "").replace("claude_", "")
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.plugin = _Log(lambda: HOOK_LOG, self._plugin_line, self._drop_hooks)
+        self.server = _Log(lambda: SERVER_LOG, self._server_line, self._drop_server)
+        self._clear_hooks()
+        self._clear_server()
+        self.runs: dict[str, dict] = {}
+        # How far down the server's run list (newest first) has been fetched.
+        self.runs_reached = 0
+        self.runs_more = True
+        self.runs_error = ""
 
-    reasons = {
-        (row["pid"], session_of(row)): str(row["detail"].get("reason") or "")
-        for row in events
-        if "auto_improve_fired" in row.get("names", ()) and isinstance(row["detail"], dict)
-    }
-    for event in sorted(events, key=lambda row: row["order"]):
-        session = session_of(event)
-        if "improve_fired" not in event.get("names", ()) or not session:
-            continue
-        started = [
-            run
-            for run in improves
-            if run["ts"] <= event["ts"]
-            and session
-            in {str(name).replace("claude_", "") for name in run["detail"].get("session_ids", [])}
+    # -- reading -------------------------------------------------------------
+
+    def _clear_hooks(self) -> None:
+        self.hook_rows: list[dict] = []
+        self.plugin_rows: list[dict] = []
+        self.spans: dict = {}
+        self.sessions: dict[str, str] = {}
+        self.hooks: set[str] = set()
+        # What links an improve run to the plugin event that started it.
+        self.improves_fired: list[dict] = []
+        self.improve_reasons: dict = {}
+        self.plugin.restart()
+
+    def _clear_server(self) -> None:
+        self.server_rows: list[dict] = []
+        self.burst: dict | None = None
+        self.server.restart()
+
+    def _drop_hooks(self, inode: int) -> None:
+        def kept(rows):
+            return [row for row in rows if row["order"][3][0] != inode]
+
+        self.hook_rows, self.plugin_rows = kept(self.hook_rows), kept(self.plugin_rows)
+        self.improves_fired = kept(self.improves_fired)
+
+    def _drop_server(self, inode: int) -> None:
+        self.server_rows = [row for row in self.server_rows if row["order"][3][0] != inode]
+
+    def _named(self, pid, at: float) -> set:
+        """The sessions a process named, as one set per stretch of activity of its pid."""
+        spans = self.spans.setdefault(pid, [])
+        for span in reversed(spans):
+            if span[0] - PID_GAP <= at <= span[1] + PID_GAP:
+                span[0], span[1] = min(span[0], at), max(span[1], at)
+                return span[2]
+        spans.append([at, at, set()])
+        return spans[-1][2]
+
+    def _seen(self, session: str, ts: str) -> None:
+        if session and ts > self.sessions.get(session, ""):
+            self.sessions[session] = ts
+
+    def _hook_run(self, event: dict, ref) -> None:
+        """A ``hook_run`` record: the run's row, standing where the run started.
+
+        The record is written when the run ends, after the events the run
+        logged: those events (same pid, between its start and its end) take
+        the run's hook now, and are placed after the run inside its second.
+        """
+        detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+        pid = event.get("pid")
+        ended = _stamp(event.get("ts"))[0]
+        ts, fraction = _run_start(ended, detail.get("duration_ms"))
+        hook = str(detail.get("hook") or "") or "(no event name)"
+        self.hooks.add(hook)
+        row = _hook_row((ts, fraction, 0, ref[:2]), pid, hook, detail, ref)
+        self.hook_rows.append(row)
+        floor = time.strftime(
+            "%Y-%m-%dT%H:%M:%S", time.gmtime(max(0.0, _seconds(ts) - RUN_LOOKBACK))
+        )
+        for event_row in reversed(self.plugin_rows):
+            if event_row["ts"] < floor:
+                break
+            if event_row["pid"] == pid and ts <= event_row["ts"] <= ended:
+                event_row["hook"] = hook
+                if event_row["ts"] == ts:
+                    order = event_row["order"]
+                    event_row["order"] = (order[0], fraction, *order[2:])
+        if row["session"]:
+            # A run names its session; that process's other events take it too.
+            self._named(pid, _seconds(ended)).add(row["session"])
+            self._seen(row["session"], row["ts"])
+
+    def _plugin_line(self, line: str, ref) -> None:
+        event = _json_of(line)
+        if event is None:
+            return
+        if _is_hook_run(event):
+            self._hook_run(event, ref)
+            return
+        detail = event.get("detail")
+        pid = event.get("pid")
+        ts = _stamp(event.get("ts"))[0]
+        at = _seconds(ts)
+        session = _session_of(detail)
+        named = self._named(pid, at)
+        if session:
+            named.add(session)
+            self._seen(session, ts)
+        name = str(event.get("event") or "")
+        # State lookups that miss are frequent and harmless: not errors on the page.
+        noisy = name.startswith("runtime_state_")
+        level = "error" if not noisy and re.search(r"fail|error|blocked|denied", name) else "info"
+        question_ms = _enola_question(event, detail)
+        row = {
+            "ts": ts,
+            # The log has whole seconds: inside the second its run started in,
+            # an event is placed after that run's start (set when the run's
+            # record comes).
+            "order": (ts, "", 1, ref[:2]),
+            "source": "plugin" if question_ms is None else "enola",
+            "level": level,
+            "title": name,
+            "pid": pid,
+            # The hook of the run that logged it, set when the run's record comes.
+            "hook": "",
+            "session": session,
+            # A hook process logs several lines and names its session in one of them.
+            "_named": named,
+            "_ref": ref,
+        }
+        if question_ms is not None:
+            row["took_ms"] = question_ms
+        self.plugin_rows.append(row)
+        names = _event_names(event)
+        if isinstance(detail, dict) and ("improve_fired" in names or "auto_improve_fired" in names):
+            self._improve_event(row, names, detail)
+
+    def _improve_event(self, row: dict, names, detail: dict) -> None:
+        """Keep what links an improve run to the event that started it."""
+        session = str(detail.get("session") or "").replace("claude_", "")
+        if "auto_improve_fired" in names:
+            self.improve_reasons[(row["pid"], session)] = str(detail.get("reason") or "")
+        if "improve_fired" in names and session:
+            self.improves_fired.append(
+                {
+                    "order": row["order"],
+                    "ts": row["ts"],
+                    "pid": row["pid"],
+                    "session": session,
+                    "trigger": str(detail.get("trigger") or ""),
+                }
+            )
+
+    def _link_improves(self) -> None:
+        """Say on each improve run what started it: the plugin's ``improve_fired`` event.
+
+        The server's run and the plugin's event share no id, so they are matched
+        by session and time. The plugin logs the event once the server has
+        answered, so an event belongs to the latest improve run of its session
+        that started at or before it; a run keeps the first event matched to it.
+        An automatic improve also logs why it ran (``auto_improve_fired``, same
+        process and session). Two improves of one session close together can be
+        matched wrongly.
+        """
+        improves = [row for row in self.runs.values() if row.get("_operation") == "improve"]
+        sessions_of = {}
+        for run in improves:
+            run["detail"].pop("started_by", None)
+            named = run["detail"].get("session_ids") or []
+            sessions_of[id(run)] = {str(name).replace("claude_", "") for name in named}
+        if not improves:
+            return
+        for event in sorted(self.improves_fired, key=_order):
+            session = event["session"]
+            started = [
+                run
+                for run in improves
+                if run["ts"] <= event["ts"] and session in sessions_of[id(run)]
+            ]
+            if not started:
+                continue
+            trigger = event["trigger"]
+            reason = self.improve_reasons.get((event["pid"], session), "")
+            label = f"{trigger} ({reason})" if trigger == "auto" and reason else trigger
+            if label:
+                max(started, key=_order)["detail"].setdefault("started_by", label)
+
+    def _server_line(self, raw: str, ref) -> None:
+        """A server log line worth a row, or part of an error's row.
+
+        One failure is often logged several times (each layer that re-raises
+        logs it) and then as a traceback whose exception line has no
+        timestamp. Error lines that follow each other within ``BURST_SECONDS``
+        are one row, with the exception, the frames it was raised from, and the
+        request it failed (uvicorn's access line, which ends the burst).
+
+        Each line is masked before its title is cut, so a ``<private>`` span or
+        a key that crosses the cut is still recognised.
+        """
+        plain = ANSI.sub("", raw).rstrip()
+        burst = self.burst
+        if burst is not None:
+            access = ACCESS_LINE.match(plain)
+            if access:
+                if int(access.group(3)) >= 400:
+                    path = access.group(2).split("?", 1)[0]
+                    burst["request"] = _mask(f"{access.group(1)} {path} → {access.group(3)}")
+                    self._show_burst()
+                self.burst = None
+                return
+        match = LOG_LINE.match(plain)
+        if not match:
+            if burst is not None:
+                self._burst_line(plain)
+            return
+        ts, fraction = _stamp(match.group(1))
+        level = match.group(2).lower()
+        raw_text = match.group(3).strip()
+        if level in ("error", "critical"):
+            at = _seconds(ts)
+            if burst is None or at - burst["at"] > BURST_SECONDS:
+                self._open_burst(ts, fraction, at, ref)
+            if not raw_text.startswith("Traceback"):
+                self.burst["messages"].append(_mask(LOGGER_SUFFIX.sub("", raw_text)))
+                self.burst["raw"].append(raw_text)
+            self._show_burst()
+            return
+        self.burst = None
+        if not SERVER_KEEP.search(raw_text):
+            return
+        text = _mask(raw_text)
+        session = (re.search(r"claude_([0-9a-f-]{36})", raw_text) or [None, ""])[1]
+        self._seen(session, ts)
+        self.server_rows.append(
+            {
+                "ts": ts,
+                "order": (ts, fraction, 2, ref[:2]),
+                "source": "enola"
+                if "Running enola" in text or text.startswith("enola")
+                else "server",
+                "level": level,
+                "title": text[:160],
+                "session": session,
+                "detail": {"line": text},
+            }
+        )
+
+    def _open_burst(self, ts: str, fraction: str, at: float, ref) -> None:
+        row = {"ts": ts, "order": (ts, fraction, 2, ref[:2]), "source": "server", "level": "error"}
+        self.server_rows.append(row)
+        self.burst = {
+            "row": row,
+            "at": at,
+            "messages": [],
+            "raw": [],
+            "frames": [],
+            "exception": "",
+            "request": "",
+        }
+
+    def _burst_line(self, plain: str) -> None:
+        """An unstamped line inside an error burst: a traceback frame or its exception."""
+        frame = TRACE_FRAME.match(plain)
+        if frame:
+            path = frame.group(1)
+            path = path.split("site-packages/", 1)[-1] if "site-packages/" in path else path
+            self.burst["frames"].append(_mask(f"{path}:{frame.group(2)} in {frame.group(3)}"))
+            del self.burst["frames"][:-TRACE_FRAMES]
+        elif TRACE_EXCEPTION.match(plain):
+            self.burst["exception"] = _mask(plain.strip())
+            self.burst["raw"].append(plain.strip())
+        else:
+            return
+        self._show_burst()
+
+    def _show_burst(self) -> None:
+        """Write what the burst gathered (each part already masked) into its row."""
+        burst, row = self.burst, self.burst["row"]
+        exception = burst["exception"]
+        if exception:
+            # The exception's class without its module: ``NoDataError: ...``.
+            name, _, message = exception.partition(": ")
+            short = name.rsplit(".", 1)[-1]
+            # cognee's exceptions repeat their class name in their message.
+            message = message.removeprefix(f"{short}: ")
+            head = f"{short}: {message}" if message else short
+        else:
+            head = burst["messages"][0] if burst["messages"] else "Traceback"
+        if burst["request"]:
+            head += f" · {burst['request']}"
+        detail = {}
+        if burst["request"]:
+            detail["request"] = burst["request"]
+        if exception:
+            detail["exception"] = exception
+        if burst["frames"]:
+            detail["raised at"] = burst["frames"][-1]
+        if len(burst["messages"]) == 1 and not (exception or burst["frames"] or burst["request"]):
+            detail["line"] = burst["messages"][0]
+        elif burst["messages"]:
+            detail["messages"] = list(burst["messages"])
+        if burst["frames"]:
+            detail["traceback"] = list(burst["frames"])
+        raw = " ".join(burst["raw"])
+        session = (re.search(r"claude_([0-9a-f-]{36})", raw) or [None, ""])[1]
+        self._seen(session, row["ts"])
+        row.update(
+            {
+                "source": "enola" if "enola" in raw.lower() else "server",
+                "title": head[:240],
+                "session": session,
+                "detail": detail,
+            }
+        )
+
+    def refresh(self) -> None:
+        """Read what the logs gained, and the server's newest runs."""
+        if not self.plugin.consistent():
+            self._clear_hooks()
+        self.plugin.poll()
+        if not self.server.consistent():
+            self._clear_server()
+        self.server.poll()
+        for rows in (self.hook_rows, self.plugin_rows, self.server_rows):
+            rows.sort(key=_order)
+        runs, self.runs_error = server_runs(0, RUNS_NEWEST)
+        self._add_runs(runs)
+        self.runs_reached = max(self.runs_reached, len(runs))
+        if not self.runs_error and len(runs) < RUNS_NEWEST:
+            self.runs_more = False
+
+    def _add_runs(self, rows: list[dict]) -> None:
+        for row in rows:
+            self.runs[row["order"][3][1]] = row
+            self._seen(row["session"], row["ts"])
+        self._link_improves()
+
+    def _older_runs(self) -> bool:
+        """Fetch the next page of older runs; False when there are none (or no server)."""
+        if not self.runs_more:
+            return False
+        # Runs added at the top since shift the list down: overlap a little.
+        offset = max(0, self.runs_reached - min(10, RUNS_PAGE // 2))
+        rows, error = server_runs(offset, RUNS_PAGE)
+        if error:
+            return False
+        before = len(self.runs)
+        self._add_runs(rows)
+        self.runs_reached = offset + len(rows)
+        if len(rows) < RUNS_PAGE or len(self.runs) == before:
+            self.runs_more = False
+        return True
+
+    # -- showing -------------------------------------------------------------
+
+    def _session(self, row: dict) -> str:
+        if "_named" in row:
+            return row["session"] or _one_session(row["_named"])
+        return row["session"]
+
+    def shown(self, row: dict, raw: str | None = None) -> dict:
+        """A row as the page gets it: its detail read back, masked."""
+        out = {key: value for key, value in row.items() if key != "order" and key[0] != "_"}
+        if "_ref" in row:
+            event = _json_of(self.plugin.line(row["_ref"]) if raw is None else raw) or {}
+            detail = event.get("detail")
+            out["session"] = self._session(row)
+            if row["source"] == "hook":
+                out["detail"] = detail if isinstance(detail, dict) else {}
+            else:
+                out["detail"] = detail
+                out["lessons"] = _lessons_of(detail)
+        return _mask(out)
+
+    def _plain(self, row: dict, f: dict) -> bool:
+        """The filters that need no text: source, session, hook, errors, enola
+        failures, routine."""
+        if row["source"] not in f["sources"]:
+            return False
+        if f["hook"] and row.get("hook") != f["hook"]:
+            return False
+        if f["errors"] and row["level"] != "error":
+            return False
+        if f["enola_failed"] and not row.get("enola_failed"):
+            return False
+        if (
+            f["quiet"]
+            and row["source"] == "plugin"
+            and row["level"] != "error"
+            and ROUTINE.match(row["title"])
+        ):
+            return False
+        return not f["session"] or self._session(row) == f["session"]
+
+    def _text(self, row: dict, q: str) -> dict | None:
+        """The row as shown, if it contains ``q`` once masked; else None."""
+        raw = None
+        if "_ref" in row:
+            raw = self.plugin.line(row["_ref"])
+            # Masking only replaces text with a marker: a query that cannot
+            # overlap a marker, and is not in the line, is not in the masked row.
+            if _raw_says(q) and q not in raw.lower() and q not in row["title"].lower():
+                return None
+        shown = self.shown(row, raw)
+        detail = json.dumps(shown.get("detail") or {}, separators=(",", ":"), ensure_ascii=False)
+        return shown if q in f"{shown.get('title', '')} {detail}".lower() else None
+
+    def _walk(self, before, f: dict, limit: int):
+        """Up to ``limit`` matching rows older than the cursor (all: none), newest first.
+
+        Returns (shown rows, order of the last row looked at, whether the end
+        was reached, whether the text filter's budget ran out first).
+        """
+        lists = [
+            self.hook_rows,
+            self.plugin_rows,
+            self.server_rows,
+            sorted(self.runs.values(), key=_order),
         ]
-        if not started:
-            continue
-        trigger = str(event["detail"].get("trigger") or "")
-        reason = reasons.get((event["pid"], session), "")
-        label = f"{trigger} ({reason})" if trigger == "auto" and reason else trigger
-        if label:
-            max(started, key=lambda run: run["order"])["detail"].setdefault("started_by", label)
+
+        def older(rows):
+            end = len(rows) if before is None else bisect_left(rows, before, key=_order)
+            for i in range(end - 1, -1, -1):
+                yield rows[i]
+
+        merged = heapq.merge(*map(older, lists), key=_order, reverse=True)
+        out, last, checks = [], None, 0
+        for row in merged:
+            if not self._plain(row, f):
+                last = row["order"]
+                continue
+            if f["q"]:
+                if checks >= TEXT_CHECKS:
+                    return out, last, False, True
+                checks += 1
+                shown = self._text(row, f["q"])
+            else:
+                shown = self.shown(row)
+            last = row["order"]
+            if shown is not None:
+                out.append(shown)
+                if len(out) >= limit:
+                    return out, last, False, False
+        return out, last, True, False
+
+    def page(self, before=None, f: dict | None = None, limit: int | None = None):
+        """The page older than ``before`` (none: the newest rows), and the
+        cursor of the page after it (``None`` when the oldest rows were reached)."""
+        f = f or filters({})
+        limit = limit or PAGE_ROWS
+        for _ in range(RUN_FETCHES + 1):
+            rows, last, end, partial = self._walk(before, f, limit)
+            # Rows reach further back than the runs fetched so far: fetch older ones.
+            oldest_run = min((run["order"] for run in self.runs.values()), default=None)
+            reach = last if not end else None
+            if not self.runs_more or (
+                oldest_run is not None and reach is not None and oldest_run <= reach
+            ):
+                break
+            if not self._older_runs():
+                break
+        return rows, {"live": before is None, "older": None if end else last, "partial": partial}
+
+
+_INDEX = _Index()
+
+
+def filters(query: dict) -> dict:
+    """The page's filters from a request's query: ``src`` (sources shown,
+    comma-separated), ``session``, ``hook``, ``errors``, ``enola`` (enola failures
+    only), ``quiet``, ``q``."""
+
+    def one(name: str) -> str:
+        return str((query.get(name) or [""])[0]).strip()
+
+    sources = one("src")
+    return {
+        "sources": set(sources.split(",")) & set(SOURCES) if "src" in query else set(SOURCES),
+        "session": one("session"),
+        "hook": one("hook"),
+        "errors": one("errors") == "1",
+        "enola_failed": one("enola") == "1",
+        "quiet": one("quiet") == "1",
+        "q": one("q").lower(),
+    }
+
+
+def _cursor(text: str):
+    """A cursor the page sent back: a row's order, as JSON."""
+
+    def frozen(value):
+        return tuple(frozen(item) for item in value) if isinstance(value, list) else value
+
+    value = json.loads(text)
+    if not isinstance(value, list) or not value or not isinstance(value[0], str):
+        raise ValueError("not a cursor")
+    return frozen(value)
 
 
 def server_health() -> dict:
@@ -588,7 +1116,7 @@ def _read_object(path: Path) -> tuple[dict | None, float]:
     return (value, mtime) if isinstance(value, dict) else (None, 0.0)
 
 
-def _seconds(value, fallback: float) -> float:
+def _epoch(value, fallback: float) -> float:
     try:
         return float(value) if value else fallback
     except (TypeError, ValueError):
@@ -618,54 +1146,80 @@ def capture_backlog() -> dict | None:
             for entry in state.get("pending_entries") or []:
                 pending += 1
                 stamp = entry.get(BUFFERED_AT_KEY) if isinstance(entry, dict) else None
-                stamps.append(_seconds(stamp, mtime))
+                stamps.append(_epoch(stamp, mtime))
     for path in spooled:
         item, mtime = _read_object(path)
         if item is None:
             continue
         pending += 1
-        stamps.append(_seconds(item.get("created_at"), mtime))
+        stamps.append(_epoch(item.get("created_at"), mtime))
     oldest = max((max(0.0, now - stamp) for stamp in stamps), default=None)
     return {"pending": pending, "oldest_age_seconds": oldest}
 
 
-def snapshot() -> dict:
-    runs, runs_error = server_runs()
-    runs_of_hooks, hook_by_pid = hook_runs()
-    # A run names its session; that process's other events may take it too.
-    run_sessions: dict = {}
-    for row in runs_of_hooks:
-        if row["session"]:
-            run_sessions.setdefault(row["pid"], set()).add(row["session"])
-    plugin_events = hook_events(hook_by_pid, run_sessions)
-    link_improves(runs, plugin_events)
-    events = runs_of_hooks + plugin_events + server_log() + runs
-    # Oldest first by time, then by where the row stands in its own file, then
-    # turned over: rows that share a second stay newest first like the rest.
-    events.sort(key=lambda row: row.pop("order"))
-    events.reverse()
-    for row in events:  # used above to match rows, not for the page
-        row.pop("names", None)
-        row.pop("operation", None)
-    # Masked last, all at once: titles, details, lessons, stages and errors.
+def status() -> dict:
+    """The page header: the server, its health and the capture backlog."""
     return _mask(
         {
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
             "server": SERVER,
             "health": server_health(),
-            "runs_error": runs_error,
+            "runs_error": _INDEX.runs_error,
             "backlog": capture_backlog(),
-            "events": events[:1500],
         }
     )
+
+
+def events(before=None, query: dict | None = None) -> dict:
+    """One page of rows, newest first, with the header and the cursor of the next.
+
+    No cursor: the newest rows (the live page). ``before``: the rows just older
+    than a row's order (the ``older`` cursor of the page above).
+    """
+    f = filters(query or {})
+    with _INDEX.lock:
+        _INDEX.refresh()
+        rows, cursors = _INDEX.page(before, f)
+        sessions = sorted(_INDEX.sessions.items(), key=lambda item: item[1], reverse=True)[:40]
+        hooks = sorted(_INDEX.hooks)
+    payload = status()
+    payload.update(
+        {
+            "events": rows,
+            "page": cursors,
+            "sessions": _mask(sessions),
+            "hooks": _mask(hooks),
+        }
+    )
+    return payload
+
+
+def snapshot() -> dict:
+    """The live page, unfiltered."""
+    return events()
+
+
+def hook_events() -> list[dict]:
+    """The plugin's events as the page shows them, oldest first, without the
+    runner's ``hook_run`` records (those are the hook rows)."""
+    with _INDEX.lock:
+        _INDEX.refresh()
+        return [_INDEX.shown(row) for row in _INDEX.plugin_rows]
+
+
+def server_log() -> list[dict]:
+    """The server log's rows as the page shows them, oldest first."""
+    with _INDEX.lock:
+        _INDEX.refresh()
+        return [_INDEX.shown(row) for row in _INDEX.server_rows]
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         pass
 
-    def _send(self, body: bytes, kind: str) -> None:
-        self.send_response(200)
+    def _send(self, body: bytes, kind: str, code: int = 200) -> None:
+        self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
@@ -673,9 +1227,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path.startswith("/api/events"):
-            self._send(json.dumps(snapshot()).encode(), "application/json")
-        elif self.path in ("/", "/index.html"):
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        if url.path == "/api/events":
+            try:
+                before = _cursor(query["before"][0]) if query.get("before") else None
+            except (ValueError, TypeError) as error:
+                body = json.dumps({"error": f"bad cursor: {error}"}).encode()
+                self._send(body, "application/json", 400)
+                return
+            body = json.dumps(events(before, query)).encode()
+            self._send(body, "application/json")
+        elif url.path == "/api/status":
+            self._send(json.dumps(status()).encode(), "application/json")
+        elif url.path in ("/", "/index.html"):
             self._send(PAGE.read_bytes(), "text/html; charset=utf-8")
         else:
             self.send_error(404)
