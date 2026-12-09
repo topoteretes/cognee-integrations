@@ -12,7 +12,7 @@ It merges five sources:
 
 | Source | What it shows | Where it comes from |
 |---|---|---|
-| Hook runs | which hook fired (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd), with which script, for how long and how it ended | `~/.cognee-plugin/claude-code/hook-trace.log` (hook tracing, see below) |
+| Hook runs | which hook fired (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd), with which script, for how long and how it ended, the line the user was shown and the text added for Claude | the `hook_run` records in `~/.cognee-plugin/claude-code/hook.log` (see below) |
 | Plugin events | every event the plugin logs (prompt, recall, capture, lessons, review) | `~/.cognee-plugin/claude-code/hook.log` |
 | Server runs | pipeline and operation runs; an improve run expands to its stages | `GET /api/v1/activity/pipeline-runs` |
 | enola | each enola command the server ran | the server log |
@@ -40,20 +40,19 @@ column shows how long the run took. A message the page does not recognise keeps 
 The header shows the plugin's capture backlog: how many captures are still waiting to be
 sent, and how old the oldest is.
 
-## Hook tracing
+## Hook runs
 
-Hook runs are recorded only while hook tracing is on. It is off by default:
+The hook runner writes one `hook_run` record to `hook.log` when a hook run ends: the
+host's event name, the script, the session, the tool, the subagent, the duration, how it
+ended (`ok`, an exit code, a crash), the line the user was shown, and the full text the
+hook added for Claude. It never records the prompt or the tool input.
 
-```bash
-touch ~/.cognee-plugin/claude-code/hook-trace.on    # on, from the next hook
-rm ~/.cognee-plugin/claude-code/hook-trace.on       # off
-```
-
-While it is on, the hook runner appends two lines per hook run to `hook-trace.log`
-(started, finished) with the host's event name, the script, the session id, the tool
-name, the duration and the outcome. It writes names only, never the prompt, the tool
-input or the reply. The file is rotated to `hook-trace.log.1` at 2 MB. The page header
-says whether tracing is on.
+A hook row stands where the run started (the record's time less its duration), so the
+events that run logged come after it. Its details show the line the user was shown, or
+"silent" when they were shown none; expand the row to read the text added for Claude.
+The record has whole seconds, so a run's start can be up to a second early, and two
+hooks that ran in the same second are not interleaved with each other's events. A hook
+that is still running has no row yet.
 
 ## What it does not do
 

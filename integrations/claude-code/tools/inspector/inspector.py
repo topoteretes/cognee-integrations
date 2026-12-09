@@ -32,15 +32,14 @@ bridge files and spool, counted here as the plugin's ``warmup_backlog`` counts
 them. The inspector does not import ``_plugin_common``: importing it loads
 ``~/.cognee/.env`` and can re-exec the process into the plugin's venv.
 
-Hook runs ("which hook fired, for how long, how it ended") come from the hook
-runner's trace, which is off by default. Turn it on and off with:
-
-    touch ~/.cognee-plugin/claude-code/hook-trace.on
-    rm ~/.cognee-plugin/claude-code/hook-trace.on
+Hook runs ("which hook fired, for how long, how it ended, what the user was
+shown and what was added for Claude") come from the ``hook_run`` records the
+hook runner writes to the hook event log, one per run.
 """
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -59,8 +58,6 @@ SERVER_LOG = Path(
     os.environ.get("INSPECTOR_SERVER_LOG") or PLUGIN_DIR / "claude-code/server-console.log"
 )
 LESSON_CACHE = HOOK_LOG.with_name("coding") / "lessons"
-HOOK_TRACE_LOG = HOOK_LOG.with_name("hook-trace.log")
-HOOK_TRACE_SWITCH = HOOK_LOG.with_name("hook-trace.on")
 PAGE = Path(__file__).with_name("index.html")
 # The plugin's capture backlog (``_plugin_common``: ``_BRIDGE_DIR``, the spool,
 # ``_BUFFERED_AT_KEY``). A test checks this count against ``warmup_backlog``.
@@ -172,8 +169,8 @@ def _session_of(detail) -> str:
 def _stamp(value) -> tuple[str, str]:
     """A timestamp as (the second the page shows, its fraction of a second).
 
-    The plugin's log has whole seconds; the runner's trace, the server's log
-    and its runs may carry a fraction, which orders rows inside one second.
+    The plugin's log has whole seconds; the server's log and its runs may
+    carry a fraction, which orders rows inside one second.
     """
     text = str(value or "")
     match = re.match(r"\.(\d+)", text[19:])
@@ -189,9 +186,19 @@ def _one_session(named) -> str:
     return next(iter(named)) if named and len(named) == 1 else ""
 
 
-def _json_lines(path: Path) -> list[dict]:
+# The record the hook runner writes for each run (hook_runner._log_run), under
+# its legacy and its canonical event name.
+HOOK_RUN_EVENTS = ("hook_run", "runner.hook_run")
+
+
+def _is_hook_run(event: dict) -> bool:
+    return event.get("event") in HOOK_RUN_EVENTS or event.get("legacy_event") in HOOK_RUN_EVENTS
+
+
+def _json_lines(path: Path) -> list[tuple[int, dict]]:
+    """The JSON objects in a log's tail, each with its line's position."""
     events = []
-    for line in _tail(path):
+    for position, line in enumerate(_tail(path)):
         start = line.find("{")
         if start < 0:
             continue
@@ -200,49 +207,64 @@ def _json_lines(path: Path) -> list[dict]:
         except json.JSONDecodeError:
             continue
         if isinstance(event, dict):
-            events.append(event)
+            events.append((position, event))
     return events
 
 
+def _run_start(ended: str, duration_ms) -> tuple[str, str]:
+    """When a run started, as (second, fraction): its record's time less its duration.
+
+    The record is written when the run ends, in whole seconds, so the start can
+    be up to a second early; it is never later than the run's first event.
+    """
+    try:
+        end = calendar.timegm(time.strptime(ended, "%Y-%m-%dT%H:%M:%S"))
+        start_ms = end * 1000 - max(0, int(duration_ms))
+    except (TypeError, ValueError, OverflowError):
+        return ended, ""
+    second = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start_ms // 1000))
+    return second, f"{start_ms % 1000:03d}"
+
+
+def _run_outcome(detail: dict) -> str:
+    outcome = str(detail.get("outcome") or "")
+    if outcome == "exit":
+        return f"exit {detail.get('exit_code')}"
+    return "crashed" if outcome == "crash" else outcome
+
+
 def hook_runs() -> tuple[list[dict], dict]:
-    """The hook runner's trace: one row per finished run, one per run still going.
+    """The hook runner's ``hook_run`` records: one row per finished run.
 
     A run is shown at the time it started, so the events it logged come after
-    it. Also returns ``{pid: [(started second, hook, fraction), ...]}`` so the
-    events a hook process logged can be shown under the hook that ran it.
+    it. Also returns ``{pid: [(started second, hook, fraction, ended second), ...]}``
+    so the events a hook process logged can be shown under the hook that ran it.
     """
-    rows, started, hook_by_pid = [], {}, {}
-    for position, event in enumerate(_json_lines(HOOK_TRACE_LOG)):
+    rows, hook_by_pid = [], {}
+    for position, event in _json_lines(HOOK_LOG):
+        if not _is_hook_run(event):
+            continue
         detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
         pid = event.get("pid")
-        ts, fraction = _stamp(event.get("ts"))
+        ended = _stamp(event.get("ts"))[0]
+        ts, fraction = _run_start(ended, detail.get("duration_ms"))
         hook = str(detail.get("hook") or "") or "(no event name)"
-        if event.get("event") == "hook_started":
-            started[pid] = (ts, fraction, position, detail)
-            hook_by_pid.setdefault(pid, []).append((ts, hook, fraction))
-            continue
-        if event.get("event") != "hook_finished":
-            continue
-        # Without its start line (rotated away), a run is placed where it ended.
-        ts, fraction, position, _ = started.pop(pid, (ts, fraction, position, None))
-        outcome = str(detail.get("outcome") or "")
-        state = f"{detail.get('ms')} ms, {outcome}"
-        rows.append(_hook_row((ts, fraction, 0, position), pid, hook, detail, state, outcome))
-    for pid, (ts, fraction, position, detail) in started.items():
-        hook = str(detail.get("hook") or "") or "(no event name)"
-        row = _hook_row((ts, fraction, 0, position), pid, hook, detail, "started, not finished", "")
-        rows.append(row)
+        hook_by_pid.setdefault(pid, []).append((ts, hook, fraction, ended))
+        rows.append(_hook_row((ts, fraction, 0, position), pid, hook, detail))
     return rows, hook_by_pid
 
 
-def _hook_row(order, pid, hook, detail, state, outcome) -> dict:
+def _hook_row(order, pid, hook, detail) -> dict:
     tool = f" [{detail['tool']}]" if detail.get("tool") else ""
+    args = detail.get("args") if isinstance(detail.get("args"), list) else []
+    script = " ".join([str(detail.get("script") or ""), *map(str, args)])
+    state = ", ".join(filter(None, [f"{detail.get('duration_ms')} ms", _run_outcome(detail)]))
     return {
         "ts": order[0],
         "order": order,
         "source": "hook",
-        "level": "error" if outcome.startswith("crashed") else "info",
-        "title": f"{hook}{tool}: {detail.get('script')} ({state})",
+        "level": "error" if detail.get("outcome") == "crash" else "info",
+        "title": f"{hook}{tool}: {script} ({state})",
         "pid": pid,
         "hook": hook,
         "session": str(detail.get("session") or "").replace("claude_", ""),
@@ -251,12 +273,13 @@ def _hook_row(order, pid, hook, detail, state, outcome) -> dict:
 
 
 def _run_of(hook_by_pid: dict, pid, ts: str) -> tuple[str, str, str]:
-    """The run (same pid, latest start not after ``ts``) that logged an event,
-    as (started second, hook, fraction); empty strings when there is none."""
+    """The run (same pid, started not after ``ts`` and ended not before it) that
+    logged an event, as (started second, hook, fraction); empty strings when
+    there is none."""
     run = ("", "", "")
-    for started in hook_by_pid.get(pid, []):
-        if started[0] <= ts:
-            run = started
+    for started, hook, fraction, ended in hook_by_pid.get(pid, []):
+        if started <= ts <= ended:
+            run = (started, hook, fraction)
     return run
 
 
@@ -290,18 +313,14 @@ def _lessons_of(detail) -> list[dict]:
 
 
 def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = None) -> list[dict]:
-    """The plugin's events. ``run_sessions`` is ``{pid: {session, ...}}`` from the
-    runner's trace: a traced run names its session too."""
+    """The plugin's events, without the runner's ``hook_run`` records (those are
+    the hook rows). ``run_sessions`` is ``{pid: {session, ...}}`` from those
+    records: a run names its session too."""
     rows, sessions_by_pid = [], {}
     for pid, named in (run_sessions or {}).items():
         sessions_by_pid.setdefault(pid, set()).update(named)
-    for position, line in enumerate(_tail(HOOK_LOG)):
-        start = line.find("{")
-        if start < 0:
-            continue
-        try:
-            event = json.loads(line[start:])
-        except json.JSONDecodeError:
+    for position, event in _json_lines(HOOK_LOG):
+        if _is_hook_run(event):
             continue
         detail = event.get("detail")
         pid = event.get("pid")
@@ -512,7 +531,7 @@ def capture_backlog() -> dict | None:
 def snapshot() -> dict:
     runs, runs_error = server_runs()
     runs_of_hooks, hook_by_pid = hook_runs()
-    # A traced run names its session; that process's other events may take it too.
+    # A run names its session; that process's other events may take it too.
     run_sessions: dict = {}
     for row in runs_of_hooks:
         if row["session"]:
@@ -529,7 +548,6 @@ def snapshot() -> dict:
             "server": SERVER,
             "health": server_health(),
             "runs_error": runs_error,
-            "hook_tracing": HOOK_TRACE_SWITCH.exists(),
             "backlog": capture_backlog(),
             "events": events[:1500],
         }

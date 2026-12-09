@@ -47,9 +47,7 @@ def inspector(tmp_path, monkeypatch):
     module = _load(monkeypatch, tmp_path, "cognee_inspector_under_test")
     module.HOOK_LOG = tmp_path / "hook.log"
     module.SERVER_LOG = tmp_path / "server.log"
-    module.HOOK_TRACE_LOG = tmp_path / "hook-trace.log"
     module.LESSON_CACHE = tmp_path / "lessons"
-    module.HOOK_TRACE_SWITCH = tmp_path / "hook-trace.on"
     module.KEY_FILE = tmp_path / "api_key.json"
     module.capture_backlog = lambda: {"pending": 0, "oldest_age_seconds": None}
     return module
@@ -57,6 +55,13 @@ def inspector(tmp_path, monkeypatch):
 
 def _hook(event: str, detail, pid: int = 1, ts: str = "2026-11-28T13:12:35+00:00") -> str:
     return json.dumps({"ts": ts, "pid": pid, "event": event, "detail": detail})
+
+
+def _run(pid: int, ended: str, **detail) -> str:
+    """The record the hook runner writes when a run ends (``hook_run``)."""
+    detail.setdefault("outcome", "ok")
+    record = {"ts": ended, "pid": pid, "event": "hook_run", "event_name": "runner.hook_run"}
+    return json.dumps(dict(record, event_schema=2, detail=detail))
 
 
 def test_hook_events_carry_their_session_and_hide_secrets(inspector):
@@ -110,29 +115,20 @@ def test_an_unnamed_event_of_a_process_that_serves_several_sessions_gets_none(in
     )
 
 
-def test_rows_that_share_a_second_are_newest_first_like_the_rest(inspector):
-    """The plugin's log has whole seconds. Inside one second a run stands at its
-    start and the events it logged after it, so the page reads newest first there too."""
-    second = "2026-11-28T13:12:35"
-
-    def run(pid, hook, script, start, end):
-        detail = {"hook": hook, "session": SESSION, "script": script}
-        done = dict(detail, ms=40, outcome="ok")
-        begun, ended = f"{second}.{start}+00:00", f"{second}.{end}+00:00"
-        return [
-            {"ts": begun, "pid": pid, "event": "hook_started", "detail": detail},
-            {"ts": ended, "pid": pid, "event": "hook_finished", "detail": done},
-        ]
-
-    trace = run(7, "PreToolUse", "file-context.py", "100", "140")
-    trace += run(8, "PostToolUse", "store-to-session.py", "300", "340")
-    inspector.HOOK_TRACE_LOG.write_text("\n".join(json.dumps(line) for line in trace) + "\n")
+def test_a_run_stands_at_its_start_and_its_events_after_it(inspector):
+    """The runner records a run when it ends, with its duration. The page puts
+    the run where it started (the record's time less the duration), so the events
+    it logged come after it and the page reads newest first inside a second too."""
+    ended = "2026-11-28T13:12:36+00:00"
     inspector.HOOK_LOG.write_text(
         "\n".join(
             [
                 _hook("earlier_event", {}, pid=3, ts="2026-11-28T13:12:34+00:00"),
-                _hook("file_context_skipped", {}, pid=7, ts=f"{second}+00:00"),
-                _hook("trace_skipped_low_signal", {}, pid=8, ts=f"{second}+00:00"),
+                _hook("file_context_skipped", {}, pid=7),
+                _hook("trace_skipped_low_signal", {}, pid=8),
+                # Started 13:12:34.500 and 13:12:35.600.
+                _run(7, ended, hook="PreToolUse", script="file-context.py", duration_ms=1500),
+                _run(8, ended, hook="PostToolUse", script="store-to-session.py", duration_ms=400),
             ]
         )
         + "\n"
@@ -140,10 +136,14 @@ def test_rows_that_share_a_second_are_newest_first_like_the_rest(inspector):
     events = inspector.snapshot()["events"]
     assert [row["title"] for row in events] == [
         "trace_skipped_low_signal",
-        "PostToolUse: store-to-session.py (40 ms, ok)",
+        "PostToolUse: store-to-session.py (400 ms, ok)",
         "file_context_skipped",
-        "PreToolUse: file-context.py (40 ms, ok)",
+        "PreToolUse: file-context.py (1500 ms, ok)",
         "earlier_event",
+    ]
+    assert [row["ts"] for row in events if row["source"] == "hook"] == [
+        "2026-11-28T13:12:35",
+        "2026-11-28T13:12:34",
     ]
     # The key the rows were ordered by stays inside the inspector.
     assert all("order" not in row for row in events)
@@ -226,61 +226,109 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
 
 
 def test_hook_runs_are_rows_and_name_the_hook_of_each_plugin_event(inspector):
-    """With the runner's trace on, a row per hook run, and every event that hook
-    process logged carries the hook's name and session, so both filter together."""
-    trace = [
-        {
-            "ts": "2026-11-28T13:12:30+00:00",
-            "pid": 7,
-            "event": "hook_started",
-            "detail": {"hook": "Stop", "session": SESSION, "script": "send-unit.py"},
-        },
-        {
-            "ts": "2026-11-28T13:12:36+00:00",
-            "pid": 7,
-            "event": "hook_finished",
-            "detail": {
-                "hook": "Stop",
-                "session": SESSION,
-                "script": "send-unit.py",
-                "ms": 6012,
-                "outcome": "ok",
-                "printed": False,
-            },
-        },
-        {
-            "ts": "2026-11-28T13:12:40+00:00",
-            "pid": 8,
-            "event": "hook_started",
-            "detail": {"hook": "PostToolUse", "tool": "Bash", "script": "auto-review.py"},
-        },
-    ]
-    inspector.HOOK_TRACE_LOG.write_text("\n".join(json.dumps(line) for line in trace) + "\n")
+    """A row per ``hook_run`` record, and every event that hook process logged
+    while the run lasted carries the hook's name and session, so both filter together."""
     inspector.HOOK_LOG.write_text(
         "\n".join(
             [
-                _hook("coding_unit_captured", {"traces": 5}, pid=7, ts="2026-11-28T13:12:35+00:00"),
                 # Logged before pid 7's hook started (a reused pid): not attributed.
                 _hook("old_event", {}, pid=7, ts="2026-11-28T09:00:00+00:00"),
-                _hook("untraced_event", {}, pid=99),
+                _hook("coding_unit_captured", {"traces": 5}, pid=7, ts="2026-11-28T13:12:35+00:00"),
+                _run(
+                    7,
+                    "2026-11-28T13:12:36+00:00",
+                    hook="Stop",
+                    session=SESSION,
+                    script="send-unit.py",
+                    args=["--final"],
+                    duration_ms=6012,
+                    silent=True,
+                ),
+                # Logged after that run ended (the pid again): not attributed.
+                _hook("late_event", {}, pid=7, ts="2026-11-28T13:20:00+00:00"),
+                _hook("unrecorded_event", {}, pid=99),
             ]
         )
         + "\n"
     )
     snapshot = inspector.snapshot()
-    assert snapshot["hook_tracing"] is False
+    assert "hook_tracing" not in snapshot
     rows = {row["title"]: row for row in snapshot["events"]}
-    finished = rows["Stop: send-unit.py (6012 ms, ok)"]
-    assert finished["source"] == "hook" and finished["hook"] == "Stop"
-    assert finished["session"] == SESSION
-    running = rows["PostToolUse [Bash]: auto-review.py (started, not finished)"]
-    assert running["hook"] == "PostToolUse"
+    # The record itself is the hook row, not a plugin event as well.
+    assert "hook_run" not in rows and "runner.hook_run" not in rows
+    run = rows["Stop: send-unit.py --final (6012 ms, ok)"]
+    assert run["source"] == "hook" and run["hook"] == "Stop" and run["level"] == "info"
+    assert run["session"] == SESSION
+    assert run["ts"] == "2026-11-28T13:12:29"
+    assert run["detail"]["silent"] is True and run["detail"]["duration_ms"] == 6012
     assert rows["coding_unit_captured"]["hook"] == "Stop"
     assert rows["coding_unit_captured"]["session"] == SESSION
-    assert rows["old_event"]["hook"] == "" and rows["untraced_event"]["hook"] == ""
+    for title in ("old_event", "late_event", "unrecorded_event"):
+        assert rows[title]["hook"] == "", title
 
-    inspector.HOOK_TRACE_SWITCH.write_text("")
-    assert inspector.snapshot()["hook_tracing"] is True
+
+def test_a_hook_row_carries_what_the_user_saw_and_what_claude_was_given(inspector):
+    """The line shown and the text added for Claude reach the page, masked like
+    everything else; an exit and a crash say how the run ended."""
+    ended = "2026-11-28T13:12:36+00:00"
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _run(
+                    7,
+                    ended,
+                    hook="UserPromptSubmit",
+                    script="session-context-lookup.py",
+                    duration_ms=900,
+                    shown="Cognee · recalled 2 memories",
+                    added_chars=61,
+                    added_for_claude=f"## Memory\nrun with {VENDOR_KEY} <private>my pin</private>",
+                ),
+                _run(
+                    8,
+                    ended,
+                    hook="PreToolUse",
+                    tool="Read",
+                    script="file-context.py",
+                    duration_ms=30,
+                    outcome="exit",
+                    exit_code=2,
+                    decision="deny",
+                ),
+                _run(
+                    9,
+                    ended,
+                    hook="Stop",
+                    script="send-unit.py",
+                    duration_ms=12,
+                    outcome="crash",
+                    error="ValueError: boom",
+                ),
+                # The canonical event name, as COGNEE_LOG_EVENT_SCHEMA=2 writes it.
+                json.dumps(
+                    {
+                        "ts": ended,
+                        "pid": 10,
+                        "event": "runner.hook_run",
+                        "legacy_event": "hook_run",
+                        "detail": {"hook": "SessionEnd", "script": "sync.py", "duration_ms": 5},
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    rows = {row["title"]: row for row in inspector.snapshot()["events"]}
+    assert all(row["source"] == "hook" for row in rows.values()) and len(rows) == 4
+    prompt = rows["UserPromptSubmit: session-context-lookup.py (900 ms, ok)"]
+    assert prompt["detail"]["shown"] == "Cognee · recalled 2 memories"
+    added = prompt["detail"]["added_for_claude"]
+    assert added.startswith("## Memory") and "[redacted:vendor-key]" in added
+    assert VENDOR_KEY not in added and "my pin" not in added
+    assert rows["PreToolUse [Read]: file-context.py (30 ms, exit 2)"]["level"] == "info"
+    crashed = rows["Stop: send-unit.py (12 ms, crashed)"]
+    assert crashed["level"] == "error" and crashed["detail"]["error"] == "ValueError: boom"
+    assert "SessionEnd: sync.py (5 ms)" in rows
 
 
 def test_an_event_that_names_lessons_shows_their_text_from_the_cache(inspector):

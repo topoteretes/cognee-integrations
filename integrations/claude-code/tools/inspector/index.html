@@ -86,6 +86,8 @@
   .lessons li::before { content: "\21B3\00a0"; color: var(--dim); }
   .lessons .kind { color: var(--dim); font-size: 12px; margin-right: 6px; }
   .empty { color: var(--dim); padding: 30px 6px; }
+  .added { grid-column: 1 / -1; color: var(--dim); font-size: 12px; margin-top: 4px; }
+  pre.text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .badge { font-size: 11px; padding: 0 6px; border: 1px solid var(--error); border-radius: 999px;
            color: var(--error); margin-right: 6px; white-space: nowrap; }
 </style>
@@ -125,15 +127,25 @@ const local = ts => { const d = new Date(ts + "Z"); return isNaN(d) ? ts : d; };
 function eventOf(e) {
   if (e.source !== "hook") return e.title;
   const d = e.detail || {};
-  return (d.script || e.title) + (d.tool ? ` [${d.tool}]` : "");
+  return [d.script || e.title, ...(Array.isArray(d.args) ? d.args : [])].join(" ") + (d.tool ? ` [${d.tool}]` : "");
 }
 
 // One line of the event's detail: its plain values, without the session ids the
 // session column already shows. Click the row for all of it.
+// A hook run: the line the user was shown, or "silent" when they were shown
+// none; then what it added for Claude, its decision, and how it ended if not ok.
 const SESSION_KEY = /^(session|session_id|host_session_id|value|hook|script|tool|ms|line)$/;
 function detailsOf(e) {
   const d = e.detail || {};
-  if (e.source === "hook") return d.outcome ? [["outcome", d.outcome]] : [["outcome", "not finished"]];
+  if (e.source === "hook") {
+    const out = [d.shown ? ["shown", d.shown] : ["silent", ""]];
+    if (d.added_chars) out.push(["added for Claude", `${d.added_chars} chars`]);
+    if (d.decision) out.push(["decision", d.decision]);
+    if (d.outcome === "exit") out.push(["outcome", `exit ${d.exit_code}`]);
+    if (d.outcome === "crash") out.push(["outcome", `crashed: ${d.error || ""}`]);
+    if (d.agent_type || d.agent_id) out.push(["subagent", d.agent_type || d.agent_id]);
+    return out;
+  }
   return Object.entries(d).filter(([k, v]) => !SESSION_KEY.test(k) && v !== "" && v !== null)
     .map(([k, v]) => [k, typeof v === "object" ? (Array.isArray(v) ? `[${v.length}]` : "{…}") : String(v)]);
 }
@@ -141,7 +153,7 @@ function detailsOf(e) {
 // How long it took: a hook run's own count, a server run's start to end.
 function tookOf(e) {
   const d = e.detail || {};
-  let ms = e.source === "hook" ? d.ms : null;
+  let ms = e.source === "hook" ? d.duration_ms : null;
   if (e.source === "run" && d.started_at && d.ended_at) ms = new Date(d.ended_at) - new Date(d.started_at);
   if (typeof ms !== "number" || isNaN(ms) || ms < 0) return null;
   return { ms, text: ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min` };
@@ -190,7 +202,12 @@ function render() {
         html += `<table class="stages">` + e.stages.map(s =>
           `<tr><td class="name">${esc(s.stage)}</td><td class="s-${esc(s.status)}">${esc(s.status)}</td><td>${esc(s.reason || "")}</td><td>${esc(JSON.stringify(s.counts || ""))}</td><td>${s.duration_ms != null ? esc(s.duration_ms) + " ms" : ""}</td><td>${esc(s.error || "")}</td></tr>`).join("") + `</table>`;
       }
-      html += `<pre>${e.session ? "session: " + esc(e.session) + "\n" : ""}${esc(JSON.stringify(e.detail, null, 2))}</pre>`;
+      // The text a hook added for Claude reads as text, above the rest of the record.
+      const { added_for_claude: added, ...rest } = e.detail || {};
+      if (e.source === "hook" && typeof added === "string") {
+        html += `<div class="added">Added for Claude (${esc(rest.added_chars ?? added.length)} chars)</div><pre class="text">${esc(added)}</pre>`;
+      }
+      html += `<pre>${e.session ? "session: " + esc(e.session) + "\n" : ""}${esc(JSON.stringify(e.source === "hook" ? rest : e.detail, null, 2))}</pre>`;
     }
     html += `</div>`;
   });
@@ -233,7 +250,6 @@ async function refresh() {
     $("status").innerHTML = `Server <b>${esc(data.server)}</b>: <b class="${ok ? "" : "bad"}">${esc(h.status || "?")}</b>` +
       (ok ? ` · ${esc(h.version || "")} · ${caps}` : "") +
       (data.runs_error ? ` · <span class="bad">runs not loaded: ${esc(data.runs_error)}</span>` : "") +
-      ` · hook tracing <b>${data.hook_tracing ? "on" : "off"}</b>` +
       backlogOf(data.backlog) +
       ` · ${data.events.length} events · updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
     fillSessions(); fillHooks(); render();
