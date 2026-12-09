@@ -16,7 +16,7 @@ const SNAPSHOT = {
   mode: 'local',
   credits: '',
   update: '',
-  text: 'cognee: agent_sessions · local',
+  text: 'cognee · agent_sessions · local',
 }
 
 const BAND = {
@@ -83,7 +83,7 @@ test('the desktop band shows the row the terminal status line shows', async ($, 
   // The mark (the official SVG on the desktop), the wordmark, the dataset,
   // the mode and the activity.
   expect(await ui.find({ type: 'Svg' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /agent_sessions/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /tokens saved/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /3 memories used/ })).toBeDefined()
@@ -104,7 +104,7 @@ test('in a terminal the band draws the same row, so the status line below can st
   expect(await ui.find({ type: 'Svg' })).toBeUndefined()
   expect(await ui.find({ type: 'Image' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /[∿▂▆█🧠]/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /3 memories used/ })).toBeDefined()
   await ui.unmount()
 })
@@ -223,7 +223,7 @@ test('a save nothing ever reports stops spinning after the stale window', async 
   await clock.advance(31_000)
   ui = await $.ui.mount({ plugin: 'cognee-memory', surface: 'desktop', ...BAND })
   expect(await ui.find({ type: 'Text', text: /saving…/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -389,7 +389,7 @@ test('a result older than five minutes leaves the row', async ($, on) => {
 
   const ui = await $.ui.mount({ plugin: 'cognee-memory', surface: 'desktop', ...BAND })
   expect(await ui.find({ type: 'Text', text: /memories used/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   await ui.unmount()
 })
 

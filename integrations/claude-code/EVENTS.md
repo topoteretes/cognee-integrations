@@ -89,7 +89,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_autoindex_error` | `code.autoindex_error` |
 | `hook:code_index_offer_failed` | `code.index_offer_failed` |
 | `hook:code_index_offer_skipped` | `code.index_offer_skipped` |
+| `hook:code_index_confirm_failed` | `code.index_confirm_failed` |
+| `hook:code_index_confirm_started` | `code.index_confirm_started` |
 | `hook:code_index_offered` | `code.index_offered` |
+| `hook:code_index_status_failed` | `code.index_status_failed` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
@@ -484,6 +487,7 @@ its timeout leaves no record.
 `context_record.read_without_lines`: a `Read` of a text file came back without
 `startLine` and `numLines`, so the record holds the file without its lines. `fields`
 names the fields the host sent instead (never their content).
+
 ## Turn lines
 
 `turn.line`: one record per `Cognee ·` line a hook wanted to show in chat during a turn,

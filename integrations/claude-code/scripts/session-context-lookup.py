@@ -460,6 +460,54 @@ def _recall_output(context: str, notice: str = "") -> dict:
     )
 
 
+#: How often a prompt asks the server about a run the status line shows as running.
+_CODE_INDEX_CONFIRM_SECONDS = 30.0
+
+
+def _confirm_code_index(payload: dict) -> None:
+    """Have the server asked how a running index run ended (SDK-2022).
+
+    The status line reads the index state from local files only, and that state
+    learns how a run ended from the server. While a run of this session's checkout
+    is pending, a prompt has ``_code_graph.py confirm`` ask once, at most every
+    ``_CODE_INDEX_CONFIRM_SECONDS``, from a detached process: the prompt never waits.
+    """
+    session_id = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
+    if not session_id:
+        return
+    try:
+        import subprocess
+
+        from _code_graph import _pending_run, find_indexed_repo
+        from _injection_ledger import atomic_json, session_dir
+
+        path = session_dir(session_id) / "code-index.json"
+        if not path.is_file():
+            return
+        note = json.loads(path.read_text(encoding="utf-8"))
+        root, server = str(note.get("root") or ""), str(note.get("server") or "")
+        if not root or not _pending_run(find_indexed_repo(root, server)):
+            return
+        if time.time() - float(note.get("confirm_at") or 0) < _CODE_INDEX_CONFIRM_SECONDS:
+            return
+        atomic_json(path, {**note, "confirm_at": time.time()})
+        env = os.environ.copy()
+        env["COGNEE_API_KEY"] = _plugin_common._api_key_with_source(server)[0]
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_code_graph.py")
+        subprocess.Popen(
+            [sys.executable, script, server, "", "confirm", root],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        hook_log("code_index_confirm_started", {"root": root})
+    except Exception as exc:
+        hook_log("code_index_confirm_failed", {"error": str(exc)[:200]})
+
+
 def _counted_in_turn(output: dict | None, payload: dict) -> dict | None:
     """Record the lines this hook shows with the turn (``_turn_lines``).
 
@@ -1423,6 +1471,7 @@ def main():
         payload = json.loads(payload_raw)
     except json.JSONDecodeError:
         return
+    _confirm_code_index(payload)
 
     from _recall_prompt import recall_user_prompt
 

@@ -1099,7 +1099,7 @@ square, with bold dataset and location and what memory is doing. As a text
 line it can read:
 
 ```text
-● cognee manual · cloud · 3 memories used
+● cognee · manual · cloud · code index on · 3 memories used
 ```
 
 The glyph in front of `cognee` is the connection: a green `●` once the server is
@@ -1107,6 +1107,16 @@ confirmed up and authenticated, a dim `○` while nothing is known yet (warming 
 and on a failure the line leads with the red `✕ (<reason>)`; see the health
 rules below. The wordmark is bold in the brand purple, the dataset plain and the
 mode purple, the same row the mod draws above the prompt.
+
+- **States stay here, not in chat.** Whether the repository the session opened in
+  has a code index on this server: `code index on`, `not indexed`, `code index off`
+  (nothing indexes it here: `COGNEE_CODE_AUTOINDEX=off`, or a server that does not
+  read this disk and no git remote it could clone), `indexing repository` or
+  `index refreshing` while a run the server took has not said how it ended. Session
+  start notes the checkout; the row reads the rest from local state, so an index
+  built during the session shows. While a run is pending, a prompt has the server
+  asked how it ended, in the background and at most every 30 seconds. Nothing is shown outside a repository. Memory
+  that is offline shows as `✕ (unreachable)` and no longer as a chat line.
 
 - **No counters.** What the latest prompt recalled is the activity segment's
   (`3 memories used`); a session total, a per-prompt hit count and a turn

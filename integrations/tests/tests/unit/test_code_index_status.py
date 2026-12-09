@@ -1,0 +1,190 @@
+"""Whether the code index is on, as a lasting state in the status line (SDK-2022)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+
+import pytest
+from utils.suites import state_dir
+
+LOCAL = "http://localhost:8011"
+CLOUD = "https://tenant.cognee.example"
+SESSION = "session-index-1"
+
+
+@pytest.fixture
+def claude(suite):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the code index state is a Claude Code status line feature")
+    return suite
+
+
+@pytest.fixture
+def cg(claude, isolated_modules, monkeypatch):
+    for name in ("COGNEE_CODE_AUTOINDEX", "COGNEE_CODE_SERVER_SHARES_FILES"):
+        monkeypatch.delenv(name, raising=False)
+    return isolated_modules(claude, "_code_graph")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    git("config", "commit.gpgsign", "false")
+    (root / "app.py").write_text("def start():\n    return 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "init")
+    git("remote", "add", "origin", "git@github.com:acme/proj.git")
+    return root.resolve()
+
+
+def _indexed(cg, repo, server=LOCAL, **pending):
+    state = {
+        "repo_root": str(repo),
+        "spec": str(repo),
+        "spec_kind": "path",
+        "server": cg.server_identity(server),
+    }
+    if pending:
+        state["pending"] = {"dataset_id": "ds-1", **pending}
+    cg.save_repo_state(state)
+
+
+def test_a_checkout_reads_not_indexed_then_building_then_on(cg, repo):
+    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    assert base == {"root": str(repo), "server": LOCAL, "status": "not_indexed"}
+    assert cg.code_index_status(base) == "not_indexed"
+
+    _indexed(cg, repo, first=True, since=time.time())
+    assert cg.code_index_status(base) == "indexing"
+    _indexed(cg, repo)
+    assert cg.code_index_status(base) == "on"
+    _indexed(cg, repo, first=False, since=time.time())
+    assert cg.code_index_status(base) == "refreshing"
+
+
+def test_a_run_nobody_heard_back_from_stops_reading_as_running(cg, repo):
+    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    long_ago = time.time() - 2 * cg._PENDING_SHOWN_SECONDS
+    _indexed(cg, repo, first=True, since=long_ago)
+    assert cg.code_index_status(base) == "not_indexed", "a first run is not claimed as built"
+    _indexed(cg, repo, first=False, since=long_ago)
+    assert cg.code_index_status(base) == "on", "a refresh leaves the earlier graph"
+
+
+def test_an_index_on_another_server_does_not_count(cg, repo):
+    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    _indexed(cg, repo, server="http://localhost:9999")
+    assert cg.code_index_status(base) == "not_indexed"
+
+
+def test_off_when_nothing_indexes_the_checkout_here(cg, repo, monkeypatch):
+    monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", "off")
+    assert cg.code_index_base(str(repo), service_url=LOCAL)["status"] == "off"
+    monkeypatch.delenv("COGNEE_CODE_AUTOINDEX")
+    # A server that does not read this disk clones the remote; with none, nothing to send.
+    assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "not_indexed"
+    subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
+    assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "off"
+
+
+def test_nothing_outside_a_repository(cg, tmp_path):
+    assert cg.code_index_base(str(tmp_path), service_url=LOCAL) == {}
+    assert cg.code_index_status({}) == ""
+
+
+def test_session_start_notes_the_checkout_and_the_status_line_reads_it(
+    claude, cg, repo, hook_module, isolated_modules, monkeypatch, temp_home
+):
+    start = hook_module(claude, "session-start.py")
+    monkeypatch.delenv("COGNEE_BASE_URL", raising=False)
+    monkeypatch.delenv("COGNEE_LOCAL_API_URL", raising=False)
+    start._record_code_index({"session_id": SESSION, "cwd": str(repo)})
+    note = state_dir(claude, temp_home) / "sessions" / SESSION / "code-index.json"
+    assert json.loads(note.read_text(encoding="utf-8"))["status"] == "not_indexed"
+
+    sl = isolated_modules(claude, "cognee_statusline_render")
+    assert sl._code_index(SESSION) == "not indexed"
+    _indexed(cg, repo)
+    assert sl._code_index(SESSION) == "code index on"
+    assert "code index on" in sl._plain(sl._tetris_line(SESSION))
+    assert sl._snapshot(SESSION, enabled=True)["code_index"] == "code index on"
+    assert sl._code_index("another-session") == "", "no note, no claim"
+
+
+def _index_and_watch(cg, repo, monkeypatch, outcome: str) -> tuple:
+    """Index against a stand-in server; return what the line read during the wait."""
+    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    seen = []
+    monkeypatch.setattr(
+        cg, "do_index_repo", lambda *a, **k: {"dataset_id": "ds-9", "status": "submitted"}
+    )
+
+    def poll(*args, **kwargs):
+        seen.append(cg.code_index_status(base))
+        return outcome
+
+    monkeypatch.setattr(cg, "poll_code_graph_status", poll)
+    cg.index_repo(LOCAL, "key", str(repo), wait_seconds=60)
+    return base, seen
+
+
+def test_the_line_shows_the_run_while_the_index_command_waits(cg, repo, monkeypatch):
+    base, seen = _index_and_watch(cg, repo, monkeypatch, "completed")
+    assert seen == ["indexing"]
+    assert cg.code_index_status(base) == "on"
+
+
+def test_a_run_that_errors_while_waited_on_leaves_what_was_there(cg, repo, monkeypatch):
+    base, seen = _index_and_watch(cg, repo, monkeypatch, "errored")
+    assert seen == ["indexing"] and cg.code_index_status(base) == "not_indexed"
+
+    _indexed(cg, repo)
+    base, seen = _index_and_watch(cg, repo, monkeypatch, "errored")
+    assert seen == ["refreshing"]
+    assert cg.code_index_status(base) == "on", "the earlier graph is still the one served"
+
+
+def test_the_confirm_command_settles_a_run_the_server_finished(cg, repo, monkeypatch, capsys):
+    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    _indexed(cg, repo, first=True, since=time.time())
+    monkeypatch.setenv("COGNEE_API_KEY", "key-from-env")
+    asked = []
+    monkeypatch.setattr(
+        cg, "poll_code_graph_status", lambda url, key, *a, **k: asked.append(key) or "completed"
+    )
+    cg.main([LOCAL, "", "confirm", str(repo)])
+    assert json.loads(capsys.readouterr().out) == {"confirmed": True}
+    assert asked == ["key-from-env"], "the key comes from the environment, not argv"
+    assert cg.code_index_status(base) == "on"
+
+
+def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
+    claude, cg, repo, hook_module, monkeypatch
+):
+    lookup = hook_module(claude, "session-context-lookup.py")
+    start = hook_module(claude, "session-start.py")
+    monkeypatch.delenv("COGNEE_BASE_URL", raising=False)
+    monkeypatch.delenv("COGNEE_LOCAL_API_URL", raising=False)
+    start._record_code_index({"session_id": SESSION, "cwd": str(repo)})
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: started.append(argv))
+    prompt = {"session_id": SESSION, "prompt": "hello"}
+
+    lookup._confirm_code_index(prompt)
+    assert started == [], "nothing is running: nothing to ask"
+
+    _indexed(cg, repo, first=True, since=time.time())
+    lookup._confirm_code_index(prompt)
+    lookup._confirm_code_index(prompt)  # within the half minute: not asked again
+    [argv] = started
+    assert argv[2:] == [LOCAL, "", "confirm", str(repo)], "the key stays off the command line"

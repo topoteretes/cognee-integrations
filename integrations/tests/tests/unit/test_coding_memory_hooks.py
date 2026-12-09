@@ -292,7 +292,7 @@ def _fake_start(session_start, monkeypatch, output: dict) -> None:
 
 
 def test_coding_mode_keeps_the_offline_instruction(
-    session_start, cm, closed_port_url, monkeypatch, capsys
+    suite, session_start, cm, closed_port_url, monkeypatch, capsys
 ):
     monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
     monkeypatch.setenv("COGNEE_MANAGED_ENDPOINT", "true")
@@ -303,7 +303,8 @@ def test_coding_mode_keeps_the_offline_instruction(
     result = _run_main(
         session_start, monkeypatch, capsys, {"session_id": "s1", "source": "startup"}
     )
-    assert "Cognee · memory is offline" in result["systemMessage"]
+    if suite.name != "claude-code":  # Claude Code shows it in the status line only
+        assert "Cognee · memory is offline" in result["systemMessage"]
     assert "OFFLINE" in result["hookSpecificOutput"]["additionalContext"]
 
 

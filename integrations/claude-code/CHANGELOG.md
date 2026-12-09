@@ -24,6 +24,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   input, it stays in the local log, and `hook.log` is readable only by its owner,
   also when an earlier version created it. The Codex and Cursor runners do the same.
   Fields in `EVENTS.md` ("Hook runs").
+- **Lasting states in the status row, not in chat (SDK-2022).** The row (and the
+  status line below the prompt where the row is not drawn) says whether the
+  repository has a code index on this server: `code index on`, `not indexed`,
+  `code index off`, `indexing repository` or `index refreshing`. A managed endpoint
+  that is down shows as `✕ (unreachable)` there and no longer as a chat line at
+  session start; Claude is still told. The row reads `● cognee · <dataset> · …`, and
+  the hooks module's notices read `Cognee · …`.
 - **At most four Cognee lines per turn, plus a summary (SDK-2022).** Every line a hook
   shows in chat goes through `_turn_lines.py`: problems always show and do not count;
   lines about information Cognee gave Claude may use four places, routine lines two;

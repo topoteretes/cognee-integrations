@@ -57,6 +57,9 @@ type Snapshot = {
   // 'auto' | 'pinned', from local state; absent from an older renderer.
   recall?: string
   mode: string
+  // Whether the checkout has a code index ('code index on', 'not indexed', …);
+  // '' outside a repository, absent from an older renderer.
+  code_index?: string
   credits: string
   credits_exhausted?: boolean
   billing_url?: string
@@ -899,7 +902,7 @@ async function openFix($: any, reason: string): Promise<void> {
   fixNote = null
   doctorOutput = ''
   const opened = await $.ui.open({ id: FIX_PANE, title: 'Fix memory', focus: true, closeOnEscape: true, holdToasts: true, rows: 18 })
-  if (!opened.isPlaced) $.ui.toast(`fix: ${opened.reason}`)
+  if (!opened.isPlaced) $.ui.toast(cogneeLine(['could not open the fix pane'], opened.reason))
 }
 
 async function runDoctor($: any): Promise<void> {
@@ -967,7 +970,7 @@ async function endTour($: any, finished: boolean): Promise<void> {
   } catch {
     // shown again next session, which is the worst case
   }
-  if (finished) $.ui.toast(`that is the tour · /cognee-tour replays it`)
+  if (finished) $.ui.toast(cogneeLine(['that is the tour'], '/cognee-tour replays it'))
 }
 
 // ── the dataset picker ──────────────────────────────────────────────────────
@@ -1063,14 +1066,13 @@ async function switchDataset($: any, target: string): Promise<string> {
     else if (parsed.switched === false) line = asText(parsed.message) || `recall is ${asText(parsed.recall) || 'unchanged'} (saves go to ${asText(parsed.dataset) || name})`
     else if (parsed.switched === true) line = asText(parsed.message) || `switched to ${asText(parsed.dataset) || name}`
     else line = `switch failed${ran.stderr.trim() ? `: ${ran.stderr.trim().split('\n').pop()}` : ''}`
-    const failed = !parsed.switched && parsed.switched !== false
     const mode = recallModeOf(parsed)
     if (mode) recallMode = mode
     // The switch landed: the rows say so now, so a relist that times out
     // below cannot put the old name back on the row.
     const landed = asText(parsed.dataset)
     if (parsed.switched === true && landed) switchTargets = switchTargets.map(r => ({ ...r, current: r.name === landed }))
-    $.ui.toast(failed ? `✕ ${line}` : `${line}`)
+    $.ui.toast(cogneeLine([line.replace(/\.$/u, '')]))
   } finally {
     switching = false
     switchingTo = ''
@@ -1594,12 +1596,12 @@ export const register: Register = (on, options) => {
             autoFocus: true,
             onSubmit: (value: string) => {
               if (isReservedName(value)) {
-                $.ui.toast('✕ "auto" is reserved for auto recall; pick another name')
+                $.ui.toast(cogneeLine(['"auto" is reserved for auto recall'], 'pick another name'))
                 return
               }
               // `switch-dataset.py pin` pins recall instead of creating "pin".
               if (value.trim().toLowerCase() === 'pin') {
-                $.ui.toast('✕ "pin" restricts recall to the active dataset; pick another name')
+                $.ui.toast(cogneeLine(['"pin" restricts recall to the active dataset'], 'pick another name'))
                 return
               }
               namingDataset = false
@@ -1658,8 +1660,9 @@ export const register: Register = (on, options) => {
       badge.push(Text({ children: [' '] }))
       badgeWidth += 3
     }
-    badge.push(Text({ bold: true, color: purple, children: ['cognee '] }))
-    segment(badgeWidth + 7, 0, ...badge)
+    badge.push(Text({ bold: true, color: purple, children: ['cognee'] }))
+    badge.push(Text({ children: [' · '] }))
+    segment(badgeWidth + 9, 0, ...badge)
     // The dataset: a control when there is a list, the name otherwise.
     if (switching) {
       // No picker while a switch runs: it would show the pick as if it had
@@ -1693,6 +1696,10 @@ export const register: Register = (on, options) => {
     }
     const mode = snap?.mode ?? '…'
     segment(3 + mode.length, 0, Text({ children: [' · '] }), Text({ bold: true, color: purple, children: [mode] }))
+    // Whether the code index is on: a lasting state, shown here rather than in
+    // chat (SDK-2022). It goes for width after a healthy balance, before the
+    // activity.
+    if (snap?.code_index) segment(3 + snap.code_index.length, 2, Text({ children: [` · ${snap.code_index}`] }))
     if (snap?.credits) {
       // As on the text line: the balance green, red once exhausted or a
       // request was refused. The text line's "top up: <url>" becomes a link

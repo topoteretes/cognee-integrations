@@ -1115,49 +1115,67 @@ def index_repo(
     if result == UNREACHABLE or (isinstance(result, dict) and result.get("error")):
         return result
 
+    server = server_identity(service_url)
+    spec_kind = "url" if remote else "path"
+    dataset_id = str(result.get("dataset_id") or "") if isinstance(result, dict) else ""
+    prior = find_indexed_repo(repo_root, service_url, is_local_server) if repo_root else {}
+    built_before = str(prior.get("repo_root") or "") == repo_root and not _pending_run(prior).get(
+        "first"
+    )
+    fingerprint = _state_fingerprint(repo_root, remote)
+
+    def state_now(pending: bool) -> dict:
+        state = {
+            "spec": spec,
+            "spec_kind": spec_kind,
+            "repo_root": repo_root,
+            "server": server,
+            "dataset": dataset,
+            "index_vectors": bool(index_vectors),
+            "fingerprint": fingerprint,
+            "last_index_at": time.time(),
+            "last_status": (
+                str(result.get("status") or "submitted") if isinstance(result, dict) else ""
+            ),
+        }
+        if pending:
+            # Accepted, but whether the run built the graph is not known yet: the
+            # next session start asks the server (``confirm_pending_index``).
+            state["pending"] = {
+                "dataset_id": dataset_id,
+                "first": not built_before,
+                "since": time.time(),
+            }
+        return state
+
     outcome = ""
-    if wait_seconds > 0 and isinstance(result, dict) and result.get("dataset_id"):
+    waiting = wait_seconds > 0 and bool(dataset_id)
+    if waiting:
+        # Taken: recorded as running while this waits, so the status line shows
+        # the run from now on (SDK-2022). What the wait finds replaces it below.
+        save_repo_state(state_now(pending=True))
         outcome = poll_code_graph_status(
-            service_url, api_key, result["dataset_id"], wait_seconds, opener=opener
+            service_url, api_key, dataset_id, wait_seconds, opener=opener
         )
         result["wait_outcome"] = outcome
         result["queryable"] = outcome == "completed"
 
-    server = server_identity(service_url)
-    spec_kind = "url" if remote else "path"
     if outcome == "errored":
         # The server took the request, then could not build the graph: a
         # clone it could not make (a private repository), a tree enola could
         # not parse. Nothing is recorded as indexed, so the session-start
         # question still comes; an earlier graph's state and an earlier
         # "never" both stay as they were.
+        if waiting:
+            _delete_repo_state(state_now(pending=False))
+            if prior:
+                save_repo_state(prior)
         if repo_root:
             _record_index_failure(repo_root, server, spec_kind, "the server's run errored")
         result["dataset"] = dataset
         return result
 
-    fingerprint = _state_fingerprint(repo_root, remote)
-    state = {
-        "spec": spec,
-        "spec_kind": spec_kind,
-        "repo_root": repo_root,
-        "server": server,
-        "dataset": dataset,
-        "index_vectors": bool(index_vectors),
-        "fingerprint": fingerprint,
-        "last_index_at": time.time(),
-        "last_status": str(result.get("status") or "submitted") if isinstance(result, dict) else "",
-    }
-    dataset_id = str(result.get("dataset_id") or "") if isinstance(result, dict) else ""
-    if dataset_id and outcome != "completed":
-        # Accepted, but whether the run built the graph is not known yet: the
-        # next session start asks the server (``confirm_pending_index``).
-        prior = find_indexed_repo(repo_root, service_url, is_local_server) if repo_root else {}
-        built_before = str(prior.get("repo_root") or "") == repo_root and not _pending_run(
-            prior
-        ).get("first")
-        state["pending"] = {"dataset_id": dataset_id, "first": not built_before}
-    save_repo_state(state)
+    save_repo_state(state_now(pending=bool(dataset_id) and outcome != "completed"))
     if repo_root:
         # Indexing a repo is a yes, whatever was answered at an earlier session start.
         clear_declined(repo_root, is_local_server)
@@ -1399,6 +1417,7 @@ def reingest_if_changed(
                 state["pending"] = {
                     "dataset_id": str(result["dataset_id"]),
                     "first": bool(_pending_run(state).get("first")),
+                    "since": time.time(),
                 }
             _clear_retry_failure(state)
             save_repo_state(state)
@@ -1663,6 +1682,61 @@ def index_offer(cwd, *, service_url, is_local_server=None) -> dict:
     return offer if offer["source_files"] != 0 else {}
 
 
+#: How long a run the server took, and has not said how it ended, still shows as
+#: running in the status line. The next session start asks the server.
+_PENDING_SHOWN_SECONDS = 30 * 60
+
+
+def code_index_base(cwd, *, service_url, is_local_server=None) -> dict:
+    """What session start notes for the status line about the checkout at ``cwd``.
+
+    ``{"root", "server", "status"}``: the checkout's root, ``service_url``, and what
+    ``code_index_status`` falls back on when no graph of the checkout serves that
+    server: "off" when nothing indexes it there (``COGNEE_CODE_AUTOINDEX=off``, or a
+    server that does not read this disk and no git remote it could clone), else
+    "not_indexed". {} outside a git repository with code. Makes no request, and
+    every git call shares one budget: it runs inside the SessionStart hook.
+    """
+    deadline = time.monotonic() + _OFFER_DEADLINE_SECONDS
+    if is_local_server is None:
+        is_local_server = service_is_local(service_url)
+    reads_disk = _reads_disk(is_local_server)
+    root = git_repo_root(cwd, _OFFER_DEADLINE_SECONDS, deadline)
+    if not root:
+        return {}
+    base = {"root": root, "server": service_url, "status": "not_indexed"}
+    if find_indexed_repo(root, service_url, is_local_server):
+        return base
+    if _git_code_file_count(root, tracked_only=not reads_disk, deadline=deadline) == 0:
+        return {}
+    if autoindex_mode() == "off" or (
+        not reads_disk and not remote_clone_url(root, _OFFER_DEADLINE_SECONDS, deadline)
+    ):
+        base["status"] = "off"
+    return base
+
+
+def code_index_status(base: dict, now: float | None = None) -> str:
+    """The status line's word on a checkout's code index, from local state only.
+
+    "on"; "indexing" or "refreshing" while a first or a later run the server took
+    has not said how it ended (for ``_PENDING_SHOWN_SECONDS``); else the fallback
+    that ``code_index_base`` recorded ("off" or "not_indexed"); "" with no checkout.
+    """
+    root = str((base or {}).get("root") or "")
+    if not root:
+        return ""
+    state = find_indexed_repo(root, str(base.get("server") or ""))
+    pending = _pending_run(state)
+    if pending:
+        age = (time.time() if now is None else now) - float(pending.get("since") or 0)
+        if age < _PENDING_SHOWN_SECONDS:
+            return "indexing" if pending.get("first") else "refreshing"
+    if state and not pending.get("first"):
+        return "on"
+    return str(base.get("status") or "")
+
+
 def decline_repo(cwd, *, service_url="", is_local_server=None) -> dict:
     """Record a "never" for the repository containing ``cwd``.
 
@@ -1843,7 +1917,8 @@ def autoindex_on_session_start(
 
 
 def main(argv):
-    """CLI: ``index <repo-path-or-url> [dataset]``, ``decline <path>`` or ``dataset <path>``.
+    """CLI: ``index <repo-path-or-url> [dataset]``, ``decline <path>``, ``dataset <path>``
+    or ``confirm <path>``.
 
     argv mirrors the sibling scripts: service_url, api_key, command, spec,
     dataset, index_vectors, wait_seconds, expected_server. The ``dataset``
@@ -1851,7 +1926,9 @@ def main(argv):
     when that path is not indexed there) — dataset names carry a path digest,
     so callers resolve the name from the checkout instead of reconstructing it.
     ``decline`` records the "never" answered to the session-start question and
-    submits nothing.
+    submits nothing. ``confirm`` asks the server once how the pending run of the
+    checkout at a path ended (``confirm_pending_index``); with no key in argv it
+    uses ``COGNEE_API_KEY``, which keeps the key off the command line.
 
     The settings in ``~/.cognee/.env`` are read first, as the hooks read them:
     whether the server reads this disk (``COGNEE_CODE_SERVER_SHARES_FILES``)
@@ -1875,6 +1952,12 @@ def main(argv):
     if command == "dataset":
         state = find_indexed_repo(spec or os.getcwd(), service_url)
         print(str(state.get("dataset") or ""))
+        return
+
+    if command == "confirm":
+        state = find_indexed_repo(spec or os.getcwd(), service_url)
+        key = api_key or os.environ.get("COGNEE_API_KEY", "")
+        print(json.dumps(confirm_pending_index(state, service_url, key) if state else {}))
         return
 
     actual_server = _server_kind(service_is_local(service_url))

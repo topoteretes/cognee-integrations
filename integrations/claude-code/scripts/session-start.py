@@ -2867,23 +2867,11 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         # output: without this they would keep the previous session's verdict.
         write_connection_state("unreachable", target_url)
         phase_end("connecting", session_key=session_key, ok=False)
-        offline_message = (
-            _messages.line(
-                "memory is offline",
-                f"the managed Cognee endpoint {target_url} is unreachable",
-            )
-            + "\n"
-            "COGNEE_MANAGED_ENDPOINT is set, so no local fallback server was "
-            "started — memory recall and capture are disabled for this session.\n"
-            "Start the deployment, then start a new session (or /clear)."
-        )
+        # A lasting state, so the status line shows it (``✕ (unreachable)``) and
+        # chat does not (SDK-2022); Claude is told, and tells the user when it matters.
         return {
-            # Top level is where the universal ``systemMessage`` is documented
-            # and where the Antigravity adapter reads it; keep both copies.
-            "systemMessage": offline_message,
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "systemMessage": offline_message,
                 "additionalContext": (
                     "Cognee memory is OFFLINE for this session: the managed endpoint "
                     f"{target_url} is unreachable and local fallback is disabled by "
@@ -3365,6 +3353,27 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
     return result
 
 
+def _record_code_index(payload: dict | None) -> None:
+    """Note which checkout this session is in, for the status line (SDK-2022).
+
+    ``sessions/<id>/code-index.json`` holds what ``_code_graph.code_index_base``
+    finds; the status line works out from it, and from the local index state,
+    whether the code index is on, off, building or refreshing.
+    """
+    session_id = str((payload or {}).get("session_id") or "")
+    if not session_id:
+        return
+    try:
+        from _code_graph import code_index_base
+        from _injection_ledger import atomic_json, session_dir
+
+        cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
+        base = code_index_base(cwd, service_url=_normalize_service_url(_local_api_url()))
+        atomic_json(session_dir(session_id) / "code-index.json", base)
+    except Exception as exc:
+        hook_log("code_index_status_failed", {"error": str(exc)[:200]})
+
+
 def _prepare_check_scripts(payload: dict | None = None) -> None:
     """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``.
 
@@ -3503,6 +3512,7 @@ def main():
     else:
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
+    _record_code_index(payload)
     output = _apply_telemetry_notice(output)
     print(json.dumps(output or {}))
     _send_session_started(payload)

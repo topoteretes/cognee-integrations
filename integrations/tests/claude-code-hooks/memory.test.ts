@@ -15,7 +15,7 @@ const SNAPSHOT = {
   mode: 'local',
   credits: '',
   update: '',
-  text: 'cognee: agent_sessions · local',
+  text: 'cognee · agent_sessions · local',
 }
 
 const SWITCH_LIST = {
@@ -479,7 +479,7 @@ test('a switch the script refuses is reported, not hidden', async ($, on) => {
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
   expect(answer.text).toBe('Cognee · Selected dataset is not writable')
-  expect(toasts.some(t => t.includes('✕ Selected dataset is not writable'))).toBe(true)
+  expect(toasts.some(t => t.includes('Cognee · Selected dataset is not writable'))).toBe(true)
 })
 
 test('on the desktop band the dataset name is a picker that switches on pick', async ($, on) => {
@@ -599,7 +599,7 @@ for (const [initial, closed, autoEntry] of [
     await $.ui.select({ plugin: PLUGIN, key: 'dataset', value: 'agent_sessions' })
     expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual(['pin', '--json', '--session-key', SESSION])
     // The toast is the script's own message.
-    expect(toasts).toContain('MSG pinned.')
+    expect(toasts).toContain('Cognee · MSG pinned')
     await ui.unmount()
 
     ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
@@ -609,7 +609,7 @@ for (const [initial, closed, autoEntry] of [
     calls.length = 0
     await $.ui.select({ plugin: PLUGIN, key: 'dataset', value: 'auto (best-matching dataset)' })
     expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual(['auto', '--json', '--session-key', SESSION])
-    expect(toasts).toContain('MSG auto again.')
+    expect(toasts).toContain('Cognee · MSG auto again')
     await ui.unmount()
   })
 }
@@ -950,7 +950,7 @@ test('a name the switch script refuses is reported and the picker is back', asyn
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
   await $.ui.select({ plugin: PLUGIN, key: 'dataset', value: '+ new dataset…' })
   await $.ui.input({ plugin: PLUGIN, key: 'newDataset', text: 'my notes' })
-  expect(toasts.some(t => t.includes("✕ invalid dataset name 'my notes'") && t.includes("try 'my_notes'"))).toBe(true)
+  expect(toasts.some(t => t.includes("Cognee · invalid dataset name 'my notes'") && t.includes("try 'my_notes'"))).toBe(true)
   expect(await ui.find({ type: 'Select', key: 'dataset' })).toBeDefined()
   await ui.unmount()
 })
@@ -981,7 +981,7 @@ test('the first session on a machine gets the tour under the row, once', async (
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Text', text: /The dataset name ↑ is a picker/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'tourNext' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
 
   await $.ui.press({ plugin: PLUGIN, key: 'tourNext' })
   expect(await ui.find({ type: 'Text', text: /means memory is connected/ })).toBeDefined()
@@ -1020,7 +1020,7 @@ test('a machine that has seen this tour gets no hints', async ($, on) => {
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Button', key: 'tourNext' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1275,6 +1275,38 @@ test('credits read green on the row, red once exhausted', async ($, on) => {
   await ui.unmount()
 })
 
+test('the row says whether the code index is on, and drops it when the row is too narrow', async ($, on) => {
+  const calls: Call[] = []
+  let index = 'not indexed'
+  wire(on, calls, {
+    'cognee_statusline_render.py': () => ok(JSON.stringify({ ...SNAPSHOT, code_index: index })),
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+
+  let ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: / · not indexed$/ })).toBeDefined()
+  await ui.unmount()
+
+  index = 'code index on'
+  await $.prompt.submit({ text: 'another prompt refreshes the snapshot' })
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: / · code index on$/ })).toBeDefined()
+  await ui.unmount()
+
+  // Too narrow for everything: the index goes, the wordmark and the mode stay.
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND, props: { ...BAND.props, bodyColumns: 30 } })
+  expect(await ui.find({ type: 'Text', text: /code index/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
+  await ui.unmount()
+
+  index = ''
+  await $.prompt.submit({ text: 'outside a repository' })
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /code index|not indexed/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('out of credits, the row links to billing where the text line prints the URL', async ($, on) => {
   const calls: Call[] = []
   wire(on, calls, {
@@ -1324,7 +1356,7 @@ test('in a terminal the band is the whole status row, the dataset name a picker'
 
   let ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   // The first draw starts the listing (which lands before the mount settles).
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   await ui.unmount()
   expect(argvOf(calls, 'switch-dataset.py')).toContain('--list')
 
@@ -1385,7 +1417,7 @@ test('the picker is there before the datasets are listed, offering only a loadin
   await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   const picker = (await ui.find({ type: 'Select', key: 'dataset' })) as any
   expect(picker).toBeDefined()
   expect(picker.props.value).toBe('agent_sessions')
@@ -1586,7 +1618,7 @@ test('a narrow band drops the balance, then the activity, and never splits a seg
   // 45 cells: the balance goes too; the badge, the dataset and the mode stay.
   ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND, props: { ...BAND.props, bodyColumns: 45 } })
   expect(await ui.find({ type: 'Text', text: /credits/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   expect(await ui.find({ type: 'Select', key: 'dataset' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /local/ })).toBeDefined()
   await ui.unmount()
