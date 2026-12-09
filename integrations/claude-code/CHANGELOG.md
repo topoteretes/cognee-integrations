@@ -24,6 +24,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   input, it stays in the local log, and `hook.log` is readable only by its owner,
   also when an earlier version created it. The Codex and Cursor runners do the same.
   Fields in `EVENTS.md` ("Hook runs").
+- **A limit on how long a hook waits for the server (SDK-2022).** `_server_wait.py`
+  gives the hooks one way to ask the server during a turn: it waits at most 2 s
+  (`COGNEE_HOOK_SERVER_WAIT`), and a late answer is dropped so the prompt or the tool
+  call goes through unchanged; the session's first late answer is one chat line, later
+  ones are logged as `server.late`. It is the base for the coding-memory hooks to come;
+  no existing hook uses it yet.
 - **The indexing question says what indexing costs (SDK-2022).** Besides the number of
   source files it already gave, the question about indexing a new repository gives a
   rough duration ("about 2 minutes"), estimated from the file count.

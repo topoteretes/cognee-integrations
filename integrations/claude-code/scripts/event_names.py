@@ -433,6 +433,7 @@ EVENT_NAMES = {
     "_turn_lines:summary": "turn.summary",
     "_turn_lines:failed": "turn.failed",
     "turn-summary:failed": "turn.summary_failed",
+    "_server_wait:late": "server.late",
     "hook:adhoc_setup_failed": "adhoc.setup_failed",
 }
 
