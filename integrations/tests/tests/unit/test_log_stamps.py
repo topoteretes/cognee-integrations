@@ -12,6 +12,7 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00")
 BY_HAND = re.compile(
     r'(?:"ts":|\bts =)\s*'
     r'(?:\w+\.now\(.*timespec="seconds"|time\.strftime\(|__import__\("datetime"\))'
+    r'|strftime\("%Y-%m-%dT%H:%M:%S(?:\+00:00|Z|%z)"'
 )
 
 

@@ -28,13 +28,12 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
 import _messages
 from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
-from _logfiles import append_line
+from _logfiles import append_line, log_stamp
 from event_names import event_fields
 
 #: Lines of the info and routine groups a turn shows.
@@ -73,9 +72,8 @@ _TURNS_KEPT = 8
 
 def _log(event: str, **detail) -> None:
     try:
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         fields = event_fields(event, "_turn_lines")
-        line = {"ts": stamp, "pid": os.getpid(), "event": event, **fields, "detail": detail}
+        line = {"ts": log_stamp(), "pid": os.getpid(), "event": event, **fields, "detail": detail}
         append_line(_HOOK_LOG, json.dumps(line, default=str))
     except Exception:
         pass
