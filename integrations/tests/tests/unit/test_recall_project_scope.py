@@ -157,3 +157,27 @@ def test_user_preferences_stay_recallable_in_every_project(
     common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "project-fixed")
     _recall(common, ["graph"])
     assert "user_context" in calls[-1][1]["node_name"]
+
+
+def test_a_project_named_by_its_remote_also_recalls_what_its_path_tagged(
+    suite, isolated_modules, monkeypatch, tmp_path
+):
+    # SDK-2022: "auto" names the project by its git remote. What the checkout stored
+    # under its path tag before stays recallable: both tags scope the graph, OR-joined.
+    if suite.name not in ("claude-code", "codex"):
+        pytest.skip(f"{suite.name}: projects are named by their path there")
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@github.com:acme/app.git"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "auto")
+    _recall(common, ["graph"])
+    names = calls[-1][1]["node_name"]
+    assert len(names) == 4 and names[-2:] == ["global", "user_context"]
+    assert names[0].startswith("project-app-"), "the project, by its remote"
+    assert names[1].startswith("project-") and names[1] != names[0], "the checkout, by path"

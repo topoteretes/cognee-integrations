@@ -5124,7 +5124,12 @@ def recall_via_http(
     # plus the shared sets (default "global,user_context"), OR-joined, so other
     # projects' documents and sessions stop filling the graph lane. Session and
     # trace scopes are keyed by session already and stay unfiltered.
-    node_name = recall_node_sets(target.get("node_set") or [])
+    project = [str(t) for t in target.get("node_set") or []]
+    # Since SDK-2022 a project is named by its git remote; what the checkout
+    # stored by its path before is read too (``read_node_sets``, OR-joined).
+    for tags in target.get("read_node_sets") or []:
+        project += [str(t) for t in tags]
+    node_name = recall_node_sets(project)
     if node_name and "graph" in scope:
         payload["node_name"] = node_name
         payload["node_name_filter_operator"] = "OR"

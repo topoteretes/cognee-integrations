@@ -1504,12 +1504,13 @@ def _remaining(deadline: float) -> float:
     return max(0.5, min(SERVER_CALL_TIMEOUT, deadline - time.monotonic()))
 
 
-def _project_ok(metadata: dict, project: list) -> bool:
-    """Same project scope as this session. A lesson without the field predates it."""
+def _project_ok(metadata: dict, scopes: list) -> bool:
+    """One of this project's scopes (``project_read_scopes``). A lesson without the
+    field predates project scopes."""
     if "project_node_sets" not in metadata:
         return True
-    scope = metadata.get("project_node_sets") or []
-    return sorted(str(s) for s in scope) == sorted(project)
+    scope = sorted(str(s) for s in metadata.get("project_node_sets") or [])
+    return any(scope == sorted(str(s) for s in accepted) for accepted in scopes)
 
 
 def _fetch_order(missing: list) -> list:
@@ -1542,9 +1543,11 @@ def _fetch_order(missing: list) -> list:
 
 
 def list_lessons(
-    dataset: str, project: list, deadline: float, *, max_fetches: int = MAX_BODY_FETCHES_ON_PROMPT
+    dataset: str, scopes: list, deadline: float, *, max_fetches: int = MAX_BODY_FETCHES_ON_PROMPT
 ) -> tuple:
     """(dataset id, lessons) of this project, newest first, bodies from the cache.
+
+    ``scopes`` are the project scopes a lesson may carry (``project_read_scopes``).
 
     A row is a lesson when its ``external_metadata`` has ``lesson_type`` (cognee
     #6568). Bodies missing from the cache are fetched until ``max_fetches`` or the
@@ -1578,7 +1581,7 @@ def list_lessons(
             continue
         metadata = row.get("externalMetadata", row.get("external_metadata"))
         metadata = metadata if isinstance(metadata, dict) else {}
-        if not metadata.get("lesson_type") or not _project_ok(metadata, project):
+        if not metadata.get("lesson_type") or not _project_ok(metadata, scopes):
             continue
         data_id = str(row.get("id") or "")
         if data_id:
@@ -1951,14 +1954,45 @@ def project_scope(dataset: str, session_id: str, cwd: str) -> list:
         return []
 
 
+def project_read_scopes(dataset: str, session_id: str, cwd: str) -> list:
+    """Every project scope this session's lessons may carry, the written one first.
+
+    A lesson keeps the scope of the session that taught it. Since SDK-2022 a
+    project is named by its git remote, so a lesson stored before carries its
+    checkout's scope by path; session start pins both (``read_node_sets``), and
+    without a pin they are worked out from ``cwd``.
+    """
+    scopes = [project_scope(dataset, session_id, cwd)]
+    pinned: list = []
+    try:
+        from _project_memory import route
+
+        pinned = route(dataset, session_id).get("read_node_sets") or []
+    except Exception:
+        pass
+    if not pinned:
+        try:
+            from _project_memory import project_read_tags
+
+            setting = os.environ.get("COGNEE_PROJECT_NODE_SET", "")
+            pinned = [[t] for t in project_read_tags(git_root(cwd) or cwd, setting)]
+        except Exception:
+            pinned = []
+    for scope in pinned:
+        scope = [str(s) for s in scope]
+        if scope not in scopes:
+            scopes.append(scope)
+    return scopes
+
+
 def build_block(query: str, cwd: str) -> str:
     """The memory block for ``query``; "" when there is nothing to show or on any error."""
     deadline = time.monotonic() + DELIVERY_BUDGET_SECONDS
     session_id, dataset = _session()
     if not dataset:
         return ""
-    project = project_scope(dataset, session_id, cwd)
-    dataset_id, lessons = list_lessons(dataset, project, deadline)
+    scopes = project_read_scopes(dataset, session_id, cwd)
+    dataset_id, lessons = list_lessons(dataset, scopes, deadline)
     if not lessons:
         return ""
     recalled = recall_passages(query, dataset, dataset_id, deadline) if query.strip() else []
@@ -2036,6 +2070,6 @@ def warm_lessons(project_cwd: str) -> int:
     session_id, dataset = _session()
     if not dataset:
         return 0
-    project = project_scope(dataset, session_id, project_cwd)
-    _, lessons = list_lessons(dataset, project, deadline, max_fetches=500)
+    scopes = project_read_scopes(dataset, session_id, project_cwd)
+    _, lessons = list_lessons(dataset, scopes, deadline, max_fetches=500)
     return len(lessons)

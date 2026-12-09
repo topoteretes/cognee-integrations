@@ -549,7 +549,7 @@ session start. A session without lessons gets no block.
 
 **Server.** Coding mode needs a cognee server with PR #6568. On an older one (no event-time
 fields in `/openapi.json`), memory is off: nothing is captured or injected, and session start
-says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository root) when it is not
+says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository, by its git remote) when it is not
 already set: a plugin setting, applied in every hook, that tags the plugin's own writes on any
 server. When the plugin starts the local server it also sets `DISTILLATION_MODE=coding` and
 `AUTO_FEEDBACK=false`, each only when not already set; a local server shared with other plugins
@@ -1851,7 +1851,11 @@ addition to socket timeouts; late read results are discarded.
 ### Project tags and companion sessions
 
 `COGNEE_PROJECT_NODE_SET=auto` tags captured QA and traces with a readable project
-name plus a hash of the canonical path; a fixed value provides an explicit tag.
+name plus a hash of the repository's git remote (`origin`, or `COGNEE_PROJECT_REMOTE`),
+so every worktree and clone of a repository is one project and shares its lessons.
+A repository with no such remote is named by the checkout's path, as before; what a
+checkout stored under its path before is still read, by the lessons and by graph
+recall. A fixed value provides an explicit tag.
 The setting is pinned for the session, including buffered writes and detached
 improve workers. The backend must expose `node_set` on typed QA/trace entries and
 preserve it through improve. Older backends leave capture queued with an explicit
@@ -1874,6 +1878,7 @@ name works where capture tagging is not available yet.
 
 | Env var | Default | Effect |
 |---|---|---|
+| `COGNEE_PROJECT_REMOTE` | `origin` | The git remote `COGNEE_PROJECT_NODE_SET=auto` names a project by, e.g. `upstream` for a fork that should share lessons with the repository it came from. Without that remote, the checkout's path. |
 | `COGNEE_RECALL_PROJECT_NODE_SET` | unset | Names the project for **recall only**, without tagging capture. `COGNEE_PROJECT_NODE_SET` wins when both are set; `auto`, `off` and blank are ignored. |
 | `COGNEE_RECALL_SHARED_NODE_SETS` | `global,user_context` | Comma-separated node sets every project may read. `user_context` keeps what `cognee-remember` saved about you (preferences, facts) recallable in every project. |
 | `COGNEE_RECALL_PROJECT_SCOPE` | `true` | Set `false` to keep project tagging on capture but leave recall unfiltered. |

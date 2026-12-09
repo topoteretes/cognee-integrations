@@ -4,23 +4,38 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import time
 from pathlib import Path
 
 import _messages
+import _project_identity
 
 
 def project_tag(cwd: str, setting: str) -> str:
+    """The node set this session's memory is written with: the setting, or the
+    project of ``cwd`` by its git remote ("auto", ``_project_identity``)."""
     if not setting or setting.lower() in ("0", "false", "off", "no"):
         return ""
     if setting.lower() != "auto":
         if len(setting) > 200 or not setting.strip():
             raise ValueError("Project node set must contain 1–200 characters")
         return setting.strip()
-    canonical = str(Path(cwd).resolve())
-    label = re.sub(r"[^a-zA-Z0-9_-]", "-", Path(canonical).name)[:60] or "project"
-    return "project-" + label + "-" + hashlib.sha256(canonical.encode()).hexdigest()[:16]
+    return _project_identity.identify(cwd)["tag"]
+
+
+def project_read_tags(cwd: str, setting: str) -> list:
+    """Every tag this project's memory may carry, the written one first.
+
+    With "auto", the tag by the git remote (SDK-2022), then the tags by path a
+    session in ``cwd`` wrote before: the checkout's and, from a subfolder, the
+    folder's. So lessons stored before still count.
+    """
+    tag = project_tag(cwd, setting)
+    if not tag or setting.lower() != "auto":
+        return [tag] if tag else []
+    tags = list(_project_identity.identify(cwd)["read_tags"])
+    folder = _project_identity.path_tag(cwd)
+    return tags + ([folder] if folder not in tags else [])
 
 
 def _path(dataset: str, session_id: str) -> Path:
@@ -67,6 +82,7 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
     tag = project_tag(cwd, setting)
     if not tag and not companion:
         return
+    reads = project_read_tags(cwd, setting) if tag else []
     path = _path(dataset, session_id)
     if _load_json_file(path):
         return
@@ -77,6 +93,9 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
             "primary": dataset,
             "write": dataset,
             "node_set": [tag] if tag else [],
+            # The scopes lessons of this project may carry: written now, then
+            # before SDK-2022 (``_coding_memory.project_read_scopes``).
+            "read_node_sets": [[t] for t in reads],
             "companion": companion,
         },
     )
