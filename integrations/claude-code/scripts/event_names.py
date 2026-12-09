@@ -426,6 +426,10 @@ EVENT_NAMES = {
     "hook_runner:hook_run": "runner.hook_run",
     "context-record:failed": "context_record.failed",
     "context-record:read_without_lines": "context_record.read_without_lines",
+    "_turn_lines:line": "turn.line",
+    "_turn_lines:summary": "turn.summary",
+    "_turn_lines:failed": "turn.failed",
+    "turn-summary:failed": "turn.summary_failed",
     "hook:adhoc_setup_failed": "adhoc.setup_failed",
 }
 

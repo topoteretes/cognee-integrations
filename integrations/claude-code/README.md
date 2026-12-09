@@ -1518,6 +1518,16 @@ removed and secrets are masked. It can still quote memory, such as an earlier pr
 The line is never sent anywhere, and `hook.log` is readable only by you.
 The fields are listed in [`EVENTS.md`](EVENTS.md#hook-runs).
 
+A turn (your prompt and the work until Claude answers) shows at most four `Cognee ·`
+lines in chat, plus one summary line at the end when more happened, such as
+`Cognee · this turn: 3 lessons given, 2 checks approved`. A line about a problem is
+always shown and does not count. A line about something Cognee gave Claude, or a change
+it made to Claude's work, may use all four places; a routine line only the first two.
+Each kind of line shows once per turn, and a repetition is only counted. A line sent
+from inside a subagent, which chat would not show, waits for the end of the turn. Every
+line, shown or not, is in `hook.log` as `turn.line`
+([`EVENTS.md`](EVENTS.md#turn-lines)).
+
 Every log is capped: when one passes `COGNEE_PLUGIN_LOG_MAX_BYTES` (default 20 MiB) it
 is rotated to `<name>.1` and started fresh, so a log is never bigger than twice
 the cap and the stretch just before a failure survives in the `.1` file. Set the

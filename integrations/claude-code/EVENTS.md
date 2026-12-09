@@ -24,6 +24,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `config:users_me_lookup_failed` | `config.users_me_lookup_failed` |
 | `context-record:failed` | `context_record.failed` |
 | `context-record:read_without_lines` | `context_record.read_without_lines` |
+| `_turn_lines:line` | `turn.line` |
+| `_turn_lines:summary` | `turn.summary` |
+| `_turn_lines:failed` | `turn.failed` |
+| `turn-summary:failed` | `turn.summary_failed` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -480,3 +484,19 @@ its timeout leaves no record.
 `context_record.read_without_lines`: a `Read` of a text file came back without
 `startLine` and `numLines`, so the record holds the file without its lines. `fields`
 names the fields the host sent instead (never their content).
+## Turn lines
+
+`turn.line`: one record per `Cognee ·` line a hook wanted to show in chat during a turn,
+written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
+
+- `kind` and `group`: the line's type and its group (`problem`, `info` or `routine`).
+- `decision`: `shown`; `repeated` (its type was already shown this turn, so it is only
+  counted); `held` (the turn's budget was used up); `waiting` (sent from inside a
+  subagent, where the user does not see it, so it waits for the end of the turn).
+  A waiting line is recorded again with `released: true` and its final decision when the
+  turn ends.
+- `line`: the full line; `prompt_id`: the turn; `agent_id`: the subagent, when there is one.
+
+`turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
+line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
+be read or written (the line was shown anyway), or the Stop hook failed.

@@ -52,6 +52,7 @@ ISOLATED_MODULES = (
     "_injection_budget",
     "_injection_ledger",
     "_context_record",
+    "_turn_lines",
     "_adhoc",
     "_messages",
     "_evidence",

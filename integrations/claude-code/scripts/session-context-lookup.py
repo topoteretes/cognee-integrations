@@ -34,6 +34,7 @@ from _logfiles import log_stamp
 sys.path.insert(0, os.path.dirname(__file__))
 import _messages
 import _plugin_common
+import _turn_lines
 from _cloud_worker import enabled as cloud_enabled
 from _evidence import append_receipt, evidence_items, render_item
 from _injection_budget import fit_sections, injection_limit
@@ -457,6 +458,21 @@ def _recall_output(context: str, notice: str = "") -> dict:
         "UserPromptSubmit",
         notice=notice,
     )
+
+
+def _counted_in_turn(output: dict | None, payload: dict) -> dict | None:
+    """Record the lines this hook shows with the turn (``_turn_lines``).
+
+    The only lines it shows are the session's notices (``with_base_url_notice``): each
+    is a problem, always shown, so the output is unchanged.
+    """
+    shown = str((output or {}).get("systemMessage") or "")
+    session_id = str(payload.get("session_id") or "")
+    prompt_id = str(payload.get("prompt_id") or "")
+    for line in shown.splitlines():
+        if line.strip():
+            _turn_lines.admit(session_id, prompt_id, "problem", line)
+    return output
 
 
 def _report_hint(prompt: str) -> str:
@@ -1431,7 +1447,7 @@ def main():
         return
 
     if coding_memory_enabled():
-        output = _coding_prompt(payload)
+        output = _counted_in_turn(_coding_prompt(payload), payload)
         if output:
             print(json.dumps(output))
         return
@@ -1467,6 +1483,7 @@ def main():
     if output is None and notice:
         header = _messages.line("recall unavailable")
         output = _recall_output(header, _bounded_notice(header, notice))
+    output = _counted_in_turn(output, payload)
     if output:
         print(json.dumps(output))
 

@@ -24,6 +24,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   input, it stays in the local log, and `hook.log` is readable only by its owner,
   also when an earlier version created it. The Codex and Cursor runners do the same.
   Fields in `EVENTS.md` ("Hook runs").
+- **At most four Cognee lines per turn, plus a summary (SDK-2022).** Every line a hook
+  shows in chat goes through `_turn_lines.py`: problems always show and do not count;
+  lines about information Cognee gave Claude may use four places, routine lines two;
+  each kind shows once per turn. A new synchronous Stop hook, `turn-summary.py`, shows
+  the lines sent from inside subagents and, when a line was held back, one summary
+  line (`Cognee · this turn: …`). Every line is logged as `turn.line`. The turn is the
+  `prompt_id` Claude Code gives each hook; without one every line shows as before.
 - **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
   `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
   on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
