@@ -54,6 +54,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in `hook.log`, the
+  activity, recall-audit and observer logs and the runner's crash log comes from one helper,
+  `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so hooks that run in the same
+  second keep their order on one timeline. The `hook_run` record also names its turn
+  (`prompt_id`) and its tool call (`tool_use_id`), and `context-record.py` logs its pid, so
+  every line can be tied to the run that wrote it.
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every
   prompt; the key is now left out when there is no session.

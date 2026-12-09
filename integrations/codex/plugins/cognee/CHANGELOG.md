@@ -36,6 +36,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in the plugin's logs
+  comes from one helper, `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so lines
+  written in the same second keep their order.
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every
   prompt; the key is now left out when there is no session.

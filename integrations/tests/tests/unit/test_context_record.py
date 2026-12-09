@@ -68,3 +68,15 @@ def test_lessons_are_kept_per_context_in_the_order_given(claude, isolated_module
     record.note_lessons(SESSION, record.MAIN, ["lesson-2", "lesson-3"])
     assert record.lessons(SESSION, record.MAIN) == ["lesson-1", "lesson-2", "lesson-3"]
     assert record.lessons(SESSION, record.context_name(AGENT)) == []
+
+
+def test_a_failure_is_logged_with_the_pid_of_its_hook_run(claude, run_hook, temp_home):
+    # An unsafe session id cannot name a record: the hook logs the failure, and the
+    # pid ties that line to the hook_run record of the same process (SDK-2024).
+    payload = {**_read("/repo/queue.py", 1, 10), "session_id": ".."}
+    result = run_hook(claude, "context-record.py", stdin=payload, env=CODING)
+    assert result.returncode == 0, result.stderr
+    lines = (state_dir(claude, temp_home) / "hook.log").read_text(encoding="utf-8").splitlines()
+    [failed] = [json.loads(line) for line in lines if '"context_record.failed"' in line]
+    assert isinstance(failed["pid"], int) and failed["pid"] > 0
+    assert failed["ts"].endswith("+00:00") and "." in failed["ts"]

@@ -32,6 +32,7 @@ from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
 from _env_file import load_env_file
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _recall_http import DOWN, SLOW, UNKNOWN, classify_transport_exception
 from event_names import event_fields
@@ -1488,7 +1489,7 @@ def hook_log(event: str, detail: Optional[dict] = None) -> None:
     try:
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "hook"),
@@ -1611,7 +1612,7 @@ def notify(msg: str) -> None:
     print(line, file=sys.stderr)
     if _verbose_enabled():
         try:
-            ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            ts = log_stamp()
             _append_log_line(_ACTIVITY_LOG, f"{ts} {line}")
         except Exception as exc:
             hook_log("activity_log_write_failed", {"error": str(exc)[:200]})
@@ -1931,7 +1932,7 @@ def remember_pending_prompt(
     entry = {
         "prompt": prompt[:8000],
         "context": context[:2000],
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ts": log_stamp(),
     }
     data[turn_key] = entry
     data[session_key] = entry

@@ -170,6 +170,8 @@ _PAYLOAD = {
     "tool_name": "Read",
     "session_id": "session-1",
     "agent_id": "agent-7",
+    "prompt_id": "prompt-3c9e",
+    "tool_use_id": "toolu_01AbC",
     "prompt": "SENTINEL-PROMPT-6d1f",
     "tool_input": {"file_path": "/repo/SENTINEL-PATH-6d1f/queue.py"},
 }
@@ -200,6 +202,10 @@ def test_a_run_records_what_the_host_received(host, temp_home, tmp_path):
         "session-1",
         "agent-7",
     )
+    # The turn and the tool call the run belongs to, for the inspector (SDK-2024).
+    assert (run["prompt_id"], run["tool_use_id"]) == ("prompt-3c9e", "toolu_01AbC")
+    record = json.loads((state_dir(host, temp_home) / "hook.log").read_text().splitlines()[-1])
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00", record["ts"])
     assert run["outcome"] == "ok"
     assert isinstance(run["duration_ms"], int) and run["duration_ms"] >= 0
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00", run["started_at"])
