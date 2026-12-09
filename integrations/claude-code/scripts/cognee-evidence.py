@@ -9,7 +9,8 @@ import sys
 import urllib.error
 
 from _deadlines import bounded_call
-from _evidence import citation_for, last_receipt, parse_citation
+from _evidence import parse_citation
+from _injection_ledger import session_dir
 from _plugin_common import (
     _json_http_request,
     get_session_key,
@@ -38,14 +39,10 @@ def run(args):
     if args.command == "explain":
         if not key:
             raise ValueError("No active host session; pass --session-key")
-        receipt = last_receipt(key)
-        if not receipt:
+        path = session_dir(key) / "injection-receipt.json"
+        if not path.exists():
             return {"status": "unavailable", "message": "No injection receipt for this session yet"}
-        # Receipts store only the reference; print the citation it stands for.
-        for item in receipt.get("items", []):
-            if isinstance(item, dict) and item.get("reference"):
-                item["citation"] = citation_for(item["reference"]) or None
-        return receipt
+        return json.loads(path.read_text(encoding="utf-8"))
     dataset, ids = resolve_active_dataset_ids()
     if args.dataset:
         dataset, ids = args.dataset, []
@@ -99,4 +96,8 @@ def main():
 
 
 if __name__ == "__main__":
+    from _relay import hand_over
+
+    # A shell has no key: when a hook's relay is up, it runs this script.
+    hand_over(__file__)
     raise SystemExit(main())

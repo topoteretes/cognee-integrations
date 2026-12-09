@@ -77,12 +77,7 @@ def target() -> dict:
     # pinned to the tenant it started with.
     refresh_env_file()
     url = _local_api_url().rstrip("/")
-    key = (
-        os.environ.get("COGNEE_PRINCIPAL_API_KEY")
-        or load_config().get("api_key")
-        or load_cached_api_key(url)
-        or ""
-    )
+    key = load_config().get("api_key") or load_cached_api_key(url) or ""
     return {"base_url": url, "principal": hashlib.sha256(key.encode()).hexdigest()}
 
 
@@ -104,14 +99,21 @@ def ensure_worker() -> None:
 
     rotate_if_oversized(state / "cloud-worker.log")
     with (state / "cloud-worker.log").open("a", encoding="utf-8") as stream:
-        subprocess.Popen(
-            [sys.executable, script],
-            stdin=subprocess.DEVNULL,
-            stdout=stream,
-            stderr=stream,
-            start_new_session=True,
-            close_fds=True,
-        )
+        import _options  # hands this process's options to the child
+        from _proc import child_env
+
+        handed_env = child_env()
+        with _options.handing_over() as (handed_fd, handed):
+            subprocess.Popen(
+                [sys.executable, script],
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=stream,
+                start_new_session=True,
+                close_fds=True,
+                env={**handed_env, **handed_fd},
+                **handed,
+            )
 
 
 def _refresh_console_log() -> None:
@@ -490,7 +492,9 @@ def improve_outcome(result) -> dict:
 def improve_submit_timeout() -> float:
     from _plugin_common import IMPROVE_SUBMIT_TIMEOUT_DEFAULT_SECONDS, _float_env
 
-    return _float_env("COGNEE_IMPROVE_SUBMIT_TIMEOUT", IMPROVE_SUBMIT_TIMEOUT_DEFAULT_SECONDS)
+    return _float_env(
+        os.environ.get("COGNEE_IMPROVE_SUBMIT_TIMEOUT", ""), IMPROVE_SUBMIT_TIMEOUT_DEFAULT_SECONDS
+    )
 
 
 def _timed_out(exc: BaseException) -> bool:
@@ -719,43 +723,28 @@ def start_improve_pass(*, spawn=None) -> bool:
         if not idle or not due_improves():
             return False
     if spawn is None:
+        import _options
+        from _proc import child_env
+
         with (root() / "cloud-worker.log").open("a", encoding="utf-8") as stream:
-            subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), IMPROVE_PASS_ARG],
-                stdin=subprocess.DEVNULL,
-                stdout=stream,
-                stderr=stream,
-                start_new_session=True,
-                close_fds=True,
-            )
+            # The pass is a new process, and the session that started this
+            # worker may have ended (its options holder with it): it gets the
+            # worker's options on a pipe.
+            handed_env = child_env()
+            with _options.handing_over() as (handed_fd, handed):
+                subprocess.Popen(
+                    [sys.executable, str(Path(__file__).resolve()), IMPROVE_PASS_ARG],
+                    env={**handed_env, **handed_fd},
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=stream,
+                    start_new_session=True,
+                    close_fds=True,
+                    **handed,
+                )
     else:
         spawn()
     return True
-
-
-def record_code_settings(state: dict) -> dict:
-    """The code-graph settings the session's own SessionStart read.
-
-    The worker serves every terminal and outlives edits of ~/.cognee/.env, so
-    its own environment says nothing about this session. A record written
-    before sessions carried their settings indexes nothing new ("ask").
-
-    The settings are a snapshot of the session's start. Once its registration
-    has had to be retried, time has passed since then, and a standing yes
-    (``always``) may have been withdrawn: such a pass indexes nothing new. It
-    still refreshes the graphs the user said yes to.
-    """
-    settings = state.get("code_settings")
-    if not isinstance(settings, dict):
-        return {"COGNEE_CODE_AUTOINDEX": "ask"}
-    settings = {str(name): str(value or "") for name, value in settings.items()}
-    deferred = bool(state.get("next_attempt")) or int(state.get("attempts") or 0) > 0
-    if deferred:
-        from _code_graph import parse_autoindex_mode
-
-        if parse_autoindex_mode(settings.get("COGNEE_CODE_AUTOINDEX")) == "always":
-            settings["COGNEE_CODE_AUTOINDEX"] = "ask"
-    return settings
 
 
 def _bootstrap_sessions() -> None:
@@ -806,7 +795,6 @@ def _bootstrap_sessions() -> None:
                     state["dataset"],
                     managed_endpoint=True,
                     boot_timeout=4,
-                    code_settings=record_code_settings(state),
                 )
             )
             if not result[2]:
@@ -937,6 +925,9 @@ def run() -> None:
                 return
             desired = read(state / "cloud-worker-runtime.json")
             if desired.get("script") and desired["script"] != str(Path(__file__).resolve()):
+                import _options  # hands this process's options to the child
+
+                _options.keep_for_exec()
                 os.execv(desired["python"], [desired["python"], desired["script"]])
             try:
                 _bootstrap_sessions()

@@ -66,9 +66,9 @@ _TYPE_BULLET_RE = re.compile(r"^- .+? is an? [a-z]+(?:[ _-][a-z]+)?\.$")
 _SET_BULLET_RE = re.compile(r"^- .+ belongs to set \S+\.?$")
 
 
-def _int_env(name: str, default: int) -> int:
-    """Non-negative int from the environment; ``0`` disables, junk means default."""
-    raw = os.environ.get(name, "").strip()
+def _int_env(raw: str, default: int) -> int:
+    """Non-negative int setting; ``0`` disables, junk means default."""
+    raw = str(raw or "").strip()
     if not raw:
         return default
     try:
@@ -79,11 +79,11 @@ def _int_env(name: str, default: int) -> int:
 
 
 def passage_chars_limit() -> int:
-    return _int_env(ENV_PASSAGE_CHARS, DEFAULT_PASSAGE_CHARS)
+    return _int_env(os.environ.get("COGNEE_RECALL_PASSAGE_CHARS", ""), DEFAULT_PASSAGE_CHARS)
 
 
 def context_chars_limit() -> int:
-    return _int_env(ENV_CONTEXT_CHARS, DEFAULT_CONTEXT_CHARS)
+    return _int_env(os.environ.get("COGNEE_RECALL_CONTEXT_CHARS", ""), DEFAULT_CONTEXT_CHARS)
 
 
 # ---------------------------------------------------------------------------
@@ -402,9 +402,10 @@ SESSION_STATE_DIRNAME = "sessions"
 CREDIT_FILE = "credit.json"
 
 _LEARNING_DATE_RE = re.compile(r"^# Session learning\W+(\d{4}-\d{2}-\d{2})", re.M)
-#: The credit line, "> Cognee memory: …", as the answer's last line (the 🧠
-#: older answers put before the label still counts).
-_UNTAGGED_CREDIT_RE = re.compile(r"^\s*(?:>\s*)?(?:🧠\s*)?Cognee memory:\s*\S")
+#: The credit line, "> `Cognee memory:` …", as the answer's last line. The label
+#: is a code span so Claude Code draws it in its code colour; a plain label, and
+#: the 🧠 older answers put before it, still count.
+_UNTAGGED_CREDIT_RE = re.compile(r"^\s*(?:>\s*)?(?:🧠\s*)?`?Cognee memory:`?\s*\S")
 _AGENTS = {
     "claude": "Claude Code",
     "codex": "Codex",
@@ -418,7 +419,7 @@ CREDIT_INSTRUCTION = (
     "Crediting Cognee memory: Cognee found {found} for this prompt, each tagged below "
     "with the dataset it came from, as [dataset <name>]. If your answer uses "
     "information from a tagged item, end the answer with one line:\n"
-    "> Cognee memory: <what you remembered>, from the <dataset> dataset\n"
+    "> `Cognee memory:` <what you remembered>, from the <dataset> dataset\n"
     "Name each dataset you used once, and for an item tagged with no dataset say where "
     "it came from as its tag says. Never credit Cognee for what you know from project "
     "instruction files, your own memory files, the code, or this conversation. If no "
@@ -436,7 +437,7 @@ def credit_enabled(default: bool = True) -> bool:
     ``COGNEE_PLUGIN_CITE_MEMORY`` decides when set; otherwise ``default``, which
     each host passes (Codex starts with it off).
     """
-    raw = os.environ.get(ENV_CITE_MEMORY, "").strip().lower()
+    raw = os.environ.get("COGNEE_PLUGIN_CITE_MEMORY", "").strip().lower()
     if not raw:
         return default
     return raw not in {"0", "false", "no", "off"}

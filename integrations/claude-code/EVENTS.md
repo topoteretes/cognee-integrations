@@ -6,7 +6,6 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 
 | Logger and legacy name | Canonical name |
 |---|---|
-| `hook:context_lookup_machine_prompt_skipped` | `recall.lookup_machine_prompt_skipped` |
 | `claude-observer:completion` | `observer.completion` |
 | `claude-observer:completion_failed` | `observer.completion_failed` |
 | `claude-observer:handler_exception` | `observer.handler_exception` |
@@ -61,6 +60,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:final_sync_once_released` | `sync.sync_once_released` |
 | `hook:hook_notice_failed` | `notice.failed` |
 | `hook:boot_refused_server_present` | `boot.refused_server_present` |
+| `hook:boot_refused_no_llm` | `boot.refused_no_llm` |
+| `hook:local_boot_skipped_no_llm` | `boot.skipped_no_llm` |
 | `hook:bootstrap_complete` | `bootstrap.complete` |
 | `hook:bootstrap_owns_ready` | `bootstrap.owns_ready` |
 | `hook:bootstrap_registered` | `bootstrap.registered` |
@@ -80,14 +81,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:capture_tools_invalid` | `capture.tools_invalid` |
 | `hook:code_autoindex` | `code.autoindex` |
 | `hook:code_autoindex_error` | `code.autoindex_error` |
-| `hook:code_index_offer_failed` | `code.index_offer_failed` |
-| `hook:code_index_offer_skipped` | `code.index_offer_skipped` |
-| `hook:code_index_offered` | `code.index_offered` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
 | `hook:code_reingest_failed` | `code.reingest_failed` |
-| `hook:code_reingest_skipped` | `code.reingest_skipped` |
 | `hook:code_reingest_skipped_server` | `code.reingest_skipped_server` |
 | `hook:code_reingest_submitted` | `code.reingest_submitted` |
 | `hook:code_reingest_unchanged` | `code.reingest_unchanged` |
@@ -290,6 +287,13 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:switch_aborted_handle_cleanup_failed` | `switch.aborted_handle_cleanup_failed` |
 | `hook:switch_crashed` | `switch.crashed` |
 | `hook:switch_failed` | `switch.failed` |
+| `hook:mod_pick_applied` | `mod.pick_applied` |
+| `hook:mod_pick_failed` | `mod.pick_failed` |
+| `hook:mod_listing_start_failed` | `mod.listing_start_failed` |
+| `hook:key_options_notice` | `keys.options_notice` |
+| `hook:options_holder_found` | `keys.options_holder_found` |
+| `hook:options_holder_missing` | `keys.options_holder_missing` |
+| `hook:key_options_notice_failed` | `keys.options_notice_failed` |
 | `hook:switch_old_handle_released` | `switch.old_handle_released` |
 | `hook:switch_sync_forced_past_failure` | `switch.sync_forced_past_failure` |
 | `hook:switch_sync_not_started` | `switch.sync_not_started` |
@@ -420,7 +424,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 
 - `capture.trace_skipped_low_signal`: cloud trace omitted as low signal; counted in stats.
 
-`recall.injection_receipt_failed`: appending the body-free recall receipt to the session's `recall-receipts.jsonl` failed; recall output remains available. `context_lookup_hit` / `context_lookup_empty` carry the prompt's `receipt_id` (empty when the write failed).
+`recall.injection_receipt_failed`: writing the body-free last-turn injection receipt failed; recall output remains available.
 
 Bash capture decisions contain only host session identity and `captured`,
 `skipped_self` or `skipped_low_signal`. Captured means retained for the write path,
@@ -429,5 +433,3 @@ not server acknowledgement. Self skips log an allowlisted `first_token` and
 and allowlisted first token; neither event includes command text.
 
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
-
-`recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.

@@ -31,7 +31,6 @@ from _plugin_common import (
     load_resolved,
     phase_begin,
     phase_end,
-    resolve_host_key_outside_hook,
     resolve_session_key_from_payload,
     resolved_http_endpoint_auth,
     run_session_improve_detailed,
@@ -75,18 +74,25 @@ def _stop_idle_watcher() -> None:
 def _spawn_detached_sync() -> bool:
     """Run the expensive sync outside a short hook window."""
     try:
-        env = os.environ.copy()
-        env.setdefault("COGNEE_SYNC_START_DELAY", str(_SESSION_END_START_DELAY_DEFAULT))
+        from _proc import child_env
+
+        env = child_env()
+        if not os.environ.get("COGNEE_SYNC_START_DELAY", ""):
+            env["COGNEE_SYNC_START_DELAY"] = str(_SESSION_END_START_DELAY_DEFAULT)
         env["COGNEE_UNREGISTER_ON_FINISH"] = "1"
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), _DETACHED_ARG],
-            cwd=os.getcwd(),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        import _options  # hands this process's options to the child
+
+        with _options.handing_over() as (handed_fd, handed):
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), _DETACHED_ARG],
+                cwd=os.getcwd(),
+                env={**env, **handed_fd},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                **handed,
+            )
         return True
     except Exception as exc:
         hook_log("sync_detach_failed", {"error": str(exc)[:300]})
@@ -105,10 +111,10 @@ def _final_sync_identity() -> tuple[str, str]:
     """
     from _plugin_common import get_session_key, read_stored_seq
 
-    session_key = str(os.environ.get("COGNEE_SESSION_KEY", "") or "").strip()
+    session_key = str(os.environ.get("COGNEE_SESSION_REF", "") or "").strip()
     session_id = str(os.environ.get("COGNEE_SYNC_SESSION_ID", "") or "").strip()
     if session_key:
-        token, source = session_key, "COGNEE_SESSION_KEY"
+        token, source = session_key, "COGNEE_SESSION_REF"
     elif session_id:
         token, source = session_id, "COGNEE_SYNC_SESSION_ID"
     else:
@@ -213,10 +219,9 @@ def _load_resolved() -> tuple:
     env_session_id = str(os.environ.get("COGNEE_SYNC_SESSION_ID", "") or "").strip()
     env_dataset = str(os.environ.get("COGNEE_SYNC_DATASET", "") or "").strip()
     env_agent_session_name = str(os.environ.get("COGNEE_AGENT_SESSION_NAME", "") or "").strip()
-    env_api_key = str(os.environ.get("COGNEE_API_KEY", "") or "").strip()
     env_service_url = str(os.environ.get("COGNEE_BASE_URL", "") or "").strip()
     resolved_service_url, resolved_api_key = resolved_http_endpoint_auth()
-    env_api_key = env_api_key or resolved_api_key
+    env_api_key = resolved_api_key
     env_service_url = env_service_url or resolved_service_url
 
     if not session_key:
@@ -455,7 +460,6 @@ def main():
     detached_final = _DETACHED_ARG in sys.argv
     forced_session_end = _SESSION_END_ARG in sys.argv
     payload_raw = "" if detached_final else sys.stdin.read()
-    session_key_candidate = ""
     if not detached_final and payload_raw.strip():
         try:
             payload = json.loads(payload_raw)
@@ -465,17 +469,6 @@ def main():
         if session_key_candidate:
             set_session_key(session_key_candidate)
         hook_log("sync_session_key", {"source": session_key_source, "value": session_key_candidate})
-    if not detached_final and not session_key_candidate:
-        # A shell invocation (`cognee-forget.sh sync`, the cognee-sync skill)
-        # has no hook payload. Find the launch the way switch-dataset.py does
-        # (COGNEE_SESSION_KEY first, then the host's session export, pid, cwd),
-        # so the sync targets the live session instead of minting a fresh one;
-        # in cloud mode `request_improve` would otherwise raise in
-        # `session_dir("")`.
-        host_key, host_key_source = resolve_host_key_outside_hook()
-        if host_key:
-            set_session_key(host_key)
-            hook_log("sync_session_key", {"source": host_key_source, "value": host_key})
     is_session_end = forced_session_end or _is_session_end_payload(payload_raw)
     hook_log(
         "sync_payload",
@@ -596,4 +589,8 @@ def main():
 
 
 if __name__ == "__main__":
+    from _relay import hand_over
+
+    # A shell has no key: when a hook's relay is up, it runs this script.
+    hand_over(__file__)
     main()

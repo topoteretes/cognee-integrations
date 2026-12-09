@@ -42,11 +42,9 @@ Token counts are estimates at four characters per token. Older audit logs are
 clipped; say so if exact context counters are unavailable. A recalled or injected
 item is not proof that it changed an answer.
 
-For controlled comparisons of memory behavior, use the separate `outcomes` command
-and [OUTCOMES.md](OUTCOMES.md). It runs repeated matched task trials and reports
-task success, citation correctness, false-memory adoption, tokens/cost and P50/P95
-latency. Keep the 45-second cloud recall limit. Distinguish the offline smoke
-adapter from live model results; missing usage is unmeasured, not zero.
+This report measures delivery, not whether memory changed an answer. Controlled
+comparisons of task outcomes with and without memory are a separate developer
+harness in the plugin's repository; it is not part of the installed plugin.
 
 Keep recommendations tied to measured failures. Compare equal windows when
 possible. Do not infer seven-day post-release results from a short smoke test.
@@ -63,17 +61,14 @@ These totals cover sessions that **started** within the window; use the evaluato
 event timestamps for exact calendar-window recall metrics.
 
 For why a specific memory was or was not injected on the last prompt, inspect
-its body-free receipt (every prompt's receipt is kept in the session's
-`recall-receipts.jsonl`; `explain` prints the newest):
+its body-free receipt:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cognee-evidence.py" explain --session-key <host-session-id>
 ```
 
 Report per-item reasons (`injected`, `already_in_context`, `over_budget`,
-`own_session`, or source availability status), retrieval rank and priority, and
-each scope's status (`ok`, `timeout`, `error`, or a `skipped_*` reason).
-The report's per-session `receipts:` line totals these across the window.
+`own_session`, or source availability status), retrieval rank and priority.
 Versioned citations can be expanded through the search skill. Unaddressable
 legacy/guidance entries have hashes only; do not present those as source citations.
 The receipt describes delivery selection, not whether an item improved the answer.
@@ -85,4 +80,4 @@ scorecard, including low-n markers. Show the generated bars rather than inventin
 for fenced bars. `--full` restores the detailed layout and all recommendation
 why/do lines. Session hashes are evidence references, never memory content;
 new-token counts from clipped historical bodies are estimates. Delivery quality
-is not outcome quality, even when receipts exist.
+is not outcome quality, even when a last-turn receipt exists.

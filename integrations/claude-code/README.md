@@ -36,9 +36,9 @@ capture off; recall and explicit remember keep working.
 - *Local mode* (default): a cognee server the plugin starts on this machine, bound
   to `localhost:8011`. Memory is stored on this machine. To build the graph, that
   server sends captured text to the LLM and embedding provider you configured
-  (`LLM_API_KEY`, `LLM_PROVIDER`), or to Claude Code through the observer below.
-- *Cloud mode*: your Cognee Cloud instance at `COGNEE_BASE_URL`, over HTTPS,
-  authenticated with your `COGNEE_API_KEY`. The status line's credit balance comes
+  (the LLM API key option, `LLM_PROVIDER`), or to Claude Code through the observer below.
+- *Cloud mode*: your Cognee Cloud instance (the Cognee server URL option), over HTTPS,
+  authenticated with your Cognee API key option. The status line's credit balance comes
   from the Cognee platform API (`api.aws.cognee.ai`).
 
 Memory is kept until you delete it (the `cognee-forget` skill, or deleting the
@@ -65,96 +65,37 @@ turns, swept automatically; see [Logs and state](#logs-and-state)),
 `~/.cognee-plugin/venv/`, `~/.cognee-plugin/api_key.json`, and your settings in
 `~/.cognee/.env`.
 
-**Settings it writes.** One entry, and only where it is needed: in a session
-whose status row the hooks module draws above the prompt, nothing is written;
-in a session where the module does not load (an older Claude Code,
-`--safe-mode`, an organisation that allows only its own mods), session start
-installs the `statusLine` entry in `~/.claude/settings.json` that draws the line
-below the prompt, and refreshes it when the plugin moved. Only an entry whose
-command runs the plugin's own `cognee-statusline.sh` is ever written or
-replaced; a status line you set yourself is never touched. Nothing else in your
-Claude Code settings is touched. The entry is one file for every session, and
-each session start writes what its own session needs: with two sessions open at
-once where only one has the module (an older CLI beside the Desktop app, a
-`--safe-mode` session beside a normal one), the one with the module removes the
-entry and the one without puts it back, so the line below the prompt in the
-session without the module can go away until its next session start.
+**Settings it writes.** One entry: session start installs the `statusLine` entry
+in `~/.claude/settings.json` that draws the memory status line below the prompt,
+and refreshes it when the plugin moved. Only an entry whose command runs the
+plugin's own `cognee-statusline.sh` is ever written or replaced; a status line
+you set yourself is never touched. Nothing else in your Claude Code settings is
+touched.
 
 **Claude's own files.** The plugin reads the hook payloads Claude Code sends it, not
 your transcript or Claude Code's memory files, and writes to neither.
 
-**Code that runs inside Claude Code.** `hooks/register.ts` is a hooks module (a
-[Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview)) that draws
-the memory status row above the prompt (in a terminal and in the Desktop app),
-shows what memory is doing while it works, makes the dataset name a picker and
-serves two tools Claude can call directly. Everything it does, in full:
-
-- *Files it reads.* One: the plugin's own activity marker,
-  `~/.cognee-plugin/claude-code/phase/<session>.json`, which the settings hooks
-  write. Before the first prompt it reads nothing else of yours: not your
-  transcript, not your files, not Claude Code's memory. The `remember` tool reads
-  the size of a file Claude asks it to store, and the script it runs uploads that
-  file (see below).
-- *Files it writes.* One, `~/.cognee-plugin/claude-code/band/<session>.json`
-  (`{session_id, at, plugin}`), and only while the status row is on. It tells
-  the plugin's own settings-file status line (`cognee-statusline.sh`) to print
-  nothing for that session, so the row is not drawn twice; no other program reads
-  it. The state folder is the fixed path `~/.cognee-plugin/claude-code`; `HOME`
-  (`USERPROFILE` on Windows) is the only part read at runtime. In the fix dialog,
-  on your explicit action, a value you typed is appended to `~/.cognee/.env`
-  (created `0600`) through `scripts/_env_file.py --append <NAME>`, the value on
-  stdin, never on the command line.
-- *Programs it starts.* Only the plugin's own Python scripts, each named in full
-  at its call site and started directly, never through a shell, a
-  `-c` or heredoc script, or a script name built at runtime. The interpreter is
-  the first of `python3`, `python`, `py` that starts (the same order the settings
-  hooks use: `python3` on macOS and Linux, `python` or `py` on Windows); the one
-  that answered last is tried first. The scripts and when they run:
-
-  | Script | When | Network |
-  |---|---|---|
-  | `scripts/cognee_statusline_render.py --json` | on the events the hooks fire, to draw the row | none |
-  | `scripts/switch-dataset.py --list --json` | once when the row is first drawn | lists your datasets on the Cognee server |
-  | `scripts/switch-dataset.py <name> --json` | you pick a dataset or run `/cognee-dataset <name>` (`pin` for the dataset in use, `auto`, or a dataset's id when it is named `pin`) | moves the session to that dataset on the Cognee server; `pin` and `auto` only set the recall mode |
-  | `scripts/cognee_search.py <query> <top_k> --graph\|--code [--dataset-id <id> [--user-picked]]` | Claude calls the `search` tool | `POST /api/v1/recall` on the Cognee server, plus `GET /api/v1/agents/connections/me` first when no session id is on record for this launch |
-  | `scripts/recall-trim.py --query <query>` | on the search result, before Claude sees it | none |
-  | `scripts/cognee_remember.py <text>\|--file <path> --node-set <set>` | Claude calls the `remember` tool | `POST /api/v1/remember` on the Cognee server |
-  | `scripts/doctor.py` | you press **run doctor** in the fix dialog | `GET /health` on the Cognee server. Locally it also asks each candidate Python (the plugin venv's, then the `python3.x` on PATH) for its version with a fixed one-line `-c` probe |
-  | `scripts/_env_file.py --append <NAME>` | you save a value in the fix dialog | none |
-
-  "The Cognee server" is the one you configured: `http://localhost:8011` in local
-  mode, `COGNEE_BASE_URL` in cloud mode. When that server cannot be reached,
-  `cognee_search.py` and `cognee_remember.py` fall back to the local `cognee-cli`,
-  if it is installed. These are the same scripts the skills run
-  (`cognee-search.sh` and `cognee-remember.sh` are one-line wrappers around them),
-  with the same server traffic.
-- *What it sends, and where.* The module itself makes no network requests. What
-  leaves the machine is the traffic of the scripts above: the search query, or the
-  text or file Claude asked to remember, goes to the Cognee server you configured,
-  authenticated with your Cognee key; the dataset listing and switch go to the same
-  server. Nothing goes anywhere else.
-- *Tool calls it answers.* Only its own two tools, which it registers:
-  `mcp__cognee-memory__search` (runs `cognee_search.py`) and
-  `mcp__cognee-memory__remember` (runs `cognee_remember.py`), each when Claude calls
-  it. `tools: false` in the plugin options leaves both unregistered. Its catch-all
-  `tool.call` hook answers nothing: it hands every other call straight on to the
-  real tool (`next(e)`) and only watches the activity marker afterwards.
-- *Environment.* It reads `HOME`, `USERPROFILE` and `COGNEE_STATUSLINE_THEME`, and
-  writes nothing. It writes no settings. `claude plugin validate` lists exactly
-  this.
+**Code that runs inside Claude Code.** None. The plugin ships no hooks module
+(Claude Code mod): everything it does runs in the hooks and scripts in this
+folder, as separate processes.
 
 **Background processes.** Detached helpers that outlive a hook: the idle watcher and
 exit watcher (session sync and status), and in local mode the cognee server and,
 when enabled, the Claude observer shim. All are scripts from this folder.
 
-**Credentials it reads.** `COGNEE_API_KEY`, `COGNEE_BASE_URL` and `LLM_API_KEY` from
-`~/.cognee/.env` or the environment, plus the plugin's own key files:
+**Credentials it uses.** The plugin takes its keys from its own options and reads
+them nowhere else: the Cognee API key, the LLM API key and the embedding API key
+(local mode), and the login for a server without an API key. Claude Code keeps
+them in its secure store and hands them to the plugin's options holder (below).
+A key in your shell or in `~/.cognee/.env` is ignored.
+The plugin also keeps two key files of its own:
 `~/.cognee-plugin/claude-code/agent_key.json` (the plugin's own identity,
-provisioned on your Cognee server) and `~/.cognee-plugin/api_key.json` (a key cached
-from an earlier mint). The order is under [Auth](#auth). The API key goes only to
-the Cognee server you configured; the LLM key only to the local server's process.
+provisioned on your Cognee server) and `~/.cognee-plugin/api_key.json` (the key
+minted on the plugin's own local server). The order is under [Auth](#auth). The
+API key goes only to the Cognee server you configured; the LLM key only to the
+local server's process.
 
-**Your Claude subscription.** In local mode with no `LLM_API_KEY` set and the
+**Your Claude subscription.** In local mode with no LLM API key option set and the
 `claude` CLI on PATH, the server's own LLM calls (cognify, improve) run as
 `claude -p --safe-mode` under your Claude Code login and count against your
 subscription usage. Your login is passed only to that child process, never to any
@@ -164,7 +105,7 @@ server. Session start says so every time it is in use;
 
 ## Install
 
-**Requirements.** Any Python 3.9 or newer available as `python3` (or `python`) on PATH runs the hooks — they are stdlib-only HTTP clients and never import cognee, so the Python 3.9.6 that ships with macOS's Xcode Command Line Tools is enough for them. **Local mode additionally needs a Python 3.10–3.14 installed on the machine** (python.org, Homebrew, pyenv, or `uv python install 3.12`): the plugin builds its own virtualenv for the Cognee server under `~/.cognee-plugin/venv` from an interpreter it finds, and installs exactly `cognee==<pinned version>` into it. The plugin never downloads installers or interpreters — it uses [uv](https://docs.astral.sh/uv/) if you already have it (with interpreter downloads disabled), otherwise the stdlib `venv` + pip with the newest `python3.x` it finds on PATH. If no 3.10+ interpreter exists it refuses, logs `host_python_too_old_for_venv` to `hook.log`, and every session start says so until one is installed. Cloud mode never builds a runtime. **Claude Code:** the memory pipeline (hooks, skills, recall, sync) runs on any Claude Code that reads plugin `userConfig`; the live status row, spinner text and the two memory tools come from the hooks module and need Claude Code 2.1.287 or newer (2.1.286 in the Desktop app), see [Status line](#status-line). (SDK-based integrations such as LangGraph or CrewAI import cognee in-process and need Python 3.10+; see [`CONFIGURATION.md`](../CONFIGURATION.md#python-version-requirements).)
+**Requirements.** Any Python 3.9 or newer available as `python3` (or `python`) on PATH runs the hooks — they are stdlib-only HTTP clients and never import cognee, so the Python 3.9.6 that ships with macOS's Xcode Command Line Tools is enough for them. **Local mode additionally needs a Python 3.10–3.14 installed on the machine** (python.org, Homebrew, pyenv, or `uv python install 3.12`): the plugin builds its own virtualenv for the Cognee server under `~/.cognee-plugin/venv` from an interpreter it finds, and installs exactly `cognee==<pinned version>` into it. The plugin never downloads installers or interpreters — it uses [uv](https://docs.astral.sh/uv/) if you already have it (with interpreter downloads disabled), otherwise the stdlib `venv` + pip with the newest `python3.x` it finds on PATH. If no 3.10+ interpreter exists it refuses, logs `host_python_too_old_for_venv` to `hook.log`, and every session start says so until one is installed. Cloud mode never builds a runtime. **Claude Code:** the memory pipeline (hooks, skills, recall, sync) runs on any Claude Code that reads plugin `userConfig`. (SDK-based integrations such as LangGraph or CrewAI import cognee in-process and need Python 3.10+; see [`CONFIGURATION.md`](../CONFIGURATION.md#python-version-requirements).)
 
 **If local mode refuses to start.** A session that opens with *"Cognee requires Python 3.10 or newer (up to 3.14), and no such interpreter is installed on this machine"* means exactly that: the hooks ran (they only need 3.9), but the Cognee server has nothing to run on, and the plugin will not download an interpreter. The status line shows `✕ (cognee_needs_python_3_10)` and `doctor.py` reports `Runtime Python: MISSING` until you install one (`brew install python@3.12`, python.org, pyenv, or `uv python install 3.12`) and start a new session — nothing else to configure. Cloud mode has no such requirement.
 
@@ -175,58 +116,45 @@ claude plugin marketplace add topoteretes/cognee-integrations
 claude plugin install cognee-memory@cognee
 ```
 
-These CLI subcommands use the exact same plugin manager as the in-chat `/plugin` commands — same marketplace clone, same install cache, same global state — they just run before you enter the terminal. Default install scope is `user` (global); pass `--scope project` or `--scope local` to confine it.
+These CLI subcommands use the exact same plugin manager as the in-chat `/plugin` commands — same marketplace clone, same install cache, same global state — they just run before you enter the terminal. Default install scope is `user` (global); add `--scope project` or `--scope local` to confine it.
 
-Then configure your runtime mode — **once** — in `~/.cognee/.env`. The file is created with a commented template on the first session start; values in it act exactly like shell exports (a real `export` in your shell still overrides the file, per terminal). It is shared with the Codex plugin, so both read the same configuration. Lines may optionally start with `export `, so existing export lines can be pasted verbatim. Pick one of the two modes below — or configure **both** and flip a terminal with a single export (see [Which mode wins, and how to switch](#which-mode-wins-and-how-to-switch)).
+Then configure the plugin — **once**. Two places hold its settings:
 
-**Cognee Cloud or a remote server** — set both (one paste, no editor needed):
+- **The plugin's options hold every key.** In Claude Code run `/plugin`, select **Cognee Memory**, then **Configure options**. Claude Code keeps the keys in its secure store and hands them to the plugin only. The plugin reads a key nowhere else: one in your shell or in `~/.cognee/.env` is ignored, and session start tells you so.
+- **`~/.cognee/.env` holds everything else** (provider, model, dataset, tuning). The plugin takes each of its own settings from the file by name; any other setting in the file (database, vector store and other cognee settings) is passed to the local server it starts. A proxy for the hooks' own requests belongs in a shell `export`. The file is created with a commented template on the first session start; values in it act exactly like shell exports (a real `export` in your shell still overrides the file, per terminal). It is shared with the Codex plugin. Lines may optionally start with `export `.
 
-```bash
-mkdir -p ~/.cognee
-cat >> ~/.cognee/.env <<'EOF'
-COGNEE_BASE_URL="https://your-instance.cognee.ai"
-COGNEE_API_KEY="ck_..."
-EOF
-chmod 600 ~/.cognee/.env
-```
+| Option | For | Needed |
+|---|---|---|
+| Cognee server URL | Cognee Cloud or your own server | Cloud. The option wins; `COGNEE_BASE_URL` in the shell or `~/.cognee/.env` is used only when the option is empty |
+| Cognee API key | That server | Cloud |
+| LLM API key | The local server's LLM | Local mode, unless it runs on your Claude subscription |
+| Embedding API key | The local server's embedder | Only when it differs from the LLM key |
+| Local models without an LLM key | Building memory with no LLM key, on Cognee's local models (GLiNER and fastembed) | Only to run local mode without a key. The first run downloads torch and GLiNER; use a new dataset |
+| Login email and password | A server you run yourself and log in to with a user | Rarely |
+
+**Cognee Cloud or a remote server** — enter the **Cognee server URL** and the **Cognee API key** in the options. Nothing else is needed.
 
 > The plugin is an HTTP client in both modes; the hooks never import cognee in-process. Cloud mode does **not** install a local Cognee runtime. The bundled virtualenv (`~/.cognee-plugin/venv`) is built only in local mode, where it runs the local Cognee server the hooks talk to.
 
-**Local mode** (default when `COGNEE_BASE_URL` is not set) — the plugin bootstraps a local Cognee API at `http://localhost:8011`. `COGNEE_API_KEY` is auto-minted if absent. The server needs an LLM for cognify: either give it a provider key of your own —
+**Local mode** (default when no server URL is set) — the plugin bootstraps a local Cognee API at `http://localhost:8011` and mints that server's key itself. The server needs an LLM for cognify: either enter a provider key of your own as the **LLM API key** option
 
-```bash
-mkdir -p ~/.cognee
-cat >> ~/.cognee/.env <<'EOF'
-LLM_API_KEY="sk-..."
-EOF
-chmod 600 ~/.cognee/.env
-```
+— or set nothing at all and let it run on your **Claude subscription**: with no LLM API key option set and the `claude` CLI on PATH, session start switches the local server's LLM calls to the [Claude observer](#claude-observer-local-mode-on-your-claude-subscription) (`claude -p` behind a loopback OpenAI-compatible shim) and embeddings to a local model. No key, no extra account.
 
-— or set nothing at all and let it run on your **Claude subscription**: with no `LLM_API_KEY` configured and the `claude` CLI on PATH, session start switches the local server's LLM calls to the [Claude observer](#claude-observer-local-mode-on-your-claude-subscription) (`claude -p` behind a loopback OpenAI-compatible shim) and embeddings to a local model. No key, no extra account.
+**Default user and its password.** The local server is started with cognee's default user settings (the email `default_user@example.com` and the stock default password), which is how cognee 1.6.0 and later create the default user at all (a server started without `DEFAULT_USER_PASSWORD` creates no default account, and the password is set once and never rewritten). The plugin logs in as that user to mint its owner API key, so a fresh install needs no manual step and an existing install keeps working. The **login email** and **login password** options name another user: the plugin gives the server it starts that user and logs in as it. When pointing at a server you run yourself, either start it with `DEFAULT_USER_PASSWORD` set to the same value as the login password option, or set the Cognee API key option so no login is needed; a server without either answers the login with an error that says so. `COGNEE_USER_EMAIL`, `COGNEE_USER_PASSWORD` and a `DEFAULT_USER_*` export are not read.
 
-**Default user and its password.** The local server is started with `DEFAULT_USER_EMAIL=default_user@example.com` and `DEFAULT_USER_PASSWORD=default_password`, which is how cognee 1.6.0 and later create the default user at all (a server started without `DEFAULT_USER_PASSWORD` creates no default account, and the password is set once and never rewritten). The plugin logs in as that user to mint its owner API key, so a fresh install needs no manual step and an existing install keeps working. Exporting `DEFAULT_USER_EMAIL`/`DEFAULT_USER_PASSWORD` yourself overrides what the plugin passes; `COGNEE_USER_EMAIL`/`COGNEE_USER_PASSWORD` pick the user the plugin logs in as, and a non-default user must already exist on the server. When pointing at a server you run yourself (`COGNEE_BASE_URL`), either start it with `DEFAULT_USER_PASSWORD` set to the same value as `COGNEE_USER_PASSWORD`, or set `COGNEE_API_KEY` so no login is needed; a server without either answers the login with an error that says so.
+**Windows** — the same options. On Windows a script that a skill runs reaches Cognee Cloud through the plugin's relay on a loopback port (see [Auth](#auth)).
 
-**Windows (PowerShell)** — same idea, same file:
-
-```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.cognee" | Out-Null
-@'
-COGNEE_BASE_URL="https://your-instance.cognee.ai"
-COGNEE_API_KEY="ck_..."
-'@ | Add-Content "$env:USERPROFILE\.cognee\.env"
-```
-
-Re-running any of these blocks is safe: when a key appears more than once, the **last value wins**, so pasting again with a new value updates the configuration. Editing the file directly (`nano ~/.cognee/.env`) works too. Changes apply on the next session launch. Plain shell `export`s in the launching terminal still take precedence over `~/.cognee/.env` — useful to override the shared config for one terminal. See [Managing the env file](#managing-the-env-file) for the file format and how to add, change, or remove variables later.
+Settings in `~/.cognee/.env` can be edited directly (`nano ~/.cognee/.env`): when a name appears more than once, the **last value wins**. Changes apply on the next session launch. Plain shell `export`s in the launching terminal still take precedence over `~/.cognee/.env` — useful to override the shared config for one terminal. See [Managing the env file](#managing-the-env-file) for the file format and how to add, change, or remove variables later.
 
 ### Which mode wins, and how to switch
 
-You can configure **both modes at once** — keep `COGNEE_BASE_URL` + `COGNEE_API_KEY` *and* `LLM_API_KEY` in the file together. The mode is then decided per terminal, by three rules in order:
+You can configure **both modes at once** — set the server URL and Cognee API key *and* the LLM API key together. The mode is then decided per terminal, by three rules in order:
 
 1. **A `COGNEE_BACKEND` export wins.** `export COGNEE_BACKEND=local` (or `=cloud`) pins that terminal to that mode. Nothing else needs to change.
-2. **Otherwise, cloud wins when configured.** If `COGNEE_BASE_URL` is set (in the file or the shell), the plugin connects to it.
+2. **Otherwise, cloud wins when configured.** If a server URL is configured, the plugin connects to it: the **Cognee server URL** option, or, when the option is empty, `COGNEE_BASE_URL` in the shell or `~/.cognee/.env`.
 3. **Otherwise, local.** With no URL anywhere, the plugin boots the local server.
 
-So with both modes in `~/.cognee/.env`:
+So with both modes configured:
 
 ```bash
 claude                          # → cloud (the configured URL routes)
@@ -237,7 +165,7 @@ export COGNEE_BACKEND=local     # → local for every launch from this shell
 Details worth knowing:
 
 - **The switch is pinned.** `COGNEE_BACKEND=cloud` with no `COGNEE_BASE_URL` configured still counts as cloud: the plugin does **not** silently fall back to local, and the status line shows `✕ (missing_cognee_base_url)` so you know exactly what to fix.
-- **To go local, use the switch — not `unset COGNEE_BASE_URL`.** Unsetting doesn't work: the env file re-injects the URL at the next launch. (Deleting the line from the file works, but that changes the default for *every* terminal.)
+- **To go local, use the switch — not `unset COGNEE_BASE_URL`.** Unsetting doesn't work: the option (or the env file) supplies the URL again at the next launch. (Emptying the option, or deleting the line from the file, works, but that changes the default for *every* terminal.)
 - The shared `COGNEE_BACKEND` flips both the Claude Code **and** Codex plugins in that terminal. To flip only one, use `COGNEE_CLAUDE_BACKEND` / `COGNEE_CODEX_BACKEND` — the plugin-specific name beats the shared one.
 - Accepted values: `local` (aliases: `native`, `sdk`) and `cloud` (aliases: `http`, `api`, `server`). Anything else is ignored.
 - `COGNEE_BACKEND` can also live in `~/.cognee/.env` to make a mode the durable default; a shell export still overrides it per terminal.
@@ -260,9 +188,15 @@ plugin; datasets the plugin creates are automatically shared with your user.
 
 Key resolution order for data-plane traffic:
 1. `~/.cognee-plugin/claude-code/agent_key.json` (the provisioned plugin identity)
-2. `COGNEE_API_KEY` env var
-3. `~/.cognee-plugin/api_key.json` (cached from a previous mint)
+2. The Cognee API key option (for the server you configured; never sent to the plugin's own local server)
+3. `~/.cognee-plugin/api_key.json` (the key minted on the plugin's own local server)
 4. Auto-mint from the default local user (local mode only), then cache to `api_key.json`
+
+**The options holder.** Claude Code starts `scripts/_holder.py` with each session, as one of the plugin's MCP servers (it offers no tools), and passes it the plugin's options as arguments; an option you have not set arrives empty. The holder immediately re-runs itself with the values on a pipe, so no command line keeps them (on macOS and Linux `ps` shows only `_holder.py --from-fd 3`). It then hands them to the plugin's own scripts over a socket in `~/.cognee-plugin/claude-code/holder`, a folder only you can enter, and removes its files when the session ends. The hooks find their session's holder by Claude Code's process id, and session start waits up to 8 seconds for it.
+
+**Who can read the keys.** On macOS and Linux the holder answers only the plugin's own entry points and what they start: a hook (`python -I <plugin>/scripts/hook_runner.py <plugin script>`, as `hooks/hooks.json` runs it) and the relay (below). It reads the caller's process id from the socket and the command lines from the process table. A command run through the Bash tool, whether `python3 -c ...` or one of the plugin's scripts started from a shell, is neither, and gets nothing. Background work that outlives the hook that started it (the final sync, the cloud worker, the watchers) receives the options from that hook on a pipe. This does not protect against a program running as you that edits the plugin's own files. On Windows the holder listens on a loopback port and answers only with a random code kept in a file only you can read; there is no caller check, and the values stay on its command line, which other users cannot read on Windows.
+
+**Skills and the relay.** A script that a skill runs through Bash gets no key from the holder. A hook therefore starts a small relay (`scripts/_relay.py`) while sessions are in use. The script hands its command line to the relay, with the holder of the session it runs in; the relay runs that same script as its own child, which that session's holder answers, and returns the output. The relay holds no key itself, so one relay serves every open session. It accepts only the plugin's own scripts, on a Unix socket in a folder only you can enter (`~/.cognee-plugin/claude-code/relay`). Where Unix sockets do not exist (Windows) it listens on a loopback port and asks for a random one-time code kept in a file only you can read. It starts only when the Cognee API key option is set, and stops after an hour without a prompt.
 
 Provisioning policy:
 - `COGNEE_PLUGIN_IDENTITY` selects the identity policy:
@@ -354,7 +288,7 @@ At startup (`SessionStart`):
 - otherwise `COGNEE_BASE_URL` set → `managed_endpoint`, either local, or on Cognee Cloud (API key needed in cloud case)
 - otherwise → `integration_local` (local API bootstrap)
 
-A forced-local switch also scrubs `COGNEE_BASE_URL`/`COGNEE_API_KEY` from the process environment, so the per-prompt recall/remember calls and every spawned worker resolve the same local endpoint — not just `SessionStart`. A forced-cloud switch with no URL configured never boots the local server; the connection attempt fails visibly instead (status line + doctor).
+A forced-local switch also scrubs `COGNEE_BASE_URL` from the process environment and stops the Cognee API key option from being used, so the per-prompt recall/remember calls and every spawned worker resolve the same local endpoint — not just `SessionStart`. A forced-cloud switch with no URL configured never boots the local server; the connection attempt fails visibly instead (status line + doctor).
 
 **Self-hosted deployments on loopback:** when the configured URL is a loopback address (`127.0.0.1`, `localhost`) and the server is down at session start, the plugin normally boots its embedded local server on that port. If the URL actually belongs to an externally managed deployment (docker compose stack, systemd service), set `COGNEE_MANAGED_ENDPOINT=true`: an outage then makes `SessionStart` report **Cognee Memory OFFLINE** loudly instead of silently booting an unrelated fallback instance over the deployment's port.
 
@@ -416,12 +350,6 @@ A Cognee session never spans two datasets, so the switch:
    sees zero connections);
 3. repoints this launch's record so every hook, the shell wrappers, the idle/exit watchers and
    the status line follow it.
-
-With the hooks module loaded there are two faster ways to the same switch, neither of
-which spends a model turn: `/cognee-dataset <name>` runs it from the prompt (alone, it
-lists the datasets you can write to), and the dataset name in the status row above
-the prompt is a picker that switches on pick. Both run the same script and a toast
-reports the outcome. See [Dataset picker and tools](#dataset-picker-and-tools).
 
 The choice lives in the launch record (`~/.cognee-plugin/claude-code/sessions/<host id>.json`),
 so it survives `--resume` and beats the shell's `COGNEE_PLUGIN_DATASET` (and a pinned
@@ -531,7 +459,7 @@ compaction, gets a block of about 2,000 characters:
 ```
 Project memory (Cognee), learned from 4 earlier sessions in the agent_sessions dataset. Check it before exploring: …
 Lessons:
-- All 212 unit tests pass; run them with `uv run pytest -q`. (session 2026-11-03, commit 1a2b3c4)
+- The unit tests run with `uv run pytest -q`, and all 212 succeed. (session 2026-11-03, commit 1a2b3c4)
 - Edit on an unchanged string fails with "No changes to make" → use: rewrite the file with a script. (seen in 2 sessions) (session 2026-11-02, commit 9f8e7d6; app.py changed since)
 Recent commits (newest first):
 - 5d6e7f8 (2026-11-04): src/app.py, tests/test_app.py (+40/−12 lines)
@@ -599,25 +527,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/_session_stats.py" --session <host-sessio
 
 Per-session counters live at `sessions/<host-session-id>/stats.json` under the
 plugin state directory. They count recalls, turns with hits, injected and deduped
-entries, entries cut to fit the budget (`entries_over_budget`), evidence the server
-returned unavailable (`entries_unavailable`), characters, accepted saves, completed
-improves, and delivered digest items.
+entries, characters, accepted saves, completed improves, and delivered digest items.
 “Digest items used” means supplied to context, not proven use in an answer. No prompt
-or memory text is stored in this file.
-
-Every prompt that reaches recall also appends one **recall receipt** to
-`sessions/<host-session-id>/recall-receipts.jsonl` (created 0600). A receipt holds a
-`receipt_id`, the time, a hash of the prompt (never the prompt), the Cognee session id,
-the server's origin (scheme, host, port and path; no credentials or query), each
-scope's outcome (`ok`, `timeout`, `error`, or `skipped_outage` / `skipped_breaker` /
-`skipped_budget` when recall never reached the server), and one item per candidate
-entry: its text hash, source, section, size in characters, rank, priority, evidence
-`reference` when the server returned one, and the recorded `reason` — `injected`,
-`already_in_context` (deduplicated against an earlier prompt), `over_budget`, or the
-server's status for unavailable evidence. Receipts never contain recalled text. The
-same `receipt_id` is on that prompt's `recall-audit.log` line and `context_lookup_*`
-event. The file is not size-capped; the state sweep removes the session folder after
-a week idle. `cognee-evidence.py explain` prints the newest receipt. A session-start notice summarizes the last
+or memory text is stored in this file. A session-start notice summarizes the last
 completed session for the same dataset/server. The status line shows cumulative
 items injected during this session.
 
@@ -658,10 +570,11 @@ See [Claude Code's auto-memory settings](https://code.claude.com/docs/en/memory#
 When an answer uses recalled memory, the agent says so in one line at the end:
 
 ```
-> Cognee memory: Maya's orders and support chat, from the live_context_support_agent_demo dataset
+> `Cognee memory:` Maya's orders and support chat, from the live_context_support_agent_demo dataset
 ```
 
-Claude Code draws that line under the answer with the Cognee mark in place of the label.
+The label is a code span, so Claude Code draws it in its theme's code colour and
+it stands apart from the answer.
 
 How it works:
 
@@ -748,12 +661,6 @@ The standup, digest and timeline recaps are covered in
 `claude plugin eval` suite that checks this routing: two requests per skill, plus four
 look-alike requests that should reach no Cognee skill.
 
-With the hooks module loaded (Claude Code 2.1.287+), two more commands and two tools
-join them: `/cognee-dataset [name]` and `/cognee-tour`, and the tools
-`mcp__cognee-memory__search` and `mcp__cognee-memory__remember`, described under
-[Dataset picker and tools](#dataset-picker-and-tools). The skills stay the path for the
-judgement-heavy work (forget, sync, code indexing, the recaps) and for every Claude
-Code that does not load mods.
 
 ## Recaps: standup, digest, timeline
 
@@ -795,7 +702,7 @@ directories) and described by their tool mix. The dataset is the launch record's
 `--session-key <host session id>` when several launches share a directory), else the
 plugin default. The data listing is newest-first, so the digest stops paging at the
 first page older than the window. An unreachable server, an HTTP status (401/403:
-check `COGNEE_API_KEY` / the plugin identity) or a refused identity is one stderr line
+check the Cognee API key option / the plugin identity) or a refused identity is one stderr line
 and exit 1.
 
 ## Remember (write) behavior
@@ -823,50 +730,14 @@ imports, endpoints, dependencies) via cognee's enola-backed pipeline. Indexing m
 **no LLM or embedding calls** — it is fast and costs no tokens. Requires a cognee
 server >= 1.5.3.
 
-**You decide whether a repository is indexed.** When a session opens inside a git
-repository that holds code and is not indexed yet, Claude asks once, with your first
-message: index it, not now, or never for this repository. Nothing is submitted without
-a yes. "Not now" asks again in a later session; "never" is remembered for that
-repository and is not asked again. This holds on a local server and on Cognee Cloud;
-the question says what each one does with the code:
-
-- **Local server**: it reads the folder in place. The code stays on the machine, and
-  the graph is re-indexed after any turn that changed the working tree.
-- **Cognee Cloud, or any remote server**: it cannot read your disk, so it is sent the
-  repository's git remote as an `https` URL and clones it itself. No file is uploaded
-  and no credential from your git config is sent (`git@github.com:org/repo.git`
-  becomes `https://github.com/org/repo`; a token in the remote URL is dropped). The
-  server must be able to clone that URL without credentials, so a private repository
-  fails, and a checkout with no remote is not offered. The graph is the default
-  branch as last pushed, and it is re-indexed at the first session start after a push.
-  Which branch that is comes from the checkout: `origin/HEAD`, which a full `git clone`
-  writes; without it, the remote's only branch (in a checkout that fetches all of them),
-  `main` or `master`. A checkout that cannot tell, such as a single-branch clone of
-  another branch, is not re-indexed, and says so in the index result and the log
-  (`code.reingest_skipped`, `no_default_branch`) until the default branch is fetched
-  and `git remote set-head origin --auto` is run in it.
-
-Index one yourself — this repository, a different one, a git URL, or one you answered
-"never" for — with:
+Opening the agent inside a git repository indexes it automatically at session start
+(background, never blocking the first prompt), and re-indexes it after any turn that
+changed the working tree. Index one explicitly — a different repo, a git URL, or one
+automation declined — with:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-index-repo.sh" <repo-path-or-git-url> [--server <url>] [--dataset <name>] [--index-vectors] [--wait <seconds>]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-index-repo.sh" <repo-path-or-git-url> [--dataset <name>] [--index-vectors] [--wait <seconds>]
 ```
-
-Given a path while the server is remote, the command indexes the repository that path
-is a checkout of, by its git remote. `--server` picks the server instead of
-`COGNEE_BASE_URL`; the session-start question passes the server it named, so a yes
-indexes there, and `--expect-server local|remote` with it, so the command stops
-rather than clone a repository the question said would be read in place (or the
-other way round). The command reads `~/.cognee/.env` as the hooks do. `cognee-index-repo.sh <repo-path> --decline` records a "never" without
-indexing; the answers are kept per kind of server, so declining Cognee Cloud leaves a
-local server free to ask.
-
-A graph belongs to the server that built it. Switching to another server (another
-Cognee tenant, Cloud after a local index, another local port) makes the repository
-count as not indexed there: the session asks again, and nothing is submitted to that
-server until it gets its own yes. Each server's graph is kept and refreshed on its
-own.
 
 Query it with `cognee-search.sh ... --code` (see the `cognee-code` skill for the
 operations: `query_facts`, `explore`, `traverse`, `find_path`, `impact_analysis`,
@@ -896,7 +767,7 @@ are using, because the output looks identical either way.
 | Server | Indexed from | Graph reflects | Updated by |
 |---|---|---|---|
 | **Local** (default) | The repository path on this machine | Your working tree, **including uncommitted and untracked changes** | Every turn that changes a file |
-| **Cloud / remote** | A git URL the server clones (for a checkout: its git remote) | The **last pushed commit** on the default branch | Pushing; a checkout is re-indexed at the next session start, a bare URL when you index it again |
+| **Cloud / remote** | A git URL the server clones | The **last pushed commit** on the cloned branch | Pushing, then re-indexing |
 
 A remote server cannot read your disk. It only ever sees code you have pushed, so a
 local edit — however recent — is invisible to it until it lands on the remote. The
@@ -912,21 +783,10 @@ knows.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: ask before indexing a new repository, on a local or a remote server · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: never ask and never index new repositories (indexed ones still refresh) |
-| `COGNEE_CODE_SERVER_SHARES_FILES` | unset | `true`: the Cognee server is not on `localhost` but mounts this machine's files at the same paths (a container, a LAN host), so a repository is indexed by its path, as on a local server, instead of being cloned from its git remote. Without it, any server that is not on `localhost` is treated as unable to read this disk |
+| `COGNEE_CODE_AUTOINDEX` | `auto` | `auto`: auto-index new repositories only when the server is local (code never leaves the machine) · `always`: also auto-index against a remote server · `off`: never auto-index new repositories (explicitly indexed ones still refresh) |
 
-No question is asked for a directory that is not a git repository or holds no source
-files, or in a run with nobody to answer it: print mode (`claude -p`), the Agent SDK,
-the GitHub Action and scheduled triggers (`code.index_offer_skipped` in the log). There
-is no size cap: a repository you said yes to, one `always` indexes, and one you index
-yourself are indexed whatever their size (the question states the file count, or "more
-than 10000").
-
-A repository counts as indexed once the server has built its graph, not when it takes
-the request. An index whose run fails (a repository the server cannot clone, say) is
-not recorded: the question comes again in a later session, and `always` retries it
-after a backoff. Whether a run the command did not wait for succeeded is checked at the
-next session start; a refresh that failed is submitted again.
+Automatic indexing skips directories that are not git repositories, hold no source
+files, or exceed 3000 source files. Explicit indexing has no size cap.
 
 ### File context on Read
 
@@ -983,18 +843,18 @@ user request.
 > **It spends your Claude usage.** With the observer on, every cognify/improve call the
 > local server makes is a real `claude -p` run billed to your Claude subscription and
 > counted against its usage limits — and building the graph is token-heavy. Session
-> start announces it every time it is in use. Set `LLM_API_KEY` to use a provider of
+> start announces it every time it is in use. Set the LLM API key option to use a provider of
 > your own, or `COGNEE_LLM_OBSERVER=false` to turn it off.
 
 Local mode needs an LLM for cognify, improve and graph completion. When no
-`LLM_API_KEY` (and no `LLM_PROVIDER`) is configured, session start runs those calls
+LLM API key option (and no `LLM_PROVIDER`) is configured, session start runs those calls
 through **Claude Code itself** instead of asking for a key:
 
 1. `_observer.py` decides, before the cognee install/boot, that this launch has no LLM
    of its own and the `claude` CLI is available. "Of its own" includes the `.env` the
    server itself loads (cognee's `load_dotenv(override=True)` finds the first `.env`
    walking up from the plugin venv: `~/.cognee-plugin/venv`, `~/.cognee-plugin`, `~`,
-   …): an `LLM_API_KEY` or `LLM_PROVIDER` there keeps the observer off;
+   …): an `LLM_API_KEY` or `LLM_PROVIDER` there keeps the observer off (only whether one is set is checked, never its value);
 2. it points cognee's `custom` provider at a loopback OpenAI-compatible shim
    (`LLM_PROVIDER=custom`, `LLM_MODEL=openai/claude-observer`,
    `LLM_ENDPOINT=http://127.0.0.1:8017/v1`) and, unless you configured an embedder of
@@ -1039,12 +899,12 @@ default); each completion is logged with model, duration and token count in
 `observer.log` next to it. The server still needs the local runtime, so the
 requirements above (a Python 3.10–3.14 on the machine for the venv) are unchanged.
 
-Setting `LLM_API_KEY` in `~/.cognee/.env` switches back to a provider of your own on
+Setting the LLM API key option switches back to a provider of your own on
 the next launch; cloud mode never uses the observer (the remote server owns its LLM).
 
 | Variable | Default | Effect |
 |---|---|---|
-| `COGNEE_LLM_OBSERVER` | `auto` | `auto`: observer when no `LLM_API_KEY`/`LLM_PROVIDER` is configured (in the environment, `~/.cognee/.env` or the server's `.env`) and `claude` is found. `true`: always (a missing CLI is reported at session start). `false`: never — local mode then needs a key as before. |
+| `COGNEE_LLM_OBSERVER` | `auto` | `auto`: observer when no LLM API key option and no `LLM_PROVIDER` is configured (and the server's own `.env` sets neither) and `claude` is found. `true`: always (a missing CLI is reported at session start). `false`: never — local mode then needs a key as before. |
 | `COGNEE_OBSERVER_MODEL` | `haiku` | Claude model for the server's LLM calls (`haiku`, `sonnet`, `opus`, or a full model id). A value that cannot be a model name (spaces, a leading `-`, shell characters) is ignored with a warning at session start and in `doctor.py`, and `haiku` is used. |
 | `COGNEE_OBSERVER_CLAUDE` | found on PATH | Path to the `claude` executable. |
 | `COGNEE_OBSERVER_PORT` | `8017` | Loopback port of the shim. |
@@ -1066,17 +926,11 @@ event. Irrelevant background recall does not require an announcement.
 
 ## Status line
 
-> **Where it is drawn.** The row sits **above the prompt**, on every surface, with
-> the dataset name as a picker, drawn by the plugin's hooks module (Claude Code
-> 2.1.287+) from the plugin's own renderer. On a Claude Code that does not load
-> the module (older versions, `--safe-mode`, an organisation that allows only
-> its own mods) the same renderer draws the line below the prompt instead,
-> through a settings-file `statusLine` that session start installs there; see
-> [A line below the prompt](#a-line-below-the-prompt). One or the other, never
-> both. Everything in this section describes the row's content, which is the
-> same either way.
+> **Where it is drawn.** The line sits **below the prompt**, through a
+> settings-file `statusLine` that session start installs; see
+> [A line below the prompt](#a-line-below-the-prompt).
 
-The status row highlights `cognee` between the connection glyph and a purple
+The status line highlights `cognee` between the connection glyph and a purple
 square, with bold dataset and location and what memory is doing. As a text
 line it can read:
 
@@ -1088,7 +942,7 @@ The glyph in front of `cognee` is the connection: a green `●` once the server 
 confirmed up and authenticated, a dim `○` while nothing is known yet (warming up),
 and on a failure the line leads with the red `✕ (<reason>)`; see the health
 rules below. The wordmark is bold in the brand purple, the dataset plain and the
-mode purple, the same row the mod draws above the prompt.
+mode purple.
 
 - **No counters.** What the latest prompt recalled is the activity segment's
   (`3 memories used`); a session total, a per-prompt hit count and a turn
@@ -1130,19 +984,19 @@ A connection glyph precedes the line:
 
 ```
 ● cognee: agent_sessions · cloud          # connected (server up and authenticated)
-✕ (incorrect_cognee_api_key) cognee: … · cloud   # server reachable, but COGNEE_API_KEY was rejected
+✕ (incorrect_cognee_api_key) cognee: … · cloud   # server reachable, but the Cognee API key was rejected
 ✕ (unreachable) cognee: … · cloud         # server positively absent (connection refused / DNS)
 ✕ (server_error) cognee: … · cloud        # server returned a 5xx
 ✕ (missing_cognee_base_url) cognee: … · cloud   # COGNEE_BACKEND=cloud is exported, but no COGNEE_BASE_URL is configured
 ```
 
-`●` shows once the server is confirmed up **and** authenticated. On a failure the glyph flips to `✕ (<reason>)` — `incorrect_cognee_api_key` (a missing, wrong, or expired `COGNEE_API_KEY`), `unreachable` (server positively absent: connection refused or DNS failure, including a server that dies mid-session), `server_error` (5xx). Recall timeouts are recorded as latency diagnostics; even repeated timeouts do not mark the server down or block the next prompt. Legacy `not_responding` markers no longer gate recall. One reason is special: `missing_cognee_base_url` means the terminal was pinned to cloud with the `COGNEE_BACKEND` switch but no `COGNEE_BASE_URL` is configured anywhere — a misconfiguration the renderer proves directly from the environment, shown immediately rather than after a failed connection attempt. `cognee_needs_python_3_10` is proven the same way: local mode, and the last session start found no Python 3.10–3.14 for the Cognee server to run on (the plugin does not download one) — install an interpreter and start a new session; see [Install](#install). The state is recorded by the hooks that already talk to the server (SessionStart, and the per-prompt recall), so the line stays green until a failure is actually observed, and clears back to `●` on the next success. The glyph is read from local state only — no network on refresh. It is **colour-coded**: a bold green `●` when the connection is confirmed good, and a bold red `✕ (<reason>)` — reason included, so the whole verdict reads as one unit — when it is confirmed bad. The LLM-key failure is red as well — the two are told apart by the reason itself (`incorrect_cognee_api_key` for the key this plugin uses to reach the server, `incorrect_llm_api_key` for the key the local server uses to reach the LLM) rather than by colour.
+`●` shows once the server is confirmed up **and** authenticated. On a failure the glyph flips to `✕ (<reason>)` — `incorrect_cognee_api_key` (a missing, wrong, or expired Cognee API key option), `unreachable` (server positively absent: connection refused or DNS failure, including a server that dies mid-session), `server_error` (5xx). Recall timeouts are recorded as latency diagnostics; even repeated timeouts do not mark the server down or block the next prompt. Legacy `not_responding` markers no longer gate recall. One reason is special: `missing_cognee_base_url` means the terminal was pinned to cloud with the `COGNEE_BACKEND` switch but no `COGNEE_BASE_URL` is configured anywhere — a misconfiguration the renderer proves directly from the environment, shown immediately rather than after a failed connection attempt. `cognee_needs_python_3_10` is proven the same way: local mode, and the last session start found no Python 3.10–3.14 for the Cognee server to run on (the plugin does not download one) — install an interpreter and start a new session; see [Install](#install). The state is recorded by the hooks that already talk to the server (SessionStart, and the per-prompt recall), so the line stays green until a failure is actually observed, and clears back to `●` on the next success. The glyph is read from local state only — no network on refresh. It is **colour-coded**: a bold green `●` when the connection is confirmed good, and a bold red `✕ (<reason>)` — reason included, so the whole verdict reads as one unit — when it is confirmed bad. The LLM-key failure is red as well — the two are told apart by the reason itself (`incorrect_cognee_api_key` for the key this plugin uses to reach the server, `incorrect_llm_api_key` for the key the local server uses to reach the LLM) rather than by colour.
 
 | Env var | Default | Effect |
 |---|---|---|
 | `COGNEE_READY_PROBE_TIMEOUT` | `3.0` | Seconds the per-prompt readiness probe waits before giving up and skipping recall for that turn. It sits on the keystroke→answer path, so the default is deliberately tight; raise it on a slow or loaded server that is otherwise healthy. |
 
-**Local-mode LLM key.** In local mode the plugin also surfaces problems with `LLM_API_KEY` (the key the local server uses to call the LLM) **in that same leading glyph slot**, with its own reasons:
+**Local-mode LLM key.** In local mode the plugin also surfaces problems with the LLM API key option (the key the local server uses to call the LLM) **in that same leading glyph slot**, with its own reasons:
 
 ```
 ✕ (incorrect_llm_api_key) cognee: agent_sessions · local   # missing, or rejected by the provider
@@ -1150,11 +1004,11 @@ A connection glyph precedes the line:
 
 The slot holds one sign, by precedence: a server-connection failure wins (if the server can't be reached or authenticated, its LLM key isn't the actionable problem), otherwise an LLM-key failure is shown **in place of** the green `●` — the `llm_*` reason already tells you the server side itself is fine, so you never see a contradictory `●` and `✕` side by side.
 
-Both cases show the same reason — the fix is the same either way, and `llm-state.json` still records which of the two it was. Both verdicts come from a single authority: the background idle watcher (never the prompt path). It resolves the key exactly as the server does — Cognee's own config, so a key in `LLM_API_KEY`, a `.env`, or Cognee's config file all count — and validates it with one tiny `max_tokens=1` call through the same LLM stack Cognee uses. That makes it **provider-agnostic**: a rejection is caught for **any** provider (OpenAI, Anthropic, Gemini, Azure, Bedrock, …), not just OpenAI. Only a `401`/`403` counts as a key failure — providers authenticate before validating anything else, so any other response (including the `400` that reasoning models return when one token is too few to finish a message) proves the key works. A transport failure with no HTTP status is inconclusive and leaves the previous verdict alone. It runs once per idle-watcher launch — at session start, and again on any prompt that finds no live watcher — never more often than once per `COGNEE_LLM_CHECK_INTERVAL` seconds; there is no periodic timer. The verdict clears once the key checks out, and expires after 30 minutes, so one left behind by a session that has ended never haunts the bar. See **Per-terminal status** below for how two terminals that disagree about the key each show their own truth. Local mode only (in cloud the LLM key lives on the remote server), and only for a server the plugin started: a docker or systemd cognee on a loopback URL reads its own key, so the check is skipped when `COGNEE_MANAGED_ENDPOINT` is set or when a server answers on the port without the plugin's pidfile. Disable with `COGNEE_LLM_KEY_CHECK=false`.
+Both cases show the same reason — the fix is the same either way, and `llm-state.json` still records which of the two it was. Both verdicts come from a single authority: the background idle watcher (never the prompt path). It resolves the key exactly as the server does — Cognee's own config, so a key in `LLM_API_KEY`, a `.env`, or Cognee's config file all count — and validates it with one tiny `max_tokens=1` call through the same LLM stack Cognee uses. That makes it **provider-agnostic**: a rejection is caught for **any** provider (OpenAI, Anthropic, Gemini, Azure, Bedrock, …), not just OpenAI. Only a `401`/`403` counts as a key failure — providers authenticate before validating anything else, so any other response (including the `400` that reasoning models return when one token is too few to finish a message) proves the key works. A transport failure with no HTTP status is inconclusive and leaves the previous verdict alone. It runs once per idle-watcher launch — at session start, and again on any prompt that finds no live watcher — never more often than once per `COGNEE_LLM_CHECK_INTERVAL` seconds; there is no periodic timer. The verdict clears once the key checks out, and expires after 30 minutes, so one left behind by a session that has ended never haunts the bar. See **Per-terminal status** below for how two terminals that disagree about the key each show their own truth. Local mode only (in cloud the LLM key lives on the remote server), and only for a server the plugin started: a docker or systemd cognee on a loopback URL reads its own key, so the check is skipped when `COGNEE_MANAGED_ENDPOINT` is set or when a server answers on the port without the plugin's pidfile. Disable with `COGNEE_LLM_CHECK=false`.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_LLM_KEY_CHECK` | `true` | Background, provider-agnostic `LLM_API_KEY` validation (local mode) surfacing `✕ (incorrect_llm_api_key)` |
+| `COGNEE_LLM_CHECK` | `true` | Background, provider-agnostic LLM key validation (local mode) surfacing `✕ (incorrect_llm_api_key)` |
 | `COGNEE_LLM_CHECK_INTERVAL` | `300` | Minimum seconds between LLM-key checks |
 
 **Activity.** The line ends with what memory is doing right now, and once it is done,
@@ -1217,7 +1071,7 @@ Resolution, in order: this session's own record wins; **except** that a fresher 
 **Internal variables — do not set these.** A few `COGNEE_*` names in the environment
 are the plugin's own inter-process plumbing, written by one hook and read back by the
 detached workers it spawns: `COGNEE_USER_ID` (the resolved Cognee user for this
-launch), `COGNEE_SESSION_KEY` (the host session key every hook of a launch resolves
+launch), `COGNEE_SESSION_REF` (the host session key every hook of a launch resolves
 through), `COGNEE_AGENT_SESSION_NAME`, `COGNEE_PLUGIN_IN_VENV` (the re-exec guard),
 and `COGNEE_SYNC_DATASET` / `COGNEE_SYNC_SESSION_ID` (arguments to the final-sync
 worker). Setting them yourself does not configure anything — the plugin overwrites
@@ -1227,19 +1081,11 @@ Use `COGNEE_SESSION_ID` to pin a session and `COGNEE_PLUGIN_DATASET` to seed the
 
 #### A line below the prompt
 
-The renderer behind the row, `scripts/cognee_statusline_render.py`, is also a
-complete Claude Code `statusLine` command, through `scripts/cognee-statusline.sh`.
-Session start writes it into your settings in a session where the hooks module
-does not draw the row, and removes it again in a session where the module does:
-Claude Code keeps a status-line row reserved under the prompt for as long as the
-entry exists, even when the command prints nothing, so an entry left over from
-before the module would show as a blank row. Only the plugin's own entry is ever
-written or removed; one you set yourself is left alone either way. The last
-session to start decides: a terminal that cannot load the module (an older
-Claude Code, `--safe-mode`) installs the line again, and the next session with
-the module removes it. `COGNEE_STATUSLINE=0` stops the plugin touching the entry
-at all. You can also add it yourself, for instance if you prefer the line below
-the prompt:
+The renderer, `scripts/cognee_statusline_render.py`, is a complete Claude Code
+`statusLine` command, through `scripts/cognee-statusline.sh`. Session start
+writes it into your settings. Only the plugin's own entry is ever written; one
+you set yourself is left alone. `COGNEE_STATUSLINE=0` stops the plugin touching
+the entry at all. You can also add it yourself:
 
 ```json
 "statusLine": {
@@ -1252,221 +1098,17 @@ the prompt:
 `<plugin dir>` is the folder holding this README (`/plugin list` prints it as
 "Read from"). `refreshInterval: 2` re-runs the network-free renderer every two
 seconds while the session is idle, so a connection change shows without a prompt.
-In a session where the hooks module draws the row above the prompt, this line
-prints nothing (the module marks its session, see below), so the two never show
-together. The renderer removes the entry itself when the plugin is disabled or
+The renderer removes the entry itself when the plugin is disabled or
 uninstalled but its files linger.
 
 The status line reads only local state — no network calls on every refresh:
 1. Dataset: this launch's record (`sessions/<host id>.json`, written at SessionStart and by a dataset switch), otherwise `COGNEE_PLUGIN_DATASET`, otherwise `agent_sessions`
-2. Mode: `COGNEE_BACKEND` / `COGNEE_CLAUDE_BACKEND` switch, then `COGNEE_BASE_URL` env var
+2. Mode: `COGNEE_BACKEND` / `COGNEE_CLAUDE_BACKEND` switch, then the server URL a hook recorded from the option (`server-url.json`), then `COGNEE_BASE_URL`
 3. Default mode: `local`
 4. Connection glyph: `conn-state/<session>.json`, then `server-ready.json` + `recall-breaker.json`
 5. LLM key: `llm-state/<session>.json`, then `llm-state.json`
 6. Activity: `phase/<session>.json`
 7. Counts: `recall/<session>.json`, then `last_recall.json`; cumulative entries from `sessions/<host id>/stats.json`
-
-### Desktop app and the hooks module
-
-The plugin's hooks module, `hooks/register.ts` (a
-[Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview)), draws
-the status row **above the prompt**, in the Code tab of the Claude Desktop app and
-in a terminal alike:
-
-```
-● cognee [agent_sessions ▾] · local · 3 memories used
-⠹ cognee [agent_sessions ▾] · local · recalling…
-```
-
-On the desktop the row leads with cognee's waveform mark, the official icon
-itself (an inline SVG from `assets/icon-lavender.svg`, read once at session
-start), then the wordmark in the brand lavender. A terminal gets the wordmark
-alone: no character looks like the mark, so none stands in for it, there or
-after the spinner or in toasts (the credit line under an answer is the one
-place a terminal draws the display logotype). The `icon` row in `/config`
-(`wave` or `none`) switches both off; the text line has no mark either, only the
-glyph and the wordmark. The module runs the plugin's own
-renderer in `--json` mode and lays the result
-out: the dataset, mode, credits,
-connection reason and update nudge are the renderer's, so the row and a
-[line below the prompt](#a-line-below-the-prompt) cannot drift. While an
-operation runs a braille spinner leads the row; a failure leads it with the red
-`✕ (<reason>)`, and unknown health with a dim `○`, as on the text line. The module
-marks its session (`~/.cognee-plugin/claude-code/band/<session>.json`) and the
-renderer, run as a settings-file status line, prints nothing for a marked session,
-so the row is never shown twice.
-
-The row is laid out in segments that are never split: in a terminal too narrow
-for all of them, the least useful go first (a healthy credit balance, then what
-memory did last), and what must stay (the
-badge, the dataset, the mode, an exhausted balance, an update notice) wraps
-onto a second line as whole segments rather than breaking a word in two. The
-dataset name is a picker whenever the server listed any writable datasets;
-the listing waits for the SessionStart hook (which writes the launch record it
-reads) and is retried a few times while a server is still starting, so a slow
-start means a late picker, not a missing one. A server that session start hands
-to its bootstrap worker shows `setting up memory · starting memory server…`
-for as long as the boot runs, and `memory ready` once the session is
-registered; the row never says `memory unavailable` while the connection
-marker says the server is up.
-
-Credits read as on the text line, green, red once exhausted or a request was
-refused; where the text line prints `top up: <url>`, the row draws **top up** as a
-link to billing instead, an anchor in the Desktop app and a terminal hyperlink
-where the terminal supports one (`COGNEE_BILLING_URL` overrides the target). To
-see that state without an empty balance, set `COGNEE_STATUSLINE_CREDITS=exhausted`
-(in `~/.cognee/.env`, or exported): the renderer then shows a preview balance of
-`-$0.40` with the link, reading no marker and writing nothing; `false` hides the
-credits segment altogether.
-
-The dataset name in the row is a **picker**: it lists the datasets you can write to
-(one `switch-dataset.py --list` when the band is first drawn, not awaited, and again
-after each switch), and choosing another one switches the session there at once,
-with no model turn, the way `/cognee-dataset <name>` does. Its first entry, `auto
-(best-matching dataset)`, puts recall back on auto and leaves saves where they are
-(`switch-dataset.py auto`). Picking a dataset, the active one included, restricts
-recall to it (the active one as `switch-dataset.py pin`, with no new session). While recall is auto the name reads `auto (<active dataset>)`. Its last entry, `+ new
-dataset…`, turns the picker into a text field: Enter with a name switches to that
-dataset, creating it (the same rules as a typed switch: no spaces or dots), and
-Enter on nothing or the `✕` brings the picker back. The row says `switching
-dataset…` while it runs and a toast reports the outcome, errors included. Until the
-listing lands, or when it fails (no launch record, server down), the name is plain
-text. In a terminal the picker shows the selected name (`agent_sessions`, or
-`auto (agent_sessions)` while recall is auto) and lights under the pointer; a
-click or `ctrl+x tab` gives it the focus, which opens its list and lists the
-datasets afresh. Arrows move, Enter picks; a click on an entry only moves the
-focus. Escape returns to the prompt and the picker shows the name again.
-
-The module also adds, on both surfaces:
-
-- **After the spinner, while Claude works:** `Thinking · recalling…`, `· saving…`.
-  On the desktop for every phase; in a terminal only for the phases whose hooks run
-  in the background (saving, learning from the session, indexing, session sync), because the
-  recall and compaction hooks already show their own status message there.
-
-The credit inside an answer that used memory (`> Cognee memory: …`) is the
-agent's own, asked for by the recall hook; see [Credit in the answer](#credit-in-the-answer).
-The module only redraws that line: the wave mark on the desktop, the display
-logotype in a terminal (see [Dataset picker and tools](#dataset-picker-and-tools)).
-
-**A `see fix` button beside every red ✕.** When the row shows a failure, a small
-`[ see fix ]` button right after `✕ (<reason>)` opens a dialog above the prompt
-(Escape closes it) that says in plain words what is wrong and what to do, for each
-reason the row can show:
-
-| Reason on the row | The dialog says |
-|---|---|
-| `incorrect_cognee_api_key` | the server rejected the plugin's key; cloud: paste the key from your account (saved to `~/.cognee/.env`); local: delete `~/.cognee-plugin/api_key.json` and start a new session |
-| `incorrect_llm_api_key` | the local server cannot reach its LLM; paste a provider key, or remove `LLM_API_KEY` to run on your Claude subscription |
-| `missing_cognee_base_url` | cloud is forced but no URL is set; paste the URL, or `unset COGNEE_BACKEND` |
-| `cognee_needs_python_3_10` | install a Python 3.10–3.14 and start a new session, or use Cognee Cloud |
-| `unreachable` | local: a new session restarts the server, `hook.log` says why it died; cloud: check the URL and the network |
-| `server_error` | the server answers 5xx; restart locally, retry on cloud |
-| `not_responding` | the server is busy; wait, or raise `COGNEE_READY_PROBE_TIMEOUT` |
-
-Every dialog has a **run doctor** button that runs `scripts/doctor.py` (read-only)
-and shows its report in the dialog. Where one value is the fix (a key, a URL) the
-dialog has a field for it: Enter appends `NAME="value"` to `~/.cognee/.env`,
-where the last value of a key wins, with no shell history involved; a new session
-applies it. The dialog never edits anything else.
-
-**First-run tour.** The first session on a machine gets three short hints under
-the row, each about what is right above it, with `next` and `skip` buttons:
-
-```
-cognee [agent_sessions ▾] · local
-The dataset name ↑ is a picker: pick another dataset, or "+ new dataset…" to create one  [ next ] skip
-```
-
-then that the dot means memory is connected, local/cloud where it lives and the
-end of the row what memory is doing, then that Claude uses the memories Cognee
-recalls on every prompt, and the two commands. `done` or `skip` ends it and it is not shown again:
-the plugin's own store (Claude Code keeps it per plugin, across sessions) records
-that this version of the tour was seen. `/cognee-tour` replays it any time. In a
-terminal, focus the band with `ctrl+x tab` to press the buttons, or click them.
-
-Four rows in `/config` switch each piece: `icon` (`wave` or `none`), `band` (off,
-no row is drawn and no session is marked, so a line you added below the prompt
-shows again), `spinner`, `tour` (a fifth, `tools`, is described below).
-
-The module never calls the Cognee server and runs nothing on a timer while the
-session is idle. It reads the activity marker when the hooks fire (session start,
-each prompt, each tool call, the end of a turn, compaction), polls it once a second
-only while an operation is running or for thirty seconds after one started in the
-background, and runs the renderer (a local process, no network) at session start
-and after each recall. For two minutes after a session starts, while the row still
-shows the connection as unknown (`○`), it retakes that snapshot every five seconds,
-since the SessionStart hook writes the connection marker only once it has
-connected. Server traffic is exactly what the hooks produce without it.
-It hooks only Claude Code's native events, never the `classic.*` mirrors of the
-settings hooks, which the built-in guard withholds from a user-installed mod for
-Team and Enterprise sign-ins.
-
-Needs Claude Code 2.1.287 in the terminal or 2.1.286 in the Desktop app. On an
-older version, with `--safe-mode`, with `disableAllHooks`, or where an organisation
-allows only its own mods, the module does not load and everything else in this
-README works unchanged: the settings hooks run the memory pipeline. The status row
-is the module's, so there it is not drawn; add the
-[line below the prompt](#a-line-below-the-prompt) yourself if you want one.
-
-### Dataset picker and tools
-
-The module also gives the dataset a control of its own and a direct line for
-Claude. All of it runs the scripts in this folder, with the same server traffic as
-the skills.
-
-**The dataset picker.** The dataset name in the status row above the prompt is a
-picker of the datasets you can write to, with `auto (best-matching dataset)` first
-and `+ new dataset…` last for a name that does not exist yet. While recall is auto
-the row reads `auto (<active dataset>)` and the auto entry is selected. Picking
-another dataset runs `switch-dataset.py <name>` at once, with no model turn: the
-session it leaves is synced first, a new Cognee session starts on the chosen
-dataset, recall is restricted to it, and the row follows. Picking the active
-dataset runs `switch-dataset.py pin`: it only restricts recall to it; picking `auto` lifts that
-(`switch-dataset.py auto`), with no new session either way. `switching dataset…` shows while it
-runs; a toast reports the outcome in the script's own words (its `message`, the same sentences
-`switch-dataset.py` prints), for example `Recall is now pinned to 'agent_sessions', the active
-dataset; saves go there too.`, or the script's error (`✕ Selected dataset is not writable`).
-
-The list is read once when the row is first drawn, again after each switch
-and, in a terminal, each time a click gives the picker the focus; nothing polls. `/cognee-dataset <name>` (or `/cognee-dataset pin`, `/cognee-dataset auto`) does the same from the prompt
-on every surface, and `/cognee-dataset` alone prints the list and the script's sentence about the recall mode.
-
-**Two tools Claude calls directly.** At session start the module registers
-`mcp__cognee-memory__search` and `mcp__cognee-memory__remember`. Both sit behind
-tool search, so they cost nothing on the turns Claude does not reach for them, and
-Claude loads the schema when it needs one. They replace the skill-file read and the
-Bash row the `cognee-search` and `cognee-remember` skills need, with typed
-arguments instead of a command line; the skills remain for every Claude Code that
-does not load mods and for the judgement the skill text carries.
-
-| Tool | Arguments | Runs | Returns |
-|---|---|---|---|
-| `search` | `query` (required), `top_k` (1–50, default 10), `scope` (`graph` default, or `code` for the indexed repository), `dataset_id` (read another readable dataset by UUID; the session stays on the active one), `user_picked` (the person chose that dataset; required for another dataset while recall is restricted) | `cognee_search.py "<query>" <top_k> --graph\|--code [--dataset-id <id> [--user-picked]]`, its output trimmed by `recall-trim.py` the way the prompt hook trims a graph hit | `N results from memory.` (`from the active dataset.` once recall is restricted to it) then each hit as `### n. <source>` and its text. An empty list from a reachable server is `No memories matched.`; an unreachable server is an error result, never an empty answer. |
-| `remember` | `content` (the text, up to 16,000 characters) or `file` (a path, stored under its real name so code rides the code path, up to 64,000 bytes), `category` (`user` default, `project`, `agent`) mapped to the node set the skill documents. Past either cap, or past the session's allowance of 5 calls and 64,000 bytes in all, the call is refused with a pointer to the `cognee-remember` skill, which has neither: each call runs a cognify on your key. The description tells Claude to store only what you asked to remember, never its own working notes | `cognee_remember.py "<content>" --node-set <set>` or `--file <path> --node-set <set>` | One line: stored and already in the graph, stored and still being built, or an error (the server unreachable, the write rejected, the cognify failed). |
-
-The credit line the model writes under an answer that used memory
-(`> Cognee memory: …`) is drawn as the mark and the note alone, the
-label left to the stored line: the engine still draws the reply,
-with the line taken off its text, and the mod draws the row under it. The mark
-is the wave on the desktop; a terminal draws no vector image, so there it is
-the display logotype from the brand resources, which is built on a grid of
-squares, in two rows of braille (11 columns, one dot a square), bold in the
-darker brand purple so the thin dots read on light and dark backgrounds, the
-letters in the logotype's own proportions. Other surfaces keep the line as
-written. The stored message is
-never changed, so ctrl+o shows the original and the Stop hook's credit check
-reads what the model wrote. The `icon` row in `/config` turns the mark off
-here as in the band.
-
-While a tool runs the spinner says `· searching memory…` or `· remembering…`
-on both surfaces, as it says `· switching dataset…` during a switch. The
-`tools` row in `/config` turns the registration off; the skills are unaffected.
-
-Everything here hooks only Claude Code's native events, as the band does: no
-`classic.*` mirrors, nothing on a timer, and no system-prompt or skill-text
-rewriting (which the built-in guard withholds from a user-installed mod for Team
-and Enterprise sign-ins anyway).
 
 ## Logs and state
 
@@ -1589,15 +1231,15 @@ skips local-path (dev) installs. Turn it off with `COGNEE_UPDATE_CHECK=false`.
 ## Troubleshooting
 
 **Terminal connects to cloud when you wanted local (or the reverse)**
-- The mode is routed by `COGNEE_BASE_URL`: configured anywhere (env file or shell) → cloud; otherwise → local. An exported `COGNEE_BACKEND=local` / `=cloud` overrides that for the terminal — see [Which mode wins](#which-mode-wins-and-how-to-switch).
-- `unset COGNEE_BASE_URL` does **not** go local: the env file re-injects the URL at the next launch. Export `COGNEE_BACKEND=local` instead.
+- The mode is routed by the server URL: the Cognee server URL option, or `COGNEE_BASE_URL` in the env file or shell when the option is empty → cloud; otherwise → local. An exported `COGNEE_BACKEND=local` / `=cloud` overrides that for the terminal — see [Which mode wins](#which-mode-wins-and-how-to-switch).
+- `unset COGNEE_BASE_URL` does **not** go local: the option or the env file supplies the URL again at the next launch. Export `COGNEE_BACKEND=local` instead.
 - Check what the terminal actually resolved: the status line's mode field shows it live, and `doctor.py` prints the decision with its cause (`Mode: Local — forced by COGNEE_BACKEND=local`).
 - If a mode seems stuck, check for a forgotten `COGNEE_BACKEND` / `COGNEE_CLAUDE_BACKEND` export in the shell or in `~/.cognee/.env` — the plugin-specific name silently beats the shared one.
 
 **Recall returns empty but data was ingested**
 - Recall is auto (the server picks the best-matching dataset, or searches every readable one when it cannot narrow; routing needs a cognee 1.6.6 server, and an older one always searches every readable dataset) unless you restricted it to one by picking or pinning a dataset or by setting `COGNEE_PLUGIN_RECALL_MODE=pinned`; then it reads only that one (the one in the status line). `switch-dataset.py auto` lifts the restriction.
 - Data written via the Python SDK or `client.py` goes to `default_dataset` by default, if dataset not otherwise specified.
-- To verify, call the recall API directly without a dataset filter: `curl -X POST "$COGNEE_BASE_URL/api/v1/recall" -d '{"query":"..."}'`
+- To verify, call the recall API directly without a dataset filter: send a `POST` to `/api/v1/recall` on your server with the body `{"query":"..."}`
 
 **Session not resolving / wrong session shown**
 - Check `~/.cognee-plugin/claude-code/sessions/<host_session_id>.json` — this is the map file for your terminal.
@@ -1618,13 +1260,14 @@ skips local-path (dev) installs. Turn it off with `COGNEE_UPDATE_CHECK=false`.
 ## Configuration reference
 
 Config precedence:
-1. env vars (shell exports)
-2. `~/.cognee/.env` (one-time setup file, shared with the Codex plugin; loaded into the environment at process start, so every env var below can live here)
-3. defaults
+1. the plugin's options (keys, login, server URL — `/plugin`, Cognee Memory, Configure options)
+2. env vars (shell exports)
+3. `~/.cognee/.env` (one-time setup file, shared with the Codex plugin; loaded into the environment at process start, so every env var below can live here)
+4. defaults
 
 There is no `config.json`. Older versions wrote `~/.cognee-plugin/claude-code/config.json` and SessionStart read a `base_url` from it while the per-turn hooks did not, so a stale URL there could point the two halves of the plugin at different servers. SessionStart now deletes a leftover file; put everything in `~/.cognee/.env` instead.
 
-One exception sits above all three layers: the `COGNEE_BACKEND` / `COGNEE_CLAUDE_BACKEND` mode switch. When exported, it pins the mode regardless of where the connection variables are defined — forced local ignores a configured `COGNEE_BASE_URL` entirely (it is scrubbed from the process environment), and forced cloud stays cloud even when the URL is missing. See [Which mode wins](#which-mode-wins-and-how-to-switch).
+One exception sits above all four layers: the `COGNEE_BACKEND` / `COGNEE_CLAUDE_BACKEND` mode switch. When exported, it pins the mode regardless of where the connection variables are defined — forced local ignores a configured `COGNEE_BASE_URL` entirely (it is scrubbed from the process environment), and forced cloud stays cloud even when the URL is missing. See [Which mode wins](#which-mode-wins-and-how-to-switch).
 
 `~/.cognee/.env` is created with a commented template on first session start (permissions `0600`; the path can be overridden with `COGNEE_ENV_FILE`). Run `doctor.py` to see which keys the file defines, which are overridden by shell exports, and — in the mode row — whether a backend switch forced the mode decision.
 
@@ -1642,7 +1285,7 @@ echo 'COGNEE_PLUGIN_DATASET="my-project-memory"' >> ~/.cognee/.env
 Add-Content "$env:USERPROFILE\.cognee\.env" 'COGNEE_PLUGIN_DATASET="my-project-memory"'
 ```
 
-For secrets (`COGNEE_API_KEY`, `LLM_API_KEY`), prefer the editor route below — an `echo` puts the key into your shell history.
+Keys do not go in this file: they are plugin options (`/plugin`, Cognee Memory, Configure options).
 
 **Edit the file manually** — open it in any editor:
 
@@ -1658,17 +1301,17 @@ Since the file starts as a commented template, editing usually means uncommentin
 
 ```bash
 # Comments start with '#'; blank lines are ignored.
-COGNEE_BASE_URL="https://your-instance.cognee.ai"
-COGNEE_API_KEY=ck_abc123                # quotes are optional
-export LLM_API_KEY="sk-..."             # a leading 'export ' is tolerated, so
+COGNEE_BACKEND=local
+COGNEE_PLUGIN_DATASET=my-project-memory # quotes are optional
+export LLM_MODEL="openai/gpt-4o-mini"   # a leading 'export ' is tolerated, so
                                         # shell profile lines paste verbatim
 ```
 
 Keys are letters, digits, and underscores. Values are taken literally — no `$VAR` interpolation, no multi-line values. Malformed lines are skipped silently, never fatal, and process-critical variables (`PATH` and friends) are ignored by design.
 
-**Remove a variable** — delete (or comment out) its line in the editor. To switch modes you usually don't need to remove anything: keep both modes' variables in the file and export the switch instead — `export COGNEE_BACKEND=local` (see [Which mode wins](#which-mode-wins-and-how-to-switch)). Remove the `COGNEE_BASE_URL` line only when you want local to become the permanent default for every terminal.
+**Remove a variable** — delete (or comment out) its line in the editor. To switch modes you usually don't need to remove anything: keep both modes' variables in the file and export the switch instead — `export COGNEE_BACKEND=local` (see [Which mode wins](#which-mode-wins-and-how-to-switch)). Empty the server URL option (or remove a `COGNEE_BASE_URL` line) only when you want local to become the permanent default for every terminal.
 
-**Apply and verify** — changes take effect on the next `claude` launch: the session registers on its server at start. Hooks re-read the file in every process, so a `COGNEE_BASE_URL` edited mid-session is detected: the next prompt shows a one-time notice naming the old and new server, and a new session applies the change. If a value seems to be ignored, check whether the same variable is `export`ed in your shell: real exports always win over the file. The doctor's **Env File** row lists which keys the file defines and flags any that a shell export is overriding.
+**Apply and verify** — changes take effect on the next `claude` launch: the session registers on its server at start. Hooks re-read the file in every process, so a server URL changed mid-session (the option, or `COGNEE_BASE_URL` when the option is empty) is detected: the next prompt shows a one-time notice naming the old and new server, and a new session applies the change. If a value seems to be ignored, check whether the same variable is `export`ed in your shell: real exports win over the file, and the plugin's options win over both. The doctor's **Env File** row lists which keys the file defines and flags any that a shell export is overriding.
 
 | Key | Env var(s) | Default | Notes |
 |---|---|---|---|
@@ -1677,19 +1320,18 @@ Keys are letters, digits, and underscores. Values are taken literally — no `$V
 | `session_id` | `COGNEE_SESSION_ID` | auto-generated per launch | Override to resume a named session |
 | `session_strategy` | `COGNEE_SESSION_STRATEGY` | `per-directory` | `per-directory`, `git-branch`, `static` |
 | `session_prefix` | `COGNEE_SESSION_PREFIX` | `cc` | Prefix for auto-generated session IDs |
-| `base_url` | `COGNEE_BASE_URL` | unset | Set to enable managed endpoint mode |
+| `base_url` | plugin option **Cognee server URL**; `COGNEE_BASE_URL` when the option is empty | unset | The server to connect to (Cognee Cloud or your own); unset runs the local server |
 | `managed_endpoint` | `COGNEE_MANAGED_ENDPOINT` | unset | `true` = the URL is an externally managed deployment: never boot a local fallback on its port; outages fail loudly |
-| `api_key` | `COGNEE_API_KEY` | unset | API key; auto-minted if absent in local mode |
+| `api_key` | plugin option **Cognee API key** | unset | API key; auto-minted in local mode |
 | mode switch | `COGNEE_BACKEND` | unset | `local` or `cloud` — pins the terminal's mode, overriding the URL rule; flips the Claude Code **and** Codex plugins |
 | plugin-only mode switch | `COGNEE_CLAUDE_BACKEND` | unset | Same, for this plugin only; beats `COGNEE_BACKEND` |
 | local URL override | `COGNEE_LOCAL_API_URL` | `http://localhost:8011` | Local API base URL |
-| local LLM | `LLM_API_KEY`, `LLM_MODEL` | unset | Required for local mode runtime |
+| local LLM | plugin option **LLM API key**; `LLM_MODEL` | unset | Required for local mode runtime, unless it runs on your Claude subscription |
 | idle watcher poll | `COGNEE_IDLE_POLL` | `10` | Idle watcher poll interval in seconds |
 | improve cooldown | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session |
 | auto-improve threshold | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | improve submit timeout | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST |
 | recall minimum prompt length | `COGNEE_RECALL_MIN_PROMPT_CHARS` | `5` | Prompts shorter than this (surrounding whitespace not counted) skip the per-prompt recall. Values below `5` or non-numeric fall back to `5`. Capture is unaffected. |
-| recall answer | `COGNEE_RECALL_ANSWER` | `false` | `true` makes the per-prompt graph recall ask the server for its answer with sources (`only_context=false`, `include_references=true`) instead of the retrieved context. For a server whose retrieved context is far larger than the injection limit, so the agent would otherwise see a fragment of it. Every prompt that reaches recall then costs one server-side completion and waits for it: raise `COGNEE_RECALL_BUDGET` to cover the answer time and `COGNEE_RECALL_MIN_PROMPT_CHARS` to skip short prompts. An answer over the injection limit loses its last lines first. The guidance request, `cognee-search` and the other recalls are unchanged. |
 
 ### Per-operation timeouts
 
@@ -1875,10 +1517,8 @@ latency measurements remain in the scorecard.
 `report --ascii` uses #/- score bars; `--format markdown` fences the bars.
 Delivery segments classify each recall once (zero hit, fully in transcript,
 fully repeated, then new graph/session context). Missing evidence is explicitly
-unmeasured. Historical clipped text gives a lower-bound novelty estimate.
-Each session also gets a `receipts:` line counted from the recall receipts recorded
-inside the window: injected, already in context, over budget and unavailable entries,
-plus scope failures such as `graph timed out on 1 of 3 recalls`.
+unmeasured. Historical clipped text gives a lower-bound novelty estimate;
+receipt hashes refer only to the last recorded turn within the selected window.
 Delivery does not prove that memory changed an answer. Failed gates and low-n
 metrics are never hidden or converted to a positive grade.
 The internal team-skills `cognee-eval` is retained only for legacy Notion export.

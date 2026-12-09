@@ -32,7 +32,7 @@ pinned, ``reason``: ``dataset_picked``, ``configured_pin`` or
 non-JSON output prints.
 
 Runs under the host's shell tool (no hook payload), so it finds its own launch
-record via ``resolve_host_key_outside_hook``; pass ``--session-key <host id>``
+record via ``resolve_host_key_outside_hook``; give ``--session-key <host id>``
 to pin one when several launches share a directory.
 
 Exit codes:
@@ -268,19 +268,25 @@ def _sync_current(host_key: str, session_id: str, dataset: str) -> str:
                 {"session": session_id, "dataset": dataset, "via": "cloud_worker"},
             )
             return ""
-        env = os.environ.copy()
-        env["COGNEE_SESSION_KEY"] = host_key
+        from _proc import child_env
+
+        env = child_env()
+        env["COGNEE_SESSION_REF"] = host_key
         env["COGNEE_SYNC_SESSION_ID"] = session_id
         env["COGNEE_SYNC_DATASET"] = dataset
-        proc = subprocess.Popen(
-            [sys.executable, str(_SYNC_SCRIPT)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
+        import _options  # hands this process's options to the child
+
+        with _options.handing_over() as (handed_fd, handed):
+            proc = subprocess.Popen(
+                [sys.executable, str(_SYNC_SCRIPT)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**env, **handed_fd},
+                start_new_session=True,
+                close_fds=True,
+                **handed,
+            )
         hook_log(
             "switch_sync_started",
             {"session": session_id, "dataset": dataset, "via": "detached", "pid": proc.pid},
@@ -379,17 +385,23 @@ def _restart_idle_watcher(host_key: str, session_id: str, dataset: str, user_id:
     except Exception:
         log_fh = subprocess.DEVNULL
     try:
-        env = os.environ.copy()
-        env["COGNEE_SESSION_KEY"] = host_key
-        subprocess.Popen(
-            [sys.executable, str(_WATCHER_SCRIPT), json.dumps(bootstrap)],
-            stdin=subprocess.DEVNULL,
-            stdout=log_fh,
-            stderr=log_fh,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
+        from _proc import child_env
+
+        env = child_env()
+        env["COGNEE_SESSION_REF"] = host_key
+        import _options  # hands this process's options to the child
+
+        with _options.handing_over() as (handed_fd, handed):
+            subprocess.Popen(
+                [sys.executable, str(_WATCHER_SCRIPT), json.dumps(bootstrap)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
+                env={**env, **handed_fd},
+                start_new_session=True,
+                close_fds=True,
+                **handed,
+            )
         hook_log("switch_watcher_restarted", {"session": session_id, "dataset": dataset})
     except Exception as exc:
         hook_log("switch_watcher_restart_failed", {"error": str(exc)[:200]})
@@ -640,4 +652,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from _relay import hand_over
+
+    # A shell has no key: when a hook's relay is up, it runs this script.
+    hand_over(__file__)
     sys.exit(main())

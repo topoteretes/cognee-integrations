@@ -44,9 +44,9 @@ from _plugin_common import (
     _VENV_READY_MARKER,
     PRESENCE_ABSENT,
     PRESENCE_READY,
+    _api_key,
     _https_context,
     _is_loopback_host,
-    _local_api_url,
     _reexec_into_venv,
     apply_cognee_env,
     clear_server_pidfile,
@@ -65,12 +65,15 @@ from _plugin_common import (
     server_ready_hint,
     service_url_is_local,
     set_launch_base_url,
+    set_process_api_key,
+    set_process_principal_key,
     set_session_key,
     touch_activity,
+    user_cloud_key,
     write_connection_state,
     write_server_pidfile,
 )
-from _proc import find_host_ancestor_windows
+from _proc import child_env, find_host_ancestor_windows
 from _proc import pid_alive as _pid_alive
 from config import (
     _cloud_http_request,
@@ -181,8 +184,21 @@ _PROVIDER_EXTRAS = (
     ("VECTOR_DB_PROVIDER", {"pgvector": "postgres-binary"}),
     ("GRAPH_DATABASE_PROVIDER", {"neo4j": "neo4j"}),
     ("EMBEDDING_PROVIDER", {"fastembed": "fastembed"}),
-    ("LLM_PROVIDER", {"ollama": "ollama"}),
+    # cognee's anthropic and mistral adapters import their SDK, which only the
+    # extra installs (openai and gemini run on litellm, which the base has).
+    ("LLM_PROVIDER", {"ollama": "ollama", "anthropic": "anthropic", "mistral": "mistral"}),
 )
+
+
+def _provider_settings() -> dict:
+    """The provider settings above, each read by its own name."""
+    return {
+        "DB_PROVIDER": os.environ.get("DB_PROVIDER", ""),
+        "VECTOR_DB_PROVIDER": os.environ.get("VECTOR_DB_PROVIDER", ""),
+        "GRAPH_DATABASE_PROVIDER": os.environ.get("GRAPH_DATABASE_PROVIDER", ""),
+        "EMBEDDING_PROVIDER": os.environ.get("EMBEDDING_PROVIDER", ""),
+        "LLM_PROVIDER": os.environ.get("LLM_PROVIDER", ""),
+    }
 
 
 def _detect_required_extras() -> list:
@@ -191,8 +207,9 @@ def _detect_required_extras() -> list:
     either a bare install (missing drivers, #232) or unconditionally installing
     every possible extra regardless of what's actually configured."""
     extras: list[str] = []
+    settings = _provider_settings()
     for env_var, mapping in _PROVIDER_EXTRAS:
-        value = os.environ.get(env_var, "").strip().lower()
+        value = settings.get(env_var, "").strip().lower()
         extra = mapping.get(value)
         if extra and extra not in extras:
             extras.append(extra)
@@ -310,6 +327,151 @@ def _refuse_fallback_venv() -> None:
         hook_log("host_python_marker_write_failed", {"error": str(exc)[:200]})
 
 
+_KEY_OPTIONS_HOW = "Run /plugin, select Cognee Memory, then Configure options."
+_KEY_OPTIONS_NOTICE = Path.home() / ".cognee-plugin" / "claude-code" / "key-options-notice.json"
+
+
+def _key_options_message() -> str:
+    """What to tell a user whose keys are still in the shell or ~/.cognee/.env.
+
+    The plugin takes its keys from its options and reads them nowhere else, and
+    a plugin cannot fill in its own options, so the user has to enter them once.
+    Only the names found are used here, never a value.
+
+    * Cloud with no Cognee API key option: said at every session start, since
+      the plugin cannot work until the option is set.
+    * Local mode with an ignored ``LLM_API_KEY`` and no LLM key option: said at
+      every session start, since local memory is paused until the user enters
+      the option or chooses the observer (``_observer.llm_key_ignored``).
+    * Any other key or login that is ignored while its option is empty: said
+      once per set of names. The names are recorded as seen only once the
+      message is on its way to the user (``_commit_key_options_notice``).
+    """
+    from _env_file import (
+        cloud_key_option,
+        embedding_key_option,
+        ignored_key_names,
+        llm_key_option,
+        login_email_option,
+        login_password_option,
+    )
+
+    ignored = ignored_key_names()
+    lines = []
+    config = load_config()
+    cloud_names = [n for n in ignored if n in ("COGNEE_API_KEY", "COGNEE_PRINCIPAL_API_KEY")]
+    url = str(config.get("base_url") or "")
+    needs_cloud_key = is_cloud_mode(config) and not cloud_key_option()
+    if needs_cloud_key and (cloud_names or not service_url_is_local(url)):
+        line = (
+            "Cognee is not connected: this plugin takes your Cognee API key from its "
+            "options. " + _KEY_OPTIONS_HOW
+        )
+        if cloud_names:
+            line += " The %s in your shell or ~/.cognee/.env is no longer read." % " and ".join(
+                cloud_names
+            )
+        lines.append(line)
+    paused = _llm_paused_by_ignored_key(config, ignored, llm_key_option())
+    if paused:
+        lines.append(
+            "Cognee no longer reads LLM_API_KEY from your shell or ~/.cognee/.env, so local "
+            "memory is paused: the local server is not started, and captures are kept until "
+            "it is. Enter the key in this plugin's options (%s) to continue with the same "
+            "datasets. Or, in a new dataset: turn on the local models option (no LLM key; "
+            "the first run downloads torch and GLiNER), or set COGNEE_LLM_OBSERVER=true to "
+            "run on your Claude subscription." % _KEY_OPTIONS_HOW.rstrip(".")
+        )
+    local_names = [
+        name
+        for name, option in (
+            ("LLM_API_KEY", llm_key_option() or paused),
+            ("EMBEDDING_API_KEY", embedding_key_option()),
+            ("COGNEE_USER_EMAIL", login_email_option()),
+            ("COGNEE_USER_PASSWORD", login_password_option()),
+        )
+        if name in ignored and not option
+    ]
+    if local_names:
+        try:
+            seen = json.loads(_KEY_OPTIONS_NOTICE.read_text(encoding="utf-8")).get("names")
+        except Exception:
+            seen = None
+        if seen != local_names:
+            lines.append(
+                "Cognee no longer reads %s from your shell or ~/.cognee/.env: it takes "
+                "them from this plugin's options. %s"
+                % (" and ".join(local_names), _KEY_OPTIONS_HOW)
+            )
+            _pending_notice["names"] = local_names
+    return "\n\n".join(lines)
+
+
+#: The once-only names composed into the last message, recorded as seen by
+#: ``_commit_key_options_notice`` once that message is in the hook's output.
+_pending_notice: dict = {}
+
+
+def _llm_paused_by_ignored_key(config: dict, ignored: list, option: str) -> bool:
+    """Local mode, an ``LLM_API_KEY`` dropped, no LLM key option, and no other
+    LLM chosen (``_observer.server_llm_choice``): no server is started until
+    the user chooses."""
+    if option or "LLM_API_KEY" not in ignored or is_cloud_mode(config):
+        return False
+    try:
+        from _observer import server_llm_choice
+
+        return not server_llm_choice()
+    except Exception:
+        return True
+
+
+#: Shown when local mode has no LLM chosen and no server is running, so none
+#: is started (``_observer.server_llm_choice``).
+_NO_LLM_CHOSEN_MESSAGE = (
+    "## Cognee Memory paused\n"
+    "No LLM is set up for the local Cognee server, so it was not started. Captures "
+    "are kept and saved once it runs. Choose one in this plugin's options (%s): an "
+    "LLM API key; or the local models option, which builds memory without a key "
+    "(the first run downloads torch and GLiNER, and the embedder differs from an LLM "
+    "provider's, so use a new dataset). Or set COGNEE_LLM_OBSERVER=true to run on "
+    "your Claude subscription." % _KEY_OPTIONS_HOW.rstrip(".")
+)
+
+
+def _commit_key_options_notice() -> None:
+    names = _pending_notice.pop("names", None)
+    if not names:
+        return
+    try:
+        _KEY_OPTIONS_NOTICE.parent.mkdir(parents=True, exist_ok=True)
+        _KEY_OPTIONS_NOTICE.write_text(json.dumps({"names": names}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _apply_key_options_notice(output: dict) -> dict:
+    """Append ``_key_options_message`` to the hook's systemMessage."""
+    try:
+        message = _key_options_message()
+    except Exception as exc:
+        hook_log("key_options_notice_failed", {"error": str(exc)[:200]})
+        return output
+    if not message:
+        return output
+    hook_log("key_options_notice", {"chars": len(message)})
+    result = dict(output or {})
+    hso = dict(result.get("hookSpecificOutput") or {})
+    hso.setdefault("hookEventName", "SessionStart")
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+    result["hookSpecificOutput"] = hso
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
+    _commit_key_options_notice()
+    return result
+
+
 def _apply_key_limit_warning(output: dict) -> dict:
     """Warn (systemMessage) while this machine runs on the personal key because
     the server refused it a key of its own: the plugin's agent is full (409).
@@ -412,6 +574,8 @@ _EXTRA_SENTINEL_DISTS = {
     "neo4j": "neo4j",
     "fastembed": "fastembed",
     "ollama": "transformers",
+    "anthropic": "anthropic",
+    "mistral": "mistralai",
 }
 
 
@@ -574,13 +738,20 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
         installed_via_uv = False
 
         if uv:
-            env = os.environ.copy()
+            env = child_env()
+            from _env_file import passthrough_env
+
+            # Installer settings from ~/.cognee/.env (an index URL, say).
+            for name, value in passthrough_env().items():
+                if name not in env:
+                    env[name] = value
             # uv must never fetch an interpreter: the runtime is built from what
             # is already installed (no binaries downloaded at setup). The install
             # dir is passed only so an interpreter an earlier plugin version put
             # there is still discovered.
             env["UV_PYTHON_DOWNLOADS"] = "never"
-            env.setdefault("UV_PYTHON_INSTALL_DIR", str(_UV_PYTHON_DIR))
+            if not os.environ.get("UV_PYTHON_INSTALL_DIR", ""):
+                env["UV_PYTHON_INSTALL_DIR"] = str(_UV_PYTHON_DIR)
             try:
                 if not venv_present:
                     subprocess.run(
@@ -764,6 +935,19 @@ def _ensure_local_server_running(
             "COGNEE_MANAGED_ENDPOINT forbids booting a local fallback server"
         )
 
+    from _observer import server_llm_choice
+
+    llm_choice = server_llm_choice()
+    if not llm_choice:
+        # The same choke point for the LLM: with none chosen, cognee would fall
+        # back on its own to GLiNER and fastembed. Session start already skips
+        # the boot; this stops any other path.
+        hook_log("boot_refused_no_llm", {"base_url": service_url})
+        raise RuntimeError(
+            "no LLM is set up for the local Cognee server (LLM API key option, "
+            "local models option or COGNEE_LLM_OBSERVER=true); not starting it"
+        )
+
     # The server is positively absent and we're at a boot point: ensure the
     # venv holds the latest cognee BEFORE booting, so the server's lifespan
     # migrations run on the upgraded code. Single-flighted on its own (long)
@@ -824,21 +1008,43 @@ def _ensure_local_server_running(
             _ready()
             return
 
-        server_env = os.environ.copy()
+        server_env = child_env()
+        # The server's own keys: the LLM and embedding key options, or the
+        # observer shim's token. They exist in the server's environment only.
+        from _env_file import passthrough_env, server_key_env
+
+        # Settings in ~/.cognee/.env that are the server's own (database,
+        # vector store, ...): given to the server, where the shell exports no
+        # value of the same name.
+        for name, value in passthrough_env().items():
+            if name not in server_env:
+                server_env[name] = value
+        server_env.update(server_key_env())
+        try:
+            from _observer import observer_server_env
+
+            server_env.update(observer_server_env())
+        except Exception:
+            pass
         # Data-dir pins + CACHING are already in os.environ via apply_cognee_env(),
         # so the copy carries them to the server process.
         # Run in agent mode: the server tears itself down once all registered
         # agents disconnect.
         server_env["COGNEE_AGENT_MODE"] = "true"
+        # cognee installs its keyless extractor (torch and GLiNER) on the first
+        # cognify without a usable LLM. Only the local models option allows it.
+        server_env["GLINER_AUTO_INSTALL"] = "true" if llm_choice == "local_models" else "false"
         # cognee >= 1.6.0 creates the default user at startup only when
         # DEFAULT_USER_PASSWORD is set, and never rewrites a stored password. Hand
         # the server the well-known local credentials so a fresh install gets the
         # same default user it always had and the owner-key bootstrap below can log
-        # in. The server binds localhost only. setdefault: an operator's own
-        # DEFAULT_USER_* export wins. COGNEE_USER_EMAIL/COGNEE_USER_PASSWORD still
-        # pick the user the plugin logs in as; a non-default user must already exist.
-        server_env.setdefault("DEFAULT_USER_EMAIL", _LOCAL_DEFAULT_USER_EMAIL)
-        server_env.setdefault("DEFAULT_USER_PASSWORD", _LOCAL_DEFAULT_USER_PASSWORD)
+        # in. The server binds localhost only. The login options, when set, name
+        # that user instead: the server creates it and the plugin logs in as it.
+        login = load_config()
+        server_env["DEFAULT_USER_EMAIL"] = str(login.get("user_email") or _LOCAL_DEFAULT_USER_EMAIL)
+        server_env["DEFAULT_USER_PASSWORD"] = str(
+            login.get("user_password") or _LOCAL_DEFAULT_USER_PASSWORD
+        )
         # The server's console output must not inherit this worker's stdio
         # (bootstrap.log — that is how it reached gigabytes: every line the
         # server printed for as long as it ran), but it must not vanish either:
@@ -868,8 +1074,8 @@ def _ensure_local_server_running(
             port,
             server_proc.pid,
             version=_PINNED_COGNEE_VERSION,
-            llm_observer=server_env.get("COGNEE_LLM_OBSERVER_ACTIVE", "") == "1",
-            coding_memory=server_env.get("DISTILLATION_MODE", "").strip().lower() == "coding",
+            llm_observer=os.environ.get("COGNEE_LLM_OBSERVER_ACTIVE", "") == "1",
+            coding_memory=os.environ.get("DISTILLATION_MODE", "").strip().lower() == "coding",
         )
 
         health_deadline = time.monotonic() + health_timeout
@@ -938,14 +1144,18 @@ def _login_failure_message(status: int, body: str) -> str:
             f"{head} The server's default user has no password: cognee >= 1.6.0 "
             "creates none unless the server is started with DEFAULT_USER_PASSWORD set. "
             "Start the server with DEFAULT_USER_PASSWORD set to the same value as "
-            "COGNEE_USER_PASSWORD, or set COGNEE_API_KEY to skip the login."
+            "this plugin's login password option, or set the Cognee API key option "
+            "to skip the login."
         )
     if status == 400 and _BAD_CREDENTIALS_MARKER in body:
         return (
-            f"{head} The server rejected COGNEE_USER_EMAIL/COGNEE_USER_PASSWORD; point "
-            "them at a user that exists on that server, or set COGNEE_API_KEY."
+            f"{head} The server rejected this plugin's login email and password options; point "
+            "them at a user that exists on that server, or set the Cognee API key option."
         )
-    return f"{head} Set COGNEE_USER_EMAIL/COGNEE_USER_PASSWORD correctly, or set COGNEE_API_KEY."
+    return (
+        f"{head} Set this plugin's login email and password options correctly, "
+        "or set the Cognee API key option."
+    )
 
 
 async def _login_default_user_for_owner_api_key(service_url: str, config: dict) -> str:
@@ -1014,8 +1224,8 @@ def _resolve_agent_name(config: dict, cwd: str) -> str:
 async def _resolve_single_principal_key(service_url: str, config: dict) -> str:
     """Resolve the PRINCIPAL key for this deployment.
 
-    Order: env ``COGNEE_API_KEY`` -> single cached key -> mint once from the
-    default user (and cache it).
+    Order: the Cognee API key option -> the key cached for the plugin's own
+    server -> mint once from the default user (and cache it).
 
     The provisioned plugin-agent key is explicitly NOT a principal: earlier
     steps in this same process may have stamped it into the env / config (see
@@ -1029,11 +1239,11 @@ async def _resolve_single_principal_key(service_url: str, config: dict) -> str:
     )
 
     agent_key = load_cached_agent_key(service_url)
-    api_key = str(config.get("api_key", "") or os.environ.get("COGNEE_API_KEY", "")).strip()
+    api_key = str(config.get("api_key", "") or user_cloud_key(service_url)).strip()
     if agent_key and api_key == agent_key:
         api_key = ""
     if not api_key:
-        api_key = os.environ.get("COGNEE_PRINCIPAL_API_KEY", "") or load_cached_api_key(service_url)
+        api_key = load_cached_api_key(service_url)
     if not api_key:
         api_key = await _login_default_user_for_owner_api_key(service_url, config)
         if api_key:
@@ -1230,7 +1440,7 @@ async def _ensure_agent_credentials_and_register(
     if not principal_key:
         return "", "", "", False
 
-    os.environ["COGNEE_PRINCIPAL_API_KEY"] = principal_key
+    set_process_principal_key(principal_key)
     agent_key = await _ensure_plugin_identity(service_url, config, principal_key)
 
     # Shared agent memory: wire the agent into the user's shared role and pin
@@ -1285,7 +1495,7 @@ async def _ensure_agent_credentials_and_register(
         agent_key, shared = _wire(agent_key)
     api_key = agent_key or principal_key
 
-    os.environ["COGNEE_API_KEY"] = api_key
+    set_process_api_key(api_key)
     config["api_key"] = api_key
 
     # The effective identity's user id (best-effort) — used for dataset
@@ -1346,7 +1556,7 @@ async def _ensure_agent_credentials_and_register(
         if replacement:
             hook_log("plugin_identity_reprovisioned", {"after": "auth_rejected"})
             agent_key = api_key = replacement
-            os.environ["COGNEE_API_KEY"] = api_key
+            set_process_api_key(api_key)
             config["api_key"] = api_key
             user_id = await _user_id_via_api(service_url, api_key)
             registered, registration = await _register()
@@ -1382,7 +1592,7 @@ async def _ensure_agent_credentials_and_register(
                 "dataset_ids": [],
             }
             set_launch_dataset_ids(session_key, "", [])
-            os.environ["COGNEE_API_KEY"] = api_key
+            set_process_api_key(api_key)
             config["api_key"] = api_key
             user_id = await _user_id_via_api(service_url, api_key)
             registered, registration = await _register()
@@ -1473,18 +1683,22 @@ def _spawn_idle_watcher(
         log_fh = subprocess.DEVNULL
 
     try:
-        env = os.environ.copy()
+        env = child_env()
         if session_key:
-            env["COGNEE_SESSION_KEY"] = session_key
-        subprocess.Popen(
-            [sys.executable, str(_WATCHER_SCRIPT), json.dumps(bootstrap)],
-            stdin=subprocess.DEVNULL,
-            stdout=log_fh,
-            stderr=log_fh,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
+            env["COGNEE_SESSION_REF"] = session_key
+        import _options  # hands this process's options to the child
+
+        with _options.handing_over() as (handed_fd, handed):
+            subprocess.Popen(
+                [sys.executable, str(_WATCHER_SCRIPT), json.dumps(bootstrap)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
+                env={**env, **handed_fd},
+                start_new_session=True,
+                close_fds=True,
+                **handed,
+            )
         print("cognee-plugin: idle watcher started", file=sys.stderr)
     except Exception as e:
         print(f"cognee-plugin: idle watcher launch failed ({e})", file=sys.stderr)
@@ -1607,21 +1821,24 @@ def _spawn_exit_watcher(
         log_fh = subprocess.DEVNULL
 
     try:
-        env = os.environ.copy()
-        # Credentials must not be serialized into process arguments.
-        if api_key:
-            env["COGNEE_API_KEY"] = api_key
+        # The watcher works its key out for itself (the option, or the cached
+        # one): no key travels in arguments or in the environment.
+        env = child_env()
         if session_key:
-            env["COGNEE_SESSION_KEY"] = session_key
-        subprocess.Popen(
-            [sys.executable, str(_EXIT_WATCHER_SCRIPT), json.dumps(bootstrap)],
-            stdin=subprocess.DEVNULL,
-            stdout=log_fh,
-            stderr=log_fh,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
+            env["COGNEE_SESSION_REF"] = session_key
+        import _options  # hands this process's options to the child
+
+        with _options.handing_over() as (handed_fd, handed):
+            subprocess.Popen(
+                [sys.executable, str(_EXIT_WATCHER_SCRIPT), json.dumps(bootstrap)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
+                env={**env, **handed_fd},
+                start_new_session=True,
+                close_fds=True,
+                **handed,
+            )
         hook_log(
             "exit_watcher_started",
             {
@@ -1728,18 +1945,27 @@ def _spawn_bootstrap(
         hook_log("bootstrap_log_open_failed", {"error": str(exc)[:200]})
         log_fh = subprocess.DEVNULL
     try:
-        env = os.environ.copy()
+        env = child_env()
         if session_key:
-            env["COGNEE_SESSION_KEY"] = session_key
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), _BOOTSTRAP_ARG, json.dumps(bootstrap)],
-            stdin=subprocess.DEVNULL,
-            stdout=log_fh,
-            stderr=log_fh,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
+            env["COGNEE_SESSION_REF"] = session_key
+        import _options  # hands this process's options to the child
+
+        with _options.handing_over() as (handed_fd, handed):
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve()),
+                    _BOOTSTRAP_ARG,
+                    json.dumps(bootstrap),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
+                env={**env, **handed_fd},
+                start_new_session=True,
+                close_fds=True,
+                **handed,
+            )
         hook_log("bootstrap_spawned", {"session_id": session_id})
         return True
     except Exception as exc:
@@ -1782,7 +2008,6 @@ async def _run_heavy(
     managed_endpoint: bool,
     boot_timeout: float,
     on_registered: Callable[[], None] | None = None,
-    code_settings: dict | None = None,
 ) -> tuple[str, str, bool]:
     """Slow session bootstrap shared by the inline (legacy) path and the
     detached worker: server boot wait, cognee init, agent registration, dataset
@@ -1791,11 +2016,6 @@ async def _run_heavy(
     ``on_registered`` runs once the session is registered and the connection
     state recorded, before the code-graph pass: memory is usable from then on,
     and the worker uses it to say so without waiting for the index.
-
-    ``code_settings`` are the code-graph settings as the session's own
-    SessionStart read them (``_code_graph_settings``). The long-lived cloud
-    worker passes them from the session's record: its own environment is the
-    one it started with.
 
     Returns ``(user_id, agent_api_key, ok)``. ``ok`` is False only on a hard
     cloud-registration failure (mirrors the legacy early-abort).
@@ -1953,11 +2173,21 @@ async def _run_heavy(
     # detached worker — it must never delay the first prompt — and best-effort:
     # a failure here costs code facts, not the session.
     try:
-        code_outcome = _startup_code_graph_pass(
-            cwd, service_url, os.environ.get("COGNEE_API_KEY", ""), code_settings
+        from _code_graph import autoindex_on_session_start
+
+        if coding_memory_enabled():
+            # Coding memory (SDK-1336) leaves the code graph alone.
+            raise _SkipAutoindex()
+        code_outcome = autoindex_on_session_start(
+            cwd,
+            service_url,
+            _api_key(),
+            is_local_server=service_url_is_local(service_url),
         )
         if code_outcome:
             hook_log("code_autoindex", code_outcome)
+    except _SkipAutoindex:
+        pass
     except Exception as exc:
         hook_log("code_autoindex_error", {"error": str(exc)[:200]})
 
@@ -1999,7 +2229,7 @@ async def _bootstrap_session(bootstrap: dict) -> None:
     dataset = str(bootstrap.get("dataset", "") or get_dataset(config))
     agent_session_name = str(bootstrap.get("agent_session_name", "") or session_id)
     if session_key:
-        os.environ["COGNEE_SESSION_KEY"] = session_key
+        os.environ["COGNEE_SESSION_REF"] = session_key
     if session_id:
         os.environ["COGNEE_SESSION_ID"] = session_id
     service_url = _with_scheme(bootstrap.get("base_url", "") or _LOCAL_SERVICE_URL)
@@ -2241,7 +2471,7 @@ def _observer_note(observer: dict) -> str:
             )
         else:
             lines.append(
-                "To use a provider key instead, set LLM_API_KEY in ~/.cognee/.env; "
+                "To use a provider key instead, set the LLM API key option of this plugin; "
                 "COGNEE_LLM_OBSERVER=false turns the observer off."
             )
         if not observer.get("shim_running"):
@@ -2578,7 +2808,6 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     # _ensure_local_server_running), so connecting to an already-running server
     # never claims ownership of its teardown.
     configured_url = _with_scheme(str(config.get("base_url", "") or "").strip())
-    api_key = str(config.get("api_key", "") or "").strip()
     # Forced cloud (backend switch) with no URL configured: there is nothing to
     # boot and nothing to fall back to — keep the target empty so no local
     # server is spawned, let the connection attempt fail, and let the status
@@ -2587,8 +2816,6 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     target_url = configured_url or ("" if forced_cloud_unconfigured else _LOCAL_SERVICE_URL)
     config["base_url"] = target_url
     os.environ["COGNEE_BASE_URL"] = target_url
-    if api_key:
-        os.environ["COGNEE_API_KEY"] = api_key
 
     # Claude observer: local mode with no LLM key of its own runs the server's
     # LLM calls through Claude Code (`claude -p --safe-mode`) behind a loopback
@@ -2622,7 +2849,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     if not session_key:
         # The mid-bootstrap venv re-exec (_run_heavy) replays this script after
         # stdin was already consumed, so the payload is gone — but the pre-exec
-        # run exported COGNEE_SESSION_KEY, which execv preserves.
+        # run exported COGNEE_SESSION_REF, which execv preserves.
         session_key = get_session_key()
         if session_key:
             session_source = "env_session_key"
@@ -2638,7 +2865,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
                 "systemMessage": "Cognee Memory: session key missing in SessionStart payload.",
             }
         }
-    os.environ["COGNEE_SESSION_KEY"] = session_key
+    os.environ["COGNEE_SESSION_REF"] = session_key
     if payload.get("source") in {"clear", "compact"}:
         from _injection_ledger import reset as reset_injection_ledger
         from _injection_ledger import session_dir as ledger_dir
@@ -2706,9 +2933,6 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
                 "dataset": dataset,
                 "agent_session_name": agent_session_name,
                 "base_url": target_url,
-                # The worker is shared and long-lived: it indexes by this
-                # session's settings, not the ones it inherited when it started.
-                "code_settings": _code_graph_settings(),
             }
         )
         # The cloud worker retries registration and prepares on success.
@@ -2829,6 +3053,33 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
                 ),
             },
         }
+    if will_boot:
+        from _observer import server_llm_choice
+
+        if not server_llm_choice():
+            # No LLM chosen: cognee would fall back on its own to GLiNER and
+            # fastembed (installing torch, and changing the embedder of every
+            # existing dataset), so no server is started. Captures take the
+            # unreachable-server path (the warmup buffer) and are replayed once
+            # a server runs.
+            hook_log(
+                "local_boot_skipped_no_llm",
+                {"base_url": target_url, "observer": str(observer.get("reason") or "")},
+            )
+            write_connection_state("no_llm_chosen", target_url)
+            phase_end("connecting", session_key=session_key, ok=False)
+            from _env_file import ignored_key_names
+
+            if "LLM_API_KEY" in ignored_key_names():
+                # The key-options notice (main) says what to do in this case.
+                return {}
+            return {
+                "systemMessage": _NO_LLM_CHOSEN_MESSAGE,
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "systemMessage": _NO_LLM_CHOSEN_MESSAGE,
+                },
+            }
     # Whether a detached bootstrap worker owns the "memory ready" verdict: it
     # ends ``setting_up`` once the server answers and the session is
     # registered. This hook then records no verdict of its own: the server is
@@ -3100,208 +3351,27 @@ def _apply_recall_mode_notice(output: dict, payload: dict | None = None) -> dict
     return result
 
 
-_CODE_INDEX_QUESTION = "Index this repository in Cognee's code graph?"
+#: How long session start waits for the options holder (``_holder.py``), which
+#: Claude Code starts alongside the first hooks. It is usually up in well under
+#: a second; without it the plugin has no keys.
+_OPTIONS_WAIT_SECONDS = 8.0
 
 
-def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
-    """The instruction that has the agent ask the user about indexing ``offer``.
+def _wait_for_options() -> None:
+    from _env_file import wait_for_options
 
-    The plugin never answers for the user: a hook cannot put a question, so the
-    agent puts it, and each answer maps to one command (or to nothing).
-    """
-    import shlex
-
-    root = str(offer.get("repo_root") or "")
-    server = "remote" if offer.get("server") == "remote" else "local"
-    script = Path(__file__).resolve().parent / "cognee-index-repo.sh"
-    # Quoted: the plugin root can contain a space (topoteretes/cognee#5154).
-    # --server names the server this question describes, so a yes indexes there
-    # and nowhere else, whatever the shell the command runs in would resolve.
-    # --expect-server carries how the question says that server reads the repo
-    # (in place, or by cloning), so the command stops rather than do the other.
-    command = (
-        f'"{script}" {shlex.quote(root)} --server {shlex.quote(service_url)} '
-        f"--expect-server {server}"
-    )
-    host = urllib.parse.urlparse(service_url).hostname or "the Cognee server"
-    if server == "remote":
-        where = (
-            f"the Cognee server ({host}) cannot read this folder, so it would clone "
-            f"{offer.get('clone_url')} itself: only commits pushed to the default branch are "
-            "indexed, no local file is uploaded, and the server must be able to clone the "
-            "repository without credentials (a private repository fails)"
-        )
-        after = (
-            "If the result has `wait_outcome` `errored`, the server could not clone or "
-            "parse the repository: say so, and that a private repository is the usual "
-            "cause. The graph follows later pushes; if the result has a `note`, tell the "
-            "user what it says."
-        )
-    elif service_url_is_local(service_url):
-        where = "Cognee's local server reads the folder in place and the code stays on this machine"
-        after = "The graph follows later edits on its own."
-    else:
-        # COGNEE_CODE_SERVER_SHARES_FILES: a server elsewhere that mounts this disk.
-        where = (
-            f"the Cognee server ({host}) is set up as sharing this filesystem, so it reads "
-            "the folder in place and no file is uploaded"
-        )
-        after = "The graph follows later edits on its own."
-    count = offer.get("source_files")
-    if count is None:
-        files = "size unknown: git did not count its files in time"
-    elif isinstance(count, str):
-        # Counting stops past a limit; the offer says so as ">N".
-        files = f"more than {count.lstrip('>')} source files"
-    else:
-        files = "1 source file" if count == 1 else f"{count} source files"
-    # The path is a value, not prose: quoted, so nothing in a directory name reads
-    # as part of the instruction.
-    shown = json.dumps(root, ensure_ascii=False)
-    return (
-        f"Cognee code graph: this session opened in a code repository that is not indexed "
-        f"on this Cognee server yet: {shown} ({files}). Whether to index it is the "
-        "user's decision, so ask them once: at the start of your reply to their first "
-        "message, with AskUserQuestion (single select), then carry on with what they "
-        "asked, whatever the answer. With no AskUserQuestion tool, or nobody to answer "
-        "(a run with no person at the keyboard), do not ask, and do not mention it.\n"
-        f'Question: "{_CODE_INDEX_QUESTION}" Say in it that {where}.\n'
-        "Options, and what each one means for you:\n"
-        f'- "Index it": run `{command} --wait 60` and tell the user in one line whether it '
-        f"worked (`wait_outcome` `timeout` means it is still indexing in the background; an "
-        f"`error` saying the server is not the one described means nothing was sent). "
-        f"{after}\n"
-        '- "Not now": do nothing. A later session asks again.\n'
-        f'- "Never for this repository": run `{command} --decline`. It is not asked again; '
-        "asking you to index the repository still works.\n"
-        "Never index it without a yes, and do not ask twice in one session."
-    )
-
-
-# What the startup code-graph pass decides by: whether a new repository is
-# indexed without asking, whether the server reads this disk, and whether the
-# pass runs at all (coding memory, SDK-1336, leaves the code graph alone).
-_CODE_GRAPH_SETTINGS = (
-    "COGNEE_CODE_AUTOINDEX",
-    "COGNEE_CODE_SERVER_SHARES_FILES",
-    "COGNEE_CODING_MEMORY",
-)
-
-
-def _code_graph_settings() -> dict:
-    """The code-graph settings as this session reads them, "" for unset.
-
-    Handed to the cloud worker with the session: the worker is shared and
-    long-lived, and its own environment holds whatever these were when it
-    started.
-    """
-    return {name: str(os.environ.get(name, "") or "") for name in _CODE_GRAPH_SETTINGS}
-
-
-def _startup_code_graph_pass(
-    cwd: str, service_url: str, api_key: str, code_settings: dict | None = None
-) -> dict:
-    """Refresh, or index when the setting says so, the repository the session opened in.
-
-    ``code_settings`` (see ``_code_graph_settings``) stand in for those
-    settings in the environment for this call only, so the pass decides by
-    the session's own; a setting it does not name is left as it is, and so is
-    every other variable. None leaves the environment untouched.
-    """
-    from _code_graph import autoindex_on_session_start
-
-    saved: dict = {}
-    for name in _CODE_GRAPH_SETTINGS:
-        if code_settings is None or name not in code_settings:
-            continue
-        saved[name] = os.environ.get(name)
-        value = str(code_settings.get(name) or "")
-        if value:
-            os.environ[name] = value
-        else:
-            os.environ.pop(name, None)
-    try:
-        if coding_memory_enabled():
-            return {}
-        return autoindex_on_session_start(
-            cwd, service_url, api_key, is_local_server=service_url_is_local(service_url)
-        )
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-
-
-# What Claude Code sets CLAUDE_CODE_ENTRYPOINT to for a run nobody answers in:
-# print mode (`claude -p`, "sdk-cli"), the Agent SDK, the GitHub Action,
-# `claude mcp serve`, and scheduled remote triggers. Only these: an unset or
-# unknown value counts as interactive, so a surface with a person at it (the
-# terminal's "cli", the desktop app's "claude-desktop", VS Code's
-# "claude-vscode", or one added later) is still asked.
-_HEADLESS_ENTRYPOINTS = frozenset(
-    {
-        "sdk-cli",
-        "sdk-ts",
-        "sdk-py",
-        "claude-code-github-action",
-        "mcp",
-        "remote_trigger",
-        "remote_cowork_trigger",
-    }
-)
-
-
-def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
-    """Have the agent ask whether to index the repository this session opened in.
-
-    Indexing a new repository is the user's decision (``_code_graph.index_offer``
-    says when there is one to ask about), on a local server and on Cognee Cloud
-    alike. Asked when a conversation starts, not on a resume or a compaction,
-    which land in the middle of one, and not in a run with nobody to answer
-    (``_HEADLESS_ENTRYPOINTS``): the question would land in its output, and
-    the next run would get it again. The instruction leads the context, so it
-    survives the host cutting an oversized SessionStart output down to its head.
-
-    The server asked about is the one the per-turn hooks talk to
-    (``_local_api_url``), since recall is what reads the graph; the question
-    names it, and the command it gives indexes there and nowhere else.
-    """
-    if str((payload or {}).get("source") or "") in ("resume", "compact"):
-        return output
-    entrypoint = str(os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
-    if entrypoint in _HEADLESS_ENTRYPOINTS:
-        hook_log("code_index_offer_skipped", {"reason": "headless", "entrypoint": entrypoint})
-        return output
-    try:
-        from _code_graph import index_offer
-
-        cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
-        service_url = _normalize_service_url(_local_api_url())
-        offer = index_offer(cwd, service_url=service_url)
-        if not offer:
-            return output
-        text = _code_index_offer_text(offer, service_url)
-    except Exception as exc:
-        hook_log("code_index_offer_failed", {"error": str(exc)[:200]})
-        return output
+    started = time.monotonic()
+    found = wait_for_options(_OPTIONS_WAIT_SECONDS)
+    waited_ms = int((time.monotonic() - started) * 1000)
     hook_log(
-        "code_index_offered",
-        {key: offer.get(key) for key in ("repo_root", "server", "source_files")},
+        "options_holder_found" if found else "options_holder_missing", {"waited_ms": waited_ms}
     )
-    result = dict(output or {})
-    hso = dict(result.get("hookSpecificOutput") or {})
-    hso.setdefault("hookEventName", "SessionStart")
-    existing = str(hso.get("additionalContext") or "").strip()
-    hso["additionalContext"] = f"{text}\n\n{existing}" if existing else text
-    result["hookSpecificOutput"] = hso
-    return result
 
 
 def main():
     if is_observer_child():
         return
+    _wait_for_options()
     # First run: leave a commented ~/.cognee/.env template so one-time config
     # has a documented file to land in. Values (if any) were already loaded
     # into os.environ when _plugin_common was imported.
@@ -3410,12 +3480,16 @@ def main():
     output = _apply_update_nudge(output)
     output = _apply_host_python_warning(output)
     output = _apply_key_limit_warning(output)
+    output = _apply_key_options_notice(output)
     if coding:
         output = _coding_session_start(output, payload)
     else:
         output = _apply_recall_mode_notice(output, payload)
-        output = _apply_code_index_offer(output, payload)
     print(json.dumps(output or {}))
+
+
+class _SkipAutoindex(Exception):
+    """Raised to skip the code-graph auto-index in coding memory mode."""
 
 
 def _coding_session_start(output: dict, payload: dict) -> dict:
@@ -3464,5 +3538,34 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
     return result
 
 
+def _prepare_mod_files() -> None:
+    """Write what the hooks module draws from, at the end of every session start.
+
+    The module starts no program: its status row comes from a file the hooks
+    keep, and its dataset picker from another. Whatever path session start
+    took (local, Cloud, a boot handed to the worker), the row's data is
+    written here, and the datasets are listed in the background so the hook
+    does not wait for the server.
+    """
+    try:
+        import _relay
+
+        _relay.ensure_relay()
+    except Exception:
+        pass
+    try:
+        import _mod_bridge
+
+        key = get_session_key()
+        if key:
+            _mod_bridge.refresh_status(key)
+            _mod_bridge.refresh_listing_in_background(key)
+    except Exception as exc:
+        hook_log("mod_listing_start_failed", {"error": str(exc)[:200]})
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        _prepare_mod_files()
