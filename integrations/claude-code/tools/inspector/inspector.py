@@ -172,13 +172,55 @@ TRACE_EXCEPTION = re.compile(
 TRACE_FRAMES = 8
 # The logger name cognee appends to a line: ``[cognee.shared.logging_utils]``.
 LOGGER_SUFFIX = re.compile(r"\s*\[[\w.()<>]+\]$")
-# Plugin events the page hides with "Hide routine events" (unless an error).
-ROUTINE = re.compile(
-    r"^(store_session_key|mode_decision|prompt_session_key|context_lookup_session_key|"
-    r"sync_session_key|sync_payload|runtime_state_|state_sweep|observer_skipped|"
-    r"exit_watcher_started|bootstrap_|endpoint_mode_selected|final_sync_once|"
-    r"sync_start_delayed|sync_detached)"
+# Plugin events the page hides with "Hide routine events" (unless an error), by
+# their legacy name: the one ``event`` holds by default and ``legacy_event``
+# holds under COGNEE_LOG_EVENT_SCHEMA=2. Exact names, so a failure that shares
+# a prefix with routine events (``bootstrap_server_unhealthy``) is not hidden.
+ROUTINE = frozenset(
+    {
+        "store_session_key",
+        "mode_decision",
+        "prompt_session_key",
+        "context_lookup_session_key",
+        "sync_session_key",
+        "sync_payload",
+        "runtime_state_connection_lookup_failed",
+        "runtime_state_users_me_failed",
+        "state_sweep",
+        "observer_skipped",
+        "exit_watcher_started",
+        "endpoint_mode_selected",
+        "bootstrap_complete",
+        "bootstrap_owns_ready",
+        "bootstrap_registered",
+        "bootstrap_spawned",
+        "bootstrap_waiting_for_peer",
+        "final_sync_once_claimed",
+        "final_sync_once_already_claimed",
+        "final_sync_once_released",
+        "final_sync_once_pruned",
+        "final_sync_once_no_token",
+        "sync_start_delayed",
+        "sync_detached_skipped_duplicate",
+    }
 )
+# Failures whose names do not say so (no fail, error, blocked or denied in them).
+FAILURE_EVENTS = frozenset({"bootstrap_server_unhealthy", "bootstrap_main_exception"})
+# State lookups that miss are frequent and harmless: not errors on the page.
+HARMLESS_FAILURES = ("runtime_state_",)
+FAILURE_WORDS = re.compile(r"fail|error|blocked|denied")
+# How a hook tells Claude Code to block what it is about (a tool call, a prompt):
+# exit status 2. A deliberate refusal, not a failure of the hook.
+BLOCK_EXIT_CODE = 2
+# The time the plugin gives a code-graph question on a file read
+# (``file-context.py``: COGNEE_FILE_CONTEXT_BUDGET, default 3 s). An answer that
+# took the whole budget, or a question that timed out, is late.
+FILE_CONTEXT_BUDGET_ENV = "COGNEE_FILE_CONTEXT_BUDGET"
+FILE_CONTEXT_BUDGET_DEFAULT = 3.0
+# How long after a failed code-graph question the same process may log the
+# lookup's outcome (``file_context_skipped`` / ``_injected``): that event
+# repeats the failed question's time and is not a question of its own.
+QUESTION_FOLLOW_SECONDS = 30
 SOURCES = ("hook", "plugin", "run", "enola", "server")
 
 _order = itemgetter("order")
@@ -228,8 +270,9 @@ def _session_of(detail) -> str:
 def _stamp(value) -> tuple[str, str]:
     """A timestamp as (the second the page shows, its fraction of a second).
 
-    The plugin's log has whole seconds; the server's log and its runs may
-    carry a fraction, which orders rows inside one second.
+    The plugin stamps its log to the millisecond (older lines have whole
+    seconds); the server's log and its runs may carry a fraction too. The
+    fraction orders rows inside one second.
     """
     text = str(value or "")
     match = re.match(r"\.(\d+)", text[19:])
@@ -280,12 +323,22 @@ def _event_names(event: dict) -> tuple[str, ...]:
     return tuple(str(event.get(key) or "") for key in ("event", "legacy_event"))
 
 
-def _run_start(ended: str, duration_ms) -> tuple[str, str]:
-    """When a run started, as (second, fraction): its record's time less its duration.
+def _run_start(detail: dict, ended: str) -> tuple[str, str]:
+    """When a run started, as (second, fraction).
 
-    The record is written when the run ends, in whole seconds, so the start can
-    be up to a second early; it is never later than the run's first event.
+    The runner records it (``started_at``, to the millisecond). A record written
+    before it did gives only its end, in whole seconds: the start is then that
+    end less the run's duration, which can be up to a second early but never
+    later than the run's first event.
     """
+    started = str(detail.get("started_at") or "")
+    if _seconds(started):
+        return _stamp(started)
+    return _end_less_duration(ended, detail.get("duration_ms"))
+
+
+def _end_less_duration(ended: str, duration_ms) -> tuple[str, str]:
+    """A run's start from its end (a whole second) and its duration."""
     try:
         end = calendar.timegm(time.strptime(ended, "%Y-%m-%dT%H:%M:%S"))
         start_ms = end * 1000 - max(0, int(duration_ms))
@@ -302,21 +355,65 @@ def _run_outcome(detail: dict) -> str:
     return "crashed" if outcome == "crash" else outcome
 
 
-def _captures(detail: dict) -> dict | None:
-    """The turn's capture counts, read from the line the hook showed: how many
-    captures were saved, how many were held back, and the backlog. ``None`` when
-    the line does not carry them (another hook, or a reworded line)."""
-    text = detail.get("shown") or detail.get("added_for_claude")
-    saved = CAPTURES_SAVED.search(text) if isinstance(text, str) else None
-    if not saved:
+def _status_lines(detail: dict) -> list[str]:
+    """The lines that can hold a prompt hook's status line, in the order to try.
+
+    The recall hook puts its status line first in what it adds for Claude; a
+    notice (a changed server URL, an invalid capture pattern) goes before it,
+    separated by a blank line, and is also what the user is shown. Only those
+    places are read: the rest of the added text is recalled memory, which can
+    quote an old status line.
+    """
+    lines = []
+    shown = detail.get("shown")
+    if isinstance(shown, str):
+        lines += shown.splitlines()
+    added = detail.get("added_for_claude")
+    if isinstance(added, str) and added:
+        lines.append(added.split("\n", 1)[0])
+        _notice, gap, rest = added.partition("\n\n")
+        if gap and rest:
+            lines.append(rest.split("\n", 1)[0])
+    return lines
+
+
+def _captures(hook: str, detail: dict) -> dict | None:
+    """The capture counts a prompt's hook reports, read from its status line.
+
+    They describe the previous turn: the plugin reads its counter and resets it
+    when the next prompt comes. Kept per kind: saved prompts, traces and answers,
+    traces and answers held back (buffered, not saved yet), and the backlog
+    waiting for replay. ``None`` for another hook, or when the line carries no
+    counts (reworded, or recall did not run).
+    """
+    if hook != "UserPromptSubmit":
         return None
-    held = CAPTURES_HELD.search(text)
-    backlog = CAPTURES_BACKLOG.search(text)
-    return {
-        "saved": sum(map(int, saved.groups())),
-        "held_back": sum(map(int, held.groups())) if held else 0,
-        "backlog": int(backlog.group(1)) if backlog else 0,
-    }
+    for line in _status_lines(detail):
+        saved = CAPTURES_SAVED.search(line)
+        if not saved:
+            continue
+        held = CAPTURES_HELD.search(line)
+        backlog = CAPTURES_BACKLOG.search(line)
+        prompt, trace, answer = map(int, saved.groups())
+        return {
+            "saved": {"prompt": prompt, "trace": trace, "answer": answer},
+            "held_back": dict(zip(("trace", "answer"), map(int, held.groups())))
+            if held
+            else {"trace": 0, "answer": 0},
+            "backlog": int(backlog.group(1)) if backlog else 0,
+        }
+    return None
+
+
+def _hook_level(detail: dict) -> str:
+    """A crash is an error, and so is an exit with a status other than 0 (done)
+    and 2 (a deliberate block)."""
+    outcome = detail.get("outcome")
+    if outcome == "crash":
+        return "error"
+    if outcome == "exit" and detail.get("exit_code") not in (0, BLOCK_EXIT_CODE):
+        return "error"
+    return "info"
 
 
 def _hook_row(order, pid, hook, detail, ref) -> dict:
@@ -330,12 +427,13 @@ def _hook_row(order, pid, hook, detail, ref) -> dict:
         "ts": order[0],
         "order": order,
         "source": "hook",
-        "level": "error" if detail.get("outcome") == "crash" else "info",
+        "level": _hook_level(detail),
+        "blocked": detail.get("outcome") == "exit" and detail.get("exit_code") == BLOCK_EXIT_CODE,
         "title": f"{hook}{tool}: {script} ({state})",
         "pid": pid,
         "hook": hook,
         "session": str(detail.get("session") or "").replace("claude_", ""),
-        "captures": _captures(detail),
+        "captures": _captures(hook, detail),
         "_ref": ref,
     }
 
@@ -358,9 +456,41 @@ def _enola_question(event: dict, detail) -> int | float | None:
         "file_context_skipped" in names and detail.get("reason") == "empty"
     ):
         took = detail.get("code_ms")
-    elif "file_context_error" in names and detail.get("stage") == "code":
+    elif _failed_question(names, detail):
         took = detail.get("elapsed_ms")
     return took if isinstance(took, (int, float)) and not isinstance(took, bool) else None
+
+
+def _event_level(names, legacy: str) -> str:
+    """A plugin event's level, from its names (the logged one and the legacy one)."""
+    if legacy.startswith(HARMLESS_FAILURES):
+        return "info"
+    if legacy in FAILURE_EVENTS or any(FAILURE_WORDS.search(name) for name in names):
+        return "error"
+    return "info"
+
+
+def _failed_question(names, detail) -> bool:
+    return "file_context_error" in names and detail.get("stage") == "code"
+
+
+def _question_budget_ms() -> float:
+    """The plugin's time limit for a code-graph question, as this process sees it."""
+    try:
+        seconds = float(os.environ.get(FILE_CONTEXT_BUDGET_ENV) or FILE_CONTEXT_BUDGET_DEFAULT)
+    except ValueError:
+        seconds = FILE_CONTEXT_BUDGET_DEFAULT
+    return max(0.0, seconds) * 1000
+
+
+def _question_late(names, detail, took_ms) -> bool:
+    """Whether a code-graph question missed the plugin's time limit: it timed
+    out, or its answer took the whole budget."""
+    if _failed_question(names, detail) and re.search(
+        r"timed? ?out", str(detail.get("error") or ""), re.IGNORECASE
+    ):
+        return True
+    return took_ms >= _question_budget_ms()
 
 
 def _enola_reason(message: str) -> str:
@@ -521,6 +651,22 @@ class _Log:
             return ""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse to follow a redirect: urllib would resend every header, the API key
+    included, to wherever it points. The redirect is reported as an error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_KEYED_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _open_with_key(request: urllib.request.Request, timeout: float):
+    """Send a request that carries the API key: never past a redirect."""
+    return _KEYED_OPENER.open(request, timeout=timeout)
+
+
 def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], str]:
     """One page of the server's runs, newest first, as rows; and an error, if any."""
     try:
@@ -528,16 +674,19 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
         key = cache["api_key"]
     except Exception as error:
         return [], _error_text(error)
-    # The plugin caches the key with the server it is for: it is sent nowhere else.
+    # The plugin caches the key with the server it is for: it is sent nowhere
+    # else, and not at all when the cache does not say which server that is.
     cached_url = str(cache.get("base_url") or "").strip().rstrip("/")
-    if cached_url and cached_url != SERVER:
+    if not cached_url:
+        return [], "the cached API key names no server, so it is not sent"
+    if cached_url != SERVER:
         return [], f"the cached API key is for {cached_url}, not for this server"
     try:
         request = urllib.request.Request(
             f"{SERVER}/api/v1/activity/pipeline-runs?limit={limit}&offset={offset}",
             headers={"X-Api-Key": key},
         )
-        with urllib.request.urlopen(request, timeout=8) as response:
+        with _open_with_key(request, timeout=8) as response:
             data = json.loads(response.read())
     except Exception as error:  # the page says the server could not be asked
         return [], _error_text(error)
@@ -626,6 +775,8 @@ class _Index:
         self.spans: dict = {}
         self.sessions: dict[str, str] = {}
         self.hooks: set[str] = set()
+        # The last failed code-graph question of each process, by time.
+        self.failed_questions: dict = {}
         # What links an improve run to the plugin event that started it.
         self.improves_fired: list[dict] = []
         self.improve_reasons: dict = {}
@@ -670,7 +821,7 @@ class _Index:
         detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
         pid = event.get("pid")
         ended = _stamp(event.get("ts"))[0]
-        ts, fraction = _run_start(ended, detail.get("duration_ms"))
+        ts, fraction = _run_start(detail, ended)
         hook = str(detail.get("hook") or "") or "(no event name)"
         self.hooks.add(hook)
         row = _hook_row((ts, fraction, 0, ref[:2]), pid, hook, detail, ref)
@@ -683,8 +834,10 @@ class _Index:
                 break
             if event_row["pid"] == pid and ts <= event_row["ts"] <= ended:
                 event_row["hook"] = hook
-                if event_row["ts"] == ts:
-                    order = event_row["order"]
+                # An event stamped in the run's first second, but (by rounding)
+                # before its start, still comes after the run.
+                order = event_row["order"]
+                if order[0] == ts and order[1] < fraction:
                     event_row["order"] = (order[0], fraction, *order[2:])
         if row["session"]:
             # A run names its session; that process's other events take it too.
@@ -700,7 +853,7 @@ class _Index:
             return
         detail = event.get("detail")
         pid = event.get("pid")
-        ts = _stamp(event.get("ts"))[0]
+        ts, fraction = _stamp(event.get("ts"))
         at = _seconds(ts)
         session = _session_of(detail)
         named = self._named(pid, at)
@@ -708,33 +861,53 @@ class _Index:
             named.add(session)
             self._seen(session, ts)
         name = str(event.get("event") or "")
-        # State lookups that miss are frequent and harmless: not errors on the page.
-        noisy = name.startswith("runtime_state_")
-        level = "error" if not noisy and re.search(r"fail|error|blocked|denied", name) else "info"
+        names = _event_names(event)
+        # The legacy name: what ``event`` holds by default, ``legacy_event`` under
+        # COGNEE_LOG_EVENT_SCHEMA=2. The rules below are written against it.
+        legacy = names[1] or names[0]
         question_ms = _enola_question(event, detail)
+        if question_ms is not None:
+            question_ms = self._question(pid, at, names, detail, question_ms)
         row = {
             "ts": ts,
-            # The log has whole seconds: inside the second its run started in,
-            # an event is placed after that run's start (set when the run's
-            # record comes).
-            "order": (ts, "", 1, ref[:2]),
+            # Inside the second its run started in, an event is placed after
+            # that run's start (set when the run's record comes).
+            "order": (ts, fraction, 1, ref[:2]),
             "source": "plugin" if question_ms is None else "enola",
-            "level": level,
+            "level": _event_level(names, legacy),
             "title": name,
             "pid": pid,
             # The hook of the run that logged it, set when the run's record comes.
             "hook": "",
             "session": session,
+            "_routine": legacy in ROUTINE,
             # A hook process logs several lines and names its session in one of them.
             "_named": named,
             "_ref": ref,
         }
         if question_ms is not None:
             row["took_ms"] = question_ms
+            if _question_late(names, detail, question_ms):
+                row["late"] = True
         self.plugin_rows.append(row)
         names = _event_names(event)
         if isinstance(detail, dict) and ("improve_fired" in names or "auto_improve_fired" in names):
             self._improve_event(row, names, detail)
+
+    def _question(self, pid, at: float, names, detail: dict, took_ms):
+        """A code-graph question's time, or ``None`` when the event only repeats one.
+
+        A failed question (``file_context_error`` at stage ``code``) is followed
+        by the lookup's outcome (``file_context_skipped`` or ``_injected``), which
+        carries the same question's time: one question, one row.
+        """
+        if _failed_question(names, detail):
+            self.failed_questions[pid] = at
+            return took_ms
+        failed_at = self.failed_questions.pop(pid, None)
+        if failed_at is not None and 0 <= at - failed_at <= QUESTION_FOLLOW_SECONDS:
+            return None
+        return took_ms
 
     def _improve_event(self, row: dict, names, detail: dict) -> None:
         """Keep what links an improve run to the event that started it."""
@@ -827,7 +1000,11 @@ class _Index:
             self._show_burst()
             return
         self.burst = None
-        if not SERVER_KEEP.search(raw_text):
+        # Matched without the logger name cognee appends: every line of the
+        # code-graph logger ends in ``[code_graph]``, and its warnings (thousands
+        # of "… is unresolved" while a repository is indexed) are not worth a row.
+        # Its errors are rows like any other error, above.
+        if not SERVER_KEEP.search(LOGGER_SUFFIX.sub("", raw_text)):
             return
         text = _mask(raw_text)
         session = (re.search(r"claude_([0-9a-f-]{36})", raw_text) or [None, ""])[1]
@@ -984,12 +1161,9 @@ class _Index:
             return False
         if f["enola_failed"] and not row.get("enola_failed"):
             return False
-        if (
-            f["quiet"]
-            and row["source"] == "plugin"
-            and row["level"] != "error"
-            and ROUTINE.match(row["title"])
-        ):
+        if f["late"] and not row.get("late"):
+            return False
+        if f["quiet"] and row.get("_routine") and row["level"] != "error":
             return False
         return not f["session"] or self._session(row) == f["session"]
 
@@ -1069,7 +1243,8 @@ _INDEX = _Index()
 def filters(query: dict) -> dict:
     """The page's filters from a request's query: ``src`` (sources shown,
     comma-separated), ``session``, ``hook``, ``errors``, ``enola`` (enola failures
-    only), ``quiet``, ``q``."""
+    only), ``late`` (code-graph questions that missed the time limit only),
+    ``quiet``, ``q``."""
 
     def one(name: str) -> str:
         return str((query.get(name) or [""])[0]).strip()
@@ -1081,6 +1256,7 @@ def filters(query: dict) -> dict:
         "hook": one("hook"),
         "errors": one("errors") == "1",
         "enola_failed": one("enola") == "1",
+        "late": one("late") == "1",
         "quiet": one("quiet") == "1",
         "q": one("q").lower(),
     }
@@ -1226,7 +1402,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _local_request(self) -> bool:
+        """Whether the request was addressed to this machine, by a page of its own.
+
+        A web page that points its own hostname at 127.0.0.1 (DNS rebinding)
+        would otherwise read the timeline as a same-origin request: the browser
+        still sends that hostname as ``Host``. A request whose ``Origin`` names
+        another site is refused too.
+        """
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        if str(self.headers.get("Host") or "").strip().lower() not in allowed:
+            return False
+        origin = self.headers.get("Origin")
+        return origin is None or urllib.parse.urlsplit(origin).netloc.lower() in allowed
+
     def do_GET(self) -> None:
+        if not self._local_request():
+            self.send_error(403, "Only http://127.0.0.1 and http://localhost may read this")
+            return
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(url.query)
         if url.path == "/api/events":

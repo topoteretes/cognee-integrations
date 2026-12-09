@@ -28,8 +28,12 @@ that serves several sessions (the cloud worker) shows none. The hook filter narr
 session, click a row to expand its details. An event that names lessons (the lists a
 session start and a prompt are given, and the first-prompt block) shows their text under the row, read from the
 plugin's lesson cache. "Hide routine events" drops the plugin's
-bookkeeping events; "Errors only" keeps failures; "enola failures only" keeps the server
-runs that failed in enola.
+bookkeeping events (a fixed list of event names; a failure is never hidden); "Errors
+only" keeps failures, including a hook that crashed or exited with a status other than
+0 and 2; "enola failures only" keeps the server runs that failed in enola; "Late answers
+only" keeps the code-graph questions that missed the plugin's time limit. A hook that
+exited 2 blocked what it was about (a tool call, a prompt) on purpose: it carries a
+"blocked" badge and is not an error.
 
 A server run that failed with `EnolaSnapshotError` carries a badge that says which enola
 failure it was, read from the run's `error_message`: timed out (with the limit), crashed
@@ -42,7 +46,11 @@ A code-graph question is one the plugin sent to the server, which answers from t
 enola built: an answer (`file_context_injected`), no answer (`file_context_skipped`,
 reason `empty`) or a failure (`file_context_error` at stage `code`). Its duration is the
 time of the code-graph answer (`code_ms`); a failure shows the time of the whole lookup.
-The code lookup at prompt time logs no time and has no row.
+A failed question is one row: the lookup's outcome that the plugin logs after it repeats
+its time and stays a plain plugin event. A question that timed out, or whose answer took
+the whole time limit (`COGNEE_FILE_CONTEXT_BUDGET`, 3 seconds by default, as set in the
+inspector's environment), carries a "late" badge. The code lookup at prompt time logs no
+time and has no row.
 
 An improve run shows what started it ("started by final", or "auto" with its reason)
 from the plugin's `improve_fired` event. The run and the event share no id: an event
@@ -77,7 +85,7 @@ reload presses it that many times again, from the newest rows at that moment.
   rewritten from the start is read again. History goes back as far as the oldest copy,
   and a rotated copy that the next rotation replaces drops off.
 - **Filters choose the page.** The source chips, session, hook, "Errors only", "enola
-  failures only", "Hide routine events" and the text filter are applied by the
+  failures only", "Late answers only", "Hide routine events" and the text filter are applied by the
   inspector before the page is cut, so a page holds 1500 rows that match, however far
   apart they are. Changing a filter goes back to the newest rows that match. The
   session and hook lists offer every session and hook read, not only those on the page.
@@ -95,19 +103,25 @@ host's event name, the script, the session, the tool, the subagent, the duration
 ended (`ok`, an exit code, a crash), the line the user was shown, and the full text the
 hook added for Claude. It never records the prompt or the tool input.
 
-A hook row stands where the run started (the record's time less its duration), so the
-events that run logged come after it. Its details show the line the user was shown, or
-"silent" when they were shown none; expand the row to read the text added for Claude.
-On the row of a prompt's hook, the details also give the turn's capture counts, read from
-that line: how many captures (prompt, traces, answer) were saved, how many were held back
-(buffered, not saved yet) and the backlog. A turn with captures held back carries a "held
-back" badge. The counts are read from the line's wording (`saved last turn N prompt / N
-trace / N answer`, `buffered last turn …`, `N awaiting replay`); if the plugin rewords
-the line, the row shows the line without the counts.
+A hook row stands where the run started (the record's `started_at`, to the millisecond),
+so the events that run logged come after it, and two hooks that ran in the same second
+are not interleaved with each other's events. A record written before the runner kept
+`started_at` has only its end, in whole seconds: its start is that end less the
+duration, up to a second early. A hook that is still running has no row yet.
 
-The record has whole seconds, so a run's start can be up to a second early, and two
-hooks that ran in the same second are not interleaved with each other's events. A hook
-that is still running has no row yet.
+Its details show the line the user was shown; "no line shown" when the hook gave Claude
+Code something else (text for Claude, a decision), and "silent" only when it gave
+nothing at all. Expand the row to read the text added for Claude. The runner keeps at
+most 65,536 characters of it (and 4,096 of the line shown): when it cut the text, the
+heading says "first 65536 of N chars".
+
+On the row of a prompt's hook (`UserPromptSubmit`), the details also give the capture
+counts of the turn before, read from the recall hook's status line: the prompts, traces
+and answers saved, the traces and answers held back (buffered, not saved yet) and the
+backlog. A turn with captures held back carries a "held back" badge. The counts are read
+from the line's wording (`saved last turn N prompt / N trace / N answer`, `buffered last
+turn …`, `N awaiting replay`), in the line shown or the first line added for Claude (after
+a notice, if there is one); if the plugin rewords the line, the row has no counts.
 
 ## What it does not do
 
@@ -132,9 +146,12 @@ that is still running has no row yet.
 | `INSPECTOR_SERVER_LOG` | `~/.cognee-plugin/claude-code/server-console.log` (the server the plugin starts) |
 | `INSPECTOR_HOOK_LOG` | `~/.cognee-plugin/claude-code/hook.log` |
 
-It binds to `127.0.0.1`, uses the plugin's cached API key only to ask the server for
+It binds to `127.0.0.1` and answers only requests addressed to `127.0.0.1`, `localhost`
+or `[::1]` on its port, so a web page that points its own name at your machine (DNS
+rebinding) cannot read it. It uses the plugin's cached API key only to ask the server for
 its runs, and only the server that key was cached for: with `INSPECTOR_SERVER_URL` set
-to another server it sends no key and the page header says so.
+to another server, or a cache that names no server, it sends no key and the page header
+says so. It never follows a redirect with the key.
 
 Everything it shows goes through the plugin's own sanitizer (`_capture_policy.sanitize`,
 the one the plugin runs on what it logs and sends): `<private>` spans are removed, and

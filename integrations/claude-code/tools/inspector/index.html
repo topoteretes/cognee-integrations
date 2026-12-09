@@ -123,6 +123,7 @@
     <label class="chip server"><input type="checkbox" data-src="server" checked><span class="dot"></span>Server log</label>
     <label class="chip"><input type="checkbox" id="errors">Errors only</label>
     <label class="chip" title="Server runs that failed in enola: timeout, crash, bad path, no output, format"><input type="checkbox" id="enolafail">enola failures only</label>
+    <label class="chip" title="Code-graph questions on a file read that timed out or took the plugin's whole time limit (COGNEE_FILE_CONTEXT_BUDGET, 3 s by default)"><input type="checkbox" id="late">Late answers only</label>
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
   </div>
   <div class="nav">
@@ -143,7 +144,6 @@
 </header>
 <main id="list"><div class="empty">Loading…</div></main>
 <script>
-const ROUTINE = /^(store_session_key|mode_decision|prompt_session_key|context_lookup_session_key|sync_session_key|sync_payload|runtime_state_|state_sweep|observer_skipped|exit_watcher_started|bootstrap_|endpoint_mode_selected|final_sync_once|sync_start_delayed|sync_detached)/;
 let data = { events: [] }, paused = false, open = new Set();
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -157,17 +157,26 @@ function eventOf(e) {
 }
 
 // One line of the event's detail: its plain values, without the session ids the
-// session column already shows. Click the row for all of it.
-// A hook run: the line the user was shown, or "silent" when they were shown
-// none; then what it added for Claude, its decision, and how it ended if not ok.
-const SESSION_KEY = /^(session|session_id|host_session_id|value|hook|script|tool|ms|line)$/;
+// session column already shows (``value`` holds one in the session-key events,
+// and other values elsewhere), nor the line a server row already has as its title.
+// Click the row for all of it.
+// A hook run: the line the user was shown; "silent" when the hook gave the host
+// nothing at all, "no line shown" when it gave something else (text for Claude,
+// a decision); then the rest and how it ended if not ok.
+const SESSION_KEY = /^(session|session_id|host_session_id|script|ms|line)$/;
+const SESSION_ID = /[0-9a-f]{8}-[0-9a-f]{4}-/;
+const kinds = (counts, names) => names.map(n => `${counts[n]} ${n}`).join(" / ");
 function detailsOf(e) {
   const d = e.detail || {};
   if (e.source === "hook") {
-    const out = [d.shown ? ["shown", d.shown] : ["silent", ""]];
-    // A prompt's hook: the turn's capture counts, read from that line.
+    const out = [d.shown ? ["shown", d.shown] : [d.silent ? "silent" : "no line shown", ""]];
+    // A prompt's hook: the capture counts of the turn before, read from its status line.
     const c = e.captures;
-    if (c) out.push(["saved", c.saved], ["held back", c.held_back], ["backlog", c.backlog]);
+    if (c) {
+      out.push(["previous turn saved", kinds(c.saved, ["prompt", "trace", "answer"])]);
+      if (c.held_back.trace || c.held_back.answer) out.push(["held back", kinds(c.held_back, ["trace", "answer"])]);
+      out.push(["backlog", c.backlog]);
+    }
     if (d.added_chars) out.push(["added for Claude", `${d.added_chars} chars`]);
     if (d.decision) out.push(["decision", d.decision]);
     if (d.outcome === "exit") out.push(["outcome", `exit ${d.exit_code}`]);
@@ -175,7 +184,8 @@ function detailsOf(e) {
     if (d.agent_type || d.agent_id) out.push(["subagent", d.agent_type || d.agent_id]);
     return out;
   }
-  return Object.entries(d).filter(([k, v]) => !SESSION_KEY.test(k) && v !== "" && v !== null)
+  return Object.entries(d)
+    .filter(([k, v]) => !SESSION_KEY.test(k) && !(k === "value" && SESSION_ID.test(String(v))) && v !== "" && v !== null)
     .map(([k, v]) => [k, typeof v === "object" ? (Array.isArray(v) ? `[${v.length}]` : "{…}") : String(v)]);
 }
 
@@ -211,7 +221,7 @@ function render() {
         ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
       <span class="hookname" title="${esc(e.hook || "")}">${esc(e.hook || "")}</span>
-      <span class="title ${details.length ? "" : "wide"}">${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${e.captures && e.captures.held_back ? `<span class="badge" title="Captures of this turn were buffered, not saved">held back</span>` : ""}${esc(eventOf(e))}</span>
+      <span class="title ${details.length ? "" : "wide"}">${e.late ? `<span class="badge" title="The code-graph answer missed the plugin's time limit">late</span>` : ""}${e.blocked ? `<span class="badge" title="The hook exited 2: it blocked what it was about">blocked</span>` : ""}${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${e.captures && (e.captures.held_back.trace || e.captures.held_back.answer) ? `<span class="badge" title="Captures of the turn before were buffered, not saved">held back</span>` : ""}${esc(eventOf(e))}</span>
       ${details.length ? `<span class="more" title="${esc(line)}">${details.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</span>` : ""}
       <span class="took ${took && took.ms >= 5000 ? "slow" : ""}">${took ? esc(took.text) : ""}</span>`;
     if (e.lessons && e.lessons.length) {
@@ -226,7 +236,11 @@ function render() {
       // The text a hook added for Claude reads as text, above the rest of the record.
       const { added_for_claude: added, ...rest } = e.detail || {};
       if (e.source === "hook" && typeof added === "string") {
-        html += `<div class="added">Added for Claude (${esc(rest.added_chars ?? added.length)} chars)</div><pre class="text">${esc(added)}</pre>`;
+        // The runner keeps at most 65,536 characters of it and says so in ``truncated``.
+        const total = rest.added_chars ?? added.length;
+        const cut = (rest.truncated || []).includes("added_for_claude");
+        const size = cut ? `first ${added.length} of ${total} chars` : `${total} chars`;
+        html += `<div class="added">Added for Claude (${esc(size)})</div><pre class="text">${esc(added)}</pre>`;
       }
       html += `<pre>${e.session ? "session: " + esc(e.session) + "\n" : ""}${esc(JSON.stringify(e.source === "hook" ? rest : e.detail, null, 2))}</pre>`;
     }
@@ -278,6 +292,7 @@ function filterQuery() {
   if ($("hook").value) p.set("hook", $("hook").value);
   if ($("errors").checked) p.set("errors", "1");
   if ($("enolafail").checked) p.set("enola", "1");
+  if ($("late").checked) p.set("late", "1");
   if ($("quiet").checked) p.set("quiet", "1");
   return p;
 }
@@ -375,7 +390,7 @@ $("list").addEventListener("click", ev => {
 // A filter change starts again from the newest rows that match.
 let typing;
 $("q").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(newest, 350); });
-["session", "hook", "errors", "enolafail", "quiet"].forEach(id => $(id).addEventListener("input", newest));
+["session", "hook", "errors", "enolafail", "late", "quiet"].forEach(id => $(id).addEventListener("input", newest));
 document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", newest));
 $("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; showPlace(); if (!paused) load(); });
 $("newest").addEventListener("click", newest);
@@ -392,10 +407,30 @@ $("older").addEventListener("click", () => {
   load(); window.scrollTo(0, 0);
 });
 
+// The next refresh is due 2.5 s after the last one answered, never while one is
+// still waiting: with requests on a fixed beat, a slow answer was always
+// overtaken by a newer request and thrown away, and the page stood still. A
+// hidden tab is not refreshed; it is again as soon as it is shown. Off the live
+// page the rows stay put; only the header refreshes.
+let timer, ticking = false;
+async function tick() {
+  if (ticking) return;  // one refresh at a time; it schedules the next itself
+  ticking = true;
+  clearTimeout(timer);
+  try {
+    if (!document.hidden) {
+      if (pageNo) await header(); else if (!paused) await load();
+    }
+  } finally {
+    ticking = false;
+    timer = setTimeout(tick, 2500);
+  }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+
 const start = Number(new URLSearchParams(location.hash.slice(1)).get("page")) || 0;
-start > 0 ? walkTo(Math.floor(start)) : load();
-// Off the live page the rows stay put; only the header refreshes.
-setInterval(() => { if (pageNo) header(); else if (!paused) load(); }, 2500);
+if (start > 0) walkTo(Math.floor(start)).then(() => { timer = setTimeout(tick, 2500); });
+else tick();
 </script>
 </body>
 </html>

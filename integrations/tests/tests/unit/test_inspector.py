@@ -170,7 +170,7 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
     rows, error = inspector.server_runs()
     assert rows == [] and error  # no key file, nothing listening: said, not raised
 
-    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k"}))
+    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:9"}))
     runs = [
         {
             "operation_name": "improve",
@@ -197,11 +197,11 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
 
     seen = []
 
-    def fake_urlopen(request, timeout=None):
+    def fake_open(request, timeout=None):
         seen.append((request.full_url, request.get_header("X-api-key")))
         return Reply()
 
-    monkeypatch.setattr(inspector.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(inspector, "_open_with_key", fake_open)
     rows, error = inspector.server_runs()
     assert error == ""
     assert seen == [("http://127.0.0.1:9/api/v1/activity/pipeline-runs?limit=100&offset=0", "k")]
@@ -223,6 +223,12 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:9"}))
     rows, error = inspector.server_runs()
     assert error == "" and len(rows) == 2 and seen[0][1] == "k"
+    # A cache that does not say which server the key is for: not sent anywhere.
+    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k"}))
+    seen.clear()
+    rows, error = inspector.server_runs()
+    assert rows == [] and seen == []
+    assert error == "the cached API key names no server, so it is not sent"
 
 
 def test_hook_runs_are_rows_and_name_the_hook_of_each_plugin_event(inspector):
@@ -435,7 +441,7 @@ def _serve_runs(inspector, monkeypatch, runs):
             return json.dumps(runs).encode()
 
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
-    monkeypatch.setattr(inspector.urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    monkeypatch.setattr(inspector, "_open_with_key", lambda *args, **kwargs: Response())
 
 
 def test_an_enola_failure_shows_its_reason_and_duration(inspector, monkeypatch):
@@ -498,37 +504,78 @@ def test_the_error_message_of_a_run_is_masked(inspector, monkeypatch):
     assert "enola crashed (exit 1)" in page
 
 
-def test_a_prompts_hook_row_carries_the_turns_capture_counts(inspector):
-    """The line a prompt's hook shows says what the last turn saved and held
-    back. The counts are read from it; a line without them gives none."""
-    ended = "2026-11-28T13:12:36+00:00"
-    healthy = "Cognee memory: recall 1 memory; saved last turn 1 prompt / 3 trace / 1 answer"
-    outage = (
-        "Cognee memory: recall skipped (server unreachable); "
-        "saved last turn 0 prompt / 0 trace / 0 answer; "
-        "buffered last turn 6 trace / 1 answer (not saved yet); 637 awaiting replay, oldest 20h"
+def _load_runner():
+    """The Claude Code plugin's hook runner, for what it records of a hook's output."""
+    spec = importlib.util.spec_from_file_location(
+        "cognee_hook_runner_for_inspector", CLAUDE.scripts_dir / "hook_runner.py"
     )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_prompts_hook_row_carries_the_capture_counts_of_the_turn_before(
+    inspector, tmp_path, monkeypatch
+):
+    """The recall hook's status line says what the turn before saved and held back.
+    Built here with the plugin's own segments and notice, recorded by the real
+    runner: the counts are read per kind from the line shown or the first line
+    added for Claude (after a notice), and from a prompt's hook only."""
+    plugin = load_suite_module(CLAUDE, "_plugin_common", home=tmp_path, monkeypatch=monkeypatch)
+    runner = _load_runner()
+
+    def recorded(saves, backlog=None, notice="", joiner="; ", body="## Relevant entities"):
+        header = "Cognee memory: recall 1 memory" + joiner + plugin.saves_segment(saves)
+        for segment in plugin.buffered_saves_segments(saves, backlog):
+            header += joiner + segment
+        output = plugin.with_base_url_notice(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": header + "\n" + body,
+                    "systemMessage": header,
+                }
+            },
+            "UserPromptSubmit",
+            notice=notice,
+        )
+        return runner._output_fields(json.dumps(output), "UserPromptSubmit")
+
+    healthy = {"prompt": 1, "trace": 3, "answer": 1}
+    outage = {"prompt": 0, "trace": 0, "answer": 0, "trace_buffered": 6, "answer_buffered": 1}
+    quoted = "Earlier: saved last turn 9 prompt / 9 trace / 9 answer"
+    ended = "2026-11-28T13:12:36+00:00"
     lookup = {"hook": "UserPromptSubmit", "script": "session-context-lookup.py", "duration_ms": 9}
     inspector.HOOK_LOG.write_text(
         "\n".join(
             [
-                _run(1, ended, **lookup, shown=healthy),
-                _run(2, ended, **lookup, shown=outage),
-                # Not shown to the user, only added for Claude (Codex joins with a dot).
-                _run(3, ended, **lookup, added_for_claude=healthy.replace("; ", " · ")),
-                _run(4, ended, **lookup, shown="Cognee · recalled 2 memories"),
-                _run(5, ended, hook="Stop", script="send-unit.py", duration_ms=9, silent=True),
+                _run(1, ended, **lookup, **recorded(healthy)),
+                _run(2, ended, **lookup, **recorded(outage, {"pending": 637})),
+                # A notice goes first, and is what the user is shown.
+                _run(3, ended, **lookup, **recorded(healthy, notice="Cognee: server URL changed")),
+                # Codex joins the segments with a dot.
+                _run(4, ended, **lookup, **recorded(healthy, joiner=" · ")),
+                # Recalled memory that quotes an old status line is not the status line.
+                _run(5, ended, **lookup, added_for_claude=f"Cognee memory: recall 0\n{quoted}"),
+                _run(6, ended, hook="SessionStart", script="s.py", added_for_claude=quoted),
             ]
         )
         + "\n"
     )
     captures = {row["pid"]: row["captures"] for row in inspector.snapshot()["events"]}
+    saved = {"prompt": 1, "trace": 3, "answer": 1}
+    none_held = {"trace": 0, "answer": 0}
     assert captures == {
-        1: {"saved": 5, "held_back": 0, "backlog": 0},
-        2: {"saved": 0, "held_back": 7, "backlog": 637},
-        3: {"saved": 5, "held_back": 0, "backlog": 0},
-        4: None,
+        1: {"saved": saved, "held_back": none_held, "backlog": 0},
+        2: {
+            "saved": {"prompt": 0, "trace": 0, "answer": 0},
+            "held_back": {"trace": 6, "answer": 1},
+            "backlog": 637,
+        },
+        3: {"saved": saved, "held_back": none_held, "backlog": 0},
+        4: {"saved": saved, "held_back": none_held, "backlog": 0},
         5: None,
+        6: None,
     }
 
 
@@ -871,7 +918,7 @@ def test_older_runs_are_fetched_when_a_page_reaches_back_past_them(inspector, mo
         return Reply(runs[offset : offset + limit])
 
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
-    monkeypatch.setattr(inspector.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(inspector, "_open_with_key", fake_urlopen)
     pages = _walk_older(inspector, src=["run"])
     assert sum((_titles(page) for page in pages), []) == [f"run_{i}: ok" for i in range(9, -1, -1)]
     # The newest runs on every refresh, older ones only as far as the pages reached.
@@ -957,3 +1004,318 @@ def test_a_hook_filter_finds_the_events_a_run_logged_on_every_page(inspector, mo
         ["step_1", "step_0"],
         ["Stop: s.py (7000 ms, ok)"],
     ]
+
+
+# -- Review fixes (PR #687) -------------------------------------------------------
+
+
+def _serve(handler_class):
+    """An HTTP server on a free local port, serving in a thread; stopped by the caller."""
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_class)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def _get(port: int, path: str, **headers) -> int:
+    import http.client
+
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        response.read()
+        return response.status
+    finally:
+        connection.close()
+
+
+def test_only_requests_addressed_to_this_machine_are_answered(inspector):
+    """A page that points its own hostname at 127.0.0.1 (DNS rebinding) sends
+    that hostname as Host; a page of another site sends its Origin. Both are
+    refused on every route, before any routing."""
+    server = _serve(inspector.Handler)
+    port = server.server_address[1]
+    try:
+        for path in ("/api/events", "/api/status", "/", "/no-such-page"):
+            assert _get(port, path, Host=f"evil.example:{port}") == 403, path
+            assert _get(port, path, Host=f"127.0.0.1:{port}", Origin="http://evil.example") == 403
+        assert _get(port, "/api/status", Host=f"127.0.0.1:{port}") == 200
+        assert _get(port, "/api/status", Host=f"localhost:{port}") == 200
+        assert _get(port, "/api/status", Host=f"[::1]:{port}") == 200
+        assert _get(port, "/", Host=f"localhost:{port}", Origin=f"http://localhost:{port}") == 200
+        assert _get(port, "/no-such-page", Host=f"127.0.0.1:{port}") == 404
+        # Another port on this machine is another site.
+        assert _get(port, "/api/status", Host=f"127.0.0.1:{port + 1}") == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_api_key_is_not_sent_past_a_redirect(inspector):
+    """urllib would follow a redirect and resend every header, the API key with
+    it: the inspector stops at the redirect and says so."""
+    from http.server import BaseHTTPRequestHandler
+
+    received = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            received.append(self.headers.get("X-Api-Key"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+    elsewhere = _serve(Elsewhere)
+
+    class Redirecting(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_address[1]}/runs")
+            self.end_headers()
+
+    redirecting = _serve(Redirecting)
+    try:
+        inspector.SERVER = f"http://127.0.0.1:{redirecting.server_address[1]}"
+        inspector.KEY_FILE.write_text(json.dumps({"api_key": "k-1", "base_url": inspector.SERVER}))
+        rows, error = inspector.server_runs()
+        assert rows == [] and "302" in error
+        assert received == []
+    finally:
+        for server in (redirecting, elsewhere):
+            server.shutdown()
+            server.server_close()
+
+
+def test_a_late_code_graph_question_is_one_row_marked_late(inspector, monkeypatch):
+    """A question that timed out is logged as an error and then as the lookup's
+    empty outcome with the same time: one row, marked late, and the only row
+    "Late answers only" keeps. An answer inside the limit is not late."""
+    monkeypatch.delenv("COGNEE_FILE_CONTEXT_BUDGET", raising=False)
+    timeout = {"stage": "code", "error": "timed out", "elapsed_ms": 2990}
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("file_context_error", timeout, pid=1, ts="2026-11-28T13:12:35.100+00:00"),
+                _hook(
+                    "file_context_skipped",
+                    {"reason": "empty", "code_ms": 2990, "lanes": ["code"]},
+                    pid=1,
+                    ts="2026-11-28T13:12:35.200+00:00",
+                ),
+                _hook("file_context_injected", {"code_ms": 400}, pid=2),
+                # An answer that took the whole limit is late too.
+                _hook("file_context_skipped", {"reason": "empty", "code_ms": 3000}, pid=3),
+            ]
+        )
+        + "\n"
+    )
+    rows = inspector.snapshot()["events"]
+    questions = sorted(
+        (row["pid"], row["title"], row.get("late", False))
+        for row in rows
+        if row["source"] == "enola"
+    )
+    assert questions == [
+        (1, "file_context_error", True),
+        (2, "file_context_injected", False),
+        (3, "file_context_skipped", True),
+    ]
+    # The outcome that repeats the failed question stays a plain plugin event.
+    assert [row["title"] for row in rows if row["pid"] == 1 and row["source"] == "plugin"] == [
+        "file_context_skipped"
+    ]
+    late = inspector.events(query={"late": ["1"]})["events"]
+    assert sorted(row["pid"] for row in late) == [1, 3]
+    # The limit is the plugin's setting.
+    monkeypatch.setenv("COGNEE_FILE_CONTEXT_BUDGET", "0.3")
+    inspector.HOOK_LOG.write_text(_hook("file_context_injected", {"code_ms": 400}, pid=4) + "\n")
+    assert [row.get("late") for row in inspector.snapshot()["events"]] == [True]
+
+
+def test_rows_inside_one_second_keep_their_milliseconds(inspector):
+    """Since the runner stamps each line and each run's start to the millisecond,
+    two hooks that run in the same second stand each above its own events."""
+    lines = [
+        _hook("event_a", {}, pid=1, ts="2026-11-28T13:12:35.120+00:00"),
+        _hook("event_b", {}, pid=2, ts="2026-11-28T13:12:35.620+00:00"),
+        json.dumps(
+            {
+                "ts": "2026-11-28T13:12:35.300+00:00",
+                "pid": 1,
+                "event": "hook_run",
+                "detail": {
+                    "hook": "PreToolUse",
+                    "script": "a.py",
+                    "duration_ms": 200,
+                    "started_at": "2026-11-28T13:12:35.100+00:00",
+                    "outcome": "ok",
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "ts": "2026-11-28T13:12:35.800+00:00",
+                "pid": 2,
+                "event": "hook_run",
+                "detail": {
+                    "hook": "PostToolUse",
+                    "script": "b.py",
+                    "duration_ms": 200,
+                    "started_at": "2026-11-28T13:12:35.600+00:00",
+                    "outcome": "ok",
+                },
+            }
+        ),
+    ]
+    inspector.HOOK_LOG.write_text("\n".join(lines) + "\n")
+    assert _titles(inspector.snapshot()) == [
+        "event_b",
+        "PostToolUse: b.py (200 ms, ok)",
+        "event_a",
+        "PreToolUse: a.py (200 ms, ok)",
+    ]
+
+
+def test_a_hook_row_stands_where_the_real_runner_says_the_run_started(inspector, tmp_path):
+    """The record and the event come from the plugin's runner and logger, so
+    the reader and the writers cannot drift apart."""
+    import subprocess
+
+    script = tmp_path / "hook.py"
+    script.write_text(
+        "import json, os, sys, time\n"
+        "sys.stdin.read()\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from _logfiles import log_stamp\n"
+        "time.sleep(0.2)\n"
+        "log = os.path.join(os.path.expanduser('~'), '.cognee-plugin', 'claude-code', 'hook.log')\n"
+        "line = {'ts': log_stamp(), 'pid': os.getpid(), 'event': 'inside', 'detail': {}}\n"
+        "with open(log, 'a') as f:\n"
+        "    f.write(json.dumps(line) + '\\n')\n",
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COGNEE_")}
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    (tmp_path / ".cognee-plugin" / "claude-code").mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(CLAUDE.scripts_dir / "hook_runner.py"),
+            str(script),
+            str(CLAUDE.scripts_dir),
+        ],
+        input=json.dumps({"hook_event_name": "PreToolUse", "session_id": SESSION}).encode(),
+        env=env,
+        capture_output=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    inspector.HOOK_LOG = tmp_path / ".cognee-plugin" / "claude-code" / "hook.log"
+    record = next(
+        json.loads(line)
+        for line in inspector.HOOK_LOG.read_text().splitlines()
+        if '"hook_run"' in line
+    )
+    rows = inspector.snapshot()["events"]
+    assert [row["title"] for row in rows] == [
+        "inside",
+        f"PreToolUse: hook.py {CLAUDE.scripts_dir} ({record['detail']['duration_ms']} ms, ok)",
+    ]
+    assert rows[1]["ts"] == record["detail"]["started_at"][:19]
+    assert rows[0]["hook"] == "PreToolUse" and rows[0]["session"] == SESSION
+
+
+def test_code_graph_warnings_are_not_server_rows(inspector):
+    """Every line of the code-graph logger ends in ``[code_graph]``: the logger's
+    name alone does not make a row. Its errors still do."""
+    lines = [
+        "2026-12-09T17:05:55.120 [warning  ] Symbol 'foo.bar' is unresolved [code_graph]",
+        "2026-12-09T17:05:55.121 [info     ] Applying code facts for repo [code_graph]",
+        "2026-12-09T17:05:56.000 [info     ] Running enola: /x/enola check [cognee.code]",
+        "2026-12-09T17:05:57.000 [error    ] code_graph: failed to load facts [code_graph]",
+    ]
+    inspector.SERVER_LOG.write_text("\n".join(lines) + "\n")
+    assert [row["title"] for row in inspector.server_log()] == [
+        "Running enola: /x/enola check [cognee.code]",
+        "code_graph: failed to load facts",
+    ]
+
+
+def test_failures_are_errors_and_routine_events_are_named_exactly(inspector):
+    """A hook that exits with a status other than 0 and 2 is an error; exit 2 is a
+    deliberate block. Start-up failures whose names do not say so are errors,
+    and "Hide routine events" does not hide them; the same under schema 2."""
+    ended = "2026-11-28T13:12:36.000+00:00"
+    canonical = json.dumps(
+        {
+            "ts": ended,
+            "pid": 20,
+            "event": "bootstrap.server_unhealthy",
+            "legacy_event": "bootstrap_server_unhealthy",
+            "detail": {},
+        }
+    )
+    routine_v2 = json.dumps(
+        {
+            "ts": ended,
+            "pid": 21,
+            "event": "store.session_key",
+            "legacy_event": "store_session_key",
+            "detail": {},
+        }
+    )
+    harmless_v2 = json.dumps(
+        {
+            "ts": ended,
+            "pid": 22,
+            "event": "runtime.state_users_me_failed",
+            "legacy_event": "runtime_state_users_me_failed",
+            "detail": {},
+        }
+    )
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _run(
+                    1, ended, hook="Stop", script="a.py", duration_ms=1, outcome="exit", exit_code=1
+                ),
+                _run(
+                    2, ended, hook="Stop", script="b.py", duration_ms=1, outcome="exit", exit_code=0
+                ),
+                _run(
+                    3,
+                    ended,
+                    hook="PreToolUse",
+                    script="c.py",
+                    duration_ms=1,
+                    outcome="exit",
+                    exit_code=2,
+                ),
+                _hook("bootstrap_server_unhealthy", {}, pid=10),
+                _hook("bootstrap_main_exception", {"error": "x"}, pid=11),
+                _hook("bootstrap_spawned", {}, pid=12),
+                canonical,
+                routine_v2,
+                harmless_v2,
+            ]
+        )
+        + "\n"
+    )
+    rows = {row["pid"]: row for row in inspector.events(query={"quiet": ["1"]})["events"]}
+    assert (rows[1]["level"], rows[2]["level"], rows[3]["level"]) == ("error", "info", "info")
+    assert rows[3]["blocked"] is True and rows[1]["blocked"] is False
+    assert rows[10]["level"] == rows[11]["level"] == rows[20]["level"] == "error"
+    # Routine bookkeeping is hidden by its exact name, under either schema.
+    assert 12 not in rows and 21 not in rows
+    assert rows.get(22) is None  # routine, and not an error
+    everything = {row["pid"]: row for row in inspector.events()["events"]}
+    assert everything[22]["level"] == "info"
