@@ -254,6 +254,31 @@ def hook_runs() -> tuple[list[dict], dict]:
     return rows, hook_by_pid
 
 
+# The capture counts in the line a prompt's hook shows (the plugin's
+# ``saves_segment`` and ``buffered_saves_segments``). The last two parts are
+# left out by the plugin when nothing was held back and nothing awaits replay.
+CAPTURES_SAVED = re.compile(r"saved last turn (\d+) prompt / (\d+) trace / (\d+) answer")
+CAPTURES_HELD = re.compile(r"buffered last turn (\d+) trace / (\d+) answer")
+CAPTURES_BACKLOG = re.compile(r"(\d+) awaiting replay")
+
+
+def _captures(detail: dict) -> dict | None:
+    """The turn's capture counts, read from the line the hook showed: how many
+    captures were saved, how many were held back, and the backlog. ``None`` when
+    the line does not carry them (another hook, or a reworded line)."""
+    text = detail.get("shown") or detail.get("added_for_claude")
+    saved = CAPTURES_SAVED.search(text) if isinstance(text, str) else None
+    if not saved:
+        return None
+    held = CAPTURES_HELD.search(text)
+    backlog = CAPTURES_BACKLOG.search(text)
+    return {
+        "saved": sum(map(int, saved.groups())),
+        "held_back": sum(map(int, held.groups())) if held else 0,
+        "backlog": int(backlog.group(1)) if backlog else 0,
+    }
+
+
 def _hook_row(order, pid, hook, detail) -> dict:
     tool = f" [{detail['tool']}]" if detail.get("tool") else ""
     args = detail.get("args") if isinstance(detail.get("args"), list) else []
@@ -269,6 +294,7 @@ def _hook_row(order, pid, hook, detail) -> dict:
         "hook": hook,
         "session": str(detail.get("session") or "").replace("claude_", ""),
         "detail": detail,
+        "captures": _captures(detail),
     }
 
 
@@ -312,6 +338,34 @@ def _lessons_of(detail) -> list[dict]:
     return [_lesson(data_id) for data_id in ids if isinstance(data_id, str)]
 
 
+def _event_names(event: dict) -> tuple[str, ...]:
+    """An event's names: the one it was logged under, and its legacy one if any."""
+    return tuple(str(event.get(key) or "") for key in ("event", "legacy_event"))
+
+
+def _enola_question(event: dict, detail) -> int | float | None:
+    """How long a code-graph question to the server took, in milliseconds; ``None``
+    when the event is not one.
+
+    The plugin asks the server, which answers from the graph enola built. Three
+    events record a question that was sent: an answer (``file_context_injected``),
+    no answer (``file_context_skipped``, reason ``empty``) and a failure
+    (``file_context_error`` at stage ``code``). The first two carry the time of
+    the code-graph answer (``code_ms``); the failure only that of the whole lookup.
+    """
+    if not isinstance(detail, dict):
+        return None
+    names = _event_names(event)
+    took = None
+    if "file_context_injected" in names or (
+        "file_context_skipped" in names and detail.get("reason") == "empty"
+    ):
+        took = detail.get("code_ms")
+    elif "file_context_error" in names and detail.get("stage") == "code":
+        took = detail.get("elapsed_ms")
+    return took if isinstance(took, (int, float)) and not isinstance(took, bool) else None
+
+
 def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = None) -> list[dict]:
     """The plugin's events, without the runner's ``hook_run`` records (those are
     the hook rows). ``run_sessions`` is ``{pid: {session, ...}}`` from those
@@ -333,22 +387,25 @@ def hook_events(hook_by_pid: dict | None = None, run_sessions: dict | None = Non
         # State lookups that miss are frequent and harmless: not errors on the page.
         noisy = name.startswith("runtime_state_")
         level = "error" if not noisy and re.search(r"fail|error|blocked|denied", name) else "info"
-        rows.append(
-            {
-                "ts": ts,
-                # The log has whole seconds: inside the second its run started in,
-                # an event is placed after that run's start.
-                "order": (ts, fraction if started == ts else "", 1, position),
-                "source": "plugin",
-                "level": level,
-                "title": name,
-                "pid": pid,
-                "hook": hook,
-                "session": session,
-                "detail": detail,
-                "lessons": _lessons_of(detail),
-            }
-        )
+        question_ms = _enola_question(event, detail)
+        row = {
+            "ts": ts,
+            # The log has whole seconds: inside the second its run started in,
+            # an event is placed after that run's start.
+            "order": (ts, fraction if started == ts else "", 1, position),
+            "source": "plugin" if question_ms is None else "enola",
+            "level": level,
+            "title": name,
+            "names": _event_names(event),
+            "pid": pid,
+            "hook": hook,
+            "session": session,
+            "detail": detail,
+            "lessons": _lessons_of(detail),
+        }
+        if question_ms is not None:
+            row["took_ms"] = question_ms
+        rows.append(row)
     # A hook process logs several lines and names its session in one of them.
     for row in rows:
         row["session"] = row["session"] or _one_session(sessions_by_pid.get(row["pid"]))
@@ -438,6 +495,7 @@ def server_runs() -> tuple[list[dict], str]:
                 "ts": ts,
                 "order": (ts, fraction, 3, position),
                 "source": "run",
+                "operation": str(name),
                 "level": "error" if re.search(r"error|fail", status, re.IGNORECASE) else "info",
                 "title": f"{name}: {status}"
                 + (f" ({run.get('dataset_name')})" if run.get("dataset_name") else ""),
@@ -467,6 +525,49 @@ def server_runs() -> tuple[list[dict], str]:
             }
         )
     return rows, ""
+
+
+def link_improves(runs: list[dict], events: list[dict]) -> None:
+    """Say on each improve run what started it: the plugin's ``improve_fired`` event.
+
+    The server's run and the plugin's event share no id, so they are matched by
+    session and time. The plugin logs the event once the server has answered, so
+    an event belongs to the latest improve run of its session that started at or
+    before it; a run keeps the first event matched to it. An automatic improve
+    also logs why it ran (``auto_improve_fired``, same process and session).
+    Two improves of one session close together can be matched wrongly.
+    """
+    improves = [row for row in runs if row.get("operation") == "improve"]
+    if not improves:
+        return
+
+    def session_of(row) -> str:
+        detail = row["detail"] if isinstance(row["detail"], dict) else {}
+        return str(detail.get("session") or "").replace("claude_", "")
+
+    reasons = {
+        (row["pid"], session_of(row)): str(row["detail"].get("reason") or "")
+        for row in events
+        if "auto_improve_fired" in row.get("names", ()) and isinstance(row["detail"], dict)
+    }
+    for event in sorted(events, key=lambda row: row["order"]):
+        session = session_of(event)
+        if "improve_fired" not in event.get("names", ()) or not session:
+            continue
+        started = [
+            run
+            for run in improves
+            if run["ts"] <= event["ts"]
+            and session
+            in {str(name).replace("claude_", "") for name in run["detail"].get("session_ids", [])}
+        ]
+        if not started:
+            continue
+        trigger = str(event["detail"].get("trigger") or "")
+        reason = reasons.get((event["pid"], session), "")
+        label = f"{trigger} ({reason})" if trigger == "auto" and reason else trigger
+        if label:
+            max(started, key=lambda run: run["order"])["detail"].setdefault("started_by", label)
 
 
 def server_health() -> dict:
@@ -536,11 +637,16 @@ def snapshot() -> dict:
     for row in runs_of_hooks:
         if row["session"]:
             run_sessions.setdefault(row["pid"], set()).add(row["session"])
-    events = runs_of_hooks + hook_events(hook_by_pid, run_sessions) + server_log() + runs
+    plugin_events = hook_events(hook_by_pid, run_sessions)
+    link_improves(runs, plugin_events)
+    events = runs_of_hooks + plugin_events + server_log() + runs
     # Oldest first by time, then by where the row stands in its own file, then
     # turned over: rows that share a second stay newest first like the rest.
     events.sort(key=lambda row: row.pop("order"))
     events.reverse()
+    for row in events:  # used above to match rows, not for the page
+        row.pop("names", None)
+        row.pop("operation", None)
     # Masked last, all at once: titles, details, lessons, stages and errors.
     return _mask(
         {

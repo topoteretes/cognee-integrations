@@ -498,6 +498,147 @@ def test_the_error_message_of_a_run_is_masked(inspector, monkeypatch):
     assert "enola crashed (exit 1)" in page
 
 
+def test_a_prompts_hook_row_carries_the_turns_capture_counts(inspector):
+    """The line a prompt's hook shows says what the last turn saved and held
+    back. The counts are read from it; a line without them gives none."""
+    ended = "2026-11-28T13:12:36+00:00"
+    healthy = "Cognee memory: recall 1 memory; saved last turn 1 prompt / 3 trace / 1 answer"
+    outage = (
+        "Cognee memory: recall skipped (server unreachable); "
+        "saved last turn 0 prompt / 0 trace / 0 answer; "
+        "buffered last turn 6 trace / 1 answer (not saved yet); 637 awaiting replay, oldest 20h"
+    )
+    lookup = {"hook": "UserPromptSubmit", "script": "session-context-lookup.py", "duration_ms": 9}
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _run(1, ended, **lookup, shown=healthy),
+                _run(2, ended, **lookup, shown=outage),
+                # Not shown to the user, only added for Claude (Codex joins with a dot).
+                _run(3, ended, **lookup, added_for_claude=healthy.replace("; ", " · ")),
+                _run(4, ended, **lookup, shown="Cognee · recalled 2 memories"),
+                _run(5, ended, hook="Stop", script="send-unit.py", duration_ms=9, silent=True),
+            ]
+        )
+        + "\n"
+    )
+    captures = {row["pid"]: row["captures"] for row in inspector.snapshot()["events"]}
+    assert captures == {
+        1: {"saved": 5, "held_back": 0, "backlog": 0},
+        2: {"saved": 0, "held_back": 7, "backlog": 637},
+        3: {"saved": 5, "held_back": 0, "backlog": 0},
+        4: None,
+        5: None,
+    }
+
+
+def test_a_code_graph_question_is_an_enola_row_with_the_answers_time(inspector):
+    """The plugin asks the server's code graph on a file read. The three events
+    that record a question that was sent become enola rows, with the time the
+    answer took; a lookup that asked nothing stays a plugin event."""
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("file_context_injected", {"code": 8, "code_ms": 1045, "elapsed_ms": 1300}),
+                _hook("file_context_skipped", {"reason": "empty", "code_ms": 310}),
+                _hook("file_context_error", {"stage": "code", "error": "x", "elapsed_ms": 2001}),
+                # Asked nothing, or failed elsewhere: not questions to the code graph.
+                _hook("file_context_skipped", {"reason": "no_lane"}, pid=2),
+                _hook("file_context_error", {"stage": "graph", "elapsed_ms": 9}, pid=3),
+                # An answer from the knowledge graph only carries no code_ms.
+                _hook("file_context_injected", {"graph": 2, "graph_ms": 40}, pid=4),
+                # The canonical name, as COGNEE_LOG_EVENT_SCHEMA=2 writes it.
+                json.dumps(
+                    {
+                        "ts": "2026-11-28T13:12:35+00:00",
+                        "pid": 5,
+                        "event": "file_context.injected",
+                        "legacy_event": "file_context_injected",
+                        "detail": {"code_ms": 77},
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    rows = inspector.snapshot()["events"]
+    asked = [
+        (row["title"], row["took_ms"], row["level"]) for row in rows if row["source"] == "enola"
+    ]
+    assert sorted(asked) == [
+        ("file_context.injected", 77, "info"),
+        ("file_context_error", 2001, "error"),
+        ("file_context_injected", 1045, "info"),
+        ("file_context_skipped", 310, "info"),
+    ]
+    rest = [row for row in rows if row["source"] == "plugin"]
+    assert len(rest) == 3 and all("took_ms" not in row for row in rest)
+    # The names used to recognise the events stay inside the inspector.
+    assert all("names" not in row and "operation" not in row for row in rows)
+
+
+def test_an_improve_run_says_what_started_it(inspector, monkeypatch):
+    """The plugin logs improve_fired once the server has answered, so the event
+    belongs to the latest improve run of its session that started at or before
+    it. An automatic improve adds its reason; failed fires are linked too."""
+    other = "0b0b0b0b-1111-4222-8333-444444444444"
+
+    def improve(started, session, outcome="succeeded"):
+        return {
+            "operation_name": "improve",
+            "outcome": outcome,
+            "started_at": started,
+            "session_ids": [f"claude_{session}"],
+        }
+
+    runs = [
+        improve("2026-11-28T13:10:00", SESSION),
+        improve("2026-11-28T13:20:00", SESSION),
+        improve("2026-11-28T13:30:00", SESSION, outcome="failed"),
+        improve("2026-11-28T13:10:00", other),
+        {"operation_name": "recall", "started_at": "2026-11-28T13:10:00"},
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+
+    def fired(ts, session, trigger, ok=True, pid=1):
+        detail = {"session": f"claude_{session}", "trigger": trigger, "ok": ok}
+        return _hook("improve_fired", detail, pid=pid, ts=f"{ts}+00:00")
+
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                # Before any run of its session started: linked to none.
+                fired("2026-11-28T13:05:00", SESSION, "final"),
+                fired("2026-11-28T13:10:40", SESSION, "auto", pid=7),
+                _hook(
+                    "auto_improve_fired",
+                    {"reason": "idle", "session": f"claude_{SESSION}"},
+                    pid=7,
+                    ts="2026-11-28T13:10:40+00:00",
+                ),
+                fired("2026-11-28T13:21:00", SESSION, "final"),
+                # A second event for the same run: the first one keeps it.
+                fired("2026-11-28T13:22:00", SESSION, "auto", pid=8),
+                fired("2026-11-28T13:31:00", SESSION, "final", ok=False),
+            ]
+        )
+        + "\n"
+    )
+    rows = inspector.snapshot()["events"]
+    started_by = {
+        (row["ts"], row["session"]): row["detail"].get("started_by")
+        for row in rows
+        if row["source"] == "run"
+    }
+    assert started_by == {
+        ("2026-11-28T13:10:00", SESSION): "auto (idle)",
+        ("2026-11-28T13:20:00", SESSION): "final",
+        ("2026-11-28T13:30:00", SESSION): "final",
+        ("2026-11-28T13:10:00", other): None,
+        ("2026-11-28T13:10:00", ""): None,
+    }
+
+
 def test_the_page_carries_the_plugins_capture_backlog(inspector):
     assert inspector.snapshot()["backlog"] == {"pending": 0, "oldest_age_seconds": None}
     inspector.capture_backlog = lambda: {"pending": 3, "oldest_age_seconds": 7200.0}

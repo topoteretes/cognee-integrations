@@ -139,6 +139,9 @@ function detailsOf(e) {
   const d = e.detail || {};
   if (e.source === "hook") {
     const out = [d.shown ? ["shown", d.shown] : ["silent", ""]];
+    // A prompt's hook: the turn's capture counts, read from that line.
+    const c = e.captures;
+    if (c) out.push(["saved", c.saved], ["held back", c.held_back], ["backlog", c.backlog]);
     if (d.added_chars) out.push(["added for Claude", `${d.added_chars} chars`]);
     if (d.decision) out.push(["decision", d.decision]);
     if (d.outcome === "exit") out.push(["outcome", `exit ${d.exit_code}`]);
@@ -150,11 +153,13 @@ function detailsOf(e) {
     .map(([k, v]) => [k, typeof v === "object" ? (Array.isArray(v) ? `[${v.length}]` : "{…}") : String(v)]);
 }
 
-// How long it took: a hook run's own count, a server run's start to end.
+// How long it took: a hook run's own count, a server run's start to end, the
+// answer to a code-graph question.
 function tookOf(e) {
   const d = e.detail || {};
   let ms = e.source === "hook" ? d.duration_ms : null;
   if (e.source === "run" && d.started_at && d.ended_at) ms = new Date(d.ended_at) - new Date(d.started_at);
+  if (typeof e.took_ms === "number") ms = e.took_ms;  // a code-graph question: the answer's time
   if (typeof ms !== "number" || isNaN(ms) || ms < 0) return null;
   return { ms, text: ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min` };
 }
@@ -190,7 +195,7 @@ function render() {
         ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
       <span class="hookname" title="${esc(e.hook || "")}">${esc(e.hook || "")}</span>
-      <span class="title ${details.length ? "" : "wide"}">${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${esc(eventOf(e))}</span>
+      <span class="title ${details.length ? "" : "wide"}">${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${e.captures && e.captures.held_back ? `<span class="badge" title="Captures of this turn were buffered, not saved">held back</span>` : ""}${esc(eventOf(e))}</span>
       ${details.length ? `<span class="more" title="${esc(line)}">${details.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</span>` : ""}
       <span class="took ${took && took.ms >= 5000 ? "slow" : ""}">${took ? esc(took.text) : ""}</span>`;
     if (e.lessons && e.lessons.length) {
