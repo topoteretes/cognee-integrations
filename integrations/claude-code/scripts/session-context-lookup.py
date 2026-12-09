@@ -1381,8 +1381,10 @@ def _with_review_notice(output: dict | None, cwd: str) -> dict | None:
     """Put a stored code review's regression in front of this prompt's context.
 
     Shown once per stored verdict, and only after ``cognee-review.sh`` ran for
-    this repository: with no review pending this is one file read. The block
-    is left for the next prompt when it would not fit the injection budget.
+    this repository: with no review pending this is one file read. The notice
+    comes first: when it and the recalled context do not fit the injection
+    budget together, the recalled context is cut at a line to make room, and
+    says so. It is left for the next prompt only when it does not fit alone.
     """
     try:
         import _code_review
@@ -1405,12 +1407,42 @@ def _with_review_notice(output: dict | None, cwd: str) -> dict | None:
     first = text.split("\n", 1)[0]
     top = str(merged.get("systemMessage") or "")
     merged["systemMessage"] = first + ("\n" + top if top else "")
+    cut = 0
     if len(json.dumps(merged)) + 1 > injection_limit():
-        hook_log("code_review_notice_deferred", {"chars": len(text)})
-        return output
+        kept = _context_that_fits(merged, text, context)
+        if kept is None:
+            hook_log("code_review_notice_deferred", {"chars": len(text)})
+            return output
+        cut = len(context) - len(kept)
     mark_shown()
-    hook_log("code_review_notice_shown", {"chars": len(text)})
+    hook_log("code_review_notice_shown", {"chars": len(text), "recall_chars_cut": cut})
     return merged
+
+
+_RECALL_CUT_NOTE = "(recalled memory was cut here to fit the code review notice)"
+
+
+def _context_that_fits(merged: dict, notice: str, context: str):
+    """Shorten ``merged``'s context in place so the notice fits; None if it cannot.
+
+    Whole lines are dropped from the end of the recalled context until the hook
+    output is within the injection budget. Returns the context that was kept.
+    """
+    hso = merged["hookSpecificOutput"]
+    lines = context.split("\n")
+    while True:
+        kept = "\n".join(lines)
+        body = notice
+        if kept:
+            body += "\n\n" + kept
+        if len(lines) < len(context.split("\n")):
+            body += "\n" + _RECALL_CUT_NOTE if kept else ""
+        hso["additionalContext"] = body
+        if len(json.dumps(merged)) + 1 <= injection_limit():
+            return kept
+        if not lines:
+            return None
+        lines.pop()
 
 
 def _coding_server_supported() -> bool:
