@@ -41,6 +41,23 @@ CI runs the same via `.github/workflows/ci.yml`; changes under
 `integrations/antigravity/`, or `integrations/tests/` all trigger this suite when
 the integration exists in the checkout.
 
+## Claude Code hooks-module tests
+
+`claude-code-hooks/` holds the tests of the Claude Code plugin's hooks module
+(`integrations/claude-code/hooks/register.ts`). They are TypeScript tests for
+`claude plugin test`, not part of the pytest suite, and they live here so they
+are not shipped inside the plugin folder.
+
+`claude plugin test` only finds tests inside the plugin folder, so run them
+with the script, which copies the plugin and the tests into a temporary folder
+first:
+
+```
+integrations/tests/claude-code-hooks/run.sh
+```
+
+It needs the `claude` CLI on PATH. CI does not run these tests.
+
 ## Ground truth (verified against the scripts)
 
 | | `claude-code` | `codex` | `antigravity` |
