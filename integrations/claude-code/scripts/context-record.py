@@ -10,11 +10,11 @@ record. Coding memory only; silent, and a failure only reaches hook.log.
 from __future__ import annotations
 
 import json
+import os
 import sys
-import time
 from pathlib import Path
 
-from _logfiles import append_line
+from _logfiles import append_line, log_stamp
 from config import coding_memory_enabled
 from event_names import event_fields
 
@@ -22,8 +22,8 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
 
 def _log(event: str, **detail) -> None:
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
-    line = {"ts": stamp, "event": event, **event_fields(event, "context-record"), "detail": detail}
+    fields = event_fields(event, "context-record")
+    line = {"ts": log_stamp(), "pid": os.getpid(), "event": event, **fields, "detail": detail}
     append_line(_HOOK_LOG, json.dumps(line, default=str))
 
 

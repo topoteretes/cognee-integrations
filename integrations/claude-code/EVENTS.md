@@ -1,6 +1,6 @@
 # Hook event names
 
-Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`. The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
+Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`, and stamps `ts` in UTC to the millisecond (`2026-12-09T10:43:15.482+00:00`, `_logfiles.log_stamp`). The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
 
 Names cover current hooks, configuration, transcript cleanup, and both watchers. Removed client-side bridge hooks are not reintroduced.
 
@@ -449,7 +449,9 @@ and allowlisted first token; neither event includes command text.
 finishes, whatever its outcome. Its `detail`:
 
 - `script`, `args`: the hook script and its arguments (`--stop`).
-- `hook`, `tool`, `session`, `agent_id`, `agent_type`: from the hook's stdin payload,
+- `hook`, `tool`, `session`, `agent_id`, `agent_type`, `prompt_id` (the turn) and
+  `tool_use_id` (the tool call, which a hook before and after it share): from the
+  hook's stdin payload,
   when the hook read it. Never the prompt or the tool input.
 - `started_at`: when the hook process first started, in UTC with milliseconds
   (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, in whole

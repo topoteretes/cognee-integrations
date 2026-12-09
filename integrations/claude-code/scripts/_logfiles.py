@@ -35,12 +35,26 @@ import it without the rest of the plugin.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024
 MAX_BYTES_ENV = "COGNEE_PLUGIN_LOG_MAX_BYTES"
 #: Suffix of the single kept generation.
 ROTATED_SUFFIX = ".1"
+
+
+def log_stamp(epoch: float | None = None) -> str:
+    """UTC now, or ``epoch``, as every log line stamps it: ``2026-12-09T10:43:15.482+00:00``.
+
+    To the millisecond, so the lines of hooks that run in the same second keep
+    their order on one timeline (the inspector, SDK-2024).
+    """
+    epoch = time.time() if epoch is None else epoch
+    seconds, millis = divmod(int(round(epoch * 1000)), 1000)
+    return "{}.{:03d}+00:00".format(
+        time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)), millis
+    )
 
 
 def max_bytes(default: int | None = None) -> int:

@@ -28,6 +28,8 @@ import re
 import sys
 import time
 
+from _logfiles import log_stamp
+
 # Add scripts dir to path for helper imports
 sys.path.insert(0, os.path.dirname(__file__))
 import _plugin_common
@@ -1224,9 +1226,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
                 # status line needs this to tell "my counts" from another live
                 # session's before rendering them.
                 "session_key": _key,
-                "ts": __import__("datetime")
-                .datetime.now(__import__("datetime").timezone.utc)
-                .isoformat(timespec="seconds"),
+                "ts": log_stamp(),
                 "hits": counts,
                 "retrieved_hits": retrieved_counts,
                 "entries_dropped": dropped,
@@ -1296,8 +1296,6 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # Audit log: persist full recall details per turn. The hook output stays a
     # short summary because Codex renders additionalContext in the terminal.
     try:
-        from datetime import datetime as _dt
-        from datetime import timezone as _tz
         from pathlib import Path as _Path
 
         from _capture_policy import sanitize as _sanitize
@@ -1312,7 +1310,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             _audit,
             json.dumps(
                 {
-                    "ts": _dt.now(_tz.utc).isoformat(timespec="seconds"),
+                    "ts": log_stamp(),
                     "session_id": session_id,
                     # Joins this line to its receipt (SDK-1098).
                     "receipt_id": receipt_id,

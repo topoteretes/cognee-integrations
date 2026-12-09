@@ -169,7 +169,7 @@ def _append_crash_log(log_dir: str, script: str, detail: str) -> str:
         os.makedirs(log_dir, exist_ok=True)
         if os.path.exists(path) and os.path.getsize(path) > _CRASH_LOG_MAX_BYTES:
             os.replace(path, path + ".1")
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        stamp = _utc_ms(time.time())
         header = "--- {} {} pid={} python={} ({})\n".format(
             stamp,
             os.path.basename(script),
@@ -284,6 +284,8 @@ def _payload_fields(text: str) -> dict:
         ("session", ("session_id", "sessionId", "conversation_id")),
         ("agent_id", ("agent_id",)),
         ("agent_type", ("agent_type",)),
+        ("prompt_id", ("prompt_id",)),
+        ("tool_use_id", ("tool_use_id",)),
     ):
         for key in keys:
             value = payload.get(key)
@@ -379,7 +381,7 @@ def _log_run(script, args, started, reexec, stdin, stdout, run) -> None:
         detail.update(run)
         detail.update(_output_fields(stdout.text(), detail.get("hook", "")))
         record = {
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+            "ts": _utc_ms(time.time()),
             "pid": os.getpid(),
             "event": _RUN_EVENT,
             "event_name": _RUN_EVENT_NAME,
