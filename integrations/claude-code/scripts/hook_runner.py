@@ -246,6 +246,14 @@ def _started_at() -> tuple:
     return now, False
 
 
+def _utc_ms(epoch: float) -> str:
+    """``epoch`` in UTC with milliseconds, as in ``2026-12-09T10:43:15.482+00:00``."""
+    seconds, millis = divmod(int(round(epoch * 1000)), 1000)
+    return "{}.{:03d}+00:00".format(
+        time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)), millis
+    )
+
+
 def _exit_status(code) -> int:
     if code is None:
         return 0
@@ -362,6 +370,7 @@ def _log_run(script, args, started, reexec, stdin, stdout, run) -> None:
         if args:
             detail["args"] = [str(arg)[:_RUN_FIELD_CAP] for arg in args[:5]]
         detail.update(_payload_fields(stdin.text() if stdin is not None else ""))
+        detail["started_at"] = _utc_ms(started)
         detail["duration_ms"] = max(0, int(round((time.time() - started) * 1000)))
         if reexec:
             detail["reexec"] = True

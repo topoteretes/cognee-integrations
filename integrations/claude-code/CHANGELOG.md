@@ -14,12 +14,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
-  `hook_run` line per run: the hook and its tool, session and subagent, how long it
-  held Claude Code (counted from the first start, a re-exec into the plugin venv
-  included), how it ended, the line the user was shown or that it stayed silent, and
-  the full text added for Claude (cut at 64 KiB, and the record says so). It never
-  holds the prompt or the tool input, and it stays in the local log. The Codex and
-  Cursor runners do the same. Fields in `EVENTS.md` ("Hook runs").
+  `hook_run` line per run: the hook and its tool, session and subagent, when it started
+  (to the millisecond) and how long it held Claude Code (counted from the first start, a
+  re-exec into the plugin venv included), how it ended, the line the user was shown or
+  that it stayed silent, and the full text added for Claude (cut at 64 KiB, and the
+  record says so). It never holds the prompt or the tool input, and it stays in the
+  local log. The Codex and Cursor runners do the same. Fields in `EVENTS.md` ("Hook
+  runs").
 - **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
   `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
   on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block

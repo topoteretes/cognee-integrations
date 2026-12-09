@@ -26,9 +26,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -199,6 +202,7 @@ def test_a_run_records_what_the_host_received(host, temp_home, tmp_path):
     )
     assert run["outcome"] == "ok"
     assert isinstance(run["duration_ms"], int) and run["duration_ms"] >= 0
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00", run["started_at"])
     assert run["shown"] == "Cognee · 2 lessons for queue.py"
     assert run["added_for_claude"] == "Lessons:\n- one"
     assert run["added_chars"] == len("Lessons:\n- one")
@@ -289,13 +293,18 @@ def test_a_reexec_keeps_stdin_whole_counts_from_the_first_start_and_records_once
         "print(json.dumps({'systemMessage': 'got ' + payload['hook_event_name']}))\n",
         encoding="utf-8",
     )
+    launched = time.time()
     result = _run_runner(host, temp_home, script, stdin=json.dumps(_PAYLOAD))
+    ended = time.time()
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.decode("utf-8")) == {"systemMessage": "got PreToolUse"}
 
     [run] = _runs(host, temp_home)
     assert run["reexec"] is True
     assert run["duration_ms"] >= 300
+    # started_at is the first start, before the re-exec, not the second image's start.
+    started = datetime.fromisoformat(run["started_at"]).timestamp()
+    assert launched - 0.01 <= started <= ended - 0.3
 
 
 def test_a_start_mark_left_by_another_process_is_ignored(host, temp_home, tmp_path):
