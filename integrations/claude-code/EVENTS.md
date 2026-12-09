@@ -451,8 +451,11 @@ finishes, whatever its outcome. Its `detail`:
 - `script`, `args`: the hook script and its arguments (`--stop`).
 - `hook`, `tool`, `session`, `agent_id`, `agent_type`: from the hook's stdin payload,
   when the hook read it. Never the prompt or the tool input.
-- `duration_ms`: from the first start of the hook process to its end, including a
-  re-exec into the plugin venv (`reexec: true`), not the interpreter's own start-up.
+- `started_at`: when the hook process first started, in UTC with milliseconds
+  (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, in whole
+  seconds like every line of `hook.log`, so order runs by `started_at`.
+- `duration_ms`: from `started_at` to the end of the hook, including a re-exec into the
+  plugin venv (`reexec: true`), not the interpreter's own start-up.
 - `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
 - What the host received: `shown` (the `systemMessage` the user saw),
   `added_for_claude` and `added_chars` (the full `additionalContext`, or the plain
