@@ -845,8 +845,10 @@ server >= 1.5.3.
 repository that holds code and is not indexed yet, Claude asks once, with your first
 message: index it, not now, or never for this repository. Nothing is submitted without
 a yes. "Not now" asks again in a later session; "never" is remembered for that
-repository and is not asked again. This holds on a local server and on Cognee Cloud;
-the question says what each one does with the code:
+repository and is not asked again. The question says what indexing costs: the number
+of source files and a rough duration ("1240 source files, about 2 minutes to index",
+estimated at about 10 files a second). This holds on a local server and on Cognee
+Cloud; the question says what each one does with the code:
 
 - **Local server**: it reads the folder in place. The code stays on the machine, and
   the graph is re-indexed after any turn that changed the working tree.

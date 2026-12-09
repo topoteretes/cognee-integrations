@@ -3165,6 +3165,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
     """
     import shlex
 
+    from _code_graph import rough_index_duration
+
     root = str(offer.get("repo_root") or "")
     server = "remote" if offer.get("server") == "remote" else "local"
     script = Path(__file__).resolve().parent / "cognee-index-repo.sh"
@@ -3209,18 +3211,22 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
         files = f"more than {count.lstrip('>')} source files"
     else:
         files = "1 source file" if count == 1 else f"{count} source files"
+    # What indexing costs (SDK-2022): the size, and roughly how long it takes.
+    duration = rough_index_duration(count)
+    cost = f"{files}, {duration} to index" if duration else files
     # The path is a value, not prose: quoted, so nothing in a directory name reads
     # as part of the instruction.
     shown = json.dumps(root, ensure_ascii=False)
     return (
         f"{_messages.header('code index')}\n"
         f"This session opened in a code repository that is not indexed "
-        f"on this Cognee server yet: {shown} ({files}). Whether to index it is the "
+        f"on this Cognee server yet: {shown} ({cost}). Whether to index it is the "
         "user's decision, so ask them once: at the start of your reply to their first "
         "message, with AskUserQuestion (single select), then carry on with what they "
         "asked, whatever the answer. With no AskUserQuestion tool, or nobody to answer "
         "(a run with no person at the keyboard), do not ask, and do not mention it.\n"
-        f'Question: "{_CODE_INDEX_QUESTION}" Say in it that {where}.\n'
+        f'Question: "{_CODE_INDEX_QUESTION}" Say in it what indexing costs ({cost}), and '
+        f"that {where}.\n"
         "Options, and what each one means for you:\n"
         f'- "Index it": run `{command} --wait 60` and tell the user in one line whether it '
         f"worked (`wait_outcome` `timeout` means it is still indexing in the background; an "

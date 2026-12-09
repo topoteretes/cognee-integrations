@@ -24,6 +24,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   input, it stays in the local log, and `hook.log` is readable only by its owner,
   also when an earlier version created it. The Codex and Cursor runners do the same.
   Fields in `EVENTS.md` ("Hook runs").
+- **The indexing question says what indexing costs (SDK-2022).** Besides the number of
+  source files it already gave, the question about indexing a new repository gives a
+  rough duration ("about 2 minutes"), estimated from the file count.
+  `COGNEE_CODE_AUTOINDEX` is unchanged.
 - **Lasting states in the status row, not in chat (SDK-2022).** The row (and the
   status line below the prompt where the row is not drawn) says whether the
   repository has a code index on this server: `code index on`, `not indexed`,

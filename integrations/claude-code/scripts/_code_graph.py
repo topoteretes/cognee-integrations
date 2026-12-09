@@ -1484,6 +1484,35 @@ def parse_autoindex_mode(value) -> str:
     return "ask"
 
 
+#: A rough indexing rate, from the coding-memory goal state's example (1,240 files
+#: in about two minutes). No run has been timed yet: this is the number to tune.
+_INDEX_FILES_PER_SECOND = 10.0
+
+
+def rough_index_duration(source_files) -> str:
+    """How long indexing ``source_files`` takes, roughly: "about 2 minutes".
+
+    ``source_files`` as ``index_offer`` reports it: a count, ``">N"`` past the
+    count's cap, or None when git did not count in time (then "").
+    """
+    text = "" if source_files is None else str(source_files)
+    more = text.startswith(">")
+    try:
+        count = int(text.lstrip(">"))
+    except ValueError:
+        return ""
+    minutes = round(count / _INDEX_FILES_PER_SECOND / 60)
+    if minutes < 1:
+        span = "less than a minute"
+    elif minutes == 1:
+        span = "a minute"
+    else:
+        span = f"{minutes} minutes"
+    if more:
+        return f"more than {span}"
+    return span if minutes < 1 else f"about {span}"
+
+
 def _shown_count(count):
     """A code-file count as it is reported: past ``_SIZE_COUNT_CAP``, ``">N"``."""
     if isinstance(count, int) and count > _SIZE_COUNT_CAP:
