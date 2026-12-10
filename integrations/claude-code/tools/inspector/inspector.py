@@ -3,8 +3,9 @@
 
 A development tool, not part of the plugin's hooks. Read-only: it reads the
 Claude Code plugin's hook event log and the Cognee server's log, and asks the
-server for its pipeline/operation runs (improve stages included, and the coding
-lessons an improve run stored and rejected, on a server that sends them). It changes
+server for its pipeline/operation runs (an improve lists the runs it started as
+its stages, and the coding lessons it stored and rejected, on a server that
+sends them). It changes
 nothing, sends requests only to the Cognee server the plugin already uses, and
 binds to 127.0.0.1.
 
@@ -16,7 +17,8 @@ Settings (environment):
                            else http://localhost:8011)
     INSPECTOR_SERVER_LOG   server log to read (default: the console log of the
                            server the plugin starts)
-    INSPECTOR_HOOK_LOG     hook event log (default: the plugin's hook.log)
+    INSPECTOR_HOOK_LOG     hook event log (default: the plugin's hook.log); the
+                           lesson cache is read from beside it (``coding/lessons``)
 
 The whole of each log is read, its rotated copy (``<name>.1``) included: once
 on the first request, then only what was appended. The page shows 1500 rows at
@@ -171,8 +173,14 @@ TRACE_EXCEPTION = re.compile(
 )
 # The frames kept for an error row: the last ones, nearest to where it was raised.
 TRACE_FRAMES = 8
-# The logger name cognee appends to a line: ``[cognee.shared.logging_utils]``.
-LOGGER_SUFFIX = re.compile(r"\s*\[[\w.()<>]+\]$")
+# The logger name cognee writes after a line's message: ``[cognee.shared.logging_utils]``,
+# at the end of the line or before the line's ``key=value`` fields.
+LOGGER_TAG = re.compile(r"\s*\[([\w.()<>]+)\](?=\s*$|\s+[\w.]+=)")
+# The code-graph logger: while a repository is indexed it writes a warning for
+# every import it cannot resolve, thousands of lines that quote the repository's
+# own paths. Its lines other than errors are rows only with the "code-graph
+# log" filter on.
+CODE_GRAPH_LOGGER = "code_graph"
 # Plugin events the page hides with "Hide routine events" (unless an error), by
 # their legacy name: the one ``event`` holds by default and ``legacy_event``
 # holds under COGNEE_LOG_EVENT_SCHEMA=2. Exact names, so a failure that shares
@@ -205,11 +213,15 @@ ROUTINE = frozenset(
         "sync_detached_skipped_duplicate",
     }
 )
-# Failures whose names do not say so (no fail, error, blocked or denied in them).
-FAILURE_EVENTS = frozenset({"bootstrap_server_unhealthy", "bootstrap_main_exception"})
 # State lookups that miss are frequent and harmless: not errors on the page.
 HARMLESS_FAILURES = ("runtime_state_",)
-FAILURE_WORDS = re.compile(r"fail|error|blocked|denied")
+# The words in an event's name that say it is a failure. A test runs every name
+# the plugin logs (``event_names.EVENT_NAMES``) through this rule against a
+# reviewed list, so a new event is classed on purpose.
+FAILURE_WORDS = re.compile(
+    r"fail|error|blocked|denied|exception|crash|timeout|rejected|invalid|unusable|"
+    r"unreadable|unhealthy|fatal|bad_response|exited_before|_down$"
+)
 # How a hook tells Claude Code to block what it is about (a tool call, a prompt):
 # exit status 2. A deliberate refusal, not a failure of the hook.
 BLOCK_EXIT_CODE = 2
@@ -218,6 +230,15 @@ BLOCK_EXIT_CODE = 2
 # took the whole budget, or a question that timed out, is late.
 FILE_CONTEXT_BUDGET_ENV = "COGNEE_FILE_CONTEXT_BUDGET"
 FILE_CONTEXT_BUDGET_DEFAULT = 3.0
+# The question gets only what is left of the budget once the lookup has begun,
+# so a question that ran out of time stops a little short of the whole budget.
+LATE_SLACK_MS = 50
+# How the plugin's deadline says a question ran out of time
+# (``_deadlines.bounded_call``: ``TimeoutError("read deadline exhausted")``), and
+# how a socket timeout says it. The plugin logs only the message, so this
+# matches text: a reworded message is no longer recognised here, though the
+# time check above still catches a question that used the whole budget.
+TIMED_OUT = re.compile(r"deadline exhausted|timed? ?out", re.IGNORECASE)
 # How long after a failed code-graph question the same process may log the
 # lookup's outcome (``file_context_skipped`` / ``_injected``): that event
 # repeats the failed question's time and is not a question of its own.
@@ -295,6 +316,14 @@ def _one_session(named) -> str:
     cloud worker) logs for all of them, so its unnamed events get none.
     """
     return next(iter(named)) if named and len(named) == 1 else ""
+
+
+def _logger_of(text: str) -> tuple[str, str]:
+    """A server line's logger name, and the line without it ("" when it names none)."""
+    tag = LOGGER_TAG.search(text)
+    if tag is None:
+        return "", text
+    return tag.group(1), text[: tag.start()] + text[tag.end() :]
 
 
 def _json_of(line: str) -> dict | None:
@@ -466,7 +495,7 @@ def _event_level(names, legacy: str) -> str:
     """A plugin event's level, from its names (the logged one and the legacy one)."""
     if legacy.startswith(HARMLESS_FAILURES):
         return "info"
-    if legacy in FAILURE_EVENTS or any(FAILURE_WORDS.search(name) for name in names):
+    if any(FAILURE_WORDS.search(name) for name in names):
         return "error"
     return "info"
 
@@ -484,14 +513,22 @@ def _question_budget_ms() -> float:
     return max(0.0, seconds) * 1000
 
 
+def _used_budget(took_ms) -> bool:
+    """Whether a time (in milliseconds) took the whole budget, give or take the
+    little the lookup spends before the question starts."""
+    return (
+        isinstance(took_ms, (int, float))
+        and not isinstance(took_ms, bool)
+        and took_ms + LATE_SLACK_MS >= _question_budget_ms()
+    )
+
+
 def _question_late(names, detail, took_ms) -> bool:
     """Whether a code-graph question missed the plugin's time limit: it timed
-    out, or its answer took the whole budget."""
-    if _failed_question(names, detail) and re.search(
-        r"timed? ?out", str(detail.get("error") or ""), re.IGNORECASE
-    ):
+    out, or it took the whole budget."""
+    if _failed_question(names, detail) and TIMED_OUT.search(str(detail.get("error") or "")):
         return True
-    return took_ms >= _question_budget_ms()
+    return _used_budget(took_ms)
 
 
 def _enola_reason(message: str) -> str:
@@ -675,9 +712,13 @@ def _run_lessons(value) -> dict | None:
     ``first_lessons`` run, the lessons written from a repository's Markdown files
     after ``cognify()``, sends ``source_file`` instead of ``session_id``.
 
-    None from a server that does not send the field, for an improve run that did not
-    distill in coding mode and for a first-lessons run that was skipped (the server
-    sends null).
+    ``rejected`` holds the lesson writer's own rejections (``already_known``,
+    ``not_durable``, ...) as well as the quality gate's.
+
+    None when the run kept no record of its lessons: from a server that does not
+    send the field, for an improve run that did not distill in coding mode or
+    stopped before it did, for a first-lessons run that was skipped or failed, and
+    for a run whose dataset the key can no longer read (deleted, for one).
     """
     if not isinstance(value, dict):
         return None
@@ -743,7 +784,6 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
         name = run.get("operation_name") or run.get("pipeline_name") or run.get("kind") or "run"
         status = str(run.get("outcome") or run.get("status") or "")
         sessions = run.get("session_ids") or []
-        stages = run.get("stages")
         enola_failed = run.get("error_class") == ENOLA_ERROR_CLASS
         # The server's error_message is scrubbed and capped at 512 characters;
         # a server older than that field sends none, and the row keeps the class.
@@ -788,15 +828,45 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
                 + (f" ({run.get('dataset_name')})" if run.get("dataset_name") else ""),
                 "session": str(sessions[0]).replace("claude_", "") if sessions else "",
                 "detail": detail,
-                "stages": stages if isinstance(stages, list) else None,
+                # The runs it started, set once every fetched run is known.
+                "stages": None,
                 "run_lessons": lessons,
                 "enola_failed": enola_failed,
                 # Which enola failure it was, from the message; the run's
                 # duration comes from its started_at and ended_at.
                 "enola_reason": _enola_reason(message) if enola_failed else "",
+                # How runs nest: a run started inside another one (an improve's
+                # memify runs, a search inside a pipeline) names that run's
+                # ``pipeline_run_id`` as its ``parent_operation_id``.
+                "_run_id": str(run.get("pipeline_run_id") or ""),
+                "_parent": str(run.get("parent_operation_id") or ""),
+                "_stage": {
+                    "stage": str(name),
+                    "status": _stage_status(status),
+                    "duration_ms": _duration_ms(run.get("started_at"), run.get("ended_at")),
+                    "error": message or str(run.get("error_class") or ""),
+                    "ended": bool(run.get("ended_at")),
+                },
             }
         )
     return rows, ""
+
+
+def _stage_status(status: str) -> str:
+    """A child run's status as the stage table colours it."""
+    if re.search(r"error|fail", status, re.IGNORECASE):
+        return "errored"
+    if re.search(r"completed|succeeded", status, re.IGNORECASE):
+        return "completed"
+    return status.lower()
+
+
+def _duration_ms(started, ended) -> int | None:
+    try:
+        took = datetime.fromisoformat(str(ended)) - datetime.fromisoformat(str(started))
+    except (TypeError, ValueError):
+        return None
+    return max(0, round(took.total_seconds() * 1000))
 
 
 class _Index:
@@ -943,6 +1013,8 @@ class _Index:
             row["took_ms"] = question_ms
             if _question_late(names, detail, question_ms):
                 row["late"] = True
+            if _failed_question(names, detail):
+                self.failed_questions[pid] = (at, row)
         self.plugin_rows.append(row)
         names = _event_names(event)
         if isinstance(detail, dict) and ("improve_fired" in names or "auto_improve_fired" in names):
@@ -953,13 +1025,16 @@ class _Index:
 
         A failed question (``file_context_error`` at stage ``code``) is followed
         by the lookup's outcome (``file_context_skipped`` or ``_injected``), which
-        carries the same question's time: one question, one row.
+        carries the same question's time: one question, one row. That outcome
+        also carries the time of the whole lookup (``elapsed_ms``): when it took
+        the whole budget, the failed question ran out of time and is late.
         """
         if _failed_question(names, detail):
-            self.failed_questions[pid] = at
             return took_ms
-        failed_at = self.failed_questions.pop(pid, None)
-        if failed_at is not None and 0 <= at - failed_at <= QUESTION_FOLLOW_SECONDS:
+        failed = self.failed_questions.pop(pid, None)
+        if failed is not None and 0 <= at - failed[0] <= QUESTION_FOLLOW_SECONDS:
+            if _used_budget(detail.get("elapsed_ms")):
+                failed[1]["late"] = True
             return None
         return took_ms
 
@@ -976,6 +1051,7 @@ class _Index:
                     "pid": row["pid"],
                     "session": session,
                     "trigger": str(detail.get("trigger") or ""),
+                    "ok": detail.get("ok") is not False,
                 }
             )
 
@@ -989,6 +1065,10 @@ class _Index:
         An automatic improve also logs why it ran (``auto_improve_fired``, same
         process and session). Two improves of one session close together can be
         matched wrongly.
+
+        A fire that did not succeed (``ok: false``) is matched only when that
+        latest run failed: a busy server or one that could not be reached ran
+        nothing, and a succeeded run before the fire was not started by it.
         """
         improves = [row for row in self.runs.values() if row.get("_operation") == "improve"]
         sessions_of = {}
@@ -1007,11 +1087,14 @@ class _Index:
             ]
             if not started:
                 continue
+            latest = max(started, key=_order)
+            if not event["ok"] and latest["level"] != "error":
+                continue
             trigger = event["trigger"]
             reason = self.improve_reasons.get((event["pid"], session), "")
             label = f"{trigger} ({reason})" if trigger == "auto" and reason else trigger
             if label:
-                max(started, key=_order)["detail"].setdefault("started_by", label)
+                latest["detail"].setdefault("started_by", label)
 
     def _server_line(self, raw: str, ref) -> None:
         """A server log line worth a row, or part of an error's row.
@@ -1049,16 +1132,18 @@ class _Index:
             if burst is None or at - burst["at"] > BURST_SECONDS:
                 self._open_burst(ts, fraction, at, ref)
             if not raw_text.startswith("Traceback"):
-                self.burst["messages"].append(_mask(LOGGER_SUFFIX.sub("", raw_text)))
+                self.burst["messages"].append(_mask(_logger_of(raw_text)[1]))
                 self.burst["raw"].append(raw_text)
             self._show_burst()
             return
         self.burst = None
-        # Matched without the logger name cognee appends: every line of the
-        # code-graph logger ends in ``[code_graph]``, and its warnings (thousands
-        # of "… is unresolved" while a repository is indexed) are not worth a row.
-        # Its errors are rows like any other error, above.
-        if not SERVER_KEEP.search(LOGGER_SUFFIX.sub("", raw_text)):
+        logger, message = _logger_of(raw_text)
+        # The code-graph logger's lines (its errors are rows like any other
+        # error, above) are kept for the "code-graph log" filter, whatever words
+        # they hold: they quote the repository's paths, which can hold any word.
+        code_graph = logger == CODE_GRAPH_LOGGER
+        # Other lines are matched without the logger name.
+        if not code_graph and not SERVER_KEEP.search(message):
             return
         text = _mask(raw_text)
         session = (re.search(r"claude_([0-9a-f-]{36})", raw_text) or [None, ""])[1]
@@ -1074,6 +1159,7 @@ class _Index:
                 "title": text[:160],
                 "session": session,
                 "detail": {"line": text},
+                "_code_graph": code_graph,
             }
         )
 
@@ -1165,7 +1251,50 @@ class _Index:
         for row in rows:
             self.runs[row["order"][3][1]] = row
             self._seen(row["session"], row["ts"])
+        self._nest_runs()
         self._link_improves()
+
+    def _nest_runs(self) -> None:
+        """Show each run started inside another one as a stage of the outermost
+        fetched run it belongs to (an improve lists its memify runs), not as a
+        row of its own. A run whose parent was not fetched stays a row.
+
+        A pipeline run writes several rows (initiated, started, ended) under one
+        ``pipeline_run_id``: its stage is the row that ended, else the latest.
+        """
+        by_run_id: dict[str, list[dict]] = {}
+        for row in self.runs.values():
+            row["stages"], row["_nested"] = None, False
+            if row["_run_id"]:
+                by_run_id.setdefault(row["_run_id"], []).append(row)
+
+        def outermost(row: dict) -> str:
+            run_id, seen = row["_parent"], set()
+            while run_id in by_run_id and run_id not in seen:
+                seen.add(run_id)
+                parent = by_run_id[run_id][0]["_parent"]
+                if parent not in by_run_id:
+                    return run_id
+                run_id = parent
+            return run_id if run_id in by_run_id else ""
+
+        stages: dict[str, dict[str, dict]] = {}
+        for row in sorted(self.runs.values(), key=_order):
+            top = outermost(row) if row["_parent"] else ""
+            if not top or top == row["_run_id"]:
+                continue
+            row["_nested"] = True
+            key = row["_run_id"] or row["order"][3][1]
+            kept = stages.setdefault(top, {}).get(key)
+            if kept is None or row["_stage"]["ended"] or not kept["_stage"]["ended"]:
+                stages[top][key] = row
+        for top, children in stages.items():
+            listed = [child["_stage"] for child in sorted(children.values(), key=_order)]
+            for parent in by_run_id[top]:
+                parent["stages"] = [
+                    {key: value for key, value in stage.items() if key != "ended"}
+                    for stage in listed
+                ]
 
     def _older_runs(self) -> bool:
         """Fetch the next page of older runs; False when there are none (or no server)."""
@@ -1206,7 +1335,7 @@ class _Index:
 
     def _plain(self, row: dict, f: dict) -> bool:
         """The filters that need no text: source, session, hook, errors, enola
-        failures, routine."""
+        failures, late answers, routine, code-graph log."""
         if row["source"] not in f["sources"]:
             return False
         if f["hook"] and row.get("hook") != f["hook"]:
@@ -1218,6 +1347,8 @@ class _Index:
         if f["late"] and not row.get("late"):
             return False
         if f["quiet"] and row.get("_routine") and row["level"] != "error":
+            return False
+        if row.get("_code_graph") and not f["code_graph"]:
             return False
         return not f["session"] or self._session(row) == f["session"]
 
@@ -1244,7 +1375,7 @@ class _Index:
             self.hook_rows,
             self.plugin_rows,
             self.server_rows,
-            sorted(self.runs.values(), key=_order),
+            sorted((run for run in self.runs.values() if not run["_nested"]), key=_order),
         ]
 
         def older(rows):
@@ -1298,7 +1429,8 @@ def filters(query: dict) -> dict:
     """The page's filters from a request's query: ``src`` (sources shown,
     comma-separated), ``session``, ``hook``, ``errors``, ``enola`` (enola failures
     only), ``late`` (code-graph questions that missed the time limit only),
-    ``quiet``, ``q``."""
+    ``quiet``, ``cg`` (the code-graph logger's lines other than errors, which
+    are left out unless asked for), ``q``."""
 
     def one(name: str) -> str:
         return str((query.get(name) or [""])[0]).strip()
@@ -1312,6 +1444,7 @@ def filters(query: dict) -> dict:
         "enola_failed": one("enola") == "1",
         "late": one("late") == "1",
         "quiet": one("quiet") == "1",
+        "code_graph": one("cg") == "1",
         "q": one("q").lower(),
     }
 

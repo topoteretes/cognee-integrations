@@ -126,10 +126,11 @@
     <label class="chip" title="Server runs that failed in enola: timeout, crash, bad path, no output, format"><input type="checkbox" id="enolafail">enola failures only</label>
     <label class="chip" title="Code-graph questions on a file read that timed out or took the plugin's whole time limit (COGNEE_FILE_CONTEXT_BUDGET, 3 s by default)"><input type="checkbox" id="late">Late answers only</label>
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
+    <label class="chip" title="The server's code-graph log lines other than errors: while a repository is indexed, a warning for every import it cannot resolve"><input type="checkbox" id="codegraph">Show code-graph warnings</label>
   </div>
   <div class="nav">
     <div class="group">
-      <button id="newest" title="The newest rows, refreshed every 2.5 s">Newest (live)</button>
+      <button id="newest" title="The newest rows, refreshed 2.5 s after each answer while the tab is shown">Newest (live)</button>
       <button id="pause">Pause</button>
     </div>
     <div class="group paging">
@@ -232,10 +233,11 @@ function render() {
     if (open.has(key)) {
       if (e.stages) {
         html += `<table class="stages">` + e.stages.map(s =>
-          `<tr><td class="name">${esc(s.stage)}</td><td class="s-${esc(s.status)}">${esc(s.status)}</td><td>${esc(s.reason || "")}</td><td>${esc(JSON.stringify(s.counts || ""))}</td><td>${s.duration_ms != null ? esc(s.duration_ms) + " ms" : ""}</td><td>${esc(s.error || "")}</td></tr>`).join("") + `</table>`;
+          `<tr><td class="name">${esc(s.stage)}</td><td class="s-${esc(s.status)}">${esc(s.status)}</td><td>${esc(s.reason || "")}</td><td>${s.counts ? esc(JSON.stringify(s.counts)) : ""}</td><td>${s.duration_ms != null ? esc(s.duration_ms) + " ms" : ""}</td><td>${esc(s.error || "")}</td></tr>`).join("") + `</table>`;
       }
       // An improve run in coding mode, or a first-lessons run: the lessons it stored
-      // (a first lesson with the file it was written from), then those the gate rejected.
+      // (a first lesson with the file it was written from), then those it rejected
+      // (the lesson writer's own rejections and the quality gate's).
       const rl = e.run_lessons;
       if (rl && (rl.stored.length || rl.rejected.length)) {
         html += `<ul class="lessons">`
@@ -267,8 +269,11 @@ function fillHooks() {
   $("hook").value = current;
 }
 
+// The session filter is kept here, not read back from the list: the list holds
+// the 40 most recent sessions, and a list without the chosen one has no value for it.
+let chosenSession = "";
 function fillSessions() {
-  const current = $("session").value, seen = new Map(data.sessions || []);
+  const current = chosenSession, seen = new Map(data.sessions || []);
   if (current && !seen.has(current)) seen.set(current, "");
   $("session").innerHTML = `<option value="">All sessions</option>` + [...seen].map(([id, ts]) => {
     const d = ts ? local(ts) : "";
@@ -298,12 +303,13 @@ function filterQuery() {
   const p = new URLSearchParams();
   p.set("src", [...document.querySelectorAll("[data-src]")].filter(c => c.checked).map(c => c.dataset.src).join(","));
   const q = $("q").value.trim(); if (q) p.set("q", q);
-  if ($("session").value) p.set("session", $("session").value);
+  if (chosenSession) p.set("session", chosenSession);
   if ($("hook").value) p.set("hook", $("hook").value);
   if ($("errors").checked) p.set("errors", "1");
   if ($("enolafail").checked) p.set("enola", "1");
   if ($("late").checked) p.set("late", "1");
   if ($("quiet").checked) p.set("quiet", "1");
+  if ($("codegraph").checked) p.set("cg", "1");
   return p;
 }
 
@@ -393,14 +399,19 @@ function newest() { pageNo = 0; cursors = []; paused = false; $("pause").textCon
 $("list").addEventListener("click", ev => {
   if (window.getSelection().toString()) return;
   const pick = ev.target.closest("[data-session]");
-  if (pick) { const select = $("session"); select.value = select.value === pick.dataset.session ? "" : pick.dataset.session; newest(); return; }
+  if (pick) {
+    // The list holds the 40 most recent sessions: a row of an older one adds it.
+    chosenSession = chosenSession === pick.dataset.session ? "" : pick.dataset.session;
+    fillSessions(); newest(); return;
+  }
   const row = ev.target.closest(".row"); if (!row) return;
   const key = row.dataset.key; open.has(key) ? open.delete(key) : open.add(key); render();
 });
 // A filter change starts again from the newest rows that match.
 let typing;
 $("q").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(newest, 350); });
-["session", "hook", "errors", "enolafail", "late", "quiet"].forEach(id => $(id).addEventListener("input", newest));
+["hook", "errors", "enolafail", "late", "quiet", "codegraph"].forEach(id => $(id).addEventListener("input", newest));
+$("session").addEventListener("input", () => { chosenSession = $("session").value; newest(); });
 document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", newest));
 $("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; showPlace(); if (!paused) load(); });
 $("newest").addEventListener("click", newest);

@@ -51,6 +51,12 @@ def inspector(tmp_path, monkeypatch):
     module.LESSON_CACHE = tmp_path / "lessons"
     module.KEY_FILE = tmp_path / "api_key.json"
     module.capture_backlog = lambda: {"pending": 0, "oldest_age_seconds": None}
+    # Every page asks the server's /health. Nothing listens on the test server's
+    # port, and on Windows a connection to a closed port can wait for its whole
+    # timeout, so the tests answer it here; the read-only test puts the real
+    # one back and checks the request it sends.
+    module.unstubbed_server_health = module.server_health
+    module.server_health = lambda: {"status": "ready"}
     return module
 
 
@@ -167,7 +173,7 @@ def test_server_log_keeps_the_lines_worth_a_row(inspector):
     assert rows[2]["level"] == "error"
 
 
-def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector, monkeypatch):
+def test_runs_are_rows_and_an_unreachable_server_is_reported(inspector, monkeypatch):
     rows, error = inspector.server_runs()
     assert rows == [] and error  # no key file, nothing listening: said, not raised
 
@@ -179,9 +185,6 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
             "dataset_name": "agent_sessions",
             "started_at": "2026-11-28T13:17:00.000000",
             "session_ids": [f"claude_{SESSION}"],
-            "stages": [
-                {"stage": "distill_sessions", "status": "completed", "counts": {"documents": 1}}
-            ],
         },
         {"pipeline_name": "cognify_pipeline", "status": "DATASET_PROCESSING_ERRORED"},
     ]
@@ -208,8 +211,7 @@ def test_runs_show_their_stages_and_an_unreachable_server_is_reported(inspector,
     assert seen == [("http://127.0.0.1:9/api/v1/activity/pipeline-runs?limit=100&offset=0", "k")]
     assert rows[0]["title"] == "improve: succeeded (agent_sessions)"
     assert rows[0]["session"] == SESSION
-    assert rows[0]["stages"][0]["stage"] == "distill_sessions"
-    assert rows[1]["level"] == "error" and rows[1]["stages"] is None
+    assert rows[1]["level"] == "error"
 
     # The plugin caches the key with the server it is for. Pointed at another
     # server, the inspector sends nothing and says why.
@@ -445,6 +447,81 @@ def _serve_runs(inspector, monkeypatch, runs):
     monkeypatch.setattr(inspector, "_open_with_key", lambda *args, **kwargs: Response())
 
 
+def test_an_improve_lists_the_runs_it_started_as_its_stages(inspector, monkeypatch):
+    """The server lists each run an improve starts as a row of its own, naming the
+    improve's ``pipeline_run_id`` as its ``parent_operation_id`` (a pipeline run
+    writes a row as it starts and another as it ends). The improve's row lists
+    them, oldest first, and they are not rows of their own; a run whose parent
+    was not fetched stays a row."""
+    improve_id = "11111111-0000-4000-8000-000000000001"
+    memify_id = "22222222-0000-4000-8000-000000000002"
+    runs = [
+        {
+            "id": "row-improve",
+            "kind": "operation",
+            "pipeline_run_id": improve_id,
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": "2026-11-28T13:17:00.000000+00:00",
+            "ended_at": "2026-11-28T13:17:30.000000+00:00",
+            "session_ids": [f"claude_{SESSION}"],
+        },
+        {
+            "id": "row-memify-started",
+            "kind": "pipeline",
+            "pipeline_run_id": memify_id,
+            "pipeline_name": "memify_pipeline",
+            "status": "DATASET_PROCESSING_STARTED",
+            "parent_operation_id": improve_id,
+            "started_at": "2026-11-28T13:17:01.000000+00:00",
+        },
+        {
+            "id": "row-memify-ended",
+            "kind": "pipeline",
+            "pipeline_run_id": memify_id,
+            "pipeline_name": "memify_pipeline",
+            "status": "DATASET_PROCESSING_COMPLETED",
+            "parent_operation_id": improve_id,
+            "started_at": "2026-11-28T13:17:01.000000+00:00",
+            "ended_at": "2026-11-28T13:17:21.500000+00:00",
+        },
+        {
+            # Started inside the memify run: still the improve's stage.
+            "id": "row-search",
+            "kind": "operation",
+            "pipeline_run_id": "33333333-0000-4000-8000-000000000003",
+            "operation_name": "search",
+            "outcome": "failed",
+            "error_class": "SearchError",
+            "parent_operation_id": memify_id,
+            "started_at": "2026-11-28T13:17:05.000000+00:00",
+            "ended_at": "2026-11-28T13:17:05.250000+00:00",
+        },
+        {
+            "id": "row-orphan",
+            "kind": "operation",
+            "pipeline_run_id": "44444444-0000-4000-8000-000000000004",
+            "operation_name": "recall",
+            "outcome": "succeeded",
+            "parent_operation_id": "99999999-0000-4000-8000-000000000009",
+            "started_at": "2026-11-28T13:16:00.000000+00:00",
+        },
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    rows = [row for row in inspector.events(query={"src": ["run"]})["events"]]
+    assert [row["title"] for row in rows] == ["improve: succeeded", "recall: succeeded"]
+    assert rows[0]["stages"] == [
+        {
+            "stage": "memify_pipeline",
+            "status": "completed",
+            "duration_ms": 20500,
+            "error": "",
+        },
+        {"stage": "search", "status": "errored", "duration_ms": 250, "error": "SearchError"},
+    ]
+    assert rows[1]["stages"] is None
+
+
 def test_an_enola_failure_shows_its_reason_and_duration(inspector, monkeypatch):
     """The run's error_message says which enola failure it was; the page labels
     it and keeps the full message. A server without the field keeps the class."""
@@ -628,8 +705,11 @@ def test_a_code_graph_question_is_an_enola_row_with_the_answers_time(inspector):
 def test_an_improve_run_says_what_started_it(inspector, monkeypatch):
     """The plugin logs improve_fired once the server has answered, so the event
     belongs to the latest improve run of its session that started at or before
-    it. An automatic improve adds its reason; failed fires are linked too."""
+    it. An automatic improve adds its reason. A fire that failed is linked only
+    to a run that failed: a busy or unreachable server ran nothing, and the
+    succeeded run before it was not started by it."""
     other = "0b0b0b0b-1111-4222-8333-444444444444"
+    third = "0c0c0c0c-1111-4222-8333-444444444444"
 
     def improve(started, session, outcome="succeeded"):
         return {
@@ -644,6 +724,7 @@ def test_an_improve_run_says_what_started_it(inspector, monkeypatch):
         improve("2026-11-28T13:20:00", SESSION),
         improve("2026-11-28T13:30:00", SESSION, outcome="failed"),
         improve("2026-11-28T13:10:00", other),
+        improve("2026-11-28T09:00:00", third),
         {"operation_name": "recall", "started_at": "2026-11-28T13:10:00"},
     ]
     _serve_runs(inspector, monkeypatch, runs)
@@ -668,6 +749,9 @@ def test_an_improve_run_says_what_started_it(inspector, monkeypatch):
                 # A second event for the same run: the first one keeps it.
                 fired("2026-11-28T13:22:00", SESSION, "auto", pid=8),
                 fired("2026-11-28T13:31:00", SESSION, "final", ok=False),
+                # The next improve of a session whose last run succeeded failed:
+                # it ran nothing on the server, and labels no run.
+                fired("2026-11-28T10:05:00", third, "final", ok=False),
             ]
         )
         + "\n"
@@ -683,6 +767,7 @@ def test_an_improve_run_says_what_started_it(inspector, monkeypatch):
         ("2026-11-28T13:20:00", SESSION): "final",
         ("2026-11-28T13:30:00", SESSION): "final",
         ("2026-11-28T13:10:00", other): None,
+        ("2026-11-28T09:00:00", third): None,
         ("2026-11-28T13:10:00", ""): None,
     }
 
@@ -1139,6 +1224,9 @@ def test_only_requests_addressed_to_this_machine_are_answered(inspector):
         assert _get(port, "/api/status", Host=f"[::1]:{port}") == 200
         assert _get(port, "/", Host=f"localhost:{port}", Origin=f"http://localhost:{port}") == 200
         assert _get(port, "/no-such-page", Host=f"127.0.0.1:{port}") == 404
+        # A cursor that is not a row's order is refused with a 400, not a crash.
+        bad = urllib.parse.quote(json.dumps({"not": "a cursor"}))
+        assert _get(port, f"/api/events?before={bad}", Host=f"127.0.0.1:{port}") == 400
         # Another port on this machine is another site.
         assert _get(port, "/api/status", Host=f"127.0.0.1:{port + 1}") == 403
     finally:
@@ -1188,24 +1276,42 @@ def test_the_api_key_is_not_sent_past_a_redirect(inspector):
 
 
 def test_a_late_code_graph_question_is_one_row_marked_late(inspector, monkeypatch):
-    """A question that timed out is logged as an error and then as the lookup's
-    empty outcome with the same time: one row, marked late, and the only row
-    "Late answers only" keeps. An answer inside the limit is not late."""
+    """A question that ran out of time is logged as an error and then as the
+    lookup's empty outcome with the same time: one row, marked late, and the only
+    row "Late answers only" keeps. An answer inside the limit is not late.
+
+    The error is the one the plugin's deadline really raises, and the question
+    gets only what is left of the budget, so it stops short of 3000 ms."""
+    import _deadlines
+
     monkeypatch.delenv("COGNEE_FILE_CONTEXT_BUDGET", raising=False)
-    timeout = {"stage": "code", "error": "timed out", "elapsed_ms": 2990}
+    with pytest.raises(TimeoutError) as ran_out:
+        _deadlines.bounded_call(lambda: None, 0)
+    timeout = {"stage": "code", "error": str(ran_out.value)[:200], "elapsed_ms": 2960}
+    # The same deadline on an earlier start: the error text is not one this
+    # version knows, but the lookup as a whole took the budget.
+    reworded = {"stage": "code", "error": "gave up", "elapsed_ms": 2930}
+
+    def outcome(pid, ts, elapsed_ms):
+        detail = {"reason": "empty", "code_ms": 2930, "elapsed_ms": elapsed_ms, "lanes": ["code"]}
+        return _hook("file_context_skipped", detail, pid=pid, ts=ts)
+
     inspector.HOOK_LOG.write_text(
         "\n".join(
             [
                 _hook("file_context_error", timeout, pid=1, ts="2026-11-28T13:12:35.100+00:00"),
-                _hook(
-                    "file_context_skipped",
-                    {"reason": "empty", "code_ms": 2990, "lanes": ["code"]},
-                    pid=1,
-                    ts="2026-11-28T13:12:35.200+00:00",
-                ),
+                outcome(1, "2026-11-28T13:12:35.200+00:00", 2990),
                 _hook("file_context_injected", {"code_ms": 400}, pid=2),
                 # An answer that took the whole limit is late too.
                 _hook("file_context_skipped", {"reason": "empty", "code_ms": 3000}, pid=3),
+                _hook("file_context_error", reworded, pid=5, ts="2026-11-28T13:12:35.300+00:00"),
+                outcome(5, "2026-11-28T13:12:35.400+00:00", 2995),
+                # Failed fast (refused, not late): the lookup took far less than the budget.
+                _hook(
+                    "file_context_error",
+                    {"stage": "code", "error": "HTTP Error 500", "elapsed_ms": 80},
+                    pid=6,
+                ),
             ]
         )
         + "\n"
@@ -1220,13 +1326,15 @@ def test_a_late_code_graph_question_is_one_row_marked_late(inspector, monkeypatc
         (1, "file_context_error", True),
         (2, "file_context_injected", False),
         (3, "file_context_skipped", True),
+        (5, "file_context_error", True),
+        (6, "file_context_error", False),
     ]
     # The outcome that repeats the failed question stays a plain plugin event.
     assert [row["title"] for row in rows if row["pid"] == 1 and row["source"] == "plugin"] == [
         "file_context_skipped"
     ]
     late = inspector.events(query={"late": ["1"]})["events"]
-    assert sorted(row["pid"] for row in late) == [1, 3]
+    assert sorted(row["pid"] for row in late) == [1, 3, 5]
     # The limit is the plugin's setting.
     monkeypatch.setenv("COGNEE_FILE_CONTEXT_BUDGET", "0.3")
     inspector.HOOK_LOG.write_text(_hook("file_context_injected", {"code_ms": 400}, pid=4) + "\n")
@@ -1326,20 +1434,41 @@ def test_a_hook_row_stands_where_the_real_runner_says_the_run_started(inspector,
     assert rows[0]["hook"] == "PreToolUse" and rows[0]["session"] == SESSION
 
 
-def test_code_graph_warnings_are_not_server_rows(inspector):
-    """Every line of the code-graph logger ends in ``[code_graph]``: the logger's
-    name alone does not make a row. Its errors still do."""
+def test_code_graph_warnings_are_rows_only_when_asked_for(inspector):
+    """While a repository is indexed, the code-graph logger warns about every
+    import it cannot resolve, quoting the repository's paths, which can hold any
+    word the page looks for. Its lines are told by the logger's name, at the end
+    of the line or before the line's key=value fields, and are rows only with
+    "Show code-graph warnings" on. Its errors are always rows."""
+    # As cognee's console renderer writes them, colours included.
+    unresolved = (
+        "\x1b[2m2026-12-08T14:05:09.687805\x1b[0m [\x1b[33m\x1b[1mwarning  \x1b[0m] "
+        "\x1b[1mSkipping relation 'imports' from "
+        "'integrations/antigravity/scripts/_code_graph -> hashlib': "
+        "target 'hashlib' is unresolved.\x1b[0m [\x1b[0m\x1b[1m\x1b[34mcode_graph\x1b[0m]\x1b[0m"
+    )
+    with_fields = (
+        "2026-12-08T14:05:09.700000 [warning  ] Skipping relation 'calls' from "
+        "'scripts/run_improve -> review': target 'review' is unresolved. "
+        "[code_graph] repo=cognee-integrations"
+    )
     lines = [
-        "2026-12-09T17:05:55.120 [warning  ] Symbol 'foo.bar' is unresolved [code_graph]",
+        unresolved,
+        with_fields,
         "2026-12-09T17:05:55.121 [info     ] Applying code facts for repo [code_graph]",
         "2026-12-09T17:05:56.000 [info     ] Running enola: /x/enola check [cognee.code]",
         "2026-12-09T17:05:57.000 [error    ] code_graph: failed to load facts [code_graph]",
     ]
     inspector.SERVER_LOG.write_text("\n".join(lines) + "\n")
-    assert [row["title"] for row in inspector.server_log()] == [
-        "Running enola: /x/enola check [cognee.code]",
+    server_only = {"src": ["server,enola"]}
+    assert _titles(inspector.events(query=server_only)) == [
         "code_graph: failed to load facts",
+        "Running enola: /x/enola check [cognee.code]",
     ]
+    shown = _titles(inspector.events(query=dict(server_only, cg=["1"])))
+    assert len(shown) == 5
+    assert any("_code_graph -> hashlib" in title for title in shown)
+    assert any("repo=cognee-integrations" in title for title in shown)
 
 
 def test_failures_are_errors_and_routine_events_are_named_exactly(inspector):
@@ -1413,6 +1542,92 @@ def test_failures_are_errors_and_routine_events_are_named_exactly(inspector):
     assert everything[22]["level"] == "info"
 
 
+# Every event the plugin logs that the page shows as info, reviewed: none of
+# them is a failure. Every other name in ``event_names.EVENT_NAMES`` is an error.
+REVIEWED_INFO_EVENTS = frozenset(
+    """
+    adhoc_offered agent_lifecycle_unsupported agent_register_result
+    agent_unregister_result agent_unregister_skipped_no_auth
+    agent_unregister_skipped_no_session_name already_running_for_parent
+    auto_improve_fired auto_improve_skipped_no_auth auto_improve_throttled
+    base_url_changed_mid_session bash_capture_decision boot_refused_server_present
+    bootstrap_complete bootstrap_owns_ready bootstrap_registered bootstrap_spawned
+    bootstrap_waiting_for_peer bridge_done bridge_skipped_no_auth bridge_target_switched
+    capture_spooled claude_context_cleared clear_context_skipped_stop_hook_active
+    cloud_capture_delivered cloud_work_expired cloud_work_retry cloud_worker_idle_exit
+    code_autoindex code_index_offer_skipped code_index_offered code_lane_armed
+    code_reingest_skipped code_reingest_skipped_server code_reingest_submitted
+    code_reingest_unchanged coding_block_delivered coding_capture_no_session_key
+    coding_cooldown_improve coding_lessons_warmed coding_memory_server_unsupported
+    coding_server_mode_mismatch coding_state_locked coding_unit_captured
+    coding_unit_drained cognee_extras_missing_at_pin cognee_install_ready
+    cognee_install_skipped_at_pin cognify_poll_transient completion
+    conn_state_unverified connection_reprobe_no_heal connection_self_healed
+    context_cache_refresh_dropped context_lookup_empty context_lookup_hit
+    context_lookup_machine_prompt_skipped context_lookup_missing_session_key
+    context_lookup_session_key context_lookup_short_prompt credits_fetch_empty
+    credits_payment_cleared credits_payment_required credits_refresh_skipped_no_tenant
+    credits_tenant_not_in_overview credits_turn_refresh dataset_ensure_http_status
+    dataset_ensured dataset_name_sanitized dataset_switched endpoint_mode_selected
+    env_file_template_created exit_sync_deferred exit_target_switched
+    exit_watcher_already_running exit_watcher_started exiting file_context_injected
+    file_context_skipped final_sync_once_already_claimed final_sync_once_claimed
+    final_sync_once_no_token final_sync_once_pruned final_sync_once_released hook_run
+    host_python_too_old_for_venv https_context_no_ca_bundle idle_trigger
+    idle_watcher_restarted improve_fired improve_incomplete_drain improve_throttled
+    improve_unsupported launch_dataset_ids_skipped legacy_config_json_removed
+    llm_key_check_inconclusive llm_key_check_skipped llm_key_not_set llm_key_ok
+    managed_endpoint_boot_refused memory_credit missing_payload_session_id mode_decision
+    no_session_id observer_applied observer_refused observer_skipped parent_exited
+    pidfile_replaced plugin_agent_provisioned plugin_identity_reprovisioned
+    plugin_identity_reverted plugin_identity_skipped plugin_provision_retry_after_update
+    plugin_provision_skipped precompact_anchor precompact_empty
+    precompact_missing_session_key precompact_start precompact_sync_deferred probe
+    project_memory_prepared prompt_missing_session_key prompt_pending prompt_session_key
+    recall_breaker_open recall_budget_exceeded recall_budget_reduced
+    recall_context_trimmed recall_context_unparsed recall_graph_not_built
+    recall_guidance_absent recall_mode_notice_shown recall_mode_set
+    recall_skipped_not_ready retire runtime_state_connection_lookup_failed
+    runtime_state_users_me_failed server_bootstrap_lock_acquired
+    server_bootstrap_lock_released server_bootstrap_lock_stale_reaped
+    server_bootstrap_warning server_console_capture_unavailable session_bridge_done
+    session_resolved shared_memory_opted_out shared_memory_refreshed
+    shared_memory_resolved shared_memory_skipped shared_memory_wired signal
+    signal_received skip_self_cognee_bash slow_streak_escalated started state_sweep
+    statusline_configured statusline_evicted statusline_setup_skipped stop_sentinel_seen
+    stop_stored stopped store_buffered_warming store_missing_session_key
+    store_session_key switch_aborted_handle_cleanup switch_old_handle_released
+    switch_sync_not_started switch_sync_queued switch_sync_result switch_sync_started
+    switch_watcher_restarted sync_bridge_deferred_busy sync_bridge_done
+    sync_deferred_to_shutdown_worker sync_detached_skipped_duplicate
+    sync_missing_session_key sync_no_target_sessions sync_notice_shown sync_payload
+    sync_retry_scheduled sync_session_key sync_skipped_no_auth sync_start
+    sync_start_delayed sync_stopped_watcher telemetry_flushed trace_skipped_low_signal
+    trace_store_noresult trace_stored update_check warmup_drain_backoff
+    warmup_drain_budget_exceeded warmup_drain_skipped_locked warmup_drained
+    warmup_verify_unavailable
+    """.split()
+)
+
+
+def test_every_event_the_plugin_logs_is_classed_on_purpose(inspector):
+    """The page decides that an event is a failure from words in its name. Every
+    name the plugin logs is run through that rule, under its legacy and its
+    canonical name (COGNEE_LOG_EVENT_SCHEMA=2), and the ones it calls info are
+    the reviewed list above: a new event fails here until it is classed."""
+    import event_names
+
+    info = set()
+    for key, canonical in event_names.EVENT_NAMES.items():
+        legacy = key.split(":", 1)[1]
+        level = inspector._event_level((legacy, ""), legacy)
+        assert inspector._event_level((canonical, legacy), legacy) == level, key
+        if level == "info":
+            info.add(legacy)
+    assert sorted(info - REVIEWED_INFO_EVENTS) == [], "new info events: review them"
+    assert sorted(REVIEWED_INFO_EVENTS - info) == [], "reviewed as info, now errors"
+
+
 def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, monkeypatch, tmp_path):
     """SDK-2024: while the page is open and used, no file of the plugin changes and
     the server gets no request that writes. The page is loaded, refreshed, paged
@@ -1458,6 +1673,7 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
 
     monkeypatch.setattr(inspector, "_open_with_key", keyed)
     monkeypatch.setattr(inspector.urllib.request, "urlopen", plain)
+    monkeypatch.setattr(inspector, "server_health", inspector.unstubbed_server_health)
     before = _file_states(tmp_path)
 
     server = _serve(inspector.Handler)
@@ -1496,6 +1712,7 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
 
     assert _file_states(tmp_path) == before
     assert sent, "the inspector asked the server nothing"
+    assert ("GET", f"{inspector.SERVER}/health") in sent
     assert {method for method, _url in sent} == {"GET"}
     assert {url.removeprefix(inspector.SERVER) for _method, url in sent} <= {
         "/health",
