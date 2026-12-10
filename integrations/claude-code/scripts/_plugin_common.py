@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Optional
 
 import _proc
+from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
+from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
 from _env_file import load_env_file
@@ -2646,7 +2648,7 @@ def user_me_via_http(api_key: str) -> dict:
 def list_datasets_via_http(api_key: str, *, timeout: float = 15.0) -> list[dict]:
     """Every dataset the key can READ: ``[{"id", "name", "owner_id", "created_at"}]``."""
     status, body = _control_plane_request(
-        "/api/v1/datasets", api_key=api_key, method="GET", timeout=timeout
+        datasets_path(), api_key=api_key, method="GET", timeout=timeout
     )
     if status != 200 or not isinstance(body, list):
         return []
@@ -3360,9 +3362,7 @@ def probe_health(service_url: str = "", timeout: float = 1.0) -> str:
     if not base:
         return UNKNOWN
     try:
-        with urllib.request.urlopen(
-            f"{base}/health", timeout=timeout, context=_https_context()
-        ) as resp:
+        with guarded_urlopen(f"{base}/health", timeout=timeout, context=_https_context()) as resp:
             return "ready" if resp.status == 200 else UNKNOWN
     except Exception as exc:
         verdict = classify_transport_exception(exc)
@@ -3473,12 +3473,6 @@ _CODING_UNOWNED_ADVICE = (
     "Shut it down and restart the plugin (start a new session); the plugin then starts "
     "its own server in coding mode."
 )
-
-
-def is_cognee_cloud_url(url: str) -> bool:
-    """True for a Cognee Cloud host (``*.cognee.ai``)."""
-    host = (urllib.parse.urlparse(str(url or "").strip()).hostname or "").lower()
-    return host == "cognee.ai" or host.endswith(".cognee.ai")
 
 
 def coding_server_note(port: int, coding: bool) -> str:
@@ -4066,7 +4060,7 @@ def with_base_url_notice(
     """
     if notice is None:
         notices = []
-        for source in (base_url_change_notice, capture_policy_notice):
+        for source in (base_url_change_notice, capture_policy_notice, rejected_key_notice):
             try:
                 text = source()
             except Exception as exc:
@@ -4090,6 +4084,31 @@ def with_base_url_notice(
     return result
 
 
+def rejected_key_notice() -> str:
+    """The notice for a key of the user's that this workspace refuses, once per host.
+
+    Asked for every principal key the session can resolve, not for the key it
+    sends: session start aborts on a refused principal key while the hooks still
+    send a working agent key. A refused agent key gets no notice: it is not the
+    user's to fix, and session start replaces it.
+    """
+    from _api_key_guard import take_notice
+
+    url = _local_api_url()
+    agent_key = load_cached_agent_key(_normalize_service_url(url))
+    keys = [
+        str(os.environ.get("COGNEE_API_KEY", "") or "").strip(),
+        str(os.environ.get("COGNEE_PRINCIPAL_API_KEY", "") or "").strip(),
+        load_cached_api_key(_normalize_service_url(url)),
+    ]
+    for key in dict.fromkeys(keys):
+        if key and key != agent_key:
+            text = take_notice(url, key, PLUGIN_KEY)
+            if text:
+                return text
+    return ""
+
+
 def read_connection_state() -> dict:
     """Return the connection marker dict (with 'state'), or {} — for hook use.
 
@@ -4107,6 +4126,100 @@ def read_connection_state() -> dict:
     if "state" not in raw and raw.get("ready_at"):
         raw["state"] = "ready"
     return raw
+
+
+def session_connection_state(session_key: str) -> dict:
+    """The connection record that one session last wrote, or {}.
+
+    ``read_connection_state`` returns the shared marker, which holds whatever
+    the last writer on this machine saw. This is the per-session copy, the one
+    the status line of that session renders.
+    """
+    if not _session_key_path_safe(session_key):
+        return {}
+    try:
+        raw = json.loads((_CONN_STATE_DIR / f"{session_key}.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+# Failures that describe the server, not the key one session used: a fresher one
+# in the shared marker applies to every session of that server.
+_SERVER_WIDE_FAILURE_STATES = ("unreachable", "server_error")
+
+
+def connection_state_for(service_url: str) -> dict:
+    """The connection record this session should act on for ``service_url``.
+
+    The shared marker holds whatever the last writer on this machine saw, and
+    that writer may be another host (Codex, Cursor) or a session of another
+    server. So a session reads its own record first, the one its status line
+    renders, and the shared marker only in two cases:
+
+    - the session has no record of its own yet;
+    - the shared marker holds a fresher ``unreachable`` / ``server_error`` for
+      this very server: an outage another session has just met is this
+      session's outage too. ``auth_failed`` is left out, it describes the key
+      that session used.
+
+    The caller still compares ``base_url`` with its own server.
+    """
+    shared = read_connection_state()
+    mine = session_connection_state(get_session_key())
+    if not mine:
+        return shared
+    if "state" not in mine and mine.get("ready_at"):
+        mine["state"] = "ready"  # legacy record, as in read_connection_state
+
+    def _at(record: dict) -> float:
+        try:
+            return float(record.get("checked_at") or record.get("ready_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    url = _normalize_service_url(service_url)
+    if (
+        str(shared.get("state") or "") in _SERVER_WIDE_FAILURE_STATES
+        and url
+        and _normalize_service_url(str(shared.get("base_url") or "")) == url
+        and _at(shared) > _at(mine)
+    ):
+        return shared
+    return mine
+
+
+def connection_ready(service_url: str, *, max_age=None) -> bool:
+    """Whether this session's record says ``service_url`` is up, with no request.
+
+    ``max_age`` (seconds) also asks that the record be that recent; ``None``
+    accepts any age. See ``connection_state_for`` for which record is read.
+    """
+    record = connection_state_for(service_url)
+    if str(record.get("state") or "") != "ready":
+        return False
+    marked = _normalize_service_url(str(record.get("base_url") or ""))
+    if marked and marked != _normalize_service_url(service_url):
+        return False
+    if max_age is None:
+        return True
+    try:
+        checked_at = float(record.get("checked_at") or record.get("ready_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    return datetime.now(timezone.utc).timestamp() - checked_at <= max_age
+
+
+def datasets_path(service_url: str = "") -> str:
+    """The path of the dataset collection as ``service_url`` routes it.
+
+    Cognee Cloud registers the collection with a trailing slash and the
+    open-source server without one, and each answers the other spelling with a
+    307, which costs a second request. Decided by host name: a Cloud tenant on
+    a domain of its own gets the bare path and that one redirect.
+    """
+    cloud = is_cognee_cloud_url(service_url or _local_api_url())
+    return "/api/v1/datasets/" if cloud else "/api/v1/datasets"
 
 
 def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1.5) -> str:
@@ -4130,15 +4243,18 @@ def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1
     base = _normalize_service_url(service_url or _local_api_url())
     if not base:
         return "unknown"
-    key = str(api_key or _api_key() or "").strip()
+    try:
+        key = str(api_key or _api_key() or "").strip()
+    except Exception:
+        key = ""  # plugin identity is required and not connected yet
     if not key:
         # No key to authenticate with — can't classify auth; let the caller
         # fall back to an unauthenticated reachability check.
         return "unknown"
-    req = urllib.request.Request(f"{base}/api/v1/datasets", method="GET")
+    req = urllib.request.Request(base + datasets_path(base), method="GET")
     req.add_header("X-Api-Key", key)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_https_context()) as resp:
+        with guarded_urlopen(req, timeout=timeout, context=_https_context()) as resp:
             status = resp.status
             if 200 <= status < 300:
                 return "ready"
@@ -4309,7 +4425,9 @@ def server_ready_hint(service_url: str = "") -> bool:
 
     True iff a readiness marker exists, is within TTL, and (if given) matches
     the service URL. A stale/missing marker returns False so recall fast-skips
-    while the server is still warming.
+    while the server is still warming. This reads the shared marker only; Cloud
+    hooks use ``connection_ready``, which reads the session's own record and
+    sets no age limit.
     """
     try:
         raw = json.loads(_SERVER_READY_MARKER.read_text(encoding="utf-8"))
@@ -4340,9 +4458,18 @@ _PROBE_FAIL_BACKOFF_SECONDS = 10.0
 
 
 def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
-    """Ready hint, refreshed by a cheap /health probe when stale.
+    """Whether a hook should send its requests to this server now.
 
-    ``server_ready_hint`` alone conflates "marker TTL expired" with "server
+    **Cloud mode** sends nothing: it answers from this session's connection
+    record (``connection_ready``), and a "ready" record counts at any age. The
+    background worker does not re-check a server it knows is up, because every
+    check wakes the tenant's database (CLO-1811), so an old "ready" is the
+    normal state there. The record changes when a request records a refusal or
+    an error, or when the worker's own check does. A request that only times
+    out records nothing, so a server that hangs keeps its "ready".
+
+    **Local mode** is the ready hint, refreshed by a cheap /health probe when
+    stale. ``server_ready_hint`` alone conflates "marker TTL expired" with "server
     down": the marker is only refreshed on the prompt path, so during a long
     agent turn it goes stale while the server is healthy — and every write
     hook then buffers to the warmup spillway for no reason, leaving a backlog
@@ -4351,10 +4478,14 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
     hooks keep the marker fresh for the whole turn and the buffer only fills
     when the server is actually unreachable.
     """
+    from _api_key_guard import is_rejected
     from _cloud_worker import enabled as cloud_enabled
 
+    if is_rejected(service_url or _local_api_url(), _api_key()):
+        return False
+
     if cloud_enabled({"base_url": service_url or _local_api_url()}):
-        return server_ready_hint(service_url)
+        return connection_ready(service_url or _local_api_url())
     if server_ready_hint(service_url):
         return True
     now = datetime.now(timezone.utc).timestamp()
@@ -4450,7 +4581,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
 
     for _ in range(_MAX_REDIRECT_REPLAYS):
         try:
-            return urllib.request.urlopen(req, timeout=timeout, context=context)
+            return guarded_urlopen(req, timeout=timeout, context=context)
         except urllib.error.HTTPError as exc:
             if exc.code not in _REDIRECT_REPLAY_CODES:
                 raise
@@ -4472,7 +4603,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
                 target, data=req.data, headers=dict(req.headers), method=req.get_method()
             )
             req = replay
-    return urllib.request.urlopen(req, timeout=timeout, context=context)
+    return guarded_urlopen(req, timeout=timeout, context=context)
 
 
 _FALSE = {"0", "false", "no", "off"}
@@ -5158,7 +5289,7 @@ def _backend_reachable(base_url: str, timeout: float | None = None) -> bool:
     if timeout is None:
         timeout = positive_float_env("COGNEE_REACHABLE_TIMEOUT", REACHABLE_TIMEOUT_DEFAULT_SECONDS)
     try:
-        with urllib.request.urlopen(
+        with guarded_urlopen(
             f"{base_url.rstrip('/')}/health", timeout=timeout, context=_https_context()
         ) as resp:
             return 200 <= resp.status < 500
@@ -5363,6 +5494,10 @@ def drain_warmup_entries(
     snapshot = list(state.get("pending_entries") or [])
     if not snapshot:
         return 0, 0
+    from _api_key_guard import is_rejected
+
+    if is_rejected(_local_api_url(), _api_key()):
+        return 0, len(snapshot)
     fail_count = int(state.get("drain_fail_count") or 0)
     if fail_count > 0:
         wait = min(
@@ -5443,7 +5578,9 @@ def drain_warmup_entries(
                 )
                 drained += 1
             except urllib.error.HTTPError as exc:
-                http_failure = True
+                from _api_key_guard import is_rejection
+
+                http_failure = not is_rejection(exc)
                 if exc.code == 402:
                     record_payment_required("save")
                 hook_log(
@@ -5606,7 +5743,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
     if dataset_id_for(dataset):
         return
     try:
-        _json_http_request("/api/v1/datasets", {"name": dataset}, timeout=15.0)
+        _json_http_request(datasets_path(), {"name": dataset}, timeout=15.0)
         hook_log("dataset_ensured", {"dataset": dataset})
         return
     except urllib.error.HTTPError as exc:
@@ -5616,7 +5753,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
         if exc.code in (301, 302, 307, 308):
             base_url = _local_api_url().rstrip("/")
             target = urllib.parse.urljoin(
-                f"{base_url}/api/v1/datasets", str(exc.headers.get("Location") or "")
+                base_url + datasets_path(base_url), str(exc.headers.get("Location") or "")
             )
             if urllib.parse.urlparse(target).netloc == urllib.parse.urlparse(base_url).netloc:
                 headers = {"Content-Type": "application/json"}
@@ -5630,9 +5767,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(
-                        req, timeout=15.0, context=_https_context()
-                    ) as resp:
+                    with guarded_urlopen(req, timeout=15.0, context=_https_context()) as resp:
                         resp.read()
                     hook_log("dataset_ensured", {"dataset": dataset, "via": "redirect"})
                     return

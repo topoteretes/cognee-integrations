@@ -62,8 +62,11 @@ files are retained. See [Memory preference](#memory-preference).
 
 **Stored locally.** `~/.cognee-plugin/claude-code/` (logs, status markers, buffered
 turns, swept automatically; see [Logs and state](#logs-and-state)),
-`~/.cognee-plugin/venv/`, `~/.cognee-plugin/api_key.json`, and your settings in
-`~/.cognee/.env`.
+`~/.cognee-plugin/venv/`, `~/.cognee-plugin/api_key.json`,
+`~/.cognee-plugin/rejected-api-keys/` (one file per key a workspace refused, named by a
+hash of the address and key; the key is paused for 24 hours, and deleting a file, or the
+folder, sends it again at once), and
+your settings in `~/.cognee/.env`.
 
 **Settings it writes.** One entry, and only where it is needed: in a session
 whose status row the hooks module draws above the prompt, nothing is written;
@@ -1210,7 +1213,7 @@ terminal A (key exported)  →  ● cognee: agent_sessions · local
 terminal B (no key)        →  ✕ (incorrect_llm_api_key) cognee: agent_sessions · local
 ```
 
-Each writer keeps two records: the machine-wide marker (`server-ready.json`, `llm-state.json`) which stays **coordination** state — it gates recall and is shared with the Codex plugin, since both talk to one server — and a per-session copy under `conn-state/<session_key>.json`, `llm-state/<session_key>.json`, and `recall/<session_key>.json`, which is the **display** state the bar reads. Without the split, a single file meant the last writer decided what every other bar showed: a keyless launch's `not_set` reddening a healthy session, or a healthy one's `ok` hiding a genuinely missing key.
+Each writer keeps two records: the machine-wide marker (`server-ready.json`, `llm-state.json`) which stays **coordination** state — it gates recall in local mode and is shared with the Codex plugin, since both talk to one server — and a per-session copy under `conn-state/<session_key>.json`, `llm-state/<session_key>.json`, and `recall/<session_key>.json`, which is the **display** state the bar reads; in Cloud mode the hooks read this per-session record too, and the shared marker only when the session has none or it holds a newer outage of the same server. Without the split, a single file meant the last writer decided what every other bar showed: a keyless launch's `not_set` reddening a healthy session, or a healthy one's `ok` hiding a genuinely missing key.
 
 Resolution, in order: this session's own record wins; **except** that a fresher **server-wide** failure in the shared marker takes precedence — `unreachable` or `server_error`, because the server really is shared and a just-observed outage applies to everyone. `incorrect_cognee_api_key` is deliberately **not** propagated: it describes the credential the other session used, not the server, so a keyless cloud terminal starting up can't red a healthy local one. Nor does a fresher shared `ready` clear your own failure — their working key says nothing about yours. With no record of your own, the shared marker is used only when it is unattributed (an older writer, or a write made before the session key was known); a record belonging to another session is ignored and no glyph is drawn, exactly as during warm-up.
 
@@ -1498,7 +1501,9 @@ where a boot that failed before the server could open its own log explains itsel
 
 At every SessionStart the plugin also sweeps its own state directory: per-session
 files whose session is over (status markers, bridge caches and pending buffers
-untouched for a week; launch records a week after their host process died, or
+untouched for a week, except that while a server refuses a key on this machine a
+bridge cache holding unsent writes is kept for up to 30 days; launch records a week
+after their host process died, or
 after 30 days), improve-state files untouched for a week, and files and
 directories older versions left behind (such as `improve-locks/`). It
 never touches another plugin's subdirectory. One `state_sweep` line in

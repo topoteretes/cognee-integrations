@@ -42,6 +42,7 @@ from _plugin_common import (
     buffered_saves_segments,
     clear_payment_required,
     clear_slow_streak,
+    connection_state_for,
     elapsed_ms,
     get_session_key,
     hook_log,
@@ -477,7 +478,24 @@ def _bounded_notice(header: str, notice: str) -> str:
     if len(json.dumps(_recall_output(header, notice))) + 1 <= injection_limit():
         return notice
     hook_log("hook_notice_failed", {"source": "injection_budget", "error": notice})
+    from _api_key_guard import MESSAGE as refused_key_message
+
+    if refused_key_message in notice:
+        # Shown once per host and already claimed: it is not dropped with the rest.
+        return refused_key_message
     return "Cognee: configuration notice omitted to fit context; inspect hook.log for details."
+
+
+def _refused_key_noted(output):
+    """``output`` with the refused-key notice, in a mode that shows no other notice."""
+    try:
+        from _plugin_common import rejected_key_notice
+
+        refused = rejected_key_notice()
+    except Exception as exc:
+        hook_log("hook_notice_failed", {"source": "rejected_key_notice", "error": str(exc)[:200]})
+        return output
+    return with_base_url_notice(output, "UserPromptSubmit", notice=refused) if refused else output
 
 
 def _outage_output(state: str, notice: str = "") -> dict:
@@ -584,7 +602,10 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # the full budget.
     service_url = runtime.get("base_url", "")
     probe_timeout = _float_env("COGNEE_READY_PROBE_TIMEOUT", 3.0)
-    prior = read_connection_state()
+    # Cloud reads this session's own record: the shared marker may hold what
+    # another host or a session of another server last saw, and the worker no
+    # longer rewrites it every 20 seconds (CLO-1811).
+    prior = connection_state_for(service_url) if cloud_enabled(runtime) else read_connection_state()
     # Permissive on purpose: "same target" unless the two URLs provably differ,
     # so a recorded state still applies when a URL is unknown. Mirrors the
     # renderer's _url_mismatch (equivalence pinned by
@@ -1430,7 +1451,7 @@ def main():
         return
 
     if coding_memory_enabled():
-        output = _coding_prompt(payload)
+        output = _refused_key_noted(_coding_prompt(payload))
         if output:
             print(json.dumps(output))
         return

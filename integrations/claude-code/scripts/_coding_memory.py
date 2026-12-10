@@ -1481,12 +1481,12 @@ def _raw_text(dataset_id: str, data_id: str, timeout: float) -> str:
 
 
 def resolve_dataset_id(dataset: str, deadline: float) -> str:
-    from _plugin_common import _json_http_request, dataset_id_for
+    from _plugin_common import _json_http_request, dataset_id_for, datasets_path
 
     known = dataset_id_for(dataset)
     if known:
         return known
-    rows = _json_http_request("/api/v1/datasets", None, method="GET", timeout=_remaining(deadline))
+    rows = _json_http_request(datasets_path(), None, method="GET", timeout=_remaining(deadline))
     for row in rows or []:
         if isinstance(row, dict) and row.get("name") == dataset and row.get("id"):
             return str(row["id"])

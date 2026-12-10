@@ -1021,7 +1021,19 @@ def main():
         # Return, never print: ``__main__`` prints what main() returns (or an empty
         # context), and Codex keeps the LAST JSON object on stdout, so a block printed
         # here was overwritten by the empty fallback and never reached the model.
-        return _coding_prompt(payload)
+        output = _coding_prompt(payload)
+        try:
+            from _plugin_common import rejected_key_notice
+
+            refused = rejected_key_notice()
+        except Exception as exc:
+            hook_log(
+                "hook_notice_failed", {"source": "rejected_key_notice", "error": str(exc)[:200]}
+            )
+            refused = ""
+        if refused:
+            output = with_base_url_notice(output, "UserPromptSubmit", notice=refused)
+        return output
 
     prompt = payload.get("prompt", "")
     try:

@@ -34,7 +34,7 @@ integrations:
     registry: none
     package_name: null
     cognee_dependency: sdk
-    current_version: "1.8.15"
+    current_version: "1.8.16"
     migration_status: done
     notes: "Claude Code plugin – captures prompts, tool calls and answers through hooks, recalls relevant memory on every prompt, syncs sessions into the knowledge graph"
 
@@ -56,7 +56,7 @@ integrations:
     registry: cursor-marketplace
     package_name: null
     cognee_dependency: http-api
-    current_version: "0.1.3"
+    current_version: "0.1.4"
     migration_status: done
     notes: >-
       Cursor plugin (.cursor-plugin/plugin.json + hooks/hooks.json) built on the Codex
@@ -83,7 +83,7 @@ integrations:
     registry: codex-marketplace
     package_name: null
     cognee_dependency: cli
-    current_version: "1.8.1"
+    current_version: "1.8.2"
     migration_status: done
     notes: "Codex local plugin marketplace with Cognee CLI skills for setup, memory, codebase ingestion, and UI launch"
 

@@ -77,6 +77,23 @@ def _sweep_remove(path: Path, counts: dict, key: str) -> None:
         counts.setdefault("errors", []).append(f"{path.name}: {str(exc)[:80]}")
 
 
+# A refused key can outlive a session, and what that session buffered is unsent
+# user data. So while a server refuses a key on this machine, a bridge file that
+# holds buffered writes is kept past its week, for this long at most.
+_UNSENT_BUFFER_MAX_AGE = 30 * 86400
+
+
+def _holds_unsent_writes(path) -> bool:
+    from _api_key_guard import any_rejected
+
+    cache = _pc._load_json_file(path)
+    return (
+        isinstance(cache, dict)
+        and any(isinstance(v, dict) and v.get("pending_entries") for v in cache.values())
+        and any_rejected()
+    )
+
+
 def _sweep_dir_by_age(directory: Path, max_age: float, now: float, counts: dict, key: str) -> None:
     try:
         entries = list(directory.glob("*.json"))
@@ -88,6 +105,8 @@ def _sweep_dir_by_age(directory: Path, max_age: float, now: float, counts: dict,
         except OSError:
             continue
         if age > max_age:
+            if key == "bridge" and age <= _UNSENT_BUFFER_MAX_AGE and _holds_unsent_writes(path):
+                continue
             _sweep_remove(path, counts, key)
 
 
@@ -176,6 +195,11 @@ def sweep_stale_state(now: Optional[float] = None) -> dict:
                         f"sessions/{directory.name}: {str(exc)[:80]}"
                     )
         _sweep_pending_husks(counts)
+        from _api_key_guard import prune_expired
+
+        pruned = prune_expired(now)
+        if pruned:
+            counts["rejected_keys"] = pruned
         _sweep_launch_records(now, counts)
         for name in _SWEEP_LEGACY_FILES:
             legacy_file = _pc._PLUGIN_DIR / name

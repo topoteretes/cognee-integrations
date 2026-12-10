@@ -206,6 +206,8 @@ class MockCogneeServer:
             # Trailing slash normalized: clients may send either spelling (see the
             # POST /api/v1/datasets route), tests key on the bare path.
             "path": _norm_path(req.path),
+            # As sent, for the tests that pin which spelling a client uses.
+            "raw_path": req.path,
             "query": dict(req.args),
             "headers": dict(req.headers),
         }

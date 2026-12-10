@@ -102,6 +102,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from _api_key_guard import urlopen as guarded_urlopen
+
 # Set per host copy. The Codex, Cursor and Antigravity copies also still index a
 # new repository unasked and send a remote server the local path (the ask-first
 # and clone-by-remote behaviour below is this copy's so far).
@@ -889,7 +891,7 @@ def do_index_repo(
     *,
     index_vectors=False,
     run_in_background=True,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
     timeout=120.0,
 ):
     """Submit one repository for code-graph indexing.
@@ -1004,7 +1006,7 @@ def poll_code_graph_status(
     dataset_id,
     deadline_seconds,
     *,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
     interval_seconds=3.0,
     request_timeout=10.0,
 ):
@@ -1062,7 +1064,7 @@ def index_repo(
     *,
     index_vectors=False,
     wait_seconds=0.0,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
     is_local_server=None,
 ):
     """Index one repo AND record its state file (the opt-in the hooks honor).
@@ -1328,7 +1330,7 @@ def _delete_repo_state(state: dict) -> None:
 
 
 def reingest_if_changed(
-    cwd, service_url, api_key, *, opener=urllib.request.urlopen, is_local_server=None
+    cwd, service_url, api_key, *, opener=guarded_urlopen, is_local_server=None
 ) -> dict:
     """Freshness pass: re-submit the cwd's indexed repo if it changed.
 
@@ -1679,9 +1681,7 @@ def decline_repo(cwd, *, service_url="", is_local_server=None) -> dict:
     return {"ok": True, "declined": root, "server": _server_kind(is_local_server)}
 
 
-def confirm_pending_index(
-    state: dict, service_url, api_key, *, opener=urllib.request.urlopen
-) -> dict:
+def confirm_pending_index(state: dict, service_url, api_key, *, opener=guarded_urlopen) -> dict:
     """Ask the server once how ``state``'s pending run ended, and act on it.
 
     ``completed`` confirms the state. ``errored`` after a first index means no
@@ -1727,7 +1727,7 @@ def autoindex_on_session_start(
     api_key,
     *,
     is_local_server=None,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
 ) -> dict:
     """Refresh the repo a session opened in; index a new one only if told to.
 

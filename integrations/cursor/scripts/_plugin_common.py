@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Optional
 
 import _proc
+from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
+from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
 from _env_file import load_env_file
@@ -2412,7 +2414,7 @@ def user_me_via_http(api_key: str) -> dict:
 def list_datasets_via_http(api_key: str, *, timeout: float = 15.0) -> list[dict]:
     """Every dataset the key can READ: ``[{"id", "name", "owner_id", "created_at"}]``."""
     status, body = _control_plane_request(
-        "/api/v1/datasets", api_key=api_key, method="GET", timeout=timeout
+        datasets_path(), api_key=api_key, method="GET", timeout=timeout
     )
     if status != 200 or not isinstance(body, list):
         return []
@@ -3087,9 +3089,7 @@ def probe_health(service_url: str = "", timeout: float = 1.0) -> str:
     if not base:
         return UNKNOWN
     try:
-        with urllib.request.urlopen(
-            f"{base}/health", timeout=timeout, context=_https_context()
-        ) as resp:
+        with guarded_urlopen(f"{base}/health", timeout=timeout, context=_https_context()) as resp:
             return "ready" if resp.status == 200 else UNKNOWN
     except Exception as exc:
         verdict = classify_transport_exception(exc)
@@ -3635,7 +3635,7 @@ def with_base_url_notice(output: dict | None, hook_event: str) -> dict | None:
     Covers ``base_url_change_notice`` and ``capture_policy_notice``.
     """
     notices = []
-    for source in (base_url_change_notice, capture_policy_notice):
+    for source in (base_url_change_notice, capture_policy_notice, rejected_key_notice):
         try:
             text = source()
         except Exception as exc:
@@ -3659,6 +3659,31 @@ def with_base_url_notice(output: dict | None, hook_event: str) -> dict | None:
     return result
 
 
+def rejected_key_notice() -> str:
+    """The notice for a key of the user's that this workspace refuses, once per host.
+
+    Asked for every principal key the session can resolve, not for the key it
+    sends: session start aborts on a refused principal key while the hooks still
+    send a working agent key. A refused agent key gets no notice: it is not the
+    user's to fix, and session start replaces it.
+    """
+    from _api_key_guard import take_notice
+
+    url = _local_api_url()
+    agent_key = load_cached_agent_key(_normalize_service_url(url))
+    keys = [
+        str(os.environ.get("COGNEE_API_KEY", "") or "").strip(),
+        str(os.environ.get("COGNEE_PRINCIPAL_API_KEY", "") or "").strip(),
+        load_cached_api_key(_normalize_service_url(url)),
+    ]
+    for key in dict.fromkeys(keys):
+        if key and key != agent_key:
+            text = take_notice(url, key, PLUGIN_KEY)
+            if text:
+                return text
+    return ""
+
+
 def read_connection_state() -> dict:
     """Return the connection marker dict (with 'state'), or {} — for hook use.
 
@@ -3675,6 +3700,18 @@ def read_connection_state() -> dict:
     if "state" not in raw and raw.get("ready_at"):
         raw["state"] = "ready"
     return raw
+
+
+def datasets_path(service_url: str = "") -> str:
+    """The path of the dataset collection as ``service_url`` routes it.
+
+    Cognee Cloud registers the collection with a trailing slash and the
+    open-source server without one, and each answers the other spelling with a
+    307, which costs a second request. Decided by host name: a Cloud tenant on
+    a domain of its own gets the bare path and that one redirect.
+    """
+    cloud = is_cognee_cloud_url(service_url or _local_api_url())
+    return "/api/v1/datasets/" if cloud else "/api/v1/datasets"
 
 
 def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1.5) -> str:
@@ -3698,15 +3735,18 @@ def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1
     base = _normalize_service_url(service_url or _local_api_url())
     if not base:
         return "unknown"
-    key = str(api_key or _api_key() or "").strip()
+    try:
+        key = str(api_key or _api_key() or "").strip()
+    except Exception:
+        key = ""  # plugin identity is required and not connected yet
     if not key:
         # No key to authenticate with — can't classify auth; let the caller
         # fall back to an unauthenticated reachability check.
         return "unknown"
-    req = urllib.request.Request(f"{base}/api/v1/datasets", method="GET")
+    req = urllib.request.Request(base + datasets_path(base), method="GET")
     req.add_header("X-Api-Key", key)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_https_context()) as resp:
+        with guarded_urlopen(req, timeout=timeout, context=_https_context()) as resp:
             status = resp.status
             if 200 <= status < 300:
                 return "ready"
@@ -3913,6 +3953,10 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
     hooks keep the marker fresh for the whole turn and the buffer only fills
     when the server is actually unreachable.
     """
+    from _api_key_guard import is_rejected
+
+    if is_rejected(service_url or _local_api_url(), _api_key()):
+        return False
     if server_ready_hint(service_url):
         return True
     now = datetime.now(timezone.utc).timestamp()
@@ -4424,7 +4468,7 @@ def _fetch_published_version(repo: str, ref: str, etag: str) -> tuple:
     if etag:
         req.add_header("If-None-Match", etag)
     try:
-        with urllib.request.urlopen(req, timeout=5.0, context=_https_context()) as resp:
+        with guarded_urlopen(req, timeout=5.0, context=_https_context()) as resp:
             body = resp.read().decode("utf-8")
             new_etag = resp.headers.get("ETag", "") or etag
             data = json.loads(body)
@@ -4590,7 +4634,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
 
     for _ in range(_MAX_REDIRECT_REPLAYS):
         try:
-            return urllib.request.urlopen(req, timeout=timeout, context=context)
+            return guarded_urlopen(req, timeout=timeout, context=context)
         except urllib.error.HTTPError as exc:
             if exc.code not in _REDIRECT_REPLAY_CODES:
                 raise
@@ -4612,7 +4656,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
                 target, data=req.data, headers=dict(req.headers), method=req.get_method()
             )
             req = replay
-    return urllib.request.urlopen(req, timeout=timeout, context=context)
+    return guarded_urlopen(req, timeout=timeout, context=context)
 
 
 _FALSE = {"0", "false", "no", "off"}
@@ -5270,7 +5314,7 @@ def _backend_reachable(base_url: str, timeout: float | None = None) -> bool:
     if timeout is None:
         timeout = positive_float_env("COGNEE_REACHABLE_TIMEOUT", REACHABLE_TIMEOUT_DEFAULT_SECONDS)
     try:
-        with urllib.request.urlopen(
+        with guarded_urlopen(
             f"{base_url.rstrip('/')}/health", timeout=timeout, context=_https_context()
         ) as resp:
             return 200 <= resp.status < 500
@@ -5475,6 +5519,10 @@ def drain_warmup_entries(
     snapshot = list(state.get("pending_entries") or [])
     if not snapshot:
         return 0, 0
+    from _api_key_guard import is_rejected
+
+    if is_rejected(_local_api_url(), _api_key()):
+        return 0, len(snapshot)
     fail_count = int(state.get("drain_fail_count") or 0)
     if fail_count > 0:
         wait = min(
@@ -5555,7 +5603,9 @@ def drain_warmup_entries(
                 )
                 drained += 1
             except urllib.error.HTTPError as exc:
-                http_failure = True
+                from _api_key_guard import is_rejection
+
+                http_failure = not is_rejection(exc)
                 if exc.code == 402:
                     record_payment_required("save")
                 hook_log(
@@ -5718,7 +5768,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
     if dataset_id_for(dataset):
         return
     try:
-        _json_http_request("/api/v1/datasets", {"name": dataset}, timeout=15.0)
+        _json_http_request(datasets_path(), {"name": dataset}, timeout=15.0)
         hook_log("dataset_ensured", {"dataset": dataset})
         return
     except urllib.error.HTTPError as exc:
@@ -5728,7 +5778,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
         if exc.code in (301, 302, 307, 308):
             base_url = _local_api_url().rstrip("/")
             target = urllib.parse.urljoin(
-                f"{base_url}/api/v1/datasets", str(exc.headers.get("Location") or "")
+                base_url + datasets_path(base_url), str(exc.headers.get("Location") or "")
             )
             if urllib.parse.urlparse(target).netloc == urllib.parse.urlparse(base_url).netloc:
                 headers = {"Content-Type": "application/json"}
@@ -5742,9 +5792,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(
-                        req, timeout=15.0, context=_https_context()
-                    ) as resp:
+                    with guarded_urlopen(req, timeout=15.0, context=_https_context()) as resp:
                         resp.read()
                     hook_log("dataset_ensured", {"dataset": dataset, "via": "redirect"})
                     return
@@ -5908,6 +5956,23 @@ def _sweep_remove(path: Path, counts: dict, key: str) -> None:
         counts.setdefault("errors", []).append(f"{path.name}: {str(exc)[:80]}")
 
 
+# A refused key can outlive a session, and what that session buffered is unsent
+# user data. So while a server refuses a key on this machine, a bridge file that
+# holds buffered writes is kept past its week, for this long at most.
+_UNSENT_BUFFER_MAX_AGE = 30 * 86400
+
+
+def _holds_unsent_writes(path) -> bool:
+    from _api_key_guard import any_rejected
+
+    cache = _load_json_file(path)
+    return (
+        isinstance(cache, dict)
+        and any(isinstance(v, dict) and v.get("pending_entries") for v in cache.values())
+        and any_rejected()
+    )
+
+
 def _sweep_dir_by_age(directory: Path, max_age: float, now: float, counts: dict, key: str) -> None:
     try:
         entries = list(directory.glob("*.json"))
@@ -5919,6 +5984,8 @@ def _sweep_dir_by_age(directory: Path, max_age: float, now: float, counts: dict,
         except OSError:
             continue
         if age > max_age:
+            if key == "bridge" and age <= _UNSENT_BUFFER_MAX_AGE and _holds_unsent_writes(path):
+                continue
             _sweep_remove(path, counts, key)
 
 
@@ -6000,6 +6067,11 @@ def sweep_stale_state(now: Optional[float] = None) -> dict:
                         f"sessions/{directory.name}: {str(exc)[:80]}"
                     )
         _sweep_pending_husks(counts)
+        from _api_key_guard import prune_expired
+
+        pruned = prune_expired(now)
+        if pruned:
+            counts["rejected_keys"] = pruned
         _sweep_launch_records(now, counts)
         for name in _SWEEP_LEGACY_FILES:
             legacy_file = _PLUGIN_DIR / name

@@ -135,7 +135,12 @@ def prepare(dataset: str, session_id: str, timeout: float = 5.0) -> dict:
     Companion dataset: any failure, including a timeout or a 5xx, falls back to
     the primary dataset for the session, with no retry.
     """
-    from _plugin_common import _json_http_request, _load_json_file, _write_json_file
+    from _plugin_common import (
+        _json_http_request,
+        _load_json_file,
+        _write_json_file,
+        datasets_path,
+    )
 
     path = _path(dataset, session_id)
     state = _load_json_file(path)
@@ -166,7 +171,7 @@ def prepare(dataset: str, session_id: str, timeout: float = 5.0) -> dict:
                 )
     if state.get("companion") and not state.get("error"):
         try:
-            rows = _json_http_request("/api/v1/datasets", None, method="GET", timeout=timeout)
+            rows = _json_http_request(datasets_path(), None, method="GET", timeout=timeout)
             matches = [row for row in rows or [] if row.get("name") == dataset]
             if len(matches) != 1:
                 raise ValueError("Primary dataset is missing or ambiguous")
