@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -80,6 +83,47 @@ def test_the_time_limit_stops_a_script(claude, run_hook, repo):
     assert time.monotonic() - started < 15
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
+def test_a_script_is_stopped_when_the_command_is_stopped(claude, repo, temp_home):
+    # The host ends a tool call by stopping the command. The script runs in a session of
+    # its own, so the command has to pass the stop on, or the script runs on.
+    _script(
+        repo,
+        "slow.py",
+        "import os, time\nopen('pid', 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
+    )
+    env = {**os.environ, "HOME": str(temp_home), "USERPROFILE": str(temp_home)}
+    command = subprocess.Popen(
+        [sys.executable, str(claude.scripts_dir / "cognee-adhoc.py"), "slow.py"], cwd=repo, env=env
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not (repo / "pid").exists() or not (repo / "pid").read_text():
+            assert time.monotonic() < deadline, "the script never started"
+            time.sleep(0.05)
+        script_pid = int((repo / "pid").read_text())
+        command.send_signal(signal.SIGTERM)
+        assert command.wait(timeout=15) == 128 + signal.SIGTERM
+        with pytest.raises(ProcessLookupError):
+            for _ in range(100):  # gone, once the system has reaped it
+                os.kill(script_pid, 0)
+                time.sleep(0.05)
+    finally:
+        if command.poll() is None:
+            command.kill()
+
+
+def test_the_default_limit_is_below_the_shell_tool_s(claude, hook_module):
+    adhoc = hook_module(claude, "cognee-adhoc.py")
+    assert adhoc.DEFAULT_TIMEOUT_SECONDS < 120
+
+
+def test_a_settings_file_the_plugin_creates_stays_out_of_git(claude, run_hook, repo):
+    assert run_hook(claude, "cognee-adhoc.py", "--allow", cwd=repo).returncode == 0
+    assert (repo / ".claude" / "settings.local.json").exists()
+    assert _git_status(repo) == "", "it holds paths of this machine"
+
+
 def test_allow_adds_the_two_rules_and_keeps_the_user_s_settings(claude, run_hook, repo, temp_home):
     settings = repo / ".claude" / "settings.local.json"
     settings.parent.mkdir()
@@ -94,6 +138,9 @@ def test_allow_adds_the_two_rules_and_keeps_the_user_s_settings(claude, run_hook
         f"Edit(/{repo}/.cognee/adhoc/**)",
     ]
     assert data["env"] == {}
+    # The file was the user's before: whether git lists it stays their decision.
+    exclude = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert "settings.local.json" not in exclude
 
 
 def test_the_question_is_asked_once_and_never_where_nobody_can_answer(

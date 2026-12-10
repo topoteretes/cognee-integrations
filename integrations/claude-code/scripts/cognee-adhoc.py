@@ -5,7 +5,8 @@ cognee-adhoc [--timeout SECONDS] <script> [args...]
     Run a script that is in the checkout's .cognee/adhoc/, from the checkout's
     root: .py with the checkout's .venv Python when there is one, else this
     Python; .sh with bash. Stopped after SECONDS (COGNEE_ADHOC_TIMEOUT, default
-    120); a stopped script exits 124.
+    100); a stopped script exits 124. When this command is itself told to stop,
+    it stops the script first.
 cognee-adhoc --allow | --decline
     The user's answer to the session-start question: add the allow rules to
     .claude/settings.local.json, or not. Either answer is remembered.
@@ -20,6 +21,10 @@ import sys
 from pathlib import Path
 
 import _adhoc
+
+#: Below the 120 s after which Claude Code's Bash tool stops a command, so that the
+#: limit a user meets is this one, which stops the script and says so.
+DEFAULT_TIMEOUT_SECONDS = 100.0
 
 
 def _command(root: str, script: Path) -> list:
@@ -52,6 +57,26 @@ def _stop(process: subprocess.Popen) -> None:
     process.wait()
 
 
+def _stop_script_when_stopped(process: subprocess.Popen) -> None:
+    """Stop the script when this command is told to stop.
+
+    The script runs in a session of its own, so a signal sent to this command (the
+    host ending a tool call, Ctrl-C) does not reach it: without this it would run on.
+    """
+
+    def stop(signum, _frame) -> None:
+        _stop(process)
+        sys.exit(128 + signum)
+
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            try:
+                signal.signal(signum, stop)
+            except (OSError, ValueError):
+                pass  # not settable here: the time limit still applies
+
+
 def run(root: str, name: str, args: list, timeout: float) -> int:
     folder = (Path(root) / _adhoc.ADHOC).resolve()
     script = Path(name) if Path(name).exists() else folder / name
@@ -75,6 +100,7 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
     process = subprocess.Popen(
         [*command, str(script), *args], cwd=root, start_new_session=os.name != "nt"
     )
+    _stop_script_when_stopped(process)
     try:
         return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -104,7 +130,7 @@ def main(argv: list) -> int:
     if argv[:1] in (["--allow"], ["--decline"]):
         return answer(root, argv[0] == "--allow")
     try:
-        timeout = float(os.environ.get("COGNEE_ADHOC_TIMEOUT") or 120)
+        timeout = float(os.environ.get("COGNEE_ADHOC_TIMEOUT") or DEFAULT_TIMEOUT_SECONDS)
         if argv[:1] == ["--timeout"]:
             timeout, argv = float(argv[1]), argv[2:]
     except (IndexError, ValueError):

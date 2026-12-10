@@ -41,10 +41,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Check scripts in `.cognee/adhoc/` and `cognee-adhoc` (SDK-2022).** In coding mode the
   plugin keeps `.cognee/adhoc/` out of git (`.git/info/exclude`) and installs
   `~/.cognee-plugin/claude-code/bin/cognee-adhoc`, which runs one script from that folder
-  with a time limit (120 s by default) and refuses a script that git tracks, since it
+  with a time limit (100 s by default, below the shell tool's 120 s), stops the script when
+  it is stopped itself, and refuses a script that git tracks, since it
   came with the repository. In the first session in a repository Claude asks
   once whether check scripts may run without a permission prompt; a yes adds two allow
-  rules to the repository's `.claude/settings.local.json`, a no is remembered. Nothing is
+  rules to the repository's `.claude/settings.local.json` (kept out of git when the plugin
+  creates it), a no is remembered. Nothing is
   asked where nobody can answer. See "Check scripts" in the README.
 
 ### Changed

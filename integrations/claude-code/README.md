@@ -576,12 +576,15 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 
 **Check scripts.** A check script is a short throwaway script that tests a change. It lives in
 `.cognee/adhoc/`, which the plugin adds to `.git/info/exclude` so git never lists it, and runs
-through `~/.cognee-plugin/claude-code/bin/cognee-adhoc <script>`, which stops a script after 120
-seconds (`--timeout`, `COGNEE_ADHOC_TIMEOUT`). The command refuses a script that git tracks: it
+through `~/.cognee-plugin/claude-code/bin/cognee-adhoc <script>`, which stops a script after 100
+seconds (`--timeout`, `COGNEE_ADHOC_TIMEOUT`), and stops it too when the command itself is
+stopped. The limit is below the 120 seconds after which Claude Code's shell tool ends a command.
+The command refuses a script that git tracks: it
 came with the repository, so nobody in this checkout wrote it. No part of the plugin writes a
 check script yet; the edit and review features will. In the first session in a repository, Claude asks
 once whether they may run without a permission prompt. A yes adds two allow rules to the
-repository's `.claude/settings.local.json` (run that command; write files under `.cognee/adhoc/`),
+repository's `.claude/settings.local.json` (run that command; write files under `.cognee/adhoc/`;
+when the plugin creates that file it also adds it to `.git/info/exclude`),
 which let Claude and its subagents run any script there without asking; remove the two rules to
 undo it. A no is remembered too, and each script then asks for permission as usual.
 

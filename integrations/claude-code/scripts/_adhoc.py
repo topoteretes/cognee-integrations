@@ -20,6 +20,7 @@ from pathlib import Path
 
 ADHOC = Path(".cognee") / "adhoc"
 EXCLUDE_LINE = "/.cognee/adhoc/"
+SETTINGS_EXCLUDE_LINE = "/.claude/settings.local.json"
 
 
 def _state_dir() -> Path:
@@ -53,15 +54,15 @@ def is_tracked(root: str, script) -> bool:
         return False  # not a git checkout: nothing came with a repository
 
 
-def ensure_excluded(root: str) -> None:
-    """Add ``/.cognee/adhoc/`` to the checkout's ``info/exclude`` once (worktrees too)."""
+def ensure_excluded(root: str, line: str = EXCLUDE_LINE) -> None:
+    """Add ``line`` to the checkout's ``info/exclude`` once (worktrees too)."""
     path = Path(root) / _git(root, "rev-parse", "--git-path", "info/exclude")
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    if EXCLUDE_LINE in text.splitlines():
+    if line in text.splitlines():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as stream:
-        stream.write(("\n" if text and not text.endswith("\n") else "") + EXCLUDE_LINE + "\n")
+        stream.write(("\n" if text and not text.endswith("\n") else "") + line + "\n")
 
 
 def install_launcher(script: str) -> Path:
@@ -90,6 +91,7 @@ def allow_rules(root: str) -> list:
 def add_allow_rules(root: str) -> Path:
     """Add the rules to ``<root>/.claude/settings.local.json``, keeping everything else."""
     path = Path(root) / ".claude" / "settings.local.json"
+    created = not path.exists()
     settings = json.loads(path.read_text(encoding="utf-8") or "{}") if path.exists() else {}
     allow = settings.setdefault("permissions", {}).setdefault("allow", [])
     allow.extend(rule for rule in allow_rules(root) if rule not in allow)
@@ -99,6 +101,13 @@ def add_allow_rules(root: str) -> Path:
         json.dump(settings, stream, indent=2)
         stream.write("\n")
     os.replace(temporary, path)
+    if created:
+        # A file this plugin made holds paths of this machine: it stays out of git, as
+        # one that Claude Code makes does. A file that was there is the user's to decide.
+        try:
+            ensure_excluded(root, SETTINGS_EXCLUDE_LINE)
+        except (OSError, subprocess.SubprocessError):
+            pass  # not a git checkout: nothing to keep it out of
     return path
 
 
