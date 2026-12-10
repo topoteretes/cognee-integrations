@@ -60,6 +60,35 @@ def test_a_remote_on_this_disk_names_no_project(pi, url):
     assert pi.remote_key(url) == ""
 
 
+def test_an_ipv6_host_keeps_its_colons(pi):
+    assert pi.remote_key("ssh://git@[::1]:2222/acme/app.git") == "[::1]/acme/app"
+    assert pi.remote_key("https://[2001:db8::1]/acme/app.git") == "[2001:db8::1]/acme/app"
+
+
+@pytest.mark.parametrize(
+    ("remotes", "named"),
+    [
+        (["origin", "upstream"], "origin"),
+        (["upstream"], "upstream"),  # the only remote, whatever its name
+        (["fork", "upstream"], ""),  # two and no origin: neither is the project's
+        ([], ""),
+    ],
+)
+def test_the_project_and_the_code_index_choose_the_same_remote(
+    suite, pi, repo, isolated_modules, remotes, named
+):
+    git(repo, "remote", "remove", "origin")
+    for name in remotes:
+        git(repo, "remote", "add", name, f"https://github.com/acme/{name}.git")
+    found = pi.identify(str(repo))
+    assert found["source"] == ("remote:" + named if named else "path")
+    assert found["key"] == (f"github.com/acme/{named}" if named else str(repo))
+    # The code index names the remote a server would clone by the same rule.
+    cg = isolated_modules(suite, "_code_graph")
+    if hasattr(cg, "_remote_name"):  # Claude Code: Codex does not send a clone URL
+        assert cg._remote_name(str(repo)) == named
+
+
 def test_worktrees_and_clones_are_one_project_and_separate_checkouts(pi, repo, tmp_path):
     main = pi.identify(str(repo))
     assert (main["key"], main["name"], main["source"]) == (KEY, "app", "remote:origin")
@@ -114,6 +143,22 @@ def test_project_memory_writes_the_new_tag_and_reads_the_old_ones(
     ]
     assert pm.project_read_tags(str(repo), "my-tag") == ["my-tag"]
     assert pm.project_read_tags(str(repo), "off") == []
+
+
+def test_a_session_start_looks_at_the_checkout_once(suite, pi, repo, isolated_modules, monkeypatch):
+    pm = isolated_modules(suite, "_project_memory")
+    looks = []
+    identify = pm._project_identity.identify
+    monkeypatch.setattr(
+        pm._project_identity,
+        "identify",
+        lambda cwd: looks.append(cwd) or identify(cwd),
+    )
+    tag, reads = pm.project_tags(str(repo), "auto")
+    assert looks == [str(repo)]
+    assert (tag, reads) == (pm.project_tag(str(repo), "auto"), [tag, pi.path_tag(str(repo))])
+    assert pm.project_tags(str(repo), "my-tag") == ("my-tag", ["my-tag"])
+    assert pm.project_tags(str(repo), "off") == ("", [])
 
 
 def test_a_lesson_from_before_still_belongs_to_the_project(suite, isolated_modules):

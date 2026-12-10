@@ -1004,11 +1004,21 @@ Prompt recall enforces an elapsed-time deadline as well as socket timeouts.
 ### Project tags and companion sessions
 
 `COGNEE_PROJECT_NODE_SET=auto` tags captured QA and traces with a readable project
-name plus a hash of the repository's git remote (`origin`, or `COGNEE_PROJECT_REMOTE`),
-so every worktree and clone of a repository is one project and shares its lessons.
-A repository with no such remote is named by the checkout's path, as before; what a
-checkout stored under its path before is still read, by the lessons and by graph
-recall. A fixed value provides an explicit tag.
+name plus a hash of the repository's git remote, so every worktree and clone of a
+repository is one project and shares its lessons. The remote is `origin`, or the only
+remote when there is exactly one; `COGNEE_PROJECT_REMOTE` names another. A repository
+with no such remote is named by the path of its checkout, also for a session opened in
+a subfolder, which used to be named by the subfolder. A fixed value provides an explicit tag.
+
+Three things follow from naming a project by its remote:
+
+- **Earlier lessons stay with their folder.** What a checkout stored under its path
+  before is still read there, by the lessons and by graph recall, but another worktree
+  does not get it. Worktrees share what is stored from now on.
+- **The remote is taken as it is written.** A clone through an ssh host alias
+  (`git@github-work:acme/app.git`) is a different project from a clone through
+  `github.com`.
+- **A renamed or moved repository starts a new project,** because its remote changed.
 The setting is pinned for the session, including buffered writes and detached
 improve workers. The backend must expose `node_set` on typed QA/trace entries and
 preserve it through improve. Older backends leave capture queued with an explicit
@@ -1031,7 +1041,7 @@ name works where capture tagging is not available yet.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_PROJECT_REMOTE` | `origin` | The git remote `COGNEE_PROJECT_NODE_SET=auto` names a project by, e.g. `upstream` for a fork that should share lessons with the repository it came from. Without that remote, the checkout's path. |
+| `COGNEE_PROJECT_REMOTE` | unset | The git remote `COGNEE_PROJECT_NODE_SET=auto` names a project by, e.g. `upstream` for a fork that should share lessons with the repository it came from. Unset: `origin`, or the only remote when there is exactly one. A remote named here that does not exist gives the checkout's path. |
 | `COGNEE_RECALL_PROJECT_NODE_SET` | unset | Names the project for **recall only**, without tagging capture. `COGNEE_PROJECT_NODE_SET` wins when both are set; `auto`, `off` and blank are ignored. |
 | `COGNEE_RECALL_SHARED_NODE_SETS` | `global,user_context` | Comma-separated node sets every project may read. `user_context` keeps what `cognee-remember` saved about you (preferences, facts) recallable in every project. |
 | `COGNEE_RECALL_PROJECT_SCOPE` | `true` | Set `false` to keep project tagging on capture but leave recall unfiltered. |

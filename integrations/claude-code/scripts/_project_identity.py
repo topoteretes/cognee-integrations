@@ -7,7 +7,9 @@ branch. ``identify`` gives both:
 
 - ``key``: the remote without scheme, credentials, port or ``.git``, lowercased
   (``github.com/topoteretes/cognee-integrations``); the checkout's path when the
-  remote named by ``COGNEE_PROJECT_REMOTE`` (``origin``) is missing or local.
+  remote is missing or local. The remote is ``origin``, or the only remote when
+  there is exactly one (the rule of the code index, ``_code_graph._remote_name``),
+  unless ``COGNEE_PROJECT_REMOTE`` names one.
 - ``name``: what lines show (``cognee-integrations``).
 - ``tag``: the node set a session's memory is written with.
 - ``read_tags``: every tag the project's lessons may carry: ``tag``, then the
@@ -58,7 +60,11 @@ def remote_key(url: str) -> str:
     if "://" in url:
         rest = url.split("://", 1)[1]
         host, _, path = rest.partition("/")
-        host = host.rsplit("@", 1)[-1].split(":", 1)[0]
+        host = host.rsplit("@", 1)[-1]
+        if host.startswith("["):  # an IPv6 address: its colons are not a port
+            host = host[: host.find("]") + 1]
+        else:
+            host = host.split(":", 1)[0]
     else:
         match = _SCP_LIKE.match(url)
         if not match:
@@ -87,12 +93,29 @@ def _git(cwd: str, *args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def _remote(checkout: str) -> tuple:
+    """``(name, url)`` of the remote that names the project, or ("", "").
+
+    ``COGNEE_PROJECT_REMOTE`` when it is set, and nothing else then. Without it,
+    ``origin``, or the only remote when there is exactly one.
+    """
+    named = os.environ.get(ENV_REMOTE, "").strip()
+    name = named or DEFAULT_REMOTE
+    url = _git(checkout, "remote", "get-url", name)
+    if not url and not named:
+        remotes = _git(checkout, "remote").split()
+        if len(remotes) == 1:
+            name = remotes[0]
+            url = _git(checkout, "remote", "get-url", name)
+    return (name, url) if url else ("", "")
+
+
 def identify(cwd: str) -> dict:
     """The project and the checkout of ``cwd``: see the module docstring."""
     root = _git(cwd, "rev-parse", "--show-toplevel")
     checkout = os.path.normpath(root) if root else str(Path(cwd).resolve())
-    remote = os.environ.get(ENV_REMOTE, "").strip() or DEFAULT_REMOTE
-    key = remote_key(_git(checkout, "remote", "get-url", remote)) if root else ""
+    remote, url = _remote(checkout) if root else ("", "")
+    key = remote_key(url)
     legacy = path_tag(checkout)
     if not key:
         name = Path(checkout).name

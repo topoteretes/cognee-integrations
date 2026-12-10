@@ -7,6 +7,9 @@ COGNEE_RECALL_PROJECT_SCOPE=false disables the filter, and a session that names
 no project recalls exactly as before.
 """
 
+import json
+import subprocess
+
 import pytest
 
 OPENAPI = {
@@ -181,3 +184,52 @@ def test_a_project_named_by_its_remote_also_recalls_what_its_path_tagged(
     assert len(names) == 4 and names[-2:] == ["global", "user_context"]
     assert names[0].startswith("project-app-"), "the project, by its remote"
     assert names[1].startswith("project-") and names[1] != names[0], "the checkout, by path"
+
+
+def test_a_session_from_before_the_remote_tag_reads_lessons_and_recall_alike(
+    suite, isolated_modules, monkeypatch, tmp_path
+):
+    """A session pinned before SDK-2022 has no tags to read with in its state.
+
+    Resumed after the upgrade, its lessons worked them out from the folder while its
+    graph recall kept the old tag alone. Both now go through one rule.
+    """
+    if suite.name not in ("claude-code", "codex"):
+        pytest.skip(f"{suite.name}: a project is named by its folder")
+    repo = tmp_path / "app"
+    repo.mkdir()
+    for args in (["init", "-q"], ["remote", "add", "origin", "git@github.com:Acme/App.git"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    monkeypatch.chdir(repo)
+    pm = isolated_modules(suite, "_project_memory")
+    common = isolated_modules(suite, "_plugin_common")
+    monkeypatch.setattr(common, "resolved_http_endpoint_auth", lambda: ("https://tenant", "key"))
+    monkeypatch.setattr(common, "_PLUGIN_DIR", tmp_path)
+    monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", "auto")
+    calls = []
+    monkeypatch.setattr(
+        common,
+        "_json_http_request",
+        lambda path, payload=None, **kwargs: (
+            calls.append((path, payload)) or (OPENAPI if path == "/openapi.json" else [])
+        ),
+    )
+    pm.begin("primary", "s", str(repo))
+    pm.prepare("primary", "s")
+    old = pm._project_identity.path_tag(str(repo.resolve()))
+    new = pm.project_tag(str(repo), "auto")
+    assert new != old
+
+    # The state as a session from before wrote it: the path tag, and no tags to read with.
+    path = pm._path("primary", "s")
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state.pop("read_node_sets", None)
+    state["node_set"] = [old]
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    _recall(common, ["graph"])
+    assert calls[-1][1]["node_name"][:2] == [old, new]
+    # The lessons ask the same function (``_coding_memory.project_read_scopes``).
+    assert pm.read_node_sets(pm.route("primary", "s"), str(repo)) == [[new], [old]]
+    pinned = {"read_node_sets": [["project-pinned"]]}
+    assert pm.read_node_sets(pinned, str(repo)) == [["project-pinned"]]

@@ -11,31 +11,60 @@ import _messages
 import _project_identity
 
 
-def project_tag(cwd: str, setting: str) -> str:
-    """The node set this session's memory is written with: the setting, or the
-    project of ``cwd`` by its git remote ("auto", ``_project_identity``)."""
-    if not setting or setting.lower() in ("0", "false", "off", "no"):
-        return ""
+def _off(setting: str) -> bool:
+    return not setting or setting.lower() in ("0", "false", "off", "no")
+
+
+def project_tags(cwd: str, setting: str) -> tuple:
+    """``(tag, read_tags)`` from one look at the checkout of ``cwd``.
+
+    ``tag`` is the node set this session's memory is written with: the setting, or
+    the project of ``cwd`` by its git remote ("auto", ``_project_identity``).
+    ``read_tags`` is every tag the project's memory may carry, ``tag`` first. With
+    "auto", then the tags by path a session in ``cwd`` wrote before SDK-2022: the
+    checkout's and, from a subfolder, the folder's. So lessons stored before
+    still count.
+    """
+    if _off(setting):
+        return "", []
     if setting.lower() != "auto":
         if len(setting) > 200 or not setting.strip():
             raise ValueError("Project node set must contain 1–200 characters")
-        return setting.strip()
-    return _project_identity.identify(cwd)["tag"]
+        return setting.strip(), [setting.strip()]
+    found = _project_identity.identify(cwd)
+    tags = list(found["read_tags"])
+    folder = _project_identity.path_tag(cwd)
+    return found["tag"], tags + ([folder] if folder not in tags else [])
+
+
+def project_tag(cwd: str, setting: str) -> str:
+    """The node set this session's memory is written with (``project_tags``)."""
+    return project_tags(cwd, setting)[0]
 
 
 def project_read_tags(cwd: str, setting: str) -> list:
-    """Every tag this project's memory may carry, the written one first.
+    """Every tag this project's memory may carry, the written one first."""
+    return project_tags(cwd, setting)[1]
 
-    With "auto", the tag by the git remote (SDK-2022), then the tags by path a
-    session in ``cwd`` wrote before: the checkout's and, from a subfolder, the
-    folder's. So lessons stored before still count.
+
+def read_node_sets(target: dict, cwd: str) -> list:
+    """The node sets a session reads its project's memory with, one tag in each.
+
+    Session start pins them in the session's state (``begin``). A session that
+    began before SDK-2022 and is resumed after it has none pinned: they are then
+    worked out from ``cwd``, so its lessons and its graph recall read alike.
     """
-    tag = project_tag(cwd, setting)
-    if not tag or setting.lower() != "auto":
-        return [tag] if tag else []
-    tags = list(_project_identity.identify(cwd)["read_tags"])
-    folder = _project_identity.path_tag(cwd)
-    return tags + ([folder] if folder not in tags else [])
+    pinned = target.get("read_node_sets") if isinstance(target, dict) else None
+    if pinned:
+        return pinned
+    setting = os.environ.get("COGNEE_PROJECT_NODE_SET", "")
+    try:
+        from _coding_memory import git_root
+
+        root = git_root(cwd)
+    except Exception:
+        root = ""
+    return [[tag] for tag in project_read_tags(root or cwd, setting)]
 
 
 def _path(dataset: str, session_id: str) -> Path:
@@ -68,6 +97,11 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
     companion = (
         companion and dataset != "agent_sessions" and not dataset.endswith("-agent_sessions")
     )
+    if _off(setting) and not companion:
+        return
+    path = _path(dataset, session_id)
+    if _load_json_file(path):
+        return  # pinned at this session's first start: git is not asked again
     if setting.lower() == "auto":
         try:
             from _coding_memory import enabled as coding_enabled
@@ -79,12 +113,8 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
                 cwd = git_root(cwd) or cwd
         except Exception:
             pass
-    tag = project_tag(cwd, setting)
+    tag, reads = project_tags(cwd, setting)
     if not tag and not companion:
-        return
-    reads = project_read_tags(cwd, setting) if tag else []
-    path = _path(dataset, session_id)
-    if _load_json_file(path):
         return
     _write_json_file(
         path,

@@ -185,7 +185,7 @@ def test_a_size_past_the_count_limit_is_more_than_it(start, repo):
     offer = {"repo_root": str(repo), "server": "local", "source_files": ">10000"}
     text = start._code_index_offer_text(offer, LOCAL)
     shown = json.dumps(str(repo), ensure_ascii=False)
-    assert f"{shown} (more than 10000 source files, more than 17 minutes to index)" in text
+    assert f"{shown} (more than 10000 source files, more than 16 minutes to index)" in text
 
 
 def test_a_server_that_shares_the_filesystem_is_described_as_such(start, repo, monkeypatch):
@@ -360,7 +360,7 @@ def test_a_failure_costs_the_question_not_the_startup(start, repo, monkeypatch):
         (700, "about a minute"),
         (1240, "about 2 minutes"),
         (6000, "about 10 minutes"),
-        (">10000", "more than 17 minutes"),
+        (">10000", "more than 16 minutes"),  # 16.7 at the cap: a floor, not rounded up
         (None, ""),
     ],
 )

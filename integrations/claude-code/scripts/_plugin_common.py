@@ -5126,9 +5126,17 @@ def recall_via_http(
     # trace scopes are keyed by session already and stay unfiltered.
     project = [str(t) for t in target.get("node_set") or []]
     # Since SDK-2022 a project is named by its git remote; what the checkout
-    # stored by its path before is read too (``read_node_sets``, OR-joined).
-    for tags in target.get("read_node_sets") or []:
-        project += [str(t) for t in tags]
+    # stored by its path before is read too (OR-joined). ``read_node_sets`` is
+    # one rule for it, shared with the lessons: a session from before SDK-2022
+    # has none pinned, and reads with the tags of its folder.
+    if project:
+        try:
+            from _project_memory import read_node_sets
+
+            for tags in read_node_sets(target, os.getcwd()):
+                project += [str(t) for t in tags if str(t) not in project]
+        except Exception:
+            pass
     node_name = recall_node_sets(project)
     if node_name and "graph" in scope:
         payload["node_name"] = node_name

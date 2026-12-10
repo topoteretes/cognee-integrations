@@ -14,7 +14,6 @@ after the hook has moved on (``_deadlines.bounded_call``).
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import time
@@ -25,8 +24,7 @@ import _messages
 import _turn_lines
 from _deadlines import bounded_call
 from _injection_ledger import session_dir
-from _logfiles import append_line, log_stamp
-from event_names import event_fields
+from _logfiles import append_event
 
 #: How long a hook waits for the server unless ``COGNEE_HOOK_SERVER_WAIT`` says otherwise.
 DEFAULT_SECONDS = 2.0
@@ -56,12 +54,7 @@ def wait_seconds() -> float:
 
 
 def _log(event: str, **detail) -> None:
-    try:
-        fields = event_fields(event, "_server_wait")
-        line = {"ts": log_stamp(), "pid": os.getpid(), "event": event, **fields, "detail": detail}
-        append_line(_HOOK_LOG, json.dumps(line, default=str))
-    except Exception:
-        pass
+    append_event(_HOOK_LOG, "_server_wait", event, **detail)
 
 
 def _first_in_session(session_id: str) -> bool:

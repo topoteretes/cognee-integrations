@@ -1501,7 +1501,9 @@ def rough_index_duration(source_files) -> str:
         count = int(text.lstrip(">"))
     except ValueError:
         return ""
-    minutes = round(count / _INDEX_FILES_PER_SECOND / 60)
+    minutes = count / _INDEX_FILES_PER_SECOND / 60
+    # Past the count's cap only a floor is known: rounding up would claim too much.
+    minutes = int(minutes) if more else round(minutes)
     if minutes < 1:
         span = "less than a minute"
     elif minutes == 1:

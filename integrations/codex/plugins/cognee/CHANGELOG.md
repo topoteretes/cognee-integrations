@@ -15,10 +15,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
-  its `origin` remote (`COGNEE_PROJECT_REMOTE` names another), so they share one set of
-  lessons; each checkout keeps its own code index. Lessons and graph recall also read the
-  tag a checkout had by its path, so nothing stored before is lost. Without that remote the
-  tag is the path one, as before. `_project_identity.py` gives the project (key, name, tag,
+  its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
+  share one set of lessons; each checkout keeps its own code index. Lessons and graph
+  recall also read the tag a checkout had by its path, so nothing stored before is lost:
+  earlier lessons stay with the folder that stored them, and worktrees share what is
+  stored from now on. A session resumed from before reads its lessons and its graph
+  recall with the same tags. Without a usable remote the tag is the one of the
+  checkout's path, also for a session opened in a subfolder. `_project_identity.py` gives the project (key, name, tag,
   tags to read) and the checkout for the hooks to come.
 - **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
   `hook_run` line per run: the hook, when it started (to the millisecond) and how long
