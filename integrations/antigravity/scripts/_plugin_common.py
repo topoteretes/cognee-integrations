@@ -6112,6 +6112,11 @@ _SWEEP_LOG_FILES = (
     "recall-audit.log",
     "activity.log",
 )
+#: The local server's console capture and its rotated copy: removed a week after
+#: their last write. They are written only while a server the plugin started runs,
+#: and rotate at the log cap, so this only clears what an old server left behind.
+_SWEEP_SERVER_LOG_FILES = ("server-console.log", "server-console.log.1")
+_SWEEP_SERVER_LOG_MAX_AGE_SECONDS = 7 * 24 * 3600
 #: Directories older plugin versions created here and nothing reads any more.
 _SWEEP_LEGACY_DIRS = ("statusline",)
 #: Files likewise. recall-breaker.json: cognee-search.sh used to redirect the
@@ -6244,6 +6249,14 @@ def sweep_stale_state(now: Optional[float] = None) -> dict:
         for name in _SWEEP_LOG_FILES:
             if _rotate_log_if_oversized(_PLUGIN_DIR / name):
                 counts["logs_rotated"] = counts.get("logs_rotated", 0) + 1
+        for name in _SWEEP_SERVER_LOG_FILES:
+            server_log = _PLUGIN_DIR / name
+            try:
+                age = now - server_log.stat().st_mtime
+            except OSError:
+                continue
+            if age > _SWEEP_SERVER_LOG_MAX_AGE_SECONDS:
+                _sweep_remove(server_log, counts, "old_server_logs")
     except Exception as exc:  # pragma: no cover - defensive
         counts.setdefault("errors", []).append(str(exc)[:120])
     if counts:

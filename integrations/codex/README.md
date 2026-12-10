@@ -729,7 +729,7 @@ rotation. The local server's own log lives under `~/.cognee/logs/` (rotated by
 cognee, ten files kept); `bootstrap.log` holds only the plugin's bootstrap
 worker output, and `server-console.log` the server's console output, rotated at
 the same cap (the previous boot, or this boot's earlier output, in
-`server-console.log.1`) — where a boot that failed before the server could open its
+`server-console.log.1`; either is deleted after 7 days without a write) — where a boot that failed before the server could open its
 own log explains itself.
 
 At every SessionStart the plugin also sweeps its own state directory: per-session

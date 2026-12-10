@@ -15,7 +15,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   so the errors of a server that had run for a few minutes were lost. It now rotates
   like the plugin's other logs: past `COGNEE_PLUGIN_LOG_MAX_BYTES` (20 MiB by default)
   it becomes `server-console.log.1`, at the end of a line, and a new file starts, so
-  the two take at most twice the cap.
+  the two take at most twice the cap. Session start deletes either file once nothing
+  has written to it for 7 days.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none. `Plugin Session Started` is sent when a conversation starts, and
   `Plugin Session Ended` when Antigravity exits. They carry the plugin version, the app

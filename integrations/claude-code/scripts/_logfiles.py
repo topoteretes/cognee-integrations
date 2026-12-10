@@ -150,7 +150,9 @@ def append_line(path, text: str, cap: int | None = None) -> bool:
 # previous boot's file to ``.1`` first, so a boot that fails, which prints a few
 # KB, always has its whole output in one of the two. The server never blocks on
 # a full pipe: a file the pump cannot write is dropped and the pipe still
-# drained. Two generations bound the capture at ``2 * cap``.
+# drained. Two generations bound the capture at ``2 * cap``. A capture left a
+# week without a write is deleted by the SessionStart sweep; a pump whose file
+# was deleted starts a new one.
 #
 # It used to keep only the first megabyte of each boot and discard the rest, so
 # the errors of a server that had run for a few minutes were lost; the inspector
@@ -188,6 +190,13 @@ while True:
     if not chunk:
         break
     try:
+        if out is not None and not os.path.exists(path):
+            # Deleted while open (the SessionStart sweep removes a capture left
+            # a week without a write): start a new file rather than write into
+            # one nobody can read.
+            out.close()
+            out = fresh(keep_old=False)
+            written = 0
         while chunk and out is not None:
             room = cap - written
             if cap <= 0 or len(chunk) <= room:

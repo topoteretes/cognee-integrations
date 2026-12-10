@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -203,6 +204,24 @@ def test_console_capture_drains_the_pipe_when_it_cannot_write(lf, tmp_path):
         assert not (folder / "server-console.log").exists()
     finally:
         folder.chmod(0o700)
+
+
+def test_console_capture_starts_a_new_file_when_its_file_is_deleted(lf, tmp_path):
+    """The SessionStart sweep deletes a capture left a week without a write. A
+    pump still running then writes into a new file, not into the deleted one."""
+    log = tmp_path / "server-console.log"
+    pump = lf.start_console_capture(log, cap=0)
+    pump.stdin.write(b"before\n")
+    pump.stdin.flush()
+    deadline = time.time() + 10
+    while not (log.exists() and log.read_bytes() == b"before\n"):
+        assert time.time() < deadline, "the pump wrote nothing"
+        time.sleep(0.05)
+    log.unlink()
+    pump.stdin.write(b"after\n")
+    pump.stdin.close()
+    assert pump.wait(timeout=10) == 0
+    assert log.read_bytes() == b"after\n"
 
 
 def test_console_capture_rotates_the_previous_boot(lf, tmp_path):

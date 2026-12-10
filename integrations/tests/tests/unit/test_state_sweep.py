@@ -223,6 +223,19 @@ def test_oversized_logs_are_rotated_even_when_no_writer_touches_them(pc, monkeyp
     assert small.exists()
 
 
+def test_server_console_logs_go_a_week_after_their_last_write(pc):
+    """SDK-2024: the server's console capture keeps all its output now (up to twice
+    the log cap), so a capture an old server left behind is deleted after a week
+    without a write. A recent one, and other logs of any age, stay."""
+    old = _write(pc._PLUGIN_DIR / "server-console.log.1", {}, 8 * DAY)
+    current = _write(pc._PLUGIN_DIR / "server-console.log", {}, 1 * DAY)
+    quiet = _write(pc._PLUGIN_DIR / "watcher.log", {}, 30 * DAY)
+    counts = pc.sweep_stale_state()
+    assert counts["old_server_logs"] == 1
+    assert not old.exists()
+    assert current.exists() and quiet.exists()
+
+
 def test_sweep_never_touches_other_plugins_state(pc, suite, temp_home):
     """Shared root: another plugin's subdir is not this sweep's to clean."""
     from utils.suites import plugin_root
