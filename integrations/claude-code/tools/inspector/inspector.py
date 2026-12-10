@@ -3,7 +3,8 @@
 
 A development tool, not part of the plugin's hooks. Read-only: it reads the
 Claude Code plugin's hook event log and the Cognee server's log, and asks the
-server for its pipeline/operation runs (improve stages included). It changes
+server for its pipeline/operation runs (improve stages included, and the coding
+lessons an improve run stored and rejected, on a server that sends them). It changes
 nothing, sends requests only to the Cognee server the plugin already uses, and
 binds to 127.0.0.1.
 
@@ -667,6 +668,46 @@ def _open_with_key(request: urllib.request.Request, timeout: float):
     return _KEYED_OPENER.open(request, timeout=timeout)
 
 
+def _run_lessons(value) -> dict | None:
+    """The coding lessons an improve run stored and rejected, from the run's
+    ``lessons`` (cognee #7094): ``{"stored": [{session_id, data_id, statement,
+    lesson_type}], "rejected": [{session_id, statement, reason}]}``.
+
+    None from a server that does not send the field, and for a run that did not
+    distill in coding mode (the server sends null).
+    """
+    if not isinstance(value, dict):
+        return None
+
+    def items(key: str) -> list[dict]:
+        listed = value.get(key)
+        if not isinstance(listed, list):
+            return []
+        return [item for item in listed if isinstance(item, dict)]
+
+    def session(item: dict) -> str:
+        return str(item.get("session_id") or "").replace("claude_", "")
+
+    return {
+        "stored": [
+            {
+                "type": str(item.get("lesson_type") or ""),
+                "text": str(item.get("statement") or ""),
+                "session": session(item),
+            }
+            for item in items("stored")
+        ],
+        "rejected": [
+            {
+                "reason": str(item.get("reason") or ""),
+                "text": str(item.get("statement") or ""),
+                "session": session(item),
+            }
+            for item in items("rejected")
+        ],
+    }
+
+
 def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], str]:
     """One page of the server's runs, newest first, as rows; and an error, if any."""
     try:
@@ -708,6 +749,29 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
             run.get("id")
             or f"{ts}.{fraction}|{name}|{run.get('dataset_name')}|{','.join(map(str, sessions))}"
         )
+        detail = {
+            key: run.get(key)
+            for key in (
+                "id",
+                "kind",
+                "dataset_name",
+                "origin",
+                "started_at",
+                "ended_at",
+                "tokens_in",
+                "tokens_out",
+                "error_class",
+                "error_message",
+                "session_ids",
+            )
+            if run.get(key) not in (None, "", [])
+        }
+        # An improve run in coding mode: the lessons it stored and rejected. The
+        # details column counts them; the expanded row lists them.
+        lessons = _run_lessons(run.get("lessons"))
+        if lessons is not None:
+            detail["lessons stored"] = len(lessons["stored"])
+            detail["lessons rejected"] = len(lessons["rejected"])
         rows.append(
             {
                 "ts": ts,
@@ -718,24 +782,9 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
                 "title": f"{name}: {status}"
                 + (f" ({run.get('dataset_name')})" if run.get("dataset_name") else ""),
                 "session": str(sessions[0]).replace("claude_", "") if sessions else "",
-                "detail": {
-                    key: run.get(key)
-                    for key in (
-                        "id",
-                        "kind",
-                        "dataset_name",
-                        "origin",
-                        "started_at",
-                        "ended_at",
-                        "tokens_in",
-                        "tokens_out",
-                        "error_class",
-                        "error_message",
-                        "session_ids",
-                    )
-                    if run.get(key) not in (None, "", [])
-                },
+                "detail": detail,
                 "stages": stages if isinstance(stages, list) else None,
+                "run_lessons": lessons,
                 "enola_failed": enola_failed,
                 # Which enola failure it was, from the message; the run's
                 # duration comes from its started_at and ended_at.

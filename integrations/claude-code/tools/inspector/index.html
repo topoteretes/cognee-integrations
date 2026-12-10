@@ -85,6 +85,7 @@
   .lessons li { color: #cfd4dc; font-size: 13px; padding: 2px 0 2px 14px; text-indent: -14px; }
   .lessons li::before { content: "\21B3\00a0"; color: var(--dim); }
   .lessons .kind { color: var(--dim); font-size: 12px; margin-right: 6px; }
+  .lessons li.rejected { color: var(--dim); }
   .empty { color: var(--dim); padding: 30px 6px; }
   /* Live controls left, paging centred, where the page is right. */
   .nav { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center;
@@ -232,6 +233,14 @@ function render() {
       if (e.stages) {
         html += `<table class="stages">` + e.stages.map(s =>
           `<tr><td class="name">${esc(s.stage)}</td><td class="s-${esc(s.status)}">${esc(s.status)}</td><td>${esc(s.reason || "")}</td><td>${esc(JSON.stringify(s.counts || ""))}</td><td>${s.duration_ms != null ? esc(s.duration_ms) + " ms" : ""}</td><td>${esc(s.error || "")}</td></tr>`).join("") + `</table>`;
+      }
+      // An improve run in coding mode: the lessons it stored, then those the gate rejected.
+      const rl = e.run_lessons;
+      if (rl && (rl.stored.length || rl.rejected.length)) {
+        html += `<ul class="lessons">`
+          + rl.stored.map(l => `<li><span class="kind">${esc(l.type || "stored")}</span>${esc(l.text)}</li>`).join("")
+          + rl.rejected.map(l => `<li class="rejected"><span class="kind">rejected: ${esc(l.reason || "no reason")}</span>${esc(l.text)}</li>`).join("")
+          + `</ul>`;
       }
       // The text a hook added for Claude reads as text, above the rest of the record.
       const { added_for_claude: added, ...rest } = e.detail || {};

@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -686,6 +687,55 @@ def test_an_improve_run_says_what_started_it(inspector, monkeypatch):
     }
 
 
+def test_an_improve_run_lists_the_lessons_it_stored_and_rejected(inspector, monkeypatch):
+    """cognee #7094 returns the lessons an improve run stored and rejected on its
+    row. The details count them and the run carries them, masked; a run of a server
+    without the field, or one that did not distill in coding mode, has none."""
+    lessons = {
+        "stored": [
+            {
+                "session_id": f"claude_{SESSION}",
+                "data_id": "d1",
+                "statement": "Run `uv sync` before the tests, because the lock file pins them.",
+                "lesson_type": "pitfall",
+            }
+        ],
+        "rejected": [
+            {"session_id": f"claude_{SESSION}", "statement": "Solution: retry.", "reason": "x"},
+            {"session_id": "s2", "statement": f"Use {VENDOR_KEY}.", "reason": "names_nothing"},
+            "not a lesson",
+        ],
+    }
+    runs = [
+        {"id": "a", "operation_name": "improve", "outcome": "succeeded", "lessons": lessons},
+        {"id": "b", "operation_name": "improve", "outcome": "succeeded", "lessons": None},
+        {"id": "c", "operation_name": "improve", "outcome": "succeeded"},
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    rows = {row["detail"]["id"]: row for row in inspector.snapshot()["events"]}
+
+    coding = rows["a"]
+    assert coding["level"] == "info"
+    assert coding["detail"]["lessons stored"] == 1
+    assert coding["detail"]["lessons rejected"] == 2
+    assert coding["run_lessons"]["stored"] == [
+        {
+            "type": "pitfall",
+            "text": "Run `uv sync` before the tests, because the lock file pins them.",
+            "session": SESSION,
+        }
+    ]
+    rejected = coding["run_lessons"]["rejected"]
+    assert [(lesson["reason"], lesson["session"]) for lesson in rejected] == [
+        ("x", SESSION),
+        ("names_nothing", "s2"),
+    ]
+    assert VENDOR_KEY not in json.dumps(rejected)
+    for plain in (rows["b"], rows["c"]):
+        assert plain["run_lessons"] is None
+        assert "lessons stored" not in plain["detail"]
+
+
 def test_the_page_carries_the_plugins_capture_backlog(inspector):
     assert inspector.snapshot()["backlog"] == {"pending": 0, "oldest_age_seconds": None}
     inspector.capture_backlog = lambda: {"pending": 3, "oldest_age_seconds": 7200.0}
@@ -1319,3 +1369,93 @@ def test_failures_are_errors_and_routine_events_are_named_exactly(inspector):
     assert rows.get(22) is None  # routine, and not an error
     everything = {row["pid"]: row for row in inspector.events()["events"]}
     assert everything[22]["level"] == "info"
+
+
+def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, monkeypatch, tmp_path):
+    """SDK-2024: while the page is open and used, no file of the plugin changes and
+    the server gets no request that writes. The page is loaded, refreshed, paged
+    back to its oldest row and filtered through the real handler; every request the
+    inspector sends the server is recorded."""
+    import http.client
+
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 4)
+    _write_backlog(tmp_path)
+    inspector.LESSON_CACHE.mkdir()
+    (inspector.LESSON_CACHE / "l1.txt").write_text("Lesson-Type: pitfall\n\nRun the tests.\n")
+    inspector.HOOK_LOG.write_text(
+        _events(10)
+        + _hook("coding_prompt_lessons", {"lesson_ids": ["l1"]}, ts="2026-11-28T10:01:00+00:00")
+        + "\n"
+    )
+    inspector.SERVER_LOG.write_text("2026-11-28 10:00:05 [error] boom\n")
+    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
+    sent = []
+
+    class Reply:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    def keyed(request, timeout=None):
+        sent.append((request.get_method(), request.full_url.split("?")[0]))
+        return Reply([{"id": "r", "operation_name": "improve", "outcome": "succeeded"}])
+
+    def plain(url, timeout=None):
+        # urlopen sends a bare URL as GET, and a Request by its own method.
+        method = url.get_method() if hasattr(url, "get_method") else "GET"
+        sent.append((method, str(getattr(url, "full_url", url))))
+        return Reply({"status": "ready"})
+
+    monkeypatch.setattr(inspector, "_open_with_key", keyed)
+    monkeypatch.setattr(inspector.urllib.request, "urlopen", plain)
+    before = _file_states(tmp_path)
+
+    server = _serve(inspector.Handler)
+    port = server.server_address[1]
+    host = {"Host": f"127.0.0.1:{port}"}
+
+    def fetch(path: str, method: str = "GET"):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request(method, path, headers=host)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    try:
+        assert fetch("/")[0] == 200
+        for _refresh in range(3):
+            assert fetch("/api/status")[0] == 200
+            status, body = fetch("/api/events")
+            assert status == 200
+        page, pages = json.loads(body), 1
+        while page["page"]["older"]:
+            cursor = urllib.parse.quote(json.dumps(page["page"]["older"]))
+            status, body = fetch(f"/api/events?before={cursor}")
+            assert status == 200
+            page, pages = json.loads(body), pages + 1
+        assert pages > 1
+        for query in ("errors=1", f"session={SESSION}", "late=1", "q=boom", "src=run"):
+            assert fetch(f"/api/events?{query}")[0] == 200
+        # The page answers nothing but GET.
+        assert fetch("/api/events", "POST")[0] == 501
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert _file_states(tmp_path) == before
+    assert sent, "the inspector asked the server nothing"
+    assert {method for method, _url in sent} == {"GET"}
+    assert {url.removeprefix(inspector.SERVER) for _method, url in sent} <= {
+        "/health",
+        "/api/v1/activity/pipeline-runs",
+    }

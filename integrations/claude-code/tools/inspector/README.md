@@ -15,7 +15,7 @@ It merges five sources:
 |---|---|---|
 | Hook runs | which hook fired (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd), with which script, for how long and how it ended, the line the user was shown and the text added for Claude | the `hook_run` records in `~/.cognee-plugin/claude-code/hook.log` (see below) |
 | Plugin events | every event the plugin logs (prompt, recall, capture, lessons, review) | `~/.cognee-plugin/claude-code/hook.log` |
-| Server runs | pipeline and operation runs; an improve run expands to its stages and says what started it | `GET /api/v1/activity/pipeline-runs`, and the plugin's `improve_fired` events |
+| Server runs | pipeline and operation runs; an improve run expands to its stages and the lessons it stored and rejected, and says what started it | `GET /api/v1/activity/pipeline-runs`, and the plugin's `improve_fired` events |
 | enola | each enola command the server ran, and each code-graph question the plugin asked on a file read, with the time the answer took | the server log, and the `file_context_*` events in `hook.log` |
 | Server log | improve, distillation and code-graph lines, and errors | the server log |
 
@@ -56,6 +56,12 @@ An improve run shows what started it ("started by final", or "auto" with its rea
 from the plugin's `improve_fired` event. The run and the event share no id: an event
 goes to the latest improve run of its session that started at or before it, so two
 improves of one session close together can be matched wrongly.
+
+An improve run that distilled in coding mode also says how many lessons it stored and
+how many the server's quality gate rejected. Click the run to list them: each stored
+lesson with its type, and each rejected one with the gate's reason (for example
+`names_nothing` or `not_an_instruction`). The run keeps the level of its own outcome: a
+rejection is the gate doing its job, so "Errors only" does not show it.
 
 A server error is one row even though the server logs it several times (each layer that
 re-raises it logs it, then the traceback): error lines within two seconds of each other
@@ -133,6 +139,11 @@ a notice, if there is one); if the plugin rewords the line, the row has no count
 - It keeps what it read in memory: about 1 KB per plugin event, so a full 20 MB
   `hook.log` and its `.1` copy take a few hundred MB.
 - Improve stages appear only on a server that stores them on the run row.
+- The lessons of an improve run need a server that returns `lessons` on its improve
+  runs (cognee #7094). A lesson's text stays on the run after `forget()` removes the
+  lesson, so the page still lists it.
+- The lessons written after `cognify()` (a `first_lessons` run) are not listed: the
+  server does not put them on the run row yet. The run itself is a plain row.
 - The reason for an enola failure needs a server that returns `error_message` on its
   runs; an older one shows only that enola failed.
 - The backlog is read from `~/.cognee-plugin/claude-code/`; `INSPECTOR_HOOK_LOG` does not move it.
