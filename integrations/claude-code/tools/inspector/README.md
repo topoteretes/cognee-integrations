@@ -58,9 +58,11 @@ goes to the latest improve run of its session that started at or before it, so t
 improves of one session close together can be matched wrongly.
 
 An improve run that distilled in coding mode also says how many lessons it stored and
-how many the server's quality gate rejected. Click the run to list them: each stored
-lesson with its type, and each rejected one with the gate's reason (for example
-`names_nothing` or `not_an_instruction`). The run keeps the level of its own outcome: a
+how many the server's quality gate rejected, and so does a `first_lessons` run (the
+lessons the server writes from a repository's `CLAUDE.md`, `AGENTS.md` and READMEs after
+`cognify()`). Click the run to list them: each stored lesson with its type (a first
+lesson also with the file it was written from), and each rejected one with the gate's
+reason (for example `names_nothing` or `not_an_instruction`). The run keeps the level of its own outcome: a
 rejection is the gate doing its job, so "Errors only" does not show it.
 
 A server error is one row even though the server logs it several times (each layer that
@@ -139,11 +141,11 @@ a notice, if there is one); if the plugin rewords the line, the row has no count
 - It keeps what it read in memory: about 1 KB per plugin event, so a full 20 MB
   `hook.log` and its `.1` copy take a few hundred MB.
 - Improve stages appear only on a server that stores them on the run row.
-- The lessons of an improve run need a server that returns `lessons` on its improve
-  runs (cognee #7094). A lesson's text stays on the run after `forget()` removes the
-  lesson, so the page still lists it.
-- The lessons written after `cognify()` (a `first_lessons` run) are not listed: the
-  server does not put them on the run row yet. The run itself is a plain row.
+- The lessons of a run need a server that returns `lessons` on its improve and
+  `first_lessons` runs (cognee #7094). A lesson's text stays on the run after
+  `forget()` removes the lesson, so the page still lists it.
+- A `first_lessons` run that wrote nothing does not say why (a repository cloned from a
+  URL, no LLM, enola unavailable): the server keeps the reason but does not return it.
 - Server errors come only from the first megabyte of each server start. The default
   server log, `server-console.log`, is the server's console output as the plugin keeps
   it: the first 1 MiB of each start (the previous start in `.1`), which a busy server

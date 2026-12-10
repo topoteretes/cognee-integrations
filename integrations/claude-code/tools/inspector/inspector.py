@@ -669,12 +669,15 @@ def _open_with_key(request: urllib.request.Request, timeout: float):
 
 
 def _run_lessons(value) -> dict | None:
-    """The coding lessons an improve run stored and rejected, from the run's
-    ``lessons`` (cognee #7094): ``{"stored": [{session_id, data_id, statement,
-    lesson_type}], "rejected": [{session_id, statement, reason}]}``.
+    """The coding lessons a run stored and rejected, from the run's ``lessons``
+    (cognee #7094). An improve run sends ``{"stored": [{session_id, data_id,
+    statement, lesson_type}], "rejected": [{session_id, statement, reason}]}``; a
+    ``first_lessons`` run, the lessons written from a repository's Markdown files
+    after ``cognify()``, sends ``source_file`` instead of ``session_id``.
 
-    None from a server that does not send the field, and for a run that did not
-    distill in coding mode (the server sends null).
+    None from a server that does not send the field, for an improve run that did not
+    distill in coding mode and for a first-lessons run that was skipped (the server
+    sends null).
     """
     if not isinstance(value, dict):
         return None
@@ -694,6 +697,7 @@ def _run_lessons(value) -> dict | None:
                 "type": str(item.get("lesson_type") or ""),
                 "text": str(item.get("statement") or ""),
                 "session": session(item),
+                "source": str(item.get("source_file") or ""),
             }
             for item in items("stored")
         ],
@@ -766,8 +770,9 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
             )
             if run.get(key) not in (None, "", [])
         }
-        # An improve run in coding mode: the lessons it stored and rejected. The
-        # details column counts them; the expanded row lists them.
+        # An improve run in coding mode, or a first-lessons run: the lessons it
+        # stored and rejected. The details column counts them; the expanded row
+        # lists them.
         lessons = _run_lessons(run.get("lessons"))
         if lessons is not None:
             detail["lessons stored"] = len(lessons["stored"])

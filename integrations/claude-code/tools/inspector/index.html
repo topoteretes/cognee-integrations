@@ -234,11 +234,12 @@ function render() {
         html += `<table class="stages">` + e.stages.map(s =>
           `<tr><td class="name">${esc(s.stage)}</td><td class="s-${esc(s.status)}">${esc(s.status)}</td><td>${esc(s.reason || "")}</td><td>${esc(JSON.stringify(s.counts || ""))}</td><td>${s.duration_ms != null ? esc(s.duration_ms) + " ms" : ""}</td><td>${esc(s.error || "")}</td></tr>`).join("") + `</table>`;
       }
-      // An improve run in coding mode: the lessons it stored, then those the gate rejected.
+      // An improve run in coding mode, or a first-lessons run: the lessons it stored
+      // (a first lesson with the file it was written from), then those the gate rejected.
       const rl = e.run_lessons;
       if (rl && (rl.stored.length || rl.rejected.length)) {
         html += `<ul class="lessons">`
-          + rl.stored.map(l => `<li><span class="kind">${esc(l.type || "stored")}</span>${esc(l.text)}</li>`).join("")
+          + rl.stored.map(l => `<li><span class="kind">${esc(l.type || "stored")}</span>${esc(l.text)}${l.source ? ` <span class="kind">from ${esc(l.source)}</span>` : ""}</li>`).join("")
           + rl.rejected.map(l => `<li class="rejected"><span class="kind">rejected: ${esc(l.reason || "no reason")}</span>${esc(l.text)}</li>`).join("")
           + `</ul>`;
       }

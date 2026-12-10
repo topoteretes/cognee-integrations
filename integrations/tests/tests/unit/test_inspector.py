@@ -723,6 +723,7 @@ def test_an_improve_run_lists_the_lessons_it_stored_and_rejected(inspector, monk
             "type": "pitfall",
             "text": "Run `uv sync` before the tests, because the lock file pins them.",
             "session": SESSION,
+            "source": "",
         }
     ]
     rejected = coding["run_lessons"]["rejected"]
@@ -734,6 +735,47 @@ def test_an_improve_run_lists_the_lessons_it_stored_and_rejected(inspector, monk
     for plain in (rows["b"], rows["c"]):
         assert plain["run_lessons"] is None
         assert "lessons stored" not in plain["detail"]
+
+
+def test_a_first_lessons_run_lists_its_lessons_with_their_file(inspector, monkeypatch):
+    """cognee #7094 returns the lessons written after cognify() on their own
+    ``first_lessons`` run: each stored one names the Markdown file it came from and
+    no session. A skipped run sends null and lists none."""
+    lessons = {
+        "stored": [
+            {
+                "data_id": "d1",
+                "statement": "Run `make lint` before a commit, because CI runs it.",
+                "lesson_type": "convention",
+                "source_file": "CLAUDE.md",
+            }
+        ],
+        "rejected": [{"statement": "The shop sells things.", "reason": "names_nothing"}],
+    }
+    runs = [
+        {"id": "f", "operation_name": "first_lessons", "outcome": "succeeded", "lessons": lessons},
+        {"id": "s", "operation_name": "first_lessons", "outcome": "succeeded", "lessons": None},
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    rows = {row["detail"]["id"]: row for row in inspector.snapshot()["events"]}
+
+    first = rows["f"]
+    assert first["title"].startswith("first_lessons: succeeded")
+    assert first["detail"]["lessons stored"] == 1
+    assert first["detail"]["lessons rejected"] == 1
+    assert first["run_lessons"] == {
+        "stored": [
+            {
+                "type": "convention",
+                "text": "Run `make lint` before a commit, because CI runs it.",
+                "session": "",
+                "source": "CLAUDE.md",
+            }
+        ],
+        "rejected": [{"reason": "names_nothing", "text": "The shop sells things.", "session": ""}],
+    }
+    assert rows["s"]["run_lessons"] is None
+    assert "lessons stored" not in rows["s"]["detail"]
 
 
 def test_the_page_carries_the_plugins_capture_backlog(inspector):
