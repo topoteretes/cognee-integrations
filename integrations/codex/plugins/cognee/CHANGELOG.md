@@ -24,6 +24,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and its warm-up while the rest of coding memory keeps running.
 
 ### Changed
+- **`server-console.log` keeps all of the local server's console output (SDK-2024).**
+  It used to keep only the first megabyte of each server start and discard the rest,
+  so the errors of a server that had run for a few minutes were lost. It now rotates
+  like the plugin's other logs: past `COGNEE_PLUGIN_LOG_MAX_BYTES` (20 MiB by default)
+  it becomes `server-console.log.1`, at the end of a line, and a new file starts, so
+  the two take at most twice the cap.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none. `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin

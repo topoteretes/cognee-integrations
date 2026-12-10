@@ -14,6 +14,8 @@ keeps them that way.
 from __future__ import annotations
 
 import json
+import os
+import sys
 
 import pytest
 
@@ -147,13 +149,60 @@ def _pump_and_wait(lf, path, payload: bytes, cap: int):
     assert pump.wait(timeout=10) == 0
 
 
-def test_console_capture_keeps_the_head_and_discards_the_rest(lf, tmp_path):
+def test_console_capture_keeps_all_output_and_rotates_at_a_line_end(lf, tmp_path):
+    """SDK-2024: the capture keeps everything the server prints, not only its first
+    megabyte. Past the cap the file becomes ``.1`` at the end of a line, and the
+    next line starts the new file."""
     log = tmp_path / "server-console.log"
-    _pump_and_wait(lf, log, b"A" * 100 + b"B" * 5000, cap=100)
-    text = log.read_text(encoding="utf-8")
-    assert text.startswith("A" * 100)
-    assert "B" not in text
-    assert "capture cap reached" in text
+    lines = [f"line {i:03d}\n".encode() for i in range(60)]
+    _pump_and_wait(lf, log, b"".join(lines), cap=300)
+    rotated = (tmp_path / "server-console.log.1").read_bytes()
+    current = log.read_bytes()
+    assert current and rotated.endswith(b"\n")
+    # The newest lines are kept whole, in order, at the end of the two files.
+    kept = (rotated + current).splitlines(keepends=True)
+    assert kept == lines[-len(kept) :]
+    assert current.endswith(lines[-1])
+    assert len(current) <= 300 and len(rotated) <= 300
+
+
+def test_console_capture_rotates_by_the_plugins_log_cap(lf, tmp_path, monkeypatch):
+    """Without a cap the pump takes the plugin's log cap (COGNEE_PLUGIN_LOG_MAX_BYTES,
+    20 MiB by default); 0 never rotates."""
+    log = tmp_path / "server-console.log"
+    monkeypatch.setenv(lf.MAX_BYTES_ENV, "100")
+    pump = lf.start_console_capture(log)
+    for i in range(30):
+        pump.stdin.write(f"line {i:03d}\n".encode())
+        pump.stdin.flush()
+    pump.stdin.close()
+    assert pump.wait(timeout=10) == 0
+    assert (tmp_path / "server-console.log.1").exists()
+
+    other = tmp_path / "unbounded.log"
+    _pump_and_wait(lf, other, b"x\n" * 5000, cap=0)
+    assert other.read_bytes() == b"x\n" * 5000
+    assert not (tmp_path / "unbounded.log.1").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs a folder its owner cannot write"
+)
+def test_console_capture_drains_the_pipe_when_it_cannot_write(lf, tmp_path):
+    """A capture file that cannot be opened must not stop the server: the pump
+    still reads the pipe to its end, so the server never blocks on it."""
+    folder = tmp_path / "read-only"
+    folder.mkdir()
+    folder.chmod(0o500)
+    try:
+        pump = lf.start_console_capture(folder / "server-console.log", cap=100)
+        assert pump is not None
+        pump.stdin.write(b"y\n" * 150_000)
+        pump.stdin.close()
+        assert pump.wait(timeout=10) == 0
+        assert not (folder / "server-console.log").exists()
+    finally:
+        folder.chmod(0o700)
 
 
 def test_console_capture_rotates_the_previous_boot(lf, tmp_path):

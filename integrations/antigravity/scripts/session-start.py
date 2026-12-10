@@ -864,8 +864,8 @@ def _ensure_local_server_running(
         # server printed for as long as it ran), but it must not vanish either:
         # a boot that dies before cognee opens its own log (import error,
         # broken venv, port bind) explains itself only on stderr. So it goes to
-        # a capture pump that keeps the first megabyte of each boot in
-        # server-console.log (previous boot in .1) and discards the rest.
+        # a capture pump that writes it all to server-console.log and rotates
+        # it at the plugin's log cap (previous boot or earlier output in .1).
         console_log = _STATE_DIR / "server-console.log"
         pump = _start_console_capture(console_log)
         if pump is None:

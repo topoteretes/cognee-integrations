@@ -144,24 +144,41 @@ def append_line(path, text: str, cap: int | None = None) -> bool:
 # log; sending it to /dev/null lost the one thing that matters — the traceback
 # from a boot that never got as far as opening its own log (import error,
 # broken venv, port already bound). So the child writes into a pipe read by
-# this pump: a detached, stdlib-only process that copies the first ``cap``
-# bytes of each boot to ``server-console.log`` (the previous boot's capture is
-# kept as ``.1``), then keeps draining the pipe and discards the rest until the
-# child exits. The server never blocks on a full pipe, and the file is bounded
-# by construction.
-
-#: Default capture per boot. Every boot failure ever seen fit in a few KB; a
-#: healthy boot's chatter fills this in minutes and is then discarded.
-SERVER_CONSOLE_CAP_BYTES = 1024 * 1024
+# this pump: a detached, stdlib-only process that writes everything to
+# ``server-console.log`` and rotates it like every other plugin log: past the
+# cap it becomes ``.1`` (at a line end) and a new file starts. A boot moves the
+# previous boot's file to ``.1`` first, so a boot that fails, which prints a few
+# KB, always has its whole output in one of the two. The server never blocks on
+# a full pipe: a file the pump cannot write is dropped and the pipe still
+# drained. Two generations bound the capture at ``2 * cap``.
+#
+# It used to keep only the first megabyte of each boot and discard the rest, so
+# the errors of a server that had run for a few minutes were lost; the inspector
+# (SDK-2024) reads this file for them.
 
 _CONSOLE_PUMP_SOURCE = r"""
 import os, sys
 path, cap = sys.argv[1], int(sys.argv[2])
-try:
-    os.replace(path, path + ".1")
-except OSError:
-    pass
-out = open(path, "ab")
+
+
+def fresh(keep_old):
+    # The previous file becomes .1; when it cannot be moved it is emptied, so
+    # the capture stays bounded. None when no file can be opened at all.
+    try:
+        os.replace(path, path + ".1")
+    except OSError:
+        if not keep_old:
+            try:
+                return open(path, "wb")
+            except OSError:
+                return None
+    try:
+        return open(path, "ab")
+    except OSError:
+        return None
+
+
+out = fresh(keep_old=True)
 written = 0
 while True:
     try:
@@ -170,27 +187,44 @@ while True:
         break
     if not chunk:
         break
-    if written < cap:
-        take = chunk[: cap - written]
-        out.write(take)
-        out.flush()
-        written += len(take)
-        if written >= cap:
-            out.write(
-                b"\n[cognee-plugin: console capture cap reached; "
-                b"the rest of this boot's output is discarded]\n"
-            )
+    try:
+        while chunk and out is not None:
+            room = cap - written
+            if cap <= 0 or len(chunk) <= room:
+                out.write(chunk)
+                written += len(chunk)
+                break
+            # Whole lines up to the cap stay in this file; a line longer than the
+            # cap goes whole into a file of its own.
+            cut = chunk.rfind(b"\n", 0, room) + 1
+            if not cut and not written:
+                cut = chunk.find(b"\n") + 1 or len(chunk)
+            out.write(chunk[:cut])
+            written += cut
+            chunk = chunk[cut:]
+            if chunk:
+                out.close()
+                out = fresh(keep_old=False)
+                written = 0
+        if out is not None:
             out.flush()
-out.close()
+    except OSError:
+        # A full disk or a vanished file: stop writing, keep draining.
+        out = None
+if out is not None:
+    out.close()
 """
 
 
-def start_console_capture(path, cap: int = SERVER_CONSOLE_CAP_BYTES):
+def start_console_capture(path, cap: int | None = None):
     """Start the capture pump; returns the ``Popen`` whose ``stdin`` is the sink
     to hand a child as its stdout/stderr, or ``None`` when the pump could not be
     started (callers then fall back to discarding the child's output). Close
     ``pump.stdin`` in the parent once the child holds it, or the pump never
-    sees EOF."""
+    sees EOF.
+
+    ``cap`` is the size at which the file rotates: :func:`max_bytes` by default,
+    ``0`` never rotates. Only a single line longer than the cap makes a file larger."""
     import subprocess
     import sys
 
@@ -198,7 +232,13 @@ def start_console_capture(path, cap: int = SERVER_CONSOLE_CAP_BYTES):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         return subprocess.Popen(
-            [sys.executable, "-c", _CONSOLE_PUMP_SOURCE, str(path), str(int(cap))],
+            [
+                sys.executable,
+                "-c",
+                _CONSOLE_PUMP_SOURCE,
+                str(path),
+                str(max_bytes() if cap is None else max(0, int(cap))),
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
