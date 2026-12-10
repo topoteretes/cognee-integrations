@@ -100,9 +100,13 @@ def test_off_when_nothing_indexes_the_checkout_here(cg, repo, monkeypatch):
 def test_off_for_a_repository_the_user_said_never_to_index(cg, repo):
     # "Not indexed" reads as something left to do. The user already said no, on this
     # kind of server only: a hosted server is another question.
+    noted_before = cg.code_index_base(str(repo), service_url=LOCAL)
+    assert cg.code_index_status(noted_before) == "not_indexed"
     cg.record_declined(str(repo), True)
     assert cg.code_index_base(str(repo), service_url=LOCAL)["status"] == "off"
     assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "not_indexed"
+    # The answer counts in the session that asked, whose note was written before it.
+    assert cg.code_index_status(noted_before) == "off"
 
 
 def test_nothing_outside_a_repository(cg, tmp_path):

@@ -1724,7 +1724,8 @@ def code_index_status(base: dict, now: float | None = None) -> str:
 
     "on"; "indexing" or "refreshing" while a first or a later run the server took
     has not said how it ended (for ``_PENDING_SHOWN_SECONDS``); else the fallback
-    that ``code_index_base`` recorded ("off" or "not_indexed"); "" with no checkout.
+    that ``code_index_base`` recorded ("off" or "not_indexed"), or "off" once the
+    user said never to index the checkout; "" with no checkout.
     """
     root = str((base or {}).get("root") or "")
     if not root:
@@ -1737,7 +1738,13 @@ def code_index_status(base: dict, now: float | None = None) -> str:
             return "indexing" if pending.get("first") else "refreshing"
     if state and not pending.get("first"):
         return "on"
-    return str(base.get("status") or "")
+    fallback = str(base.get("status") or "")
+    # The fallback was noted at session start. A "never" the user gave since then
+    # counts at once: "not indexed" would read as something still to do.
+    server = str(base.get("server") or "")
+    if fallback == "not_indexed" and is_declined(root, service_is_local(server)):
+        return "off"
+    return fallback
 
 
 def decline_repo(cwd, *, service_url="", is_local_server=None) -> dict:
