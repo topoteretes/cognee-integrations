@@ -214,11 +214,18 @@ def test_a_session_from_before_the_remote_tag_reads_lessons_and_recall_alike(
             calls.append((path, payload)) or (OPENAPI if path == "/openapi.json" else [])
         ),
     )
+    logged = []
+    monkeypatch.setattr(
+        common, "hook_log", lambda event, detail=None: logged.append((event, detail))
+    )
     pm.begin("primary", "s", str(repo))
     pm.prepare("primary", "s")
     old = pm._project_identity.path_tag(str(repo.resolve()))
     new = pm.project_tag(str(repo), "auto")
     assert new != old
+    # The log says which name the session got and from what.
+    chosen = [detail for event, detail in logged if event == "project_tag_chosen"]
+    assert chosen == [{"tag": new, "source": "remote:origin", "read_tags": 2}]
 
     # The state as a session from before wrote it: the path tag, and no tags to read with.
     path = pm._path("primary", "s")

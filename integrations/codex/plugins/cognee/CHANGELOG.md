@@ -21,7 +21,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   earlier lessons stay with the folder that stored them, and worktrees share what is
   stored from now on. A session resumed from before reads its lessons and its graph
   recall with the same tags. Without a usable remote the tag is the one of the
-  checkout's path, also for a session opened in a subfolder. `_project_identity.py` gives the project (key, name, tag,
+  checkout's path, also for a session opened in a subfolder. Session start logs which
+  tag it chose and from what (`project.tag_chosen`). `_project_identity.py` gives the project (key, name, tag,
   tags to read) and the checkout for the hooks to come.
 - **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
   `hook_run` line per run: the hook, when it started (to the millisecond) and how long

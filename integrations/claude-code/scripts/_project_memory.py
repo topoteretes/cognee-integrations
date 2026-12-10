@@ -25,16 +25,27 @@ def resolve_project_tags(cwd: str, setting: str) -> tuple:
     checkout's and, from a subfolder, the folder's. So lessons stored before
     still count.
     """
+    found = _resolve_project(cwd, setting)
+    return found["tag"], found["read_tags"]
+
+
+def _resolve_project(cwd: str, setting: str) -> dict:
+    """``{"tag", "read_tags", "source"}``: ``resolve_project_tags``, and where the tag is from.
+
+    ``source`` is "setting" for a fixed tag, else what named the project:
+    "remote:<name>" or "path" (``_project_identity``); "" when the setting is off.
+    """
     if _is_setting_off(setting):
-        return "", []
+        return {"tag": "", "read_tags": [], "source": ""}
     if setting.lower() != "auto":
         if len(setting) > 200 or not setting.strip():
             raise ValueError("Project node set must contain 1–200 characters")
-        return setting.strip(), [setting.strip()]
+        return {"tag": setting.strip(), "read_tags": [setting.strip()], "source": "setting"}
     found = _project_identity.identify_project_and_checkout(cwd)
     tags = list(found["read_tags"])
     folder = _project_identity.path_tag(cwd)
-    return found["tag"], tags + ([folder] if folder not in tags else [])
+    tags += [folder] if folder not in tags else []
+    return {"tag": found["tag"], "read_tags": tags, "source": found["source"]}
 
 
 def project_tag(cwd: str, setting: str) -> str:
@@ -85,7 +96,7 @@ def _identity() -> str:
 
 
 def begin(dataset: str, session_id: str, cwd: str) -> None:
-    from _plugin_common import _load_json_file, _write_json_file
+    from _plugin_common import _load_json_file, _write_json_file, hook_log
 
     setting = os.environ.get("COGNEE_PROJECT_NODE_SET", "")
     companion = os.environ.get("COGNEE_SESSION_COMPANION_DATASET", "").lower() in (
@@ -113,9 +124,16 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
                 cwd = git_root(cwd) or cwd
         except Exception:
             pass
-    tag, reads = resolve_project_tags(cwd, setting)
+    found = _resolve_project(cwd, setting)
+    tag, reads = found["tag"], found["read_tags"]
     if not tag and not companion:
         return
+    if tag:
+        # Which name the session got, and from what: "path" where a remote was
+        # expected means git did not answer, and the session reads apart from its clones.
+        hook_log(
+            "project_tag_chosen", {"tag": tag, "source": found["source"], "read_tags": len(reads)}
+        )
     _write_json_file(
         path,
         {
