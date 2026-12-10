@@ -1960,13 +1960,13 @@ def project_read_scopes(dataset: str, session_id: str, cwd: str) -> list:
     A lesson keeps the scope of the session that taught it. Since SDK-2022 a
     project is named by its git remote, so a lesson stored before carries its
     checkout's scope by path; session start pins both, and without a pin they are
-    worked out from ``cwd`` (``_project_memory.read_node_sets``).
+    worked out from ``cwd`` (``_project_memory.resolve_read_node_sets``).
     """
     scopes = [project_scope(dataset, session_id, cwd)]
     try:
-        from _project_memory import read_node_sets, route
+        from _project_memory import resolve_read_node_sets, route
 
-        pinned = read_node_sets(route(dataset, session_id), cwd)
+        pinned = resolve_read_node_sets(route(dataset, session_id), cwd)
     except Exception:
         pinned = []
     for scope in pinned:

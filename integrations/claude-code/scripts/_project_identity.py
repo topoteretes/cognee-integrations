@@ -3,7 +3,7 @@
 A project is a repository, named by its git remote, so every worktree and clone
 of it is the same project and shares one set of lessons. A checkout is one
 working copy on this disk, with its own code index, record of reads, and
-branch. ``identify`` gives both:
+branch. ``identify_project_and_checkout`` gives both:
 
 - ``key``: the remote without scheme, credentials, port or ``.git``, lowercased
   (``github.com/topoteretes/cognee-integrations``); the checkout's path when the
@@ -36,7 +36,7 @@ _GIT_TIMEOUT_SECONDS = 2.0
 _SCP_LIKE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")
 
 
-def _tag(label: str, key: str) -> str:
+def _build_project_tag(label: str, key: str) -> str:
     label = re.sub(r"[^a-zA-Z0-9_-]", "-", label)[:60] or "project"
     return "project-" + label + "-" + hashlib.sha256(key.encode()).hexdigest()[:16]
 
@@ -44,10 +44,10 @@ def _tag(label: str, key: str) -> str:
 def path_tag(path: str) -> str:
     """The tag of a folder by its path: every tag before SDK-2022, and the fallback."""
     canonical = str(Path(path).resolve())
-    return _tag(Path(canonical).name, canonical)
+    return _build_project_tag(Path(canonical).name, canonical)
 
 
-def remote_key(url: str) -> str:
+def project_key_from_remote_url(url: str) -> str:
     """A remote URL as one string all its spellings share, or "" for a local remote.
 
     ``git@github.com:acme/app.git``, ``ssh://git@github.com:22/acme/app``
@@ -93,7 +93,7 @@ def _git(cwd: str, *args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def _remote(checkout: str) -> tuple:
+def _find_project_remote(checkout: str) -> tuple:
     """``(name, url)`` of the remote that names the project, or ("", "").
 
     ``COGNEE_PROJECT_REMOTE`` when it is set, and nothing else then. Without it,
@@ -110,12 +110,12 @@ def _remote(checkout: str) -> tuple:
     return (name, url) if url else ("", "")
 
 
-def identify(cwd: str) -> dict:
+def identify_project_and_checkout(cwd: str) -> dict:
     """The project and the checkout of ``cwd``: see the module docstring."""
     root = _git(cwd, "rev-parse", "--show-toplevel")
     checkout = os.path.normpath(root) if root else str(Path(cwd).resolve())
-    remote, url = _remote(checkout) if root else ("", "")
-    key = remote_key(url)
+    remote, url = _find_project_remote(checkout) if root else ("", "")
+    key = project_key_from_remote_url(url)
     legacy = path_tag(checkout)
     if not key:
         name = Path(checkout).name
@@ -128,7 +128,7 @@ def identify(cwd: str) -> dict:
             "source": "path",
         }
     name = key.rsplit("/", 1)[-1]
-    tag = _tag(name, key)
+    tag = _build_project_tag(name, key)
     return {
         "key": key,
         "name": name,

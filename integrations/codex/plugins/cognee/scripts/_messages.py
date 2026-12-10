@@ -8,7 +8,7 @@ text added for the model, and error lines on stderr, use the same prefix. No
 exclamation marks and no capitals for emphasis.
 
 Stdlib only and free of plugin imports. The Claude Code and Codex plugins carry
-identical copies apart from ``SEPARATOR`` and ``WIDTH``.
+identical copies apart from ``SEPARATOR`` and ``QUOTE_WIDTH``.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ PREFIX = "Cognee"
 #: Joins the parts of a line.
 SEPARATOR = " · "
 #: Longest quote of a lesson or finding kept in a line, in characters.
-WIDTH = 80
+QUOTE_WIDTH = 80
 
 
 def _clean(text) -> str:
@@ -41,7 +41,7 @@ def header(title) -> str:
     return "## " + line(title)
 
 
-def quote(text, width: int = WIDTH) -> str:
+def shorten_quote(text, width: int = QUOTE_WIDTH) -> str:
     """``text`` on one line in double quotes, cut at ``width`` characters."""
     flat = _clean(text)
     if len(flat) > width:

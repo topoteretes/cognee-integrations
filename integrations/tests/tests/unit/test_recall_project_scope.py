@@ -230,6 +230,6 @@ def test_a_session_from_before_the_remote_tag_reads_lessons_and_recall_alike(
     _recall(common, ["graph"])
     assert calls[-1][1]["node_name"][:2] == [old, new]
     # The lessons ask the same function (``_coding_memory.project_read_scopes``).
-    assert pm.read_node_sets(pm.route("primary", "s"), str(repo)) == [[new], [old]]
+    assert pm.resolve_read_node_sets(pm.route("primary", "s"), str(repo)) == [[new], [old]]
     pinned = {"read_node_sets": [["project-pinned"]]}
-    assert pm.read_node_sets(pinned, str(repo)) == [["project-pinned"]]
+    assert pm.resolve_read_node_sets(pinned, str(repo)) == [["project-pinned"]]

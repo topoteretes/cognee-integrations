@@ -847,7 +847,7 @@ def _activity_segment(session_id: str, style: str = "") -> str:
     return f" · {style}{shown['text']}{_RESET}" if style else f" · {shown['text']}"
 
 
-#: The status line's words for ``_code_graph.code_index_status``.
+#: The status line's words for ``_code_graph.read_code_index_status``.
 _CODE_INDEX_LABELS = {
     "on": "code index on",
     "off": "code index off",
@@ -871,9 +871,9 @@ def _code_index(session_id: str) -> str:
     if not base.get("root"):
         return ""
     try:
-        from _code_graph import code_index_status
+        from _code_graph import read_code_index_status
 
-        status = code_index_status(base)
+        status = read_code_index_status(base)
     except Exception:
         status = str(base.get("status") or "")
     return _CODE_INDEX_LABELS.get(status, "")

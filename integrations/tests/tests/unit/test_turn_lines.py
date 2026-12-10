@@ -28,7 +28,7 @@ def turn(suite, isolated_modules):
 
 
 def _admit(turn, kind, line="", **kwargs):
-    return turn.admit(SESSION, PROMPT, kind, line or f"Cognee · {kind}", **kwargs)
+    return turn.admit_chat_line(SESSION, PROMPT, kind, line or f"Cognee · {kind}", **kwargs)
 
 
 def _lines(suite, home) -> list[dict]:
@@ -68,22 +68,24 @@ def test_a_type_shows_once_per_turn_and_a_repetition_is_only_counted(turn):
     assert _admit(turn, "lessons_given", count=2)
     assert _admit(turn, "lessons_given") == ""
     assert _admit(turn, "lessons_given") == ""
-    assert turn.end_of_turn(SESSION, PROMPT) == ["Cognee · this turn: 4 lessons given"]
+    assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == [
+        "Cognee · this turn: 4 lessons given"
+    ]
 
 
 def test_each_prompt_is_its_own_turn_and_a_turn_ends_once(turn):
     for kind in ROUTINE[:3]:
         _admit(turn, kind)
-    assert turn.admit(SESSION, "prompt-0002", "read_skipped", "Cognee · next turn")
+    assert turn.admit_chat_line(SESSION, "prompt-0002", "read_skipped", "Cognee · next turn")
     # A line that arrives late for the first turn does not touch the second one.
     assert _admit(turn, "review_started") == ""
-    assert turn.end_of_turn(SESSION, "prompt-0002") == [], "nothing was held back"
-    assert turn.end_of_turn(SESSION, PROMPT) == [
+    assert turn.close_turn_and_collect_lines(SESSION, "prompt-0002") == [], "nothing was held back"
+    assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == [
         "Cognee · this turn: 1 small edit, 1 check approved, 1 repeated read skipped, "
         "1 review started"
     ]
-    assert turn.end_of_turn(SESSION, PROMPT) == []
-    assert turn.end_of_turn(SESSION, "prompt-never-seen") == []
+    assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == []
+    assert turn.close_turn_and_collect_lines(SESSION, "prompt-never-seen") == []
 
 
 def test_lines_from_a_subagent_wait_for_the_end_of_the_turn(suite, turn, temp_home):
@@ -93,7 +95,7 @@ def test_lines_from_a_subagent_wait_for_the_end_of_the_turn(suite, turn, temp_ho
     assert _admit(turn, "read_skipped")
 
     # The problem shows; the approved check finds the routine places taken.
-    assert turn.end_of_turn(SESSION, PROMPT) == [
+    assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == [
         "Cognee · check found 1 problem",
         "Cognee · this turn: 1 small edit, 1 check approved, 1 repeated read skipped",
     ]
@@ -107,13 +109,13 @@ def test_the_summary_names_an_applied_lesson_that_was_not_shown_first(turn):
         _admit(turn, kind)
     quote = "Run the plugin tests with ENV=test"
     assert _admit(turn, "lesson_applied", count=2, quote=quote) == ""
-    [summary] = turn.end_of_turn(SESSION, PROMPT)
+    [summary] = turn.close_turn_and_collect_lines(SESSION, PROMPT)
     assert summary.startswith(f'Cognee · this turn: applied "{quote}" and 1 more, 1 lesson given')
 
 
 def test_without_a_prompt_id_or_a_record_every_line_is_shown(suite, turn, temp_home):
     for kind in ROUTINE:
-        assert turn.admit(SESSION, "", kind, f"Cognee · {kind}")
+        assert turn.admit_chat_line(SESSION, "", kind, f"Cognee · {kind}")
     assert not (state_dir(suite, temp_home) / "sessions" / SESSION / "turn.json").exists()
 
     broken = state_dir(suite, temp_home) / "sessions" / SESSION / "turn.json"

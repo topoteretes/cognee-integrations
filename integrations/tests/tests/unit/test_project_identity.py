@@ -49,20 +49,23 @@ def repo(tmp_path):
     ],
 )
 def test_every_spelling_of_a_remote_names_one_project(pi, url):
-    assert pi.remote_key(url) == KEY
-    assert "secret" not in pi.remote_key(url)
+    assert pi.project_key_from_remote_url(url) == KEY
+    assert "secret" not in pi.project_key_from_remote_url(url)
 
 
 @pytest.mark.parametrize(
     "url", ["", "/srv/git/app.git", "../app", "file:///srv/git/app.git", "C:\\work\\app"]
 )
 def test_a_remote_on_this_disk_names_no_project(pi, url):
-    assert pi.remote_key(url) == ""
+    assert pi.project_key_from_remote_url(url) == ""
 
 
 def test_an_ipv6_host_keeps_its_colons(pi):
-    assert pi.remote_key("ssh://git@[::1]:2222/acme/app.git") == "[::1]/acme/app"
-    assert pi.remote_key("https://[2001:db8::1]/acme/app.git") == "[2001:db8::1]/acme/app"
+    assert pi.project_key_from_remote_url("ssh://git@[::1]:2222/acme/app.git") == "[::1]/acme/app"
+    assert (
+        pi.project_key_from_remote_url("https://[2001:db8::1]/acme/app.git")
+        == "[2001:db8::1]/acme/app"
+    )
 
 
 @pytest.mark.parametrize(
@@ -80,7 +83,7 @@ def test_the_project_and_the_code_index_choose_the_same_remote(
     git(repo, "remote", "remove", "origin")
     for name in remotes:
         git(repo, "remote", "add", name, f"https://github.com/acme/{name}.git")
-    found = pi.identify(str(repo))
+    found = pi.identify_project_and_checkout(str(repo))
     assert found["source"] == ("remote:" + named if named else "path")
     assert found["key"] == (f"github.com/acme/{named}" if named else str(repo))
     # The code index names the remote a server would clone by the same rule.
@@ -90,7 +93,7 @@ def test_the_project_and_the_code_index_choose_the_same_remote(
 
 
 def test_worktrees_and_clones_are_one_project_and_separate_checkouts(pi, repo, tmp_path):
-    main = pi.identify(str(repo))
+    main = pi.identify_project_and_checkout(str(repo))
     assert (main["key"], main["name"], main["source"]) == (KEY, "app", "remote:origin")
     assert main["read_tags"] == [main["tag"], pi.path_tag(str(repo))]
 
@@ -101,7 +104,7 @@ def test_worktrees_and_clones_are_one_project_and_separate_checkouts(pi, repo, t
     git(clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
 
     for other in (worktree, clone):
-        found = pi.identify(str(other))
+        found = pi.identify_project_and_checkout(str(other))
         assert found["tag"] == main["tag"], "one set of lessons"
         assert found["checkout"] == str(other.resolve()) != main["checkout"]
         # Each checkout still reads what it stored by its path before.
@@ -110,12 +113,12 @@ def test_worktrees_and_clones_are_one_project_and_separate_checkouts(pi, repo, t
 
 def test_a_subfolder_belongs_to_its_checkout(pi, repo):
     (repo / "src").mkdir()
-    assert pi.identify(str(repo / "src"))["checkout"] == str(repo)
+    assert pi.identify_project_and_checkout(str(repo / "src"))["checkout"] == str(repo)
 
 
 def test_without_a_remote_the_tag_is_the_one_it_had(pi, repo):
     git(repo, "remote", "remove", "origin")
-    found = pi.identify(str(repo))
+    found = pi.identify_project_and_checkout(str(repo))
     assert found["tag"] == pi.path_tag(str(repo)) and found["read_tags"] == [found["tag"]]
     assert (found["source"], found["name"]) == ("path", "app")
 
@@ -123,10 +126,10 @@ def test_without_a_remote_the_tag_is_the_one_it_had(pi, repo):
 def test_the_remote_is_a_setting(pi, repo, monkeypatch):
     git(repo, "remote", "add", "upstream", "https://github.com/topoteretes/app")
     monkeypatch.setenv("COGNEE_PROJECT_REMOTE", "upstream")
-    found = pi.identify(str(repo))
+    found = pi.identify_project_and_checkout(str(repo))
     assert (found["key"], found["source"]) == ("github.com/topoteretes/app", "remote:upstream")
     monkeypatch.setenv("COGNEE_PROJECT_REMOTE", "missing")
-    assert pi.identify(str(repo))["source"] == "path"
+    assert pi.identify_project_and_checkout(str(repo))["source"] == "path"
 
 
 def test_project_memory_writes_the_new_tag_and_reads_the_old_ones(
@@ -134,7 +137,7 @@ def test_project_memory_writes_the_new_tag_and_reads_the_old_ones(
 ):
     pm = isolated_modules(suite, "_project_memory")
     (repo / "src").mkdir()
-    new = pi.identify(str(repo))["tag"]
+    new = pi.identify_project_and_checkout(str(repo))["tag"]
     assert pm.project_tag(str(repo / "src"), "auto") == new
     assert pm.project_read_tags(str(repo / "src"), "auto") == [
         new,
@@ -148,17 +151,17 @@ def test_project_memory_writes_the_new_tag_and_reads_the_old_ones(
 def test_a_session_start_looks_at_the_checkout_once(suite, pi, repo, isolated_modules, monkeypatch):
     pm = isolated_modules(suite, "_project_memory")
     looks = []
-    identify = pm._project_identity.identify
+    identify_project_and_checkout = pm._project_identity.identify_project_and_checkout
     monkeypatch.setattr(
         pm._project_identity,
-        "identify",
-        lambda cwd: looks.append(cwd) or identify(cwd),
+        "identify_project_and_checkout",
+        lambda cwd: looks.append(cwd) or identify_project_and_checkout(cwd),
     )
-    tag, reads = pm.project_tags(str(repo), "auto")
+    tag, reads = pm.resolve_project_tags(str(repo), "auto")
     assert looks == [str(repo)]
     assert (tag, reads) == (pm.project_tag(str(repo), "auto"), [tag, pi.path_tag(str(repo))])
-    assert pm.project_tags(str(repo), "my-tag") == ("my-tag", ["my-tag"])
-    assert pm.project_tags(str(repo), "off") == ("", [])
+    assert pm.resolve_project_tags(str(repo), "my-tag") == ("my-tag", ["my-tag"])
+    assert pm.resolve_project_tags(str(repo), "off") == ("", [])
 
 
 def test_a_lesson_from_before_still_belongs_to_the_project(suite, isolated_modules):

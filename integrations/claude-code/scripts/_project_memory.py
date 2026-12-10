@@ -11,11 +11,11 @@ import _messages
 import _project_identity
 
 
-def _off(setting: str) -> bool:
+def _is_setting_off(setting: str) -> bool:
     return not setting or setting.lower() in ("0", "false", "off", "no")
 
 
-def project_tags(cwd: str, setting: str) -> tuple:
+def resolve_project_tags(cwd: str, setting: str) -> tuple:
     """``(tag, read_tags)`` from one look at the checkout of ``cwd``.
 
     ``tag`` is the node set this session's memory is written with: the setting, or
@@ -25,29 +25,29 @@ def project_tags(cwd: str, setting: str) -> tuple:
     checkout's and, from a subfolder, the folder's. So lessons stored before
     still count.
     """
-    if _off(setting):
+    if _is_setting_off(setting):
         return "", []
     if setting.lower() != "auto":
         if len(setting) > 200 or not setting.strip():
             raise ValueError("Project node set must contain 1–200 characters")
         return setting.strip(), [setting.strip()]
-    found = _project_identity.identify(cwd)
+    found = _project_identity.identify_project_and_checkout(cwd)
     tags = list(found["read_tags"])
     folder = _project_identity.path_tag(cwd)
     return found["tag"], tags + ([folder] if folder not in tags else [])
 
 
 def project_tag(cwd: str, setting: str) -> str:
-    """The node set this session's memory is written with (``project_tags``)."""
-    return project_tags(cwd, setting)[0]
+    """The node set this session's memory is written with (``resolve_project_tags``)."""
+    return resolve_project_tags(cwd, setting)[0]
 
 
 def project_read_tags(cwd: str, setting: str) -> list:
     """Every tag this project's memory may carry, the written one first."""
-    return project_tags(cwd, setting)[1]
+    return resolve_project_tags(cwd, setting)[1]
 
 
-def read_node_sets(target: dict, cwd: str) -> list:
+def resolve_read_node_sets(target: dict, cwd: str) -> list:
     """The node sets a session reads its project's memory with, one tag in each.
 
     Session start pins them in the session's state (``begin``). A session that
@@ -97,7 +97,7 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
     companion = (
         companion and dataset != "agent_sessions" and not dataset.endswith("-agent_sessions")
     )
-    if _off(setting) and not companion:
+    if _is_setting_off(setting) and not companion:
         return
     path = _path(dataset, session_id)
     if _load_json_file(path):
@@ -113,7 +113,7 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
                 cwd = git_root(cwd) or cwd
         except Exception:
             pass
-    tag, reads = project_tags(cwd, setting)
+    tag, reads = resolve_project_tags(cwd, setting)
     if not tag and not companion:
         return
     _write_json_file(

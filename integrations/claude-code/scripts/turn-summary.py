@@ -28,7 +28,9 @@ def main() -> None:
 
         payload = json.loads(sys.stdin.read() or "{}")
         session_id = str(payload.get("session_id") or "")
-        lines = _turn_lines.end_of_turn(session_id, str(payload.get("prompt_id") or ""))
+        lines = _turn_lines.close_turn_and_collect_lines(
+            session_id, str(payload.get("prompt_id") or "")
+        )
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
         return

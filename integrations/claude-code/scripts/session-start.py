@@ -3363,7 +3363,7 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
 def _record_code_index(payload: dict | None, coding: bool = False) -> None:
     """Note which checkout this session is in, for the status line (SDK-2022).
 
-    ``sessions/<id>/code-index.json`` holds what ``_code_graph.code_index_base``
+    ``sessions/<id>/code-index.json`` holds what ``_code_graph.build_code_index_note``
     finds; the status line works out from it, and from the local index state,
     whether the code index is on, off, building or refreshing.
 
@@ -3376,11 +3376,11 @@ def _record_code_index(payload: dict | None, coding: bool = False) -> None:
     if not session_id:
         return
     try:
-        from _code_graph import code_index_base
+        from _code_graph import build_code_index_note
         from _injection_ledger import atomic_json, session_dir
 
         cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
-        base = code_index_base(cwd, service_url=_normalize_service_url(_local_api_url()))
+        base = build_code_index_note(cwd, service_url=_normalize_service_url(_local_api_url()))
         if coding and base:
             base["status"] = ""
         atomic_json(session_dir(session_id) / "code-index.json", base)
@@ -3403,7 +3403,7 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
         root = _adhoc.git_root(cwd)
         if not root:
             return
-        _adhoc.ensure_excluded(root)
+        _adhoc.exclude_adhoc_from_git(root)
         _adhoc.install_launcher(str(Path(__file__).resolve().parent / "cognee-adhoc.py"))
     except Exception as exc:
         hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})

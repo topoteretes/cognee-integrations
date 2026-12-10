@@ -60,58 +60,58 @@ def _indexed(cg, repo, server=LOCAL, **pending):
 
 
 def test_a_checkout_reads_not_indexed_then_building_then_on(cg, repo):
-    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    base = cg.build_code_index_note(str(repo), service_url=LOCAL)
     assert base == {"root": str(repo), "server": LOCAL, "status": "not_indexed"}
-    assert cg.code_index_status(base) == "not_indexed"
+    assert cg.read_code_index_status(base) == "not_indexed"
 
     _indexed(cg, repo, first=True, since=time.time())
-    assert cg.code_index_status(base) == "indexing"
+    assert cg.read_code_index_status(base) == "indexing"
     _indexed(cg, repo)
-    assert cg.code_index_status(base) == "on"
+    assert cg.read_code_index_status(base) == "on"
     _indexed(cg, repo, first=False, since=time.time())
-    assert cg.code_index_status(base) == "refreshing"
+    assert cg.read_code_index_status(base) == "refreshing"
 
 
 def test_a_run_nobody_heard_back_from_stops_reading_as_running(cg, repo):
-    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    base = cg.build_code_index_note(str(repo), service_url=LOCAL)
     long_ago = time.time() - 2 * cg._PENDING_SHOWN_SECONDS
     _indexed(cg, repo, first=True, since=long_ago)
-    assert cg.code_index_status(base) == "not_indexed", "a first run is not claimed as built"
+    assert cg.read_code_index_status(base) == "not_indexed", "a first run is not claimed as built"
     _indexed(cg, repo, first=False, since=long_ago)
-    assert cg.code_index_status(base) == "on", "a refresh leaves the earlier graph"
+    assert cg.read_code_index_status(base) == "on", "a refresh leaves the earlier graph"
 
 
 def test_an_index_on_another_server_does_not_count(cg, repo):
-    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    base = cg.build_code_index_note(str(repo), service_url=LOCAL)
     _indexed(cg, repo, server="http://localhost:9999")
-    assert cg.code_index_status(base) == "not_indexed"
+    assert cg.read_code_index_status(base) == "not_indexed"
 
 
 def test_off_when_nothing_indexes_the_checkout_here(cg, repo, monkeypatch):
     monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", "off")
-    assert cg.code_index_base(str(repo), service_url=LOCAL)["status"] == "off"
+    assert cg.build_code_index_note(str(repo), service_url=LOCAL)["status"] == "off"
     monkeypatch.delenv("COGNEE_CODE_AUTOINDEX")
     # A server that does not read this disk clones the remote; with none, nothing to send.
-    assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "not_indexed"
+    assert cg.build_code_index_note(str(repo), service_url=CLOUD)["status"] == "not_indexed"
     subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
-    assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "off"
+    assert cg.build_code_index_note(str(repo), service_url=CLOUD)["status"] == "off"
 
 
 def test_off_for_a_repository_the_user_said_never_to_index(cg, repo):
     # "Not indexed" reads as something left to do. The user already said no, on this
     # kind of server only: a hosted server is another question.
-    noted_before = cg.code_index_base(str(repo), service_url=LOCAL)
-    assert cg.code_index_status(noted_before) == "not_indexed"
+    noted_before = cg.build_code_index_note(str(repo), service_url=LOCAL)
+    assert cg.read_code_index_status(noted_before) == "not_indexed"
     cg.record_declined(str(repo), True)
-    assert cg.code_index_base(str(repo), service_url=LOCAL)["status"] == "off"
-    assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "not_indexed"
+    assert cg.build_code_index_note(str(repo), service_url=LOCAL)["status"] == "off"
+    assert cg.build_code_index_note(str(repo), service_url=CLOUD)["status"] == "not_indexed"
     # The answer counts in the session that asked, whose note was written before it.
-    assert cg.code_index_status(noted_before) == "off"
+    assert cg.read_code_index_status(noted_before) == "off"
 
 
 def test_nothing_outside_a_repository(cg, tmp_path):
-    assert cg.code_index_base(str(tmp_path), service_url=LOCAL) == {}
-    assert cg.code_index_status({}) == ""
+    assert cg.build_code_index_note(str(tmp_path), service_url=LOCAL) == {}
+    assert cg.read_code_index_status({}) == ""
 
 
 def test_session_start_notes_the_checkout_and_the_status_line_reads_it(
@@ -135,14 +135,14 @@ def test_session_start_notes_the_checkout_and_the_status_line_reads_it(
 
 def _index_and_watch(cg, repo, monkeypatch, outcome: str) -> tuple:
     """Index against a stand-in server; return what the line read during the wait."""
-    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    base = cg.build_code_index_note(str(repo), service_url=LOCAL)
     seen = []
     monkeypatch.setattr(
         cg, "do_index_repo", lambda *a, **k: {"dataset_id": "ds-9", "status": "submitted"}
     )
 
     def poll(*args, **kwargs):
-        seen.append(cg.code_index_status(base))
+        seen.append(cg.read_code_index_status(base))
         return outcome
 
     monkeypatch.setattr(cg, "poll_code_graph_status", poll)
@@ -153,21 +153,21 @@ def _index_and_watch(cg, repo, monkeypatch, outcome: str) -> tuple:
 def test_the_line_shows_the_run_while_the_index_command_waits(cg, repo, monkeypatch):
     base, seen = _index_and_watch(cg, repo, monkeypatch, "completed")
     assert seen == ["indexing"]
-    assert cg.code_index_status(base) == "on"
+    assert cg.read_code_index_status(base) == "on"
 
 
 def test_a_run_that_errors_while_waited_on_leaves_what_was_there(cg, repo, monkeypatch):
     base, seen = _index_and_watch(cg, repo, monkeypatch, "errored")
-    assert seen == ["indexing"] and cg.code_index_status(base) == "not_indexed"
+    assert seen == ["indexing"] and cg.read_code_index_status(base) == "not_indexed"
 
     _indexed(cg, repo)
     base, seen = _index_and_watch(cg, repo, monkeypatch, "errored")
     assert seen == ["refreshing"]
-    assert cg.code_index_status(base) == "on", "the earlier graph is still the one served"
+    assert cg.read_code_index_status(base) == "on", "the earlier graph is still the one served"
 
 
 def test_the_confirm_command_settles_a_run_the_server_finished(cg, repo, monkeypatch, capsys):
-    base = cg.code_index_base(str(repo), service_url=LOCAL)
+    base = cg.build_code_index_note(str(repo), service_url=LOCAL)
     _indexed(cg, repo, first=True, since=time.time())
     monkeypatch.setenv("COGNEE_API_KEY", "key-from-env")
     asked = []
@@ -177,7 +177,7 @@ def test_the_confirm_command_settles_a_run_the_server_finished(cg, repo, monkeyp
     cg.main([LOCAL, "", "confirm", str(repo)])
     assert json.loads(capsys.readouterr().out) == {"confirmed": True}
     assert asked == ["key-from-env"], "the key comes from the environment, not argv"
-    assert cg.code_index_status(base) == "on"
+    assert cg.read_code_index_status(base) == "on"
 
 
 def test_in_coding_memory_a_checkout_without_an_index_has_no_word(
@@ -213,12 +213,12 @@ def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: started.append(argv))
     prompt = {"session_id": SESSION, "prompt": "hello"}
 
-    lookup._confirm_code_index(prompt)
+    lookup._spawn_index_confirm_if_due(prompt)
     assert started == [], "nothing is running: nothing to ask"
 
     _indexed(cg, repo, first=True, since=time.time())
-    lookup._confirm_code_index(prompt)
-    lookup._confirm_code_index(prompt)  # within the half minute: not asked again
+    lookup._spawn_index_confirm_if_due(prompt)
+    lookup._spawn_index_confirm_if_due(prompt)  # within the half minute: not asked again
     [argv] = started
     assert argv[2:] == [LOCAL, "", "confirm", str(repo)], "the key stays off the command line"
 
@@ -226,5 +226,5 @@ def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
     # that has no record of it would otherwise be asked on every later prompt.
     lookup._CODE_INDEX_CONFIRM_SECONDS = 0
     _indexed(cg, repo, first=True, since=time.time() - 2 * cg._PENDING_SHOWN_SECONDS)
-    lookup._confirm_code_index(prompt)
+    lookup._spawn_index_confirm_if_due(prompt)
     assert len(started) == 1

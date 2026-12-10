@@ -2,18 +2,18 @@
 
 A turn runs from a prompt to Claude's answer; Claude Code names it with the
 ``prompt_id`` it puts in every hook payload. Each line a hook wants to show in chat
-goes through ``admit``, which decides by the group of the line's type (``TYPES``):
+goes through ``admit_chat_line``, which decides by the group of the line's type (``LINE_KINDS``):
 
 - ``problem``: always shown, and not counted;
 - ``info`` (Cognee gave Claude information or redirected its work): shown while
-  fewer than ``MAX_LINES`` lines of the info and routine groups have been shown;
-- ``routine``: shown while fewer than ``ROUTINE_LINES`` of them have been shown, so
+  fewer than ``MAX_COUNTED_LINES`` lines of the info and routine groups have been shown;
+- ``routine``: shown while fewer than ``MAX_ROUTINE_LINES`` of them have been shown, so
   that the rest stays for info lines.
 
 In the info and routine groups each type is shown once per turn, and a repetition
 is only counted. The user does not see a line sent from inside a subagent, so such a
 line waits for the end of the turn. There the Stop hook (``turn-summary.py``) calls
-``end_of_turn``: the waiting lines go through the same budget, and when a line was
+``close_turn_and_collect_lines``: the waiting lines go through the same budget, and when a line was
 not shown, one summary line gives the counts.
 
 Every line, shown or not, goes to hook.log. The counts live in
@@ -35,14 +35,14 @@ from _injection_ledger import atomic_json, session_dir
 from _logfiles import append_event
 
 #: Lines of the info and routine groups a turn shows.
-MAX_LINES = 4
+MAX_COUNTED_LINES = 4
 #: How many of them routine lines may use.
-ROUTINE_LINES = 2
+MAX_ROUTINE_LINES = 2
 
 PROBLEM, INFO, ROUTINE = "problem", "info", "routine"
 
 #: Line type -> (group, what the summary calls one, what it calls several).
-TYPES = {
+LINE_KINDS = {
     "problem": (PROBLEM, "problem", "problems"),
     "lessons_given": (INFO, "lesson given", "lessons given"),
     "lesson_applied": (INFO, "lesson applied", "lessons applied"),
@@ -113,14 +113,14 @@ def _change(session_id: str, prompt_id: str, change, *, start: bool = True):
     return result
 
 
-def _decide(state: dict, kind: str, line: str, count: int, quote: str) -> str:
+def _count_and_decide(state: dict, kind: str, count: int, quote: str) -> str:
     """Whether the main conversation shows the line now: shown, repeated or held."""
-    group = TYPES[kind][0]
+    group = LINE_KINDS[kind][0]
     if group == PROBLEM:
         return "shown"
     entry = state["types"].setdefault(kind, {"count": 0, "shown": False})
     entry["count"] += count
-    limit = MAX_LINES if group == INFO else ROUTINE_LINES
+    limit = MAX_COUNTED_LINES if group == INFO else MAX_ROUTINE_LINES
     if entry["shown"]:
         decision = "repeated"
     elif state["shown"] < limit:
@@ -135,7 +135,7 @@ def _decide(state: dict, kind: str, line: str, count: int, quote: str) -> str:
     return decision
 
 
-def admit(
+def admit_chat_line(
     session_id: str,
     prompt_id: str,
     kind: str,
@@ -147,12 +147,12 @@ def admit(
 ) -> str:
     """``line`` when the turn shows it now, else ``""``; every call is counted and logged.
 
-    ``kind`` is a key of ``TYPES``. ``count`` is what the line adds to the summary (3
+    ``kind`` is a key of ``LINE_KINDS``. ``count`` is what the line adds to the summary (3
     for "gave Claude 3 lessons"). ``agent_id`` marks a line from inside a subagent,
     which waits for the end of the turn. ``quote`` names the lesson of a
     ``lesson_applied`` line, for the summary.
     """
-    if kind not in TYPES:
+    if kind not in LINE_KINDS:
         raise ValueError("unknown line type: {!r}".format(kind))
     count = max(1, int(count))
 
@@ -161,7 +161,7 @@ def admit(
             item = {"kind": kind, "line": line[:_LINE_CAP], "count": count, "quote": quote}
             state["waiting"].append(item)
             return "waiting"
-        return _decide(state, kind, line, count, quote)
+        return _count_and_decide(state, kind, count, quote)
 
     decision = "shown"
     if session_id and prompt_id:
@@ -173,7 +173,7 @@ def admit(
     _log(
         "line",
         kind=kind,
-        group=TYPES[kind][0],
+        group=LINE_KINDS[kind][0],
         decision=decision,
         line=line[:_LINE_CAP],
         prompt_id=prompt_id,
@@ -187,8 +187,8 @@ def _summary(state: dict) -> str:
     applied = (state["types"].get("lesson_applied") or {}).get("count", 0)
     if state.get("applied"):
         more = " and {} more".format(applied - 1) if applied > 1 else ""
-        parts.append("applied {}{}".format(_messages.quote(state["applied"]), more))
-    for kind, (group, one, many) in TYPES.items():
+        parts.append("applied {}{}".format(_messages.shorten_quote(state["applied"]), more))
+    for kind, (group, one, many) in LINE_KINDS.items():
         count = (state["types"].get(kind) or {}).get("count", 0)
         if group == PROBLEM or not count or (kind == "lesson_applied" and state.get("applied")):
             continue
@@ -196,7 +196,7 @@ def _summary(state: dict) -> str:
     return _messages.line("this turn: " + ", ".join(parts)) if parts else ""
 
 
-def end_of_turn(session_id: str, prompt_id: str) -> list:
+def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
     """The lines the Stop hook shows: waiting lines that fit, then the summary line."""
     if not (session_id and prompt_id) or not _path(session_id).is_file():
         return []
@@ -207,10 +207,10 @@ def end_of_turn(session_id: str, prompt_id: str) -> list:
         released = []
         for item in state.get("waiting") or []:
             kind = item.get("kind")
-            if kind in TYPES:
+            if kind in LINE_KINDS:
                 line = str(item.get("line") or "")
-                decision = _decide(
-                    state, kind, line, int(item.get("count") or 1), str(item.get("quote") or "")
+                decision = _count_and_decide(
+                    state, kind, int(item.get("count") or 1), str(item.get("quote") or "")
                 )
                 released.append((kind, line, decision))
         state["waiting"] = []
@@ -226,7 +226,7 @@ def end_of_turn(session_id: str, prompt_id: str) -> list:
         _log(
             "line",
             kind=kind,
-            group=TYPES[kind][0],
+            group=LINE_KINDS[kind][0],
             decision=decision,
             line=line,
             prompt_id=prompt_id,
