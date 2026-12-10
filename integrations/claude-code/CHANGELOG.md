@@ -46,6 +46,27 @@ project adheres to [Semantic Versioning](https://semver.org/).
   without coding memory; `COGNEE_CODING_READS=false` turns it off. Two synchronous
   hooks are new on every Bash command: `read-gate.py` before it and `context-record.py`
   after it. A command that is not a read goes through untouched.
+- **Lessons at the moments they matter, shown to the user (SDK-2027).** In coding memory
+  Claude now gets lessons at session start (up to 10 of the project, the most used first,
+  with the to-do items earlier sessions on the branch left open), on each prompt (the
+  project's lessons near the prompt) and on the first read of a file in a context (the
+  lessons stamped on it, with `(code changed)`, `(moved to …)`, `(code removed)` or
+  `(several matches)`). A context gets a lesson at most once. While a project has no lessons,
+  a prompt gets lessons of the user's other projects that name no code. The user sees each
+  of them: `Cognee · shop · 12 lessons`, `Cognee · 1 lesson for queue.py: "…"`. Needs a
+  cognee server with `coding_lessons_v1` (SDK-2023); session start says so on an older one.
+- **Applied lessons are counted (SDK-2027).** Each lesson carries a tag (`[L-3f2a1c]`) that
+  Claude writes where it follows the lesson. At the end of a turn a lesson whose tag the turn
+  cites, or whose command the turn ran, is shown as `Cognee · applied "…"` and its use count on
+  the server goes up by one.
+- **A turn worth learning from starts a learning run (SDK-2027).** A command that failed and
+  then passed, or a change that reached a file importing the changed one, starts `improve`
+  in the background when the turn ends: `Cognee · learning from this turn (…)`, and later
+  `Cognee · learned "…"`. One run per project at a time, at most one every 10 minutes
+  (`COGNEE_LEARNING_GAP`); `COGNEE_LEARNING_SIGNALS=log` only logs the signals.
+- **Learning runs carry the checkout (SDK-2027).** With a server on this machine, `improve`
+  sends the session's checkout, so the server can judge and stamp the lessons it writes.
+
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
@@ -124,6 +145,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **No credit line under the answer (SDK-2027).** The recall hook no longer asks Claude to end
+  its answer with `> Cognee · …` (earlier `> Cognee memory: …`), and the Stop hook no longer
+  checks for it (the `memory_credit` event is gone). Recalled items keep the mark of the
+  dataset they came from, and a credit line in an older answer is still drawn.
+- **The `search` tool says where each hit came from (SDK-2027).** A hit is headed
+  `### n. <source> · dataset <name>` when the server names its dataset, and an empty result is
+  the one line `Cognee · found 0 results in <where>`.
+- **Coding memory no longer gives one block on the first prompt (SDK-2027).** The lessons above
+  replace it; the lesson cache is no longer filled at session start.
 - **One voice for the plugin's lines (SDK-2022).** The lines the plugin shows (system
   messages, stderr lines, spinner texts, the replies of the `search` and `remember`
   tools, the answers of `/cognee-tour` and `/cognee-dataset`) and the headers of the

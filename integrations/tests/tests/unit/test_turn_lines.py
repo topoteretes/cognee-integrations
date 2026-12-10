@@ -27,6 +27,8 @@ def test_every_kind_of_line_has_a_group_and_its_words_for_the_summary(turn):
     assert {kind for kind, group in groups.items() if group == "info"} == {
         *INFO,
         "lesson_applied",
+        "lesson_for_file",
+        "lesson_learned",
         "memory_added",
     }
 

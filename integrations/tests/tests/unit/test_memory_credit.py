@@ -443,6 +443,12 @@ def _context(run) -> str:
     return run.output["hookSpecificOutput"]["additionalContext"]
 
 
+def _asks_for_credit(suite) -> None:
+    """Skip a test of the credit instruction on a host that no longer asks for it."""
+    if not suite.asks_for_memory_credit:
+        pytest.skip(f"{suite.name}: marks recalled memory but asks for no credit line (SDK-2027)")
+
+
 def _state_dir(lookup):
     return lookup._plugin_common._PLUGIN_DIR
 
@@ -456,7 +462,21 @@ def _injected(rt, lookup) -> bool:
 CREDIT_LINE_RE = r"> (?:Cognee · |`⡏⠁⡏⡇⡏⡁⡧⣸⢸⠅⡯`  <what you remembered>,)"
 
 
-def test_hit_is_marked_and_carries_the_first_credit_instruction(lookup, monkeypatch, rt):
+def test_claude_code_marks_memory_but_asks_for_no_credit_line(suite, lookup, monkeypatch, rt):
+    """SDK-2027: the answer no longer ends with ``> Cognee memory: ...``; the
+    recalled items still say which dataset they came from."""
+    if suite.asks_for_memory_credit:
+        pytest.skip(f"{suite.name}: still asks for the credit line")
+    ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
+    assert f"[Codex session]\n{PASSAGE_CODEX}" in ctx
+    assert "## Relevant entities [knowledge graph entities]" in ctx
+    for asked in ("Crediting Cognee memory", "Cognee found", "> Cognee", "Cognee memory:"):
+        assert asked not in ctx
+    assert not _injected(rt, lookup)
+
+
+def test_hit_is_marked_and_carries_the_first_credit_instruction(suite, lookup, monkeypatch, rt):
+    _asks_for_credit(suite)
     ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
     # No dataset from the server: every item keeps its origin.
     assert f"[Codex session]\n{PASSAGE_CODEX}" in ctx
@@ -469,7 +489,8 @@ def test_hit_is_marked_and_carries_the_first_credit_instruction(lookup, monkeypa
     assert _injected(rt, lookup)
 
 
-def test_same_dataset_results_count_every_item(lookup, monkeypatch):
+def test_same_dataset_results_count_every_item(suite, lookup, monkeypatch):
+    _asks_for_credit(suite)
     """Two results from one dataset share one mark; each passage and block still
     counts once, a later block appended to a section as well."""
     ctx = _context(drive_recall(lookup, monkeypatch, recall=TWO_RESULTS))
@@ -502,8 +523,7 @@ def test_a_block_dropped_by_the_budget_is_not_counted(suite, lookup, monkeypatch
     }
     ctx = _context(drive_recall(lookup, monkeypatch, recall=recall))
     assert huge not in ctx and f"[dataset ds1]\n{NAMED}" in ctx
-    assert "[dataset ds1]\n### order" in ctx  # the later entities block is counted
-    assert "Cognee found 4 memories for this prompt" in ctx
+    assert "[dataset ds1]\n### order" in ctx  # the later entities block is kept
 
 
 def test_nothing_injected_has_no_instruction(suite, lookup, monkeypatch, rt):
@@ -516,14 +536,15 @@ def test_nothing_injected_has_no_instruction(suite, lookup, monkeypatch, rt):
     assert not _injected(rt, lookup)
 
 
-def test_an_earlier_session_turn_is_marked_with_its_origin(lookup, monkeypatch):
+def test_an_earlier_session_turn_is_marked_with_its_origin(suite, lookup, monkeypatch):
     turn = {"source": "session", "qa_id": "qa-7", "question": "q", "answer": "a"}
     ctx = _context(drive_recall(lookup, monkeypatch, recall={"session_context": [turn]}))
     assert "[earlier session turn]" in ctx
-    assert "Cognee found 1 memory for this prompt" in ctx
+    assert ("Cognee found 1 memory for this prompt" in ctx) is suite.asks_for_memory_credit
 
 
-def test_after_a_credit_the_short_instruction(lookup, monkeypatch, rt):
+def test_after_a_credit_the_short_instruction(suite, lookup, monkeypatch, rt):
+    _asks_for_credit(suite)
     rt.record_credit(_state_dir(lookup), SESSION_KEY, {"injected": True, "credited": True})
     ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
     assert re.search(CREDIT_LINE_RE, ctx)
@@ -539,9 +560,10 @@ def test_empty_recall_has_no_instruction_and_is_no_injected_turn(lookup, monkeyp
     assert not _injected(rt, lookup)
 
 
-def test_a_recall_that_returns_early_still_starts_a_new_turn(lookup, monkeypatch, rt):
+def test_a_recall_that_returns_early_still_starts_a_new_turn(suite, lookup, monkeypatch, rt):
     """Server down, no session or a timeout: the hook returns before marking, and
     the previous turn's memory must not pass for this turn's."""
+    _asks_for_credit(suite)
     import asyncio
 
     drive_recall(lookup, monkeypatch, recall=HIT)
@@ -564,7 +586,9 @@ def test_default_per_host(suite, lookup, monkeypatch):
     instruction, until it has been tried live."""
     monkeypatch.delenv("COGNEE_PLUGIN_CITE_MEMORY")
     ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
-    assert ("Crediting Cognee memory" in ctx) is suite.cites_memory_by_default
+    asked = suite.cites_memory_by_default and suite.asks_for_memory_credit
+    assert ("Crediting Cognee memory" in ctx) is asked
+    assert ("[Codex session]" in ctx) is suite.cites_memory_by_default
 
 
 # ── the Stop hook ──────────────────────────────────────────────────────────
@@ -572,7 +596,7 @@ def test_default_per_host(suite, lookup, monkeypatch):
 
 @pytest.fixture
 def stop(suite, hook_module, monkeypatch, rt):
-    if suite.name not in ("claude-code", "codex", "cursor"):
+    if suite.name not in ("codex", "cursor"):
         pytest.skip(f"{suite.name}: no memory credit check")
     module = hook_module(suite, "store-to-session.py")
     events: list = []
@@ -648,7 +672,8 @@ def test_stop_is_silent_when_nothing_was_injected_or_credited(stop, rt):
     assert stop.events == []
 
 
-def test_instruction_comes_before_the_memory(lookup, monkeypatch):
+def test_instruction_comes_before_the_memory(suite, lookup, monkeypatch):
+    _asks_for_credit(suite)
     """Claude Code shows the model only a 2 KB preview of hook context over 10,000
     characters, so the instruction must come before the memory, not after it."""
     big = {"graph": [{"source": "graph", "text": CONTEXT + "\n- filler fact." * 1500}]}

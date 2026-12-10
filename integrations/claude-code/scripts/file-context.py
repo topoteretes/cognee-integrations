@@ -599,6 +599,35 @@ def run(payload: dict) -> str:
     return context
 
 
+def _coding_lessons_for(payload: dict) -> None:
+    """Coding memory (SDK-2027): the lessons stamped on a file a context reads for
+    the first time, as text for the model and one line for the user."""
+    context, line = "", ""
+    try:
+        with quiet_hook_output("file-context"):
+            import _coding_lessons
+
+            file_path = file_path_from(payload)
+            if file_path and not sensitive(file_path):
+                candidate, _source = resolve_session_key_from_payload(payload)
+                if candidate:
+                    set_session_key(candidate)
+                context, line = _coding_lessons.for_file(
+                    str(payload.get("session_id") or ""),
+                    str(payload.get("prompt_id") or ""),
+                    str(payload.get("agent_id") or ""),
+                    file_path,
+                    str(payload.get("cwd") or "") or os.getcwd(),
+                )
+    except Exception as exc:
+        hook_log("file_context_error", {"stage": "lessons", "error": str(exc)[:200]})
+    output = _output(context) if context else {}
+    if line:
+        output["systemMessage"] = line
+    if output:
+        print(json.dumps(output))
+
+
 def main() -> None:
     if is_observer_child():
         return
@@ -620,7 +649,8 @@ def main() -> None:
         print(json.dumps(_read_gate.build_hook_output(refusal)))
         return
     if coding_memory_enabled():
-        # Coding memory (SDK-1336): no context is added during the work.
+        # Coding memory: no file context, only the lessons stamped on the file.
+        _coding_lessons_for(payload)
         return
     context = ""
     try:
