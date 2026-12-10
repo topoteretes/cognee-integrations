@@ -13,8 +13,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 - **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
   `hook_run` line per run: the hook, when it started (to the millisecond) and how long
-  it took, how it ended, the line shown and the full text added for the model (cut at
-  64 KiB). Never the prompt or the tool input; it stays in the local log. Same runner
+  it took, how it ended, the line shown and the text added for the model (cut at
+  64 KiB), with `<private>` spans removed and secrets masked. Never the prompt or the tool input; it stays in the local log. Same runner
   as Claude Code.
 
 ### Changed

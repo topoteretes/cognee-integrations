@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from utils.hooklog import hook_events
 from utils.suites import state_dir
 
 SESSION, AGENT = "session-ctx-1", "ad83236d7eb2244bf"
@@ -53,6 +54,36 @@ def test_each_context_keeps_its_own_reads_and_a_compaction_empties_the_main_one(
     hook({**start, "source": "compact"})
     assert _reads(claude, temp_home, "main") is None
     assert _reads(claude, temp_home, f"agent-{AGENT}") == {"/repo/queue.py": [[1, 40]]}
+
+
+def test_a_compaction_inside_a_subagent_leaves_the_main_record(claude, run_hook, temp_home):
+    for agent in ("", AGENT):
+        run_hook(
+            claude, "context-record.py", stdin=_read("/repo/queue.py", 1, 40, agent), env=CODING
+        )
+    compact = {
+        "hook_event_name": "SessionStart",
+        "session_id": SESSION,
+        "source": "compact",
+        "agent_id": AGENT,
+    }
+    run_hook(claude, "context-record.py", stdin=compact, env=CODING)
+    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [[1, 40]]}
+    assert _reads(claude, temp_home, f"agent-{AGENT}") is None
+
+
+def test_a_text_read_without_line_numbers_is_recorded_and_logged(claude, run_hook, temp_home):
+    # If the host renames the fields, the record loses its ranges: the log says so,
+    # with the names of the fields it got and nothing of their content.
+    renamed = _read("/repo/queue.py", 1, 40)
+    renamed["tool_response"] = {"type": "text", "file": {"firstLine": 1, "content": "SECRET"}}
+    image = _read("/repo/logo.png", 1, 40)
+    image["tool_response"] = {"type": "image", "file": {"base64": "AAAA"}}
+    for payload in (renamed, image):
+        run_hook(claude, "context-record.py", stdin=payload, env=CODING)
+    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [], "/repo/logo.png": []}
+    events = [d for event, d in hook_events(claude, temp_home) if event == "read_without_lines"]
+    assert events == [{"fields": ["content", "firstLine"]}]
 
 
 def test_nothing_is_recorded_without_coding_memory_or_for_other_tools(claude, run_hook, temp_home):

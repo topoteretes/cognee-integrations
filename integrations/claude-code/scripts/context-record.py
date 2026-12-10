@@ -3,28 +3,25 @@
 
 PostToolUse ``Read``, synchronous so the record is current for the next hook: the
 lines the tool returned, for the main conversation or the subagent named by
-``agent_id``. SessionStart ``clear``/``compact``: empty the main conversation's
-record. Coding memory only; silent, and a failure only reaches hook.log.
+``agent_id``. SessionStart ``clear``/``compact``: empty the record of the context
+the event names, the main conversation's unless it carries an ``agent_id``. Coding
+memory only; silent, and a failure only reaches hook.log.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
-from _logfiles import append_line, log_stamp
+from _logfiles import append_event
 from config import coding_memory_enabled
-from event_names import event_fields
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
 
 def _log(event: str, **detail) -> None:
-    fields = event_fields(event, "context-record")
-    line = {"ts": log_stamp(), "pid": os.getpid(), "event": event, **fields, "detail": detail}
-    append_line(_HOOK_LOG, json.dumps(line, default=str))
+    append_event(_HOOK_LOG, "context-record", event, **detail)
 
 
 def handle(payload: dict) -> None:
@@ -32,6 +29,7 @@ def handle(payload: dict) -> None:
 
     session_id = str(payload.get("session_id") or "")
     event = payload.get("hook_event_name")
+    context = record.context_name(str(payload.get("agent_id") or ""))
     if session_id and event == "PostToolUse" and payload.get("tool_name") == "Read":
         path = str((payload.get("tool_input") or {}).get("file_path") or "")
         response = payload.get("tool_response")
@@ -40,11 +38,14 @@ def handle(payload: dict) -> None:
             first, count = int(info["startLine"]), int(info["numLines"])
         except (TypeError, KeyError, ValueError):
             first, count = 0, 0  # a read without line numbers: the file only
+            if isinstance(response, dict) and response.get("type", "text") == "text":
+                # A text read always had them: the host may have renamed the fields.
+                fields = sorted(map(str, info))[:10] if isinstance(info, dict) else []
+                _log("read_without_lines", fields=fields)
         if path:
-            context = record.context_name(str(payload.get("agent_id") or ""))
             record.note_read(session_id, context, path, first, first + count - 1)
     elif session_id and event == "SessionStart" and payload.get("source") in ("clear", "compact"):
-        record.reset(session_id)
+        record.reset(session_id, context)
 
 
 def main() -> None:

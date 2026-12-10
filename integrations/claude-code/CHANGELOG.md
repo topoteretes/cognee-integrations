@@ -17,10 +17,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `hook_run` line per run: the hook and its tool, session and subagent, when it started
   (to the millisecond) and how long it held Claude Code (counted from the first start, a
   re-exec into the plugin venv included), how it ended, the line the user was shown or
-  that it stayed silent, and the full text added for Claude (cut at 64 KiB, and the
-  record says so). It never holds the prompt or the tool input, and it stays in the
-  local log. The Codex and Cursor runners do the same. Fields in `EVENTS.md` ("Hook
-  runs").
+  that it stayed silent, and the text added for Claude (cut at 64 KiB, and the
+  record says so). That text is stored like the plugin's other logs store text, with
+  `<private>` spans removed and secrets masked, and it is left out when that cannot
+  be done. The record never copies the prompt or the tool input from the hook's
+  input, it stays in the local log, and `hook.log` is readable only by its owner,
+  also when an earlier version created it. The Codex and Cursor runners do the same.
+  Fields in `EVENTS.md` ("Hook runs").
 - **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
   `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
   on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
@@ -30,13 +33,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   adds the file and the lines it returned to a record kept per context: the main
   conversation and each subagent apart (`sessions/<id>/contexts/` in the state dir).
   A compaction or `/clear` empties the main conversation's record; subagents keep
-  theirs. The record also holds the lessons a context received. It keeps paths, line
+  theirs. A text `Read` that comes back without line numbers is logged
+  (`context_record.read_without_lines`). The record also holds the lessons a context
+  received. It keeps paths, line
   numbers and lesson ids, never content; the later reads, lessons and edits features
   read it.
 - **Check scripts in `.cognee/adhoc/` and `cognee-adhoc` (SDK-2022).** In coding mode the
   plugin keeps `.cognee/adhoc/` out of git (`.git/info/exclude`) and installs
   `~/.cognee-plugin/claude-code/bin/cognee-adhoc`, which runs one script from that folder
-  with a time limit (120 s by default). In the first session in a repository Claude asks
+  with a time limit (120 s by default) and refuses a script that git tracks, since it
+  came with the repository. In the first session in a repository Claude asks
   once whether check scripts may run without a permission prompt; a yes adds two allow
   rules to the repository's `.claude/settings.local.json`, a no is remembered. Nothing is
   asked where nobody can answer. See "Check scripts" in the README.

@@ -60,6 +60,17 @@ def test_a_script_outside_the_folder_is_not_run(claude, run_hook, repo):
     assert not (repo / "ran").exists()
 
 
+def test_a_script_that_came_with_the_repository_is_not_run(claude, run_hook, repo):
+    # The allow rule is for scripts written here. One that git tracks was written by
+    # whoever committed it, so a clone must not run it without a permission prompt.
+    _script(repo, "shipped.py", "open('ran', 'w').close()\n")
+    subprocess.run(["git", "add", "-f", ".cognee/adhoc/shipped.py"], cwd=repo, check=True)
+    result = run_hook(claude, "cognee-adhoc.py", "shipped.py", cwd=repo)
+    assert result.returncode == 2
+    assert "tracked by git" in result.stderr
+    assert not (repo / "ran").exists()
+
+
 def test_the_time_limit_stops_a_script(claude, run_hook, repo):
     _script(repo, "slow.py", "import time\ntime.sleep(30)\n")
     started = time.monotonic()

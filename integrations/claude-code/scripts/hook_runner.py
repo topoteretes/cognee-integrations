@@ -21,11 +21,14 @@ The runner:
 * leaves an explicit ``sys.exit(code)`` from the script untouched;
 * appends one ``hook_run`` record per run to ``hook.log``: which hook, how long
   it held the host, the line the user was shown (or that the hook stayed
-  silent) and the full text added for the model (see ``_log_run``).
+  silent) and the text added for the model (see ``_log_run``).
 
-Stdlib only, and nothing from the plugin is imported here: this file has to
-work precisely when the plugin's own modules don't. The Claude Code, Codex and
-Cursor plugins carry identical copies apart from ``_STATE_SUBDIR``.
+Stdlib only, and nothing from the plugin is imported to run a hook: this file
+has to work precisely when the plugin's own modules don't. The one plugin import
+is ``_capture_policy.sanitize``, made while a record is written and only for a
+hook that added text (``_sanitized``); when it fails, that text is left out. The
+Claude Code, Codex and Cursor plugins carry identical copies apart from
+``_STATE_SUBDIR``.
 """
 
 from __future__ import annotations
@@ -269,6 +272,30 @@ def _capped(detail: dict, field: str, value: str, cap: int) -> None:
     detail[field] = value
 
 
+def _sanitized(text: str):
+    """``text`` as every plugin log stores text, or None when that cannot be done.
+
+    ``_capture_policy.sanitize`` drops ``<private>`` spans and masks secrets: the
+    text a hook adds for the model can quote earlier prompts and answers.
+    """
+    try:
+        from _capture_policy import sanitize
+
+        clean = sanitize(text)
+    except Exception:
+        return None
+    return clean if isinstance(clean, str) else None
+
+
+def _model_text(detail: dict, field: str, value: str) -> None:
+    """Record text the hook gave the model, sanitized; unsanitized text is withheld."""
+    clean = _sanitized(value)
+    if clean is None:
+        detail.setdefault("withheld", []).append(field)
+        return
+    _capped(detail, field, clean, _RUN_TEXT_CAP)
+
+
 def _payload_fields(text: str) -> dict:
     """Which hook ran, from its stdin payload: never the prompt or the tool input."""
     try:
@@ -312,7 +339,7 @@ def _output_fields(text: str, hook: str) -> dict:
     if not isinstance(document, dict):
         if hook in _TEXT_CONTEXT_EVENTS:
             detail["added_chars"] = len(text)
-            _capped(detail, "added_for_claude", text, _RUN_TEXT_CAP)
+            _model_text(detail, "added_for_claude", text)
         else:
             _capped(detail, "stdout", text, _RUN_LINE_CAP)
         return detail
@@ -326,13 +353,13 @@ def _output_fields(text: str, hook: str) -> dict:
     added = specific.get("additionalContext")
     if isinstance(added, str) and added:
         detail["added_chars"] = len(added)
-        _capped(detail, "added_for_claude", added, _RUN_TEXT_CAP)
+        _model_text(detail, "added_for_claude", added)
     decision = specific.get("permissionDecision") or document.get("decision")
     if isinstance(decision, str) and decision:
         detail["decision"] = decision[:_RUN_FIELD_CAP]
     reason = specific.get("permissionDecisionReason") or document.get("reason")
     if isinstance(reason, str) and reason:
-        _capped(detail, "reason", reason, _RUN_TEXT_CAP)
+        _model_text(detail, "reason", reason)
     if document.get("continue") is False:
         detail["continue"] = False
     if not detail:
@@ -357,6 +384,10 @@ def _append_run_record(record: dict) -> None:
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
     fd = os.open(os.path.join(log_dir, _HOOK_LOG_NAME), flags, 0o600)
     try:
+        try:
+            os.fchmod(fd, 0o600)  # a log from before this record keeps its old mode
+        except (AttributeError, OSError):
+            pass  # no fchmod on this platform, or not our file
         view = memoryview(line)
         while view:
             written = os.write(fd, view)

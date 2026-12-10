@@ -45,6 +45,14 @@ def git_root(cwd: str) -> str:
         return ""
 
 
+def is_tracked(root: str, script) -> bool:
+    """Whether git tracks ``script``: it came with the repository, so nobody here wrote it."""
+    try:
+        return bool(_git(root, "ls-files", "--", str(script)))
+    except (OSError, subprocess.SubprocessError):
+        return False  # not a git checkout: nothing came with a repository
+
+
 def ensure_excluded(root: str) -> None:
     """Add ``/.cognee/adhoc/`` to the checkout's ``info/exclude`` once (worktrees too)."""
     path = Path(root) / _git(root, "rev-parse", "--git-path", "info/exclude")

@@ -574,10 +574,12 @@ permission while coding mode is on.
 delays the send, never the session. Events are logged as `coding.*` (see `EVENTS.md`); state is in
 `~/.cognee-plugin/claude-code/coding/`.
 
-**Check scripts.** Cognee's subagents test changes with short throwaway scripts in
-`.cognee/adhoc/`, which the plugin adds to `.git/info/exclude` so git never lists them. They run
+**Check scripts.** A check script is a short throwaway script that tests a change. It lives in
+`.cognee/adhoc/`, which the plugin adds to `.git/info/exclude` so git never lists it, and runs
 through `~/.cognee-plugin/claude-code/bin/cognee-adhoc <script>`, which stops a script after 120
-seconds (`--timeout`, `COGNEE_ADHOC_TIMEOUT`). In the first session in a repository, Claude asks
+seconds (`--timeout`, `COGNEE_ADHOC_TIMEOUT`). The command refuses a script that git tracks: it
+came with the repository, so nobody in this checkout wrote it. No part of the plugin writes a
+check script yet; the edit and review features will. In the first session in a repository, Claude asks
 once whether they may run without a permission prompt. A yes adds two allow rules to the
 repository's `.claude/settings.local.json` (run that command; write files under `.cognee/adhoc/`),
 which let Claude and its subagents run any script there without asking; remove the two rules to
@@ -587,10 +589,10 @@ undo it. A no is remembered too, and each script then asks for permission as usu
 
 | Hook | Behavior |
 |---|---|
-| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap |
+| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
 | `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
-| `PostToolUse` | async trace write |
+| `PostToolUse` | async trace write; in [coding memory](#coding-memory-opt-in), `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
@@ -725,7 +727,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, one lesson block per session |
-| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on. `LESSONS` stops the lesson block and its warm-up at session start; the other three are the switches for the reads, edits and review features as they arrive |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops the lesson block and its warm-up at session start; the other three are the switches for the reads, edits and review features as they arrive. `READS=false` does not stop the record of what each context has read, because the lessons and edits areas use it too |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 
@@ -1498,14 +1500,17 @@ tail -f ~/.cognee-plugin/claude-code/recall-audit.log
 ```
 
 Every hook run leaves one `hook_run` line in `hook.log`: which hook ran, how long it
-took, the line you were shown (or that it stayed silent) and the full text it added for
+took, the line you were shown (or that it stayed silent) and the text it added for
 Claude. To see only those:
 
 ```bash
 grep '"event": "hook_run"' ~/.cognee-plugin/claude-code/hook.log | tail -5
 ```
 
-The line holds neither your prompt nor a tool's input, and it is never sent anywhere.
+The line never copies your prompt or a tool's input from the hook's own input. The text
+added for Claude is stored like the plugin's other logs store text: `<private>` spans are
+removed and secrets are masked. It can still quote memory, such as an earlier prompt.
+The line is never sent anywhere, and `hook.log` is readable only by you.
 The fields are listed in [`EVENTS.md`](EVENTS.md#hook-runs).
 
 Every log is capped: when one passes `COGNEE_PLUGIN_LOG_MAX_BYTES` (default 20 MiB) it

@@ -290,6 +290,70 @@ def test_long_model_text_is_capped_and_says_so(host, temp_home, tmp_path):
     assert run["truncated"] == ["added_for_claude"]
 
 
+_SECRET = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"
+_LEAKY_HOOK = (
+    "import json\n"
+    "text = 'Earlier: <private>SENTINEL-PRIVATE-6d1f</private> api_key=%s done'\n"
+    "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',\n"
+    "    'additionalContext': text, 'permissionDecision': 'deny',\n"
+    "    'permissionDecisionReason': text}}))\n"
+) % _SECRET
+
+
+def test_model_text_is_logged_without_private_spans_or_secrets(host, temp_home, tmp_path):
+    script = tmp_path / "leaky-hook.py"
+    script.write_text(_LEAKY_HOOK, encoding="utf-8")
+    result = _run_runner(host, temp_home, script)
+    assert result.returncode == 0, result.stderr
+    # The host still gets the hook's own text: only the log is cleaned.
+    assert _SECRET in result.stdout.decode("utf-8")
+
+    [run] = _runs(host, temp_home)
+    assert run["added_for_claude"] == run["reason"]
+    assert run["added_for_claude"].startswith("Earlier: [private] ")
+    assert run["added_chars"] == len(
+        "Earlier: <private>SENTINEL-PRIVATE-6d1f</private> api_key= done"
+    ) + len(_SECRET)
+    log = (state_dir(host, temp_home) / "hook.log").read_text(encoding="utf-8")
+    assert "SENTINEL-PRIVATE-6d1f" not in log and _SECRET not in log
+
+
+def test_model_text_that_cannot_be_sanitized_is_left_out(host, temp_home, tmp_path):
+    # A runner whose plugin modules are gone still runs the hook, and logs no raw text.
+    runner = tmp_path / "alone" / _RUNNER
+    runner.parent.mkdir()
+    shutil.copy(host.scripts_dir / _RUNNER, runner)
+    script = tmp_path / "leaky-hook.py"
+    script.write_text(_LEAKY_HOOK, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(runner), str(script)],
+        input=b"{}",
+        env=_env(temp_home),
+        capture_output=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert _SECRET in result.stdout.decode("utf-8")
+
+    [run] = _runs(host, temp_home)
+    assert run["withheld"] == ["added_for_claude", "reason"]
+    assert run["added_chars"] > 0 and run["decision"] == "deny"
+    assert not {"added_for_claude", "reason"} & set(run)
+    assert _SECRET not in (state_dir(host, temp_home) / "hook.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_log_from_an_earlier_version_becomes_private_to_its_owner(host, temp_home, tmp_path):
+    log = state_dir(host, temp_home) / "hook.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("", encoding="utf-8")
+    log.chmod(0o644)
+    script = tmp_path / "quiet-hook.py"
+    script.write_text("pass\n", encoding="utf-8")
+    _run_runner(host, temp_home, script)
+    assert log.stat().st_mode & 0o777 == 0o600
+
+
 def test_plain_stdout_of_a_prompt_hook_is_recorded_as_model_text(host, temp_home, tmp_path):
     script = tmp_path / "plain-hook.py"
     script.write_text(

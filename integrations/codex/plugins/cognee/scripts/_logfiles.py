@@ -11,7 +11,8 @@ which no editor opens and no one reads. Diagnostics only need the recent past.
 Two entry points, for the two ways a log gets written:
 
 * :func:`append_line` — for code that writes lines itself. Rotates first when the
-  file is over the cap, then appends.
+  file is over the cap, then appends. :func:`append_event` builds the line of one
+  event and appends it the same way.
 * :func:`rotate_if_oversized` — for logs handed to a child process as its
   stdout/stderr (the detached workers). The writer is another process, so the
   only place to enforce the cap is the moment the file is opened for it.
@@ -34,6 +35,7 @@ import it without the rest of the plugin.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -183,6 +185,23 @@ while True:
             out.flush()
 out.close()
 """
+
+
+def append_event(path, source: str, event: str, /, **detail) -> bool:
+    """Append one event to a capped log, as every hook script writes it.
+
+    The line holds the stamp, the pid of the hook process, ``event`` with its
+    registered name (``event_names``, keyed by ``source``, the script) and
+    ``detail``. Returns True when the line was written. Never raises.
+    """
+    try:
+        from event_names import event_fields
+
+        fields = event_fields(event, source)
+        line = {"ts": log_stamp(), "pid": os.getpid(), "event": event, **fields, "detail": detail}
+        return append_line(path, json.dumps(line, default=str))
+    except Exception:
+        return False
 
 
 def start_console_capture(path, cap: int = SERVER_CONSOLE_CAP_BYTES):

@@ -60,6 +60,14 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
     if folder not in script.parents or not script.is_file() or not command:
         print(f"cognee-adhoc: {name} is not a .py or .sh script in {folder}", file=sys.stderr)
         return 2
+    if _adhoc.is_tracked(root, script):
+        # The allow rule covers scripts written here, not ones a clone brought along.
+        print(
+            f"cognee-adhoc: {script.name} is tracked by git, and cognee-adhoc runs only "
+            "scripts that git does not track (run it directly instead)",
+            file=sys.stderr,
+        )
+        return 2
     try:
         _adhoc.ensure_excluded(root)
     except Exception:

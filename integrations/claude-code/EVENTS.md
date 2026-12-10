@@ -23,6 +23,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `config:git_branch_lookup_failed` | `config.git_branch_lookup_failed` |
 | `config:users_me_lookup_failed` | `config.users_me_lookup_failed` |
 | `context-record:failed` | `context_record.failed` |
+| `context-record:read_without_lines` | `context_record.read_without_lines` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -454,20 +455,29 @@ finishes, whatever its outcome. Its `detail`:
   hook's stdin payload,
   when the hook read it. Never the prompt or the tool input.
 - `started_at`: when the hook process first started, in UTC with milliseconds
-  (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, in whole
-  seconds like every line of `hook.log`, so order runs by `started_at`.
+  (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, with
+  milliseconds like every line of `hook.log`; order runs by `started_at`.
 - `duration_ms`: from `started_at` to the end of the hook, including a re-exec into the
   plugin venv (`reexec: true`), not the interpreter's own start-up.
 - `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
 - What the host received: `shown` (the top-level `systemMessage`, the only one the
   user sees: one inside `hookSpecificOutput` is not shown and not recorded),
-  `added_for_claude` and `added_chars` (the full `additionalContext` inside
+  `added_for_claude` and `added_chars` (the `additionalContext` inside
   `hookSpecificOutput`, where Claude Code reads it, or the plain stdout of a
-  SessionStart or UserPromptSubmit hook), `decision` and `reason` (a
+  SessionStart or UserPromptSubmit hook; `added_chars` is its length as the host
+  got it), `decision` and `reason` (a
   `deny`, `ask` or `block` and the text that goes with it), `continue: false`, or
   `silent: true` when the hook handed the host nothing. Output that is neither JSON nor
   context is kept as `stdout`.
+- `added_for_claude` and `reason` are stored as every plugin log stores text
+  (`_capture_policy.sanitize`): `<private>` spans removed and secrets masked. They
+  can still quote memory, such as an earlier prompt. `withheld` lists the ones left
+  out because they could not be sanitized.
 - `truncated`: the fields cut at their cap (64 KiB for model text, 4 KiB for a line).
 
 The record stays in the local log and is never sent anywhere. A hook the host kills at
 its timeout leaves no record.
+
+`context_record.read_without_lines`: a `Read` of a text file came back without
+`startLine` and `numLines`, so the record holds the file without its lines. `fields`
+names the fields the host sent instead (never their content).
