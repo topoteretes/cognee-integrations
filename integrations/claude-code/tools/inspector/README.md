@@ -144,6 +144,13 @@ a notice, if there is one); if the plugin rewords the line, the row has no count
   lesson, so the page still lists it.
 - The lessons written after `cognify()` (a `first_lessons` run) are not listed: the
   server does not put them on the run row yet. The run itself is a plain row.
+- Server errors come only from the first megabyte of each server start. The default
+  server log, `server-console.log`, is the server's console output as the plugin keeps
+  it: the first 1 MiB of each start (the previous start in `.1`), which a busy server
+  fills within minutes. Later server errors do not reach the page; point
+  `INSPECTOR_SERVER_LOG` at another log to read them. Cognee's own log in
+  `~/.cognee/logs/` is not the default: each Cognee process starts a new file there
+  and deletes all but the 10 newest, so the running server's file can disappear.
 - The reason for an enola failure needs a server that returns `error_message` on its
   runs; an older one shows only that enola failed.
 - The backlog is read from `~/.cognee-plugin/claude-code/`; `INSPECTOR_HOOK_LOG` does not move it.
