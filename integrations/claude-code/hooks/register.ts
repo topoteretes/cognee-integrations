@@ -470,7 +470,8 @@ function activity(phase: Phase): Activity {
 // "> 🧠 Cognee memory [m4, m5]: …"; the tags and the brain are taken off those too.
 // Returns the text without it, the tags ('' when untagged) and the note; null
 // when the text does not end with one.
-const CREDIT_LINE = /^(?:>\s*)?(?:🧠\s*)?Cognee(?: memory(?: \[([^\]]+)\])?:|\s*·)\s*(.*)$/u
+// With "Cognee ·" the ">" is required: every plugin line starts with those words.
+const CREDIT_LINE = /^(?:(?:>\s*)?(?:🧠\s*)?Cognee memory(?: \[([^\]]+)\])?:|>\s*Cognee\s*·)\s*(.*)$/u
 
 // The display logotype from cognee.ai/brand-resources (logotype-lavender.svg),
 // which is built from squares on a grid, in braille: one square is one dot (a
@@ -1072,7 +1073,9 @@ async function switchDataset($: any, target: string): Promise<string> {
     // below cannot put the old name back on the row.
     const landed = asText(parsed.dataset)
     if (parsed.switched === true && landed) switchTargets = switchTargets.map(r => ({ ...r, current: r.name === landed }))
-    $.ui.toast(cogneeLine([line.replace(/\.$/u, '')]))
+    // A switch that did not happen is marked, so it does not read like one that did.
+    const failed = !parsed.switched && parsed.switched !== false
+    $.ui.toast((failed ? '✕ ' : '') + cogneeLine([line.replace(/\.$/u, '')]))
   } finally {
     switching = false
     switchingTo = ''

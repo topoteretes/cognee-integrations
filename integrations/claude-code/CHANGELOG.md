@@ -27,17 +27,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Lasting states in the status row, not in chat (SDK-2022).** The row (and the
   status line below the prompt where the row is not drawn) says whether the
   repository has a code index on this server: `code index on`, `not indexed`,
-  `code index off`, `indexing repository` or `index refreshing`. A managed endpoint
+  `code index off`, `indexing repository` or `index refreshing`. A repository the
+  user said never to index reads `code index off`, and a run the server never
+  reports on stops being asked about once the row stops showing it. A managed endpoint
   that is down shows as `✕ (unreachable)` there and no longer as a chat line at
   session start; Claude is still told. The row reads `● cognee · <dataset> · …`, and
   the hooks module's notices read `Cognee · …`.
-- **At most four Cognee lines per turn, plus a summary (SDK-2022).** Every line a hook
-  shows in chat goes through `_turn_lines.py`: problems always show and do not count;
+- **At most four Cognee lines per turn, plus a summary (SDK-2022).** `_turn_lines.py`
+  limits the lines a turn shows in chat: problems always show and do not count;
   lines about information Cognee gave Claude may use four places, routine lines two;
   each kind shows once per turn. A new synchronous Stop hook, `turn-summary.py`, shows
-  the lines sent from inside subagents and, when a line was held back, one summary
+  the lines held for the end of the turn and, when a line was held back, one summary
   line (`Cognee · this turn: …`). Every line is logged as `turn.line`. The turn is the
   `prompt_id` Claude Code gives each hook; without one every line shows as before.
+  It is the base for the reads, edits and lessons hooks: today only the prompt hook's
+  notices pass through it, as problems, so no session reaches the limit yet, and no
+  hook sends a line from inside a subagent yet.
 - **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
   `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
   on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
@@ -70,7 +75,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   text it adds for Claude come from `_messages.py` and read `Cognee · <what happened>
   (<reason>)`, e.g. `Cognee · connected · mode: local · dataset: agent_sessions ·
   session: …`. What each line says is unchanged. Claude is asked to credit memory with `> Cognee · …`; answers with the older
-  `> Cognee memory: …` still count and are still drawn under the answer.
+  `> Cognee memory: …` still count and are still drawn under the answer. The `>` is
+  part of the new credit line: an answer that ends with another `Cognee · …` line is
+  not counted as crediting memory. A dataset switch that failed is marked with `✕`
+  in its notice, as before.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "No telemetry, no analytics". `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin

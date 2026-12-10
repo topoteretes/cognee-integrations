@@ -463,6 +463,21 @@ test('the credit line the recall hook asks for is drawn under the answer', async
   await ui.unmount()
 })
 
+test('an answer that ends with another Cognee line is not drawn as a credit', async ($, on) => {
+  const state = { marker: '' }
+  wire(on, state)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({
+    plugin: 'cognee-memory',
+    surface: 'terminal',
+    component: 'AssistantMessage',
+    props: { text: 'Memory was off.\n\nCognee · recall skipped (server unreachable)', isFirstOfReply: true },
+  })
+  expect(await ui.find({ type: 'Text', text: /^⡏⠁⡏⡇/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('an older untagged credit line without the brain (auto recall) is drawn under the answer too', async ($, on) => {
   const state = { marker: '' }
   wire(on, state)

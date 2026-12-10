@@ -404,7 +404,9 @@ CREDIT_FILE = "credit.json"
 _LEARNING_DATE_RE = re.compile(r"^# Session learning\W+(\d{4}-\d{2}-\d{2})", re.M)
 #: The credit line, "> Cognee · …", as the answer's last line (the older
 #: "Cognee memory:" label, and the 🧠 older answers put before it, still count).
-_UNTAGGED_CREDIT_RE = re.compile(r"^\s*(?:>\s*)?(?:🧠\s*)?Cognee(?: memory:|\s*·)\s*\S")
+#: The ">" is required with "Cognee ·": every plugin line starts with those words,
+#: and an answer that ends by quoting one of them has not credited memory.
+_UNTAGGED_CREDIT_RE = re.compile(r"^\s*(?:(?:>\s*)?(?:🧠\s*)?Cognee memory:|>\s*Cognee\s*·)\s*\S")
 _AGENTS = {
     "claude": "Claude Code",
     "codex": "Codex",

@@ -27,14 +27,12 @@ record that cannot be read or written never costs a line: both show it.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import _messages
 from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
-from _logfiles import append_line, log_stamp
-from event_names import event_fields
+from _logfiles import append_event
 
 #: Lines of the info and routine groups a turn shows.
 MAX_LINES = 4
@@ -71,12 +69,7 @@ _TURNS_KEPT = 8
 
 
 def _log(event: str, **detail) -> None:
-    try:
-        fields = event_fields(event, "_turn_lines")
-        line = {"ts": log_stamp(), "pid": os.getpid(), "event": event, **fields, "detail": detail}
-        append_line(_HOOK_LOG, json.dumps(line, default=str))
-    except Exception:
-        pass
+    append_event(_HOOK_LOG, "_turn_lines", event, **detail)
 
 
 def _path(session_id: str) -> Path:

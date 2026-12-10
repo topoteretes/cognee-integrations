@@ -10,20 +10,16 @@ Silent otherwise; a failure only reaches hook.log.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
-from _logfiles import append_line, log_stamp
-from event_names import event_fields
+from _logfiles import append_event
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
 
 def _log(event: str, **detail) -> None:
-    fields = event_fields(event, "turn-summary")
-    line = {"ts": log_stamp(), "pid": os.getpid(), "event": event, **fields, "detail": detail}
-    append_line(_HOOK_LOG, json.dumps(line, default=str))
+    append_event(_HOOK_LOG, "turn-summary", event, **detail)
 
 
 def main() -> None:

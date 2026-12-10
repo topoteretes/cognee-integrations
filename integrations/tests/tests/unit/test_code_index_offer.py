@@ -201,7 +201,8 @@ def test_the_question_leads_the_context(start, repo):
         {**STARTUP, "cwd": str(repo)},
     )
     text = _context(out)
-    assert text.startswith("Cognee code graph:") and text.endswith("\n\nDIGEST")
+    assert text.startswith("## Cognee · code index\nThis session opened in a code repository")
+    assert text.endswith("\n\nDIGEST")
 
 
 def test_a_path_with_a_space_stays_one_argument(start, tmp_path):

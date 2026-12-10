@@ -3213,7 +3213,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
     # as part of the instruction.
     shown = json.dumps(root, ensure_ascii=False)
     return (
-        f"Cognee code graph: this session opened in a code repository that is not indexed "
+        f"{_messages.header('code index')}\n"
+        f"This session opened in a code repository that is not indexed "
         f"on this Cognee server yet: {shown} ({files}). Whether to index it is the "
         "user's decision, so ask them once: at the start of your reply to their first "
         "message, with AskUserQuestion (single select), then carry on with what they "

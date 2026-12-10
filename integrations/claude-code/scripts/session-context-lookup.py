@@ -471,6 +471,7 @@ def _confirm_code_index(payload: dict) -> None:
     learns how a run ended from the server. While a run of this session's checkout
     is pending, a prompt has ``_code_graph.py confirm`` ask once, at most every
     ``_CODE_INDEX_CONFIRM_SECONDS``, from a detached process: the prompt never waits.
+    It stops asking once the status line stops showing the run.
     """
     session_id = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
     if not session_id:
@@ -478,7 +479,7 @@ def _confirm_code_index(payload: dict) -> None:
     try:
         import subprocess
 
-        from _code_graph import _pending_run, find_indexed_repo
+        from _code_graph import _PENDING_SHOWN_SECONDS, _pending_run, find_indexed_repo
         from _injection_ledger import atomic_json, session_dir
 
         path = session_dir(session_id) / "code-index.json"
@@ -486,8 +487,11 @@ def _confirm_code_index(payload: dict) -> None:
             return
         note = json.loads(path.read_text(encoding="utf-8"))
         root, server = str(note.get("root") or ""), str(note.get("server") or "")
-        if not root or not _pending_run(find_indexed_repo(root, server)):
+        pending = _pending_run(find_indexed_repo(root, server)) if root else {}
+        if not pending:
             return
+        if time.time() - float(pending.get("since") or 0) >= _PENDING_SHOWN_SECONDS:
+            return  # the line stopped showing this run: a server that forgot it never answers
         if time.time() - float(note.get("confirm_at") or 0) < _CODE_INDEX_CONFIRM_SECONDS:
             return
         atomic_json(path, {**note, "confirm_at": time.time()})

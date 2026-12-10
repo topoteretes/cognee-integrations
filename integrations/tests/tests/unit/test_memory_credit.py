@@ -238,6 +238,10 @@ def test_claude_code_counts_its_credit_line(suite, rt):
         pytest.skip("Claude Code asks for the ``> Cognee · …`` credit line")
     answer = "done.\n> Cognee · you chose the server, from the ds1 dataset"
     assert rt.check_credits(answer, True) == {"injected": True, "credited": True}
+    # Every plugin line starts with "Cognee ·": an answer that ends with one of them,
+    # not quoted as the credit line is, did not credit memory.
+    other = "done.\nCognee · recall skipped (server unreachable)"
+    assert rt.check_credits(other, True) == {"injected": True, "credited": False}
 
 
 def test_credit_state_round_trip(rt, tmp_path):

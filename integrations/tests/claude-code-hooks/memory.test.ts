@@ -479,7 +479,7 @@ test('a switch the script refuses is reported, not hidden', async ($, on) => {
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
   expect(answer.text).toBe('Cognee · Selected dataset is not writable')
-  expect(toasts.some(t => t.includes('Cognee · Selected dataset is not writable'))).toBe(true)
+  expect(toasts.some(t => t.includes('✕ Cognee · Selected dataset is not writable'))).toBe(true)
 })
 
 test('on the desktop band the dataset name is a picker that switches on pick', async ($, on) => {
@@ -950,7 +950,7 @@ test('a name the switch script refuses is reported and the picker is back', asyn
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
   await $.ui.select({ plugin: PLUGIN, key: 'dataset', value: '+ new dataset…' })
   await $.ui.input({ plugin: PLUGIN, key: 'newDataset', text: 'my notes' })
-  expect(toasts.some(t => t.includes("Cognee · invalid dataset name 'my notes'") && t.includes("try 'my_notes'"))).toBe(true)
+  expect(toasts.some(t => t.includes("✕ Cognee · invalid dataset name 'my notes'") && t.includes("try 'my_notes'"))).toBe(true)
   expect(await ui.find({ type: 'Select', key: 'dataset' })).toBeDefined()
   await ui.unmount()
 })

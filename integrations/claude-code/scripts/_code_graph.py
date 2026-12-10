@@ -1692,8 +1692,9 @@ def code_index_base(cwd, *, service_url, is_local_server=None) -> dict:
 
     ``{"root", "server", "status"}``: the checkout's root, ``service_url``, and what
     ``code_index_status`` falls back on when no graph of the checkout serves that
-    server: "off" when nothing indexes it there (``COGNEE_CODE_AUTOINDEX=off``, or a
-    server that does not read this disk and no git remote it could clone), else
+    server: "off" when nothing indexes it there (``COGNEE_CODE_AUTOINDEX=off``, the
+    user said never to index it on this kind of server, or a server that does not
+    read this disk and no git remote it could clone), else
     "not_indexed". {} outside a git repository with code. Makes no request, and
     every git call shares one budget: it runs inside the SessionStart hook.
     """
@@ -1709,8 +1710,10 @@ def code_index_base(cwd, *, service_url, is_local_server=None) -> dict:
         return base
     if _git_code_file_count(root, tracked_only=not reads_disk, deadline=deadline) == 0:
         return {}
-    if autoindex_mode() == "off" or (
-        not reads_disk and not remote_clone_url(root, _OFFER_DEADLINE_SECONDS, deadline)
+    if (
+        autoindex_mode() == "off"
+        or is_declined(root, is_local_server)
+        or (not reads_disk and not remote_clone_url(root, _OFFER_DEADLINE_SECONDS, deadline))
     ):
         base["status"] = "off"
     return base

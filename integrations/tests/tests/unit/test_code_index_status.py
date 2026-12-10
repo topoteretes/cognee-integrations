@@ -97,6 +97,14 @@ def test_off_when_nothing_indexes_the_checkout_here(cg, repo, monkeypatch):
     assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "off"
 
 
+def test_off_for_a_repository_the_user_said_never_to_index(cg, repo):
+    # "Not indexed" reads as something left to do. The user already said no, on this
+    # kind of server only: a hosted server is another question.
+    cg.record_declined(str(repo), True)
+    assert cg.code_index_base(str(repo), service_url=LOCAL)["status"] == "off"
+    assert cg.code_index_base(str(repo), service_url=CLOUD)["status"] == "not_indexed"
+
+
 def test_nothing_outside_a_repository(cg, tmp_path):
     assert cg.code_index_base(str(tmp_path), service_url=LOCAL) == {}
     assert cg.code_index_status({}) == ""
@@ -188,3 +196,10 @@ def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
     lookup._confirm_code_index(prompt)  # within the half minute: not asked again
     [argv] = started
     assert argv[2:] == [LOCAL, "", "confirm", str(repo)], "the key stays off the command line"
+
+    # A run the status line stopped showing is not asked about any more: a server
+    # that has no record of it would otherwise be asked on every later prompt.
+    lookup._CODE_INDEX_CONFIRM_SECONDS = 0
+    _indexed(cg, repo, first=True, since=time.time() - 2 * cg._PENDING_SHOWN_SECONDS)
+    lookup._confirm_code_index(prompt)
+    assert len(started) == 1
