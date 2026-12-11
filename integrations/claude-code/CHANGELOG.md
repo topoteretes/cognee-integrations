@@ -13,6 +13,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Every edit of a turn is recorded, with whether it is trivial (SDK-2026a).** With
+  coding memory on, in a checkout the local server has indexed, each change Claude makes
+  with an edit tool or through a Bash command gets a verdict: trivial (not code, or no
+  other file uses what changed), non-trivial (another file does, recorded with those
+  files) or unknown, with the reason. A trivial edit to code shows `Cognee · small edit
+  to queue.py: nothing outside it uses _backoff`, once per file per turn. Nothing is
+  stopped: the record is for the review at the end of a turn. An edit is classified only
+  against the content the code index really holds, by hash, and is unknown otherwise;
+  that needs a route no cognee release has yet, so until one does every edit to code is
+  unknown. `COGNEE_CODING_EDITS=false` turns the area off.
+- **`cognee-enola`, the code index from a command line (SDK-2026a).** For the subagents
+  the plugin starts: `cognee-enola <tool> [json-arguments]` prints enola's answer for
+  the checkout, and right after an edit waits up to 20 seconds for the index to have it.
+  Each `cognee-adhoc` run a session starts is now in that session's manifest, and the
+  skill `cognee-subagent-rules` gives those subagents their two rules and the format of
+  the conclusion list they end with.
 - **Three reads are answered from the code index (SDK-2025).** With a local server that
   has enola, a search of the whole checkout for a name the index knows in one place gets
   its definition and its uses with file and line; the first listing of every file gets
