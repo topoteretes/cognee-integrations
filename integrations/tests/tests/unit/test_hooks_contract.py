@@ -139,6 +139,54 @@ def test_the_edits_area_runs_before_and_after_every_edit_tool(suite, manifest):
         assert "statusMessage" not in hook
 
 
+def test_the_review_hooks_are_wired_to_the_reviewers(suite, manifest):
+    """Claude Code only: the review of the whole change (SDK-2028).
+
+    The reviewers' PreToolUse must match every tool a reviewer has (the time limit
+    refuses each of them) and Agent (a reviewer starts in the foreground). It must
+    be synchronous: an async hook can neither refuse nor rewrite a call. The start
+    and the return of a subagent are matched to the reviewers only.
+    """
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the review is a Claude Code feature")
+
+    guards = _groups_running(manifest, "PreToolUse", "review-hook.py")
+    assert len(guards) == 1
+    assert set(guards[0]["matcher"].split("|")) == {
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Write",
+        "Agent",
+    }
+    for event in ("SubagentStart", "SubagentStop"):
+        groups = _groups_running(manifest, event, "review-hook.py")
+        assert [group.get("matcher") for group in groups] == [".*cognee-review-.*"]
+    assert _groups_running(manifest, "UserPromptSubmit", "review-hook.py")
+    for event in ("PreToolUse", "SubagentStart", "SubagentStop", "UserPromptSubmit"):
+        for group in _groups_running(manifest, event, "review-hook.py"):
+            for hook in group["hooks"]:
+                if "review-hook.py" in hook["command"]:
+                    assert not hook.get("async"), f"{event}: the review hook must be synchronous"
+
+    # The Stop hook that holds the turn may wait for the code index (10 s) first.
+    stops = [
+        hook
+        for group in manifest.get("Stop", [])
+        for hook in group["hooks"]
+        if "turn-summary.py" in hook["command"]
+    ]
+    assert len(stops) == 1 and not stops[0].get("async")
+    assert stops[0]["timeout"] >= 15
+    agents = suite.scripts_dir.parent / "agents"
+    tools = {"Read", "Grep", "Glob", "Bash", "Write"}
+    for name in ("behaviour", "cross-system", "security"):
+        head = (agents / f"cognee-review-{name}.md").read_text(encoding="utf-8").split("---")[1]
+        listed = next(line for line in head.splitlines() if line.startswith("tools:"))
+        assert {tool.strip() for tool in listed[len("tools:") :].split(",")} == tools
+
+
 def test_every_python_hook_falls_back_to_python(suite, manifest):
     """Every `python3 x.py` must carry a `|| python x.py` fallback.
 

@@ -18,14 +18,22 @@ ROUTINE = (
     "learning_started",
 )
 INFO = ("lessons_given", "search_answered", "map_sent", "change_handed", "review_passed")
+#: The other lines of a review of the whole change (SDK-2028): its other results, and
+#: the one for edits that could not be checked.
+REVIEW_RESULTS = ("review_problems", "review_limit", "review_incomplete")
+REVIEW_ROUTINE = ("review_unknown",)
 
 
 def test_every_kind_of_line_has_a_group_and_its_words_for_the_summary(turn):
     groups = {kind: group for kind, (group, _one, _many) in turn.LINE_KINDS.items()}
-    assert {kind for kind, group in groups.items() if group == "routine"} == set(ROUTINE)
+    assert {kind for kind, group in groups.items() if group == "routine"} == {
+        *ROUTINE,
+        *REVIEW_ROUTINE,
+    }
     # A search that got memory is information Cognee gave Claude (SDK-2025).
     assert {kind for kind, group in groups.items() if group == "info"} == {
         *INFO,
+        *REVIEW_RESULTS,
         "lesson_applied",
         "lesson_for_file",
         "lesson_learned",

@@ -28,6 +28,18 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_turn_lines:summary` | `turn.summary` |
 | `_turn_lines:failed` | `turn.failed` |
 | `turn-summary:failed` | `turn.summary_failed` |
+| `turn-summary:review_failed` | `review.stop_failed` |
+| `_review:decided` | `review.decided` |
+| `_review:index_waited` | `review.index_waited` |
+| `_review:result` | `review.result` |
+| `_review:reviewer_started` | `review.reviewer_started` |
+| `_review:reviewer_returned` | `review.reviewer_returned` |
+| `_review:problem` | `review.problem` |
+| `_review:late_problems_given` | `review.late_problems_given` |
+| `_review:refused` | `review.refused` |
+| `_review:rewritten` | `review.rewritten` |
+| `_review:failed` | `review.failed` |
+| `review-hook:failed` | `review.hook_failed` |
 | `_server_wait:late` | `server.late` |
 | `_read_gate:refused` | `read.refused` |
 | `_read_gate:passed` | `read.passed` |
@@ -640,3 +652,48 @@ was held: `review` is the end of the turn) and `prompt_id`. It happens at most o
 turn and key. `hold.released`: how that hold ended, with `key`, `prompt_id` and
 `outcome`, the caller's word (for `review`: `reviewed`, `incomplete`, `no_review`).
 `hold.failed`: the record could not be read or changed, with `error`; nothing was held.
+
+## Review of the whole change
+
+Written by `_review.py` (SDK-2028). Paths, counts and names only, except `review.problem`
+and the `problems` of `review.reviewer_returned`, which hold a reviewer's own words with secrets masked. Every record has `prompt_id`, the turn.
+
+`review.decided`: what the Stop hook decided for a turn that made edits. `decision`:
+`hold` (with `files`, the `reviewers` asked for, and `security`, why the security
+reviewer is among them, empty when it is not); `no_review` (every edit trivial);
+`review_unknown` (no non-trivial edit, and some that could not be checked); `not_held`
+(a non-trivial edit in a turn a Stop hook had already continued, `reason`
+`stop_hook_active`); `already_held`; `off` (no indexed checkout this server reads from
+disk, or the plugin lacks the edit foundation: `foundation` false).
+
+`review.index_waited`: before deciding, Stop waited for the code index to hold edits
+that could not be classified because it was behind. `files`, `current` (whether it
+caught up) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s).
+
+`review.reviewer_started` and `review.reviewer_returned`: a reviewer's run, with
+`reviewer` (`behaviour`, `cross-system` or `security`) and `agent_id`. `held` is false
+for a reviewer started in a turn that was not held. A return has `list` (whether the
+answer ended with a conclusion list that could be read), the counts `problem`, `passed`
+and `unchecked`, `problems` (the conclusions it proved wrong, in its own words with
+secrets masked), `took_s` (from its start to its return) and `late` (it returned after its
+turn had ended and proved a problem, which the next prompt hands to Claude:
+`review.late_problems_given`, with `problems`, a count).
+
+`review.problem`: one problem a reviewer proved with a test: `reviewer`, `conclusion`,
+`command` and `output`, each cut at 600 characters.
+
+`review.refused`: a reviewer's tool call was refused. `reason`: `deadline` (the review's
+time, `COGNEE_REVIEW_LIMIT`, 300 s, was over) or `write_path` (a write outside
+`.cognee/adhoc/`); `tool` names the tool. `review.rewritten`: a call was changed
+before it ran. `what`: `adhoc_timeout` (a `cognee-adhoc` run stops after the time that
+is left) or `foreground` (a reviewer Claude started runs in the foreground).
+
+`review.result`: the Stop after the hold. `outcome`: `reviewed` (every reviewer
+returned), `incomplete` (Claude ended the turn while a reviewer was still running, or
+started fewer than it was asked to) or `no_review` (Claude started none).
+`reviewers_started`, `reviewers_returned`, `limit_hit`, and the counts `problem`,
+`passed` and `unchecked`.
+
+`review.failed`, `review.hook_failed` and `review.stop_failed`: a step of the review
+failed (`step` or `hook`, `error`); the turn, the tool call or the prompt went on as if
+the review were off.

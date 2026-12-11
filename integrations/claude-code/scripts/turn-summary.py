@@ -2,12 +2,14 @@
 """End a turn's Cognee lines (``_turn_lines``): Stop, synchronous.
 
 Claude Code shows the line of a synchronous hook only, so this hook is synchronous
-and stays short. With coding memory on it first reads the turn that just ended
-(``_turn_reader``): the lessons the turn used are counted and shown as applied
-(``_coding_lessons.end_of_turn``), and a turn that holds a learning signal starts
-a detached learning run (``_coding_learning.end_of_turn``). Then the turn's
-record: the lines that waited for the end of the turn and fit its budget, and one
-summary line when a line was not shown. Silent otherwise; a failure only reaches
+and stays short. First the review of the whole change (``_review``, SDK-2028): it
+may hold the end of the turn once, and then the turn is not over, so nothing else
+runs and its lines stay open. Otherwise, with coding memory on, the hook reads the
+turn that just ended (``_turn_reader``): the lessons the turn used are counted and
+shown as applied (``_coding_lessons.end_of_turn``), and a turn that holds a learning
+signal starts a detached learning run (``_coding_learning.end_of_turn``). Then the
+turn's record: the lines that waited for the end of the turn and fit its budget, and
+one summary line when a line was not shown. Silent otherwise; a failure only reaches
 hook.log.
 """
 
@@ -37,13 +39,28 @@ def _learning_run():
     return module
 
 
-def _coding_lines(payload: dict, session_id: str, prompt_id: str) -> list:
+def _review_at_stop(payload: dict):
+    """The review's decision (``_review.Stop``); a failure holds nothing and shows nothing."""
+    try:
+        import _review
+
+        return _review.at_stop(payload)
+    except Exception as exc:
+        _log("review_failed", error=str(exc)[:200])
+        return None
+
+
+def _coding_lines(
+    payload: dict, session_id: str, prompt_id: str, after_review: bool = False
+) -> list:
     """The lines of the lessons this turn used and of the learning run it starts."""
     from config import coding_memory_enabled
 
     # ``stop_hook_active``: this Stop follows another hook's "continue"; the turn
-    # is counted once, when it really ends.
-    if not coding_memory_enabled() or payload.get("stop_hook_active"):
+    # is counted once, when it really ends. After the review's own hold
+    # (``after_review``) this Stop is that end: the turn was not counted when it
+    # was held.
+    if not coding_memory_enabled() or (payload.get("stop_hook_active") and not after_review):
         return []
     import _coding_learning
     import _coding_lessons
@@ -92,8 +109,18 @@ def main() -> None:
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
         return
+    review = _review_at_stop(payload)
+    if review is not None:
+        lines.extend(review.lines)
+        if review.block:
+            output = {"decision": "block", "reason": review.block}
+            if lines:
+                output["systemMessage"] = "\n".join(lines)
+            print(json.dumps(output))
+            return
     try:
-        lines.extend(_coding_lines(payload, session_id, prompt_id))
+        after_review = review is not None and review.closed
+        lines.extend(_coding_lines(payload, session_id, prompt_id, after_review))
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
     try:

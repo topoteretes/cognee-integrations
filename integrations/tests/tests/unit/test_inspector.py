@@ -1613,6 +1613,8 @@ REVIEWED_INFO_EVENTS = frozenset(
     coding_cross_project_lessons coding_lessons_used coding_lessons_unsupported
     coding_lesson_learned coding_learning_signal coding_learning_started
     coding_learning_run coding_learning_skipped
+    decided index_waited late_problems_given problem result reviewer_returned
+    reviewer_started rewritten
     """.split()
 )
 

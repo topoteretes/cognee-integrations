@@ -87,7 +87,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
   local server the plugin starts in coding mode runs with `ACCEPT_LOCAL_FILE_PATH=true`, which
   the server needs to read a path from a request; session start says so when a server cannot
   read the checkout.
-
+- **Review of the whole change before Claude answers (SDK-2028).** In a turn with a
+  non-trivial edit (one that changes code other files use) the Stop hook holds the end of
+  the turn once and tells Claude to start reviewers, three new subagents in `agents/`:
+  behaviour (does the change do what was asked), cross-system (data other components read
+  or write) and security (asked for only when the diff touches permissions, which user
+  sees which data, file or network access, or deletion). They test with check scripts and
+  the project's tests, write only under `.cognee/adhoc/`, run in the foreground, and have
+  5 minutes (`COGNEE_REVIEW_LIMIT`): after that each of their tool calls is refused and
+  they report what they did not test as unchecked. Claude is told to fix each proved
+  problem or say why not; the turn is not held twice. One line when the review starts
+  and one for its result, the status row says which reviewer is working, and
+  `hook.log` gets `review.*` events (`EVENTS.md`). Off with `COGNEE_CODING_REVIEW=false`,
+  with Cognee Cloud and in a checkout that is not indexed; it needs the record of the
+  turn's edits and verdicts (SDK-2026), and does nothing in a plugin without it.
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
