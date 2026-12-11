@@ -28,6 +28,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_turn_lines:summary` | `turn.summary` |
 | `_turn_lines:failed` | `turn.failed` |
 | `turn-summary:failed` | `turn.summary_failed` |
+| `_server_wait:late` | `server.late` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -228,6 +229,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:precompact_sync_defer_failed` | `precompact.sync_defer_failed` |
 | `hook:precompact_sync_deferred` | `precompact.sync_deferred` |
 | `hook:project_memory_prepared` | `project.memory_prepared` |
+| `hook:project_tag_chosen` | `project.tag_chosen` |
 | `hook:project_memory_retry_mark_failed` | `project.memory_retry_mark_failed` |
 | `hook:prompt_missing_session_key` | `prompt.missing_session_key` |
 | `hook:prompt_pending` | `prompt.pending` |
@@ -500,6 +502,11 @@ written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
   A waiting line is recorded again with `released: true` and its final decision when the
   turn ends.
 - `line`: the full line; `prompt_id`: the turn; `agent_id`: the subagent, when there is one.
+
+`server.late`: a hook waited for the server longer than its limit (`_server_wait.py`:
+2 s, or `COGNEE_HOOK_SERVER_WAIT`) and went on without the answer. Its `detail`: `what`
+did not answer, `waited_s`, `limit_s`, `prompt_id`, and `first` (the session's first late
+answer, the only one shown in chat).
 
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not

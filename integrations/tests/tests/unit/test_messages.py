@@ -36,9 +36,9 @@ def test_problems_and_headers_use_the_same_voice(messages):
 
 
 def test_a_quote_stays_on_one_line_and_is_cut_at_the_width(messages):
-    assert messages.quote("Run the tests\nwith ENV=test") == '"Run the tests with ENV=test"'
-    long = messages.quote("x" * 200)
-    assert len(long) == messages.WIDTH + 2 and long.endswith('…"')
+    assert messages.shorten_quote("Run the tests\nwith ENV=test") == '"Run the tests with ENV=test"'
+    long = messages.shorten_quote("x" * 200)
+    assert len(long) == messages.QUOTE_WIDTH + 2 and long.endswith('…"')
 
 
 # A text that opens with the product name and a label of its own ("Cognee memory:",
@@ -81,6 +81,6 @@ def test_no_script_writes_a_line_with_a_label_of_its_own():
 def test_the_codex_copy_differs_only_in_separator_and_width():
     def body(suite):
         lines = (suite.scripts_dir / "_messages.py").read_text(encoding="utf-8").splitlines()
-        return [line for line in lines if not line.startswith(("SEPARATOR = ", "WIDTH = "))]
+        return [line for line in lines if not line.startswith(("SEPARATOR = ", "QUOTE_WIDTH = "))]
 
     assert body(CODEX) == body(CLAUDE), "_messages.py copies have drifted apart"

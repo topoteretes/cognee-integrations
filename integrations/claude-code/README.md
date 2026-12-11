@@ -549,7 +549,7 @@ session start. A session without lessons gets no block.
 
 **Server.** Coding mode needs a cognee server with PR #6568. On an older one (no event-time
 fields in `/openapi.json`), memory is off: nothing is captured or injected, and session start
-says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository root) when it is not
+says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository, by its git remote) when it is not
 already set: a plugin setting, applied in every hook, that tags the plugin's own writes on any
 server. When the plugin starts the local server it also sets `DISTILLATION_MODE=coding` and
 `AUTO_FEEDBACK=false`, each only when not already set; a local server shared with other plugins
@@ -845,8 +845,10 @@ server >= 1.5.3.
 repository that holds code and is not indexed yet, Claude asks once, with your first
 message: index it, not now, or never for this repository. Nothing is submitted without
 a yes. "Not now" asks again in a later session; "never" is remembered for that
-repository and is not asked again. This holds on a local server and on Cognee Cloud;
-the question says what each one does with the code:
+repository and is not asked again. The question says what indexing costs: the number
+of source files and a rough duration ("1240 source files, about 2 minutes to index").
+The duration is an estimate from the number of files, not a measurement. This holds on a local server and on Cognee
+Cloud; the question says what each one does with the code:
 
 - **Local server**: it reads the folder in place. The code stays on the machine, and
   the graph is re-indexed after any turn that changed the working tree.
@@ -1849,7 +1851,21 @@ addition to socket timeouts; late read results are discarded.
 ### Project tags and companion sessions
 
 `COGNEE_PROJECT_NODE_SET=auto` tags captured QA and traces with a readable project
-name plus a hash of the canonical path; a fixed value provides an explicit tag.
+name plus a hash of the repository's git remote, so every worktree and clone of a
+repository is one project and shares its lessons. The remote is `origin`, or the only
+remote when there is exactly one; `COGNEE_PROJECT_REMOTE` names another. A repository
+with no such remote is named by the path of its checkout, also for a session opened in
+a subfolder, which used to be named by the subfolder. A fixed value provides an explicit tag.
+
+Three things follow from naming a project by its remote:
+
+- **Earlier lessons stay with their folder.** What a checkout stored under its path
+  before is still read there, by the lessons and by graph recall, but another worktree
+  does not get it. Worktrees share what is stored from now on.
+- **The remote is taken as it is written.** A clone through an ssh host alias
+  (`git@github-work:acme/app.git`) is a different project from a clone through
+  `github.com`.
+- **A renamed or moved repository starts a new project,** because its remote changed.
 The setting is pinned for the session, including buffered writes and detached
 improve workers. The backend must expose `node_set` on typed QA/trace entries and
 preserve it through improve. Older backends leave capture queued with an explicit
@@ -1872,6 +1888,7 @@ name works where capture tagging is not available yet.
 
 | Env var | Default | Effect |
 |---|---|---|
+| `COGNEE_PROJECT_REMOTE` | unset | The git remote `COGNEE_PROJECT_NODE_SET=auto` names a project by, e.g. `upstream` for a fork that should share lessons with the repository it came from. Unset: `origin`, or the only remote when there is exactly one. A remote named here that does not exist gives the checkout's path. |
 | `COGNEE_RECALL_PROJECT_NODE_SET` | unset | Names the project for **recall only**, without tagging capture. `COGNEE_PROJECT_NODE_SET` wins when both are set; `auto`, `off` and blank are ignored. |
 | `COGNEE_RECALL_SHARED_NODE_SETS` | `global,user_context` | Comma-separated node sets every project may read. `user_context` keeps what `cognee-remember` saved about you (preferences, facts) recallable in every project. |
 | `COGNEE_RECALL_PROJECT_SCOPE` | `true` | Set `false` to keep project tagging on capture but leave recall unfiltered. |

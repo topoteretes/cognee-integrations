@@ -464,7 +464,7 @@ def _recall_output(context: str, notice: str = "") -> dict:
 _CODE_INDEX_CONFIRM_SECONDS = 30.0
 
 
-def _confirm_code_index(payload: dict) -> None:
+def _spawn_index_confirm_if_due(payload: dict) -> None:
     """Have the server asked how a running index run ended (SDK-2022).
 
     The status line reads the index state from local files only, and that state
@@ -512,7 +512,7 @@ def _confirm_code_index(payload: dict) -> None:
         hook_log("code_index_confirm_failed", {"error": str(exc)[:200]})
 
 
-def _counted_in_turn(output: dict | None, payload: dict) -> dict | None:
+def log_notice_lines_as_turn_lines(output: dict | None, payload: dict) -> dict | None:
     """Record the lines this hook shows with the turn (``_turn_lines``).
 
     The only lines it shows are the session's notices (``with_base_url_notice``): each
@@ -523,7 +523,7 @@ def _counted_in_turn(output: dict | None, payload: dict) -> dict | None:
     prompt_id = str(payload.get("prompt_id") or "")
     for line in shown.splitlines():
         if line.strip():
-            _turn_lines.admit(session_id, prompt_id, "problem", line)
+            _turn_lines.admit_chat_line(session_id, prompt_id, "problem", line)
     return output
 
 
@@ -1475,7 +1475,7 @@ def main():
         payload = json.loads(payload_raw)
     except json.JSONDecodeError:
         return
-    _confirm_code_index(payload)
+    _spawn_index_confirm_if_due(payload)
 
     from _recall_prompt import recall_user_prompt
 
@@ -1500,7 +1500,7 @@ def main():
         return
 
     if coding_memory_enabled():
-        output = _counted_in_turn(_coding_prompt(payload), payload)
+        output = log_notice_lines_as_turn_lines(_coding_prompt(payload), payload)
         if output:
             print(json.dumps(output))
         return
@@ -1536,7 +1536,7 @@ def main():
     if output is None and notice:
         header = _messages.line("recall unavailable")
         output = _recall_output(header, _bounded_notice(header, notice))
-    output = _counted_in_turn(output, payload)
+    output = log_notice_lines_as_turn_lines(output, payload)
     if output:
         print(json.dumps(output))
 

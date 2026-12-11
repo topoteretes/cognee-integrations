@@ -62,7 +62,7 @@ def is_tracked(root: str, script):
     return False  # not a git checkout: nothing came with a repository
 
 
-def ensure_excluded(root: str, line: str = EXCLUDE_LINE) -> None:
+def exclude_adhoc_from_git(root: str, line: str = EXCLUDE_LINE) -> None:
     """Add ``line`` to the checkout's ``info/exclude`` once (worktrees too)."""
     path = Path(root) / _git(root, "rev-parse", "--git-path", "info/exclude")
     text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -113,7 +113,7 @@ def add_allow_rules(root: str) -> Path:
         # A file this plugin made holds paths of this machine: it stays out of git, as
         # one that Claude Code makes does. A file that was there is the user's to decide.
         try:
-            ensure_excluded(root, SETTINGS_EXCLUDE_LINE)
+            exclude_adhoc_from_git(root, SETTINGS_EXCLUDE_LINE)
         except (OSError, subprocess.SubprocessError):
             pass  # not a git checkout: nothing to keep it out of
     return path
@@ -124,7 +124,7 @@ def _decision_path(root: str) -> Path:
     return _state_dir() / "adhoc" / f"{digest}.json"
 
 
-def decision(root: str) -> str:
+def read_allow_decision(root: str) -> str:
     """``allowed``, ``declined``, or "" when the user was not asked yet."""
     try:
         return str(json.loads(_decision_path(root).read_text(encoding="utf-8"))["decision"])
@@ -132,7 +132,7 @@ def decision(root: str) -> str:
         return ""
 
 
-def record_decision(root: str, value: str) -> None:
+def record_allow_decision(root: str, value: str) -> None:
     path = _decision_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")

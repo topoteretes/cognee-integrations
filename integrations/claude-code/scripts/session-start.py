@@ -3165,6 +3165,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
     """
     import shlex
 
+    from _code_graph import rough_index_duration
+
     root = str(offer.get("repo_root") or "")
     server = "remote" if offer.get("server") == "remote" else "local"
     script = Path(__file__).resolve().parent / "cognee-index-repo.sh"
@@ -3209,18 +3211,22 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
         files = f"more than {count.lstrip('>')} source files"
     else:
         files = "1 source file" if count == 1 else f"{count} source files"
+    # What indexing costs (SDK-2022): the size, and roughly how long it takes.
+    duration = rough_index_duration(count)
+    cost = f"{files}, {duration} to index" if duration else files
     # The path is a value, not prose: quoted, so nothing in a directory name reads
     # as part of the instruction.
     shown = json.dumps(root, ensure_ascii=False)
     return (
         f"{_messages.header('code index')}\n"
         f"This session opened in a code repository that is not indexed "
-        f"on this Cognee server yet: {shown} ({files}). Whether to index it is the "
+        f"on this Cognee server yet: {shown} ({cost}). Whether to index it is the "
         "user's decision, so ask them once: at the start of your reply to their first "
         "message, with AskUserQuestion (single select), then carry on with what they "
         "asked, whatever the answer. With no AskUserQuestion tool, or nobody to answer "
         "(a run with no person at the keyboard), do not ask, and do not mention it.\n"
-        f'Question: "{_CODE_INDEX_QUESTION}" Say in it that {where}.\n'
+        f'Question: "{_CODE_INDEX_QUESTION}" Say in it what indexing costs ({cost}), and '
+        f"that {where}.\n"
         "Options, and what each one means for you:\n"
         f'- "Index it": run `{command} --wait 60` and tell the user in one line whether it '
         f"worked (`wait_outcome` `timeout` means it is still indexing in the background; an "
@@ -3357,7 +3363,7 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
 def _record_code_index(payload: dict | None, coding: bool = False) -> None:
     """Note which checkout this session is in, for the status line (SDK-2022).
 
-    ``sessions/<id>/code-index.json`` holds what ``_code_graph.code_index_base``
+    ``sessions/<id>/code-index.json`` holds what ``_code_graph.build_code_index_note``
     finds; the status line works out from it, and from the local index state,
     whether the code index is on, off, building or refreshing.
 
@@ -3370,11 +3376,11 @@ def _record_code_index(payload: dict | None, coding: bool = False) -> None:
     if not session_id:
         return
     try:
-        from _code_graph import code_index_base
+        from _code_graph import build_code_index_note
         from _injection_ledger import atomic_json, session_dir
 
         cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
-        base = code_index_base(cwd, service_url=_normalize_service_url(_local_api_url()))
+        base = build_code_index_note(cwd, service_url=_normalize_service_url(_local_api_url()))
         if coding and base:
             base["status"] = ""
         atomic_json(session_dir(session_id) / "code-index.json", base)
@@ -3397,7 +3403,7 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
         root = _adhoc.git_root(cwd)
         if not root:
             return
-        _adhoc.ensure_excluded(root)
+        _adhoc.exclude_adhoc_from_git(root)
         _adhoc.install_launcher(str(Path(__file__).resolve().parent / "cognee-adhoc.py"))
     except Exception as exc:
         hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})

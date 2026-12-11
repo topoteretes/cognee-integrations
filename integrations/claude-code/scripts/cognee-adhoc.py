@@ -27,7 +27,7 @@ import _adhoc
 DEFAULT_TIMEOUT_SECONDS = 100.0
 
 
-def _command(root: str, script: Path) -> list:
+def _interpreter_for(root: str, script: Path) -> list:
     if script.suffix == ".sh":
         return ["bash"]
     if script.suffix == ".py":
@@ -81,7 +81,7 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
     folder = (Path(root) / _adhoc.ADHOC).resolve()
     script = Path(name) if Path(name).exists() else folder / name
     script = script.resolve()
-    command = _command(root, script)
+    command = _interpreter_for(root, script)
     if folder not in script.parents or not script.is_file() or not command:
         print(f"cognee-adhoc: {name} is not a .py or .sh script in {folder}", file=sys.stderr)
         return 2
@@ -102,7 +102,7 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
         )
         return 2
     try:
-        _adhoc.ensure_excluded(root)
+        _adhoc.exclude_adhoc_from_git(root)
     except Exception:
         pass  # not a git checkout: nothing to exclude from
     process = subprocess.Popen(
@@ -117,12 +117,12 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
         return 124
 
 
-def answer(root: str, allow: bool) -> int:
+def apply_allow_answer(root: str, allow: bool) -> int:
     try:
-        _adhoc.ensure_excluded(root)
+        _adhoc.exclude_adhoc_from_git(root)
         if allow:
             _adhoc.add_allow_rules(root)
-        _adhoc.record_decision(root, "allowed" if allow else "declined")
+        _adhoc.record_allow_decision(root, "allowed" if allow else "declined")
     except Exception as exc:
         print(f"cognee-adhoc: the answer was not saved: {exc}", file=sys.stderr)
         return 1
@@ -136,7 +136,7 @@ def answer(root: str, allow: bool) -> int:
 def main(argv: list) -> int:
     root = _adhoc.git_root(os.getcwd()) or os.getcwd()
     if argv[:1] in (["--allow"], ["--decline"]):
-        return answer(root, argv[0] == "--allow")
+        return apply_allow_answer(root, argv[0] == "--allow")
     try:
         timeout = float(os.environ.get("COGNEE_ADHOC_TIMEOUT") or DEFAULT_TIMEOUT_SECONDS)
         if argv[:1] == ["--timeout"]:

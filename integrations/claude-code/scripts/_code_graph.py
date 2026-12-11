@@ -1124,7 +1124,7 @@ def index_repo(
     )
     fingerprint = _state_fingerprint(repo_root, remote)
 
-    def state_now(pending: bool) -> dict:
+    def build_repo_state(pending: bool) -> dict:
         state = {
             "spec": spec,
             "spec_kind": spec_kind,
@@ -1153,7 +1153,7 @@ def index_repo(
     if waiting:
         # Taken: recorded as running while this waits, so the status line shows
         # the run from now on (SDK-2022). What the wait finds replaces it below.
-        save_repo_state(state_now(pending=True))
+        save_repo_state(build_repo_state(pending=True))
         outcome = poll_code_graph_status(
             service_url, api_key, dataset_id, wait_seconds, opener=opener
         )
@@ -1167,7 +1167,7 @@ def index_repo(
         # question still comes; an earlier graph's state and an earlier
         # "never" both stay as they were.
         if waiting:
-            _delete_repo_state(state_now(pending=False))
+            _delete_repo_state(build_repo_state(pending=False))
             if prior:
                 save_repo_state(prior)
         if repo_root:
@@ -1175,7 +1175,7 @@ def index_repo(
         result["dataset"] = dataset
         return result
 
-    save_repo_state(state_now(pending=bool(dataset_id) and outcome != "completed"))
+    save_repo_state(build_repo_state(pending=bool(dataset_id) and outcome != "completed"))
     if repo_root:
         # Indexing a repo is a yes, whatever was answered at an earlier session start.
         clear_declined(repo_root, is_local_server)
@@ -1484,6 +1484,37 @@ def parse_autoindex_mode(value) -> str:
     return "ask"
 
 
+#: A rough indexing rate, from the coding-memory goal state's example (1,240 files
+#: in about two minutes). No run has been timed yet: this is the number to tune.
+_INDEX_FILES_PER_SECOND = 10.0
+
+
+def rough_index_duration(source_files) -> str:
+    """How long indexing ``source_files`` takes, roughly: "about 2 minutes".
+
+    ``source_files`` as ``index_offer`` reports it: a count, ``">N"`` past the
+    count's cap, or None when git did not count in time (then "").
+    """
+    text = "" if source_files is None else str(source_files)
+    more = text.startswith(">")
+    try:
+        count = int(text.lstrip(">"))
+    except ValueError:
+        return ""
+    minutes = count / _INDEX_FILES_PER_SECOND / 60
+    # Past the count's cap only a floor is known: rounding up would claim too much.
+    minutes = int(minutes) if more else round(minutes)
+    if minutes < 1:
+        span = "less than a minute"
+    elif minutes == 1:
+        span = "a minute"
+    else:
+        span = f"{minutes} minutes"
+    if more:
+        return f"more than {span}"
+    return span if minutes < 1 else f"about {span}"
+
+
 def _shown_count(count):
     """A code-file count as it is reported: past ``_SIZE_COUNT_CAP``, ``">N"``."""
     if isinstance(count, int) and count > _SIZE_COUNT_CAP:
@@ -1687,11 +1718,11 @@ def index_offer(cwd, *, service_url, is_local_server=None) -> dict:
 _PENDING_SHOWN_SECONDS = 30 * 60
 
 
-def code_index_base(cwd, *, service_url, is_local_server=None) -> dict:
+def build_code_index_note(cwd, *, service_url, is_local_server=None) -> dict:
     """What session start notes for the status line about the checkout at ``cwd``.
 
     ``{"root", "server", "status"}``: the checkout's root, ``service_url``, and what
-    ``code_index_status`` falls back on when no graph of the checkout serves that
+    ``read_code_index_status`` falls back on when no graph of the checkout serves that
     server: "off" when nothing indexes it there (``COGNEE_CODE_AUTOINDEX=off``, the
     user said never to index it on this kind of server, or a server that does not
     read this disk and no git remote it could clone), else
@@ -1719,12 +1750,12 @@ def code_index_base(cwd, *, service_url, is_local_server=None) -> dict:
     return base
 
 
-def code_index_status(base: dict, now: float | None = None) -> str:
+def read_code_index_status(base: dict, now: float | None = None) -> str:
     """The status line's word on a checkout's code index, from local state only.
 
     "on"; "indexing" or "refreshing" while a first or a later run the server took
     has not said how it ended (for ``_PENDING_SHOWN_SECONDS``); else the fallback
-    that ``code_index_base`` recorded ("off" or "not_indexed"), or "off" once the
+    that ``build_code_index_note`` recorded ("off" or "not_indexed"), or "off" once the
     user said never to index the checkout; "" with no checkout.
     """
     root = str((base or {}).get("root") or "")

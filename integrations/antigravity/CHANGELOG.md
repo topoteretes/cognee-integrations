@@ -10,6 +10,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- This plugin still names a project by the path of its folder. The Claude Code and Codex
+  plugins now name it by its git remote (SDK-2022) and still read the folder's tag, so
+  they read what this plugin stores in the same folder; this plugin does not read what
+  they store under the new tag.
 - The telemetry notice starts with `Cognee · `, as in the Claude Code and Codex plugins
   (SDK-2022).
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
