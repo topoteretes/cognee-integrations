@@ -121,18 +121,23 @@ def _write_refusal(call, root: str, verdict: Verdict):
         [
             _messages.header("this edit changes code other files use"),
             "`{}` in `{}` {} used in {}: {}.".format(what, rel_path, are, others, listed),
-            "The edit was not made. Hand the change over:",
+            "The edit was not made. A change to shared code goes to the `{}` subagent, "
+            "which makes it with those files in view and tests it:".format(EDIT_AGENT),
             "1. Write one to-do item for each change this needs.",
-            "2. Give each item to the `{}` subagent with the Agent tool, one at a "
-            "time: the item, this file, and the files above that use the code.".format(EDIT_AGENT),
-            "3. To make the change yourself, send this same edit again: it goes through.",
+            "2. Start `{}` with the Agent tool for each item, one at a time. Give it "
+            "the item, this file, and the files above.".format(EDIT_AGENT),
+            "3. When it returns, go on from its answer.",
+            "Make the change yourself only when it cannot affect those files, such as a "
+            "comment or a docstring: the same edit sent again goes through.",
         ]
     )
+    # The edit was stopped. Whether the change is handed over is Claude's next step,
+    # and is said when it happens.
     line = _messages.line(
-        "{} {} used in {}: handing the change to a subagent".format(what, are, others)
+        "{} {} used in {}: stopped once, to hand the change to a subagent".format(what, are, others)
     )
     shown = _turn_lines.admit_chat_line(
-        call.session_id, call.prompt_id, "change_handed", line, agent_id=call.agent_id
+        call.session_id, call.prompt_id, "edit_stopped", line, agent_id=call.agent_id
     )
     return Refusal(reason, shown)
 

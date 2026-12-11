@@ -101,6 +101,20 @@ def release(session_id: str, prompt_id: str, key: str, outcome: str) -> None:
     append_event(_HOOK_LOG, "_hold", "released", key=key, prompt_id=prompt_id, outcome=outcome)
 
 
+def list_turn_holds(session_id: str, prompt_id: str) -> dict:
+    """``{key: outcome}`` of everything the turn held; the outcome is "" until released."""
+    try:
+        holds = _load_holds(_find_hold_path(session_id))["holds"]
+    except Exception:
+        return {}
+    prefix = _build_hold_name(prompt_id, "")
+    return {
+        name[len(prefix) :]: str((hold or {}).get("outcome") or "")
+        for name, hold in holds.items()
+        if name.startswith(prefix)
+    }
+
+
 def read_outcome(session_id: str, prompt_id: str, key: str) -> str:
     """How the turn's hold of ``key`` ended, as ``release`` recorded it; "" for none yet."""
     try:

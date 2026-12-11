@@ -97,6 +97,9 @@ def test_the_two_subagents_are_kept_in_the_foreground(agent_call):
                 "run_in_background": False,
             },
         }
+    # The start of the edit subagent is when a change is really handed over: said then.
+    again = agent_call("PreToolUse", "cognee-memory:cognee-edit", prompt_id="prompt-0002")
+    assert again["systemMessage"] == "Cognee · handed a change to shared code to the edit subagent"
     # Any other subagent, a reviewer of the whole change included, is not this hook's.
     for other in ("general-purpose", "cognee-memory:cognee-review-behaviour", "Explore"):
         assert agent_call("PreToolUse", other) == {}
@@ -142,7 +145,9 @@ def test_the_check_subagents_list_becomes_the_users_line(agent_call, claude, tem
         return agent_call("PostToolUse", "cognee-memory:cognee-check", tool_response=response)
 
     approved = check(_answer(("empty batches are skipped", "passed"), ("old callers", "unchecked")))
-    assert approved == {"systemMessage": "Cognee · check approved (4 check scripts run)"}
+    assert approved == {
+        "systemMessage": "Cognee · check approved (4 check scripts run, 1 unchecked)"
+    }
     problems = check(_answer(("worker sends an empty batch twice", "problem"), ("ok", "passed")))
     assert problems == {
         "systemMessage": "Cognee · check found 1 problem: worker sends an empty batch twice "
@@ -161,3 +166,55 @@ def test_the_check_subagents_list_becomes_the_users_line(agent_call, claude, tem
         ("cognee-check", True, 0),
         ("cognee-check", False, 0),
     ]
+
+
+def test_the_end_of_a_turn_logs_what_its_stopped_edits_cost(
+    agent_call, claude, run_hook, root, temp_home, closed_port_url
+):
+    hold = importlib.import_module("_hold")
+    record = importlib.import_module("_edit_record")
+    # Two edits were stopped: one went to the edit subagent, one Claude made itself.
+    for name, outcome in (("queue.py", "handed"), ("cli.py", "repeated")):
+        key = "edit:" + str(root / "src" / name)
+        assert hold.hold(SESSION, PROMPT, key)
+        hold.release(SESSION, PROMPT, key, outcome)
+    hold.hold(SESSION, PROMPT, "review")  # another hold of the turn: not an edit
+    edit = {"path": str(root / "src" / "queue.py"), "agent_id": EDITOR, "users": ["src/cli.py"]}
+    record.add_edits(SESSION, PROMPT, [edit], [False])
+    check = "cognee-memory:cognee-check"
+    done = _response(_answer(("skipped", "passed")), EDITOR)
+    agent_call("PostToolUse", "cognee-memory:cognee-edit", tool_response=done)
+    agent_call("PostToolUse", check, tool_response=_response(_answer(("ok", "passed")), CHECKER))
+    broken = _response(_answer(("sent twice", "problem")), CHECKER)
+    agent_call("PostToolUse", check, tool_response=broken)
+
+    def stop(prompt=PROMPT) -> list:
+        payload = {"hook_event_name": "Stop", "session_id": SESSION, "prompt_id": prompt}
+        result = run_hook(
+            claude,
+            "turn-summary.py",
+            stdin={**payload, "cwd": str(root)},
+            env=CODING,
+            service_url=closed_port_url,
+        )
+        assert result.returncode == 0, result.stderr
+        return [d for event, d in hook_events(claude, temp_home) if event == "turn_numbers"]
+
+    [numbers] = stop()
+    assert numbers == {
+        "prompt_id": PROMPT,
+        "stopped": 2,
+        "handed": 1,
+        "repeated": 1,
+        "edit_runs": 1,
+        "check_runs": 2,
+        "checks_approved": 1,
+        "checks_with_problems": 1,
+        "checks_without_result": 0,
+        "agent_tokens": 3 * 5200,
+        "agent_ms": 3 * 41000,
+    }
+    # A turn that ends again with the same numbers is not logged twice, and a turn
+    # without a stopped edit or a subagent has no numbers.
+    assert len(stop()) == 1
+    assert len(stop("prompt-0002")) == 1

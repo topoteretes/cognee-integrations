@@ -766,7 +766,9 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
 # -- Stopping an edit to shared code (SDK-2026b) -----------------------------------------------
 
 SHARED = ("    if not items:\n", "    if items is None or not items:\n")
-HANDING = "Cognee · send_batch is used in 3 other files: handing the change to a subagent"
+STOPPED = (
+    "Cognee · send_batch is used in 3 other files: stopped once, to hand the change to a subagent"
+)
 
 
 def _denied(output: dict) -> str:
@@ -792,8 +794,11 @@ def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
     reason = _denied(before)
     assert after is None and SHARED[1] not in session.queue.read_text(), "the edit was not made"
     assert "used in 3 other files: app/cli.py, app/worker.py, tests/test_queue.py" in reason
-    assert "`cognee-edit` subagent" in reason and "send this same edit again" in reason
-    assert before["systemMessage"] == HANDING
+    # Handing the change over is the way; making it oneself is the exception, said last.
+    assert "goes to the `cognee-edit` subagent" in reason
+    assert reason.splitlines()[-1].startswith("Make the change yourself only when")
+    assert "the same edit sent again goes through" in reason
+    assert before["systemMessage"] == STOPPED
     assert session.edits(temp_home) == [], "an edit that did not happen is not an edit of the turn"
     refused = [d for e, d in hook_events(claude, temp_home) if e == "refused"]
     assert [(d["path"], d["users"]) for d in refused] == [("app/queue.py", 3)]
@@ -886,3 +891,19 @@ def test_the_text_after_an_edit_is_predicted_only_when_the_tool_would_make_it(
         ("Write", {}),
     ):
         assert predict(*unknown, text) is None, unknown
+
+
+def test_what_python_writes_by_itself_is_not_a_change_of_the_turn(session, temp_home):
+    # A test run leaves bytecode for every module it imported. Seen in a real session,
+    # in a repository that did not ignore it: seven edits of the turn, all noise.
+    session.server.set_enola_answers({})
+
+    def change():
+        cache = session.root / "app" / "__pycache__"
+        cache.mkdir()
+        (cache / "queue.cpython-314.pyc").write_bytes(b"\x00")
+        (session.root / "app" / "stray.pyc").write_bytes(b"\x00")
+        (session.root / "report.txt").write_text("done\n", encoding="utf-8")
+
+    session.bash("python3 check.py", change)
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["report.txt"]

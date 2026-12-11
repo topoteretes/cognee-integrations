@@ -50,17 +50,42 @@ def _read_tool_input(payload: dict) -> dict:
     return tool_input if isinstance(tool_input, dict) else {}
 
 
+def _admit_line(payload: dict, kind: str, line: str) -> str:
+    import _turn_lines
+
+    session_id, prompt_id = (
+        str(payload.get("session_id") or ""),
+        str(payload.get("prompt_id") or ""),
+    )
+    return _turn_lines.admit_chat_line(session_id, prompt_id, kind, line)
+
+
 def keep_agent_in_foreground(payload: dict):
-    """PreToolUse ``Agent``: the hook's output that keeps one of the two subagents in
-    the foreground, or None. The input is rewritten without a permission decision, so
-    the user's own rules still decide whether the call runs."""
+    """PreToolUse ``Agent``: the hook's output for the start of one of the two subagents,
+    or None.
+
+    The subagent is made to run in the foreground; the input is rewritten without a
+    permission decision, so the user's own rules still decide whether the call runs.
+    The start of the edit subagent is the moment a change is really handed over: the
+    user's line says so.
+    """
+    import _messages
+
     tool_input = _read_tool_input(payload)
     name = name_handover_agent(tool_input.get("subagent_type"))
-    if not name or tool_input.get("run_in_background") is False:
+    if not name:
         return None
-    _log("rewritten", agent=name, prompt_id=str(payload.get("prompt_id") or ""))
-    updated = {**tool_input, "run_in_background": False}
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}
+    output = {}
+    if tool_input.get("run_in_background") is not False:
+        _log("rewritten", agent=name, prompt_id=str(payload.get("prompt_id") or ""))
+        updated = {**tool_input, "run_in_background": False}
+        output["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "updatedInput": updated}
+    if name == EDIT_AGENT:
+        line = _messages.line("handed a change to shared code to the edit subagent")
+        shown = _admit_line(payload, "change_handed", line)
+        if shown:
+            output["systemMessage"] = shown
+    return output or None
 
 
 def _read_agent_answer(payload: dict) -> dict:
@@ -120,12 +145,7 @@ def _count_check_scripts(session_id: str, agent_id: str) -> int:
 def _write_check_line(payload: dict, answer: dict, parsed) -> str:
     """The user's line for a check that returned, as the turn shows it."""
     import _messages
-    import _turn_lines
 
-    session_id, prompt_id = (
-        str(payload.get("session_id") or ""),
-        str(payload.get("prompt_id") or ""),
-    )
     counts = _count_verdicts(parsed)
     if parsed is None:
         kind, line = "problem", _messages.problem("check gave no result", "no conclusion list")
@@ -138,10 +158,14 @@ def _write_check_line(payload: dict, answer: dict, parsed) -> str:
         kind = "problem"
         line = _messages.problem("check tested nothing", "{} unchecked".format(counts["unchecked"]))
     else:
-        scripts = _count_check_scripts(session_id, answer["agent_id"])
+        # What a check found is information for the user, not routine: it has a place
+        # among the turn's lines even after a small edit and a stopped one took theirs.
+        scripts = _count_check_scripts(str(payload.get("session_id") or ""), answer["agent_id"])
         ran = "1 check script run" if scripts == 1 else "{} check scripts run".format(scripts)
-        kind, line = "check_approved", _messages.line("check approved", reason=ran)
-    return _turn_lines.admit_chat_line(session_id, prompt_id, kind, line)
+        if counts["unchecked"]:
+            ran += ", {} unchecked".format(counts["unchecked"])
+        kind, line = "change_checked", _messages.line("check approved", reason=ran)
+    return _admit_line(payload, kind, line)
 
 
 def handle_agent_return(payload: dict):
@@ -157,13 +181,11 @@ def handle_agent_return(payload: dict):
         parsed = _conclusions.parse(answer["text"])
         cost = {"tokens": answer["tokens"], "duration_ms": answer["duration_ms"]}
         ids = {"prompt_id": str(payload.get("prompt_id") or ""), "agent_id": answer["agent_id"]}
-        _log(
-            "returned",
-            agent=name,
-            list=parsed is not None,
-            **_count_verdicts(parsed),
-            **cost,
-            **ids,
+        counts = {"list": parsed is not None, **_count_verdicts(parsed)}
+        _log("returned", agent=name, **counts, **cost, **ids)
+        session_id = str(payload.get("session_id") or "")
+        _edit_record.add_agent_return(
+            session_id, ids["prompt_id"], {"agent": name, **counts, **cost}
         )
         if name == CHECK_AGENT:
             line = _write_check_line(payload, answer, parsed)
@@ -230,3 +252,53 @@ def refuse_write_outside_adhoc(payload: dict):
     _log("refused", agent=CHECK_AGENT, prompt_id=str(payload.get("prompt_id") or ""))
     specific = {"permissionDecision": "deny", "permissionDecisionReason": reason}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", **specific}}
+
+
+# ---------------------------------------------------------------------------
+# What a turn with a stopped edit cost
+# ---------------------------------------------------------------------------
+
+
+def _sum_numbers(agents: list, field: str) -> int:
+    return sum(int(a[field]) for a in agents if isinstance(a.get(field), (int, float)))
+
+
+def _count_turn_numbers(session_id: str, prompt_id: str) -> dict:
+    """The numbers of one turn: what was stopped, how it ended, and what the subagents cost."""
+    import _hold
+
+    holds = _hold.list_turn_holds(session_id, prompt_id)
+    stops = [outcome for key, outcome in holds.items() if key.startswith("edit:")]
+    turn = _edit_record.read_turn_edits(session_id, prompt_id)
+    agents = [a for a in turn.get("agents") or [] if isinstance(a, dict)]
+    checks = [a for a in agents if a.get("agent") == CHECK_AGENT]
+    with_problems = sum(1 for a in checks if a.get("problem"))
+    approved = sum(1 for a in checks if not a.get("problem") and a.get("passed"))
+    return {
+        "stopped": len(stops),
+        "handed": stops.count("handed"),
+        "repeated": stops.count("repeated"),
+        "edit_runs": sum(1 for a in agents if a.get("agent") == EDIT_AGENT),
+        "check_runs": len(checks),
+        "checks_approved": approved,
+        "checks_with_problems": with_problems,
+        "checks_without_result": len(checks) - approved - with_problems,
+        "agent_tokens": _sum_numbers(agents, "tokens"),
+        "agent_ms": _sum_numbers(agents, "duration_ms"),
+    }
+
+
+def log_turn_numbers(session_id: str, prompt_id: str) -> None:
+    """Stop, at the end of a turn: one event with the numbers of a turn that had an
+    edit stopped or a subagent of a handed change. Logged again only when they changed
+    (a turn can end more than once); the last event of a turn holds its totals."""
+    try:
+        if not (session_id and prompt_id):
+            return
+        numbers = _count_turn_numbers(session_id, prompt_id)
+        if not (numbers["stopped"] or numbers["edit_runs"] or numbers["check_runs"]):
+            return
+        if _edit_record.claim_turn_numbers(session_id, prompt_id, numbers):
+            _log("turn_numbers", prompt_id=prompt_id, **numbers)
+    except Exception as exc:
+        _log("failed", step="turn_numbers", error=str(exc)[:200])

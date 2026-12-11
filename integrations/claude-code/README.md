@@ -1063,7 +1063,7 @@ is what the review at the end of a turn reads.
 | Claude changes | Verdict | The user sees |
 |---|---|---|
 | code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff` for the first of a turn; the others are counted in the turn's summary |
-| code that another file uses | non-trivial, with those files | `Cognee · send_batch is used in 3 other files: handing the change to a subagent`, when the edit is stopped |
+| code that another file uses | non-trivial, with those files | `Cognee · send_batch is used in 3 other files: stopped once, to hand the change to a subagent`, when the edit is stopped |
 | a file that is not code (a README, a configuration file) | trivial | nothing |
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
 | anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
@@ -1072,7 +1072,8 @@ is what the review at the end of a turn reads.
   command changed (`sed -i`, a `>` redirect, a formatter), found by comparing what git
   sees as changed before and after the command. A command that only reads is not
   compared. Every subagent's changes count, except those of Cognee's reviewers, and
-  nothing under `.cognee/adhoc/` does. Files git ignores are not seen. Whatever else
+  nothing under `.cognee/adhoc/` does, nor the bytecode Python writes by itself
+  (`__pycache__`). Files git ignores are not seen. Whatever else
   writes in the checkout while a command runs (your editor during a long test run, a
   server that generates files) is taken for the command's change; only an edit that
   an edit tool made meanwhile is told apart. A command started in the background is
@@ -1117,7 +1118,8 @@ once. Nothing is lost: Claude is told which function is used in which files, and
 hand the change to the `cognee-edit` subagent, one to-do item at a time. That
 subagent makes the change with the files that use the code in view, and tests it.
 
-- **Sending the same edit again goes through.** Claude then makes the change itself,
+- **Sending the same edit again goes through.** That is the way out for a change that
+  cannot affect the other files, such as a comment. Claude then makes the change itself,
   and later edits to that file in the turn are not stopped. The log says which
   happened: `handed` or `repeated` (`hold.released`).
 - **Only a verdict stops an edit.** When the plugin cannot tell before the edit (the
@@ -1131,6 +1133,8 @@ or right after Claude made the change itself, the plugin asks Claude to start it
 names the files that changed and those that use the changed code and that nobody has
 opened in the session. It never changes the project. When it returns, the user sees
 `Cognee · check approved (4 check scripts run)`, or `Cognee · check found 1 problem: …`.
+When Claude starts the edit subagent, the user sees `Cognee · handed a change to shared
+code to the edit subagent`.
 
 Both subagents run in the foreground: the plugin sets that on Claude's `Agent` call,
 since it can only act when the call returns.

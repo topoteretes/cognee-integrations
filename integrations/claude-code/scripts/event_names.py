@@ -448,6 +448,7 @@ EVENT_NAMES = {
     "_edit_handover:returned": "handover.returned",
     "_edit_handover:refused": "handover.refused",
     "_edit_handover:failed": "handover.failed",
+    "_edit_handover:turn_numbers": "handover.turn_numbers",
     "_hold:held": "hold.held",
     "_hold:released": "hold.released",
     "_hold:failed": "hold.failed",

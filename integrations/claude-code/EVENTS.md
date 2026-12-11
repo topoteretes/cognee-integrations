@@ -41,6 +41,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edit_handover:returned` | `handover.returned` |
 | `_edit_handover:refused` | `handover.refused` |
 | `_edit_handover:failed` | `handover.failed` |
+| `_edit_handover:turn_numbers` | `handover.turn_numbers` |
 | `_hold:held` | `hold.held` |
 | `_hold:released` | `hold.released` |
 | `_hold:failed` | `hold.failed` |
@@ -597,6 +598,14 @@ it cost: `tokens` and `duration_ms`, as Claude Code reports them. `handover.rewr
 its `Agent` call was made to run in the foreground. `handover.refused`: the check
 subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step failed, with
 `step` and `error`; the call went through unchanged.
+
+`handover.turn_numbers`: at the end of a turn that had an edit stopped or a subagent of
+a handed change, its numbers: edits `stopped`, of which `handed` to the edit subagent
+and `repeated` by Claude; `edit_runs` and `check_runs`; `checks_approved`,
+`checks_with_problems` and `checks_without_result`; `agent_tokens` and `agent_ms`, the
+sum of what those subagents cost. Not the main conversation's own tokens. Logged again
+when a turn ends more than once with other numbers: the last event of a `prompt_id`
+holds its totals.
 
 `edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
 how many were `classified` and how many are `left` unknown: the code index did not

@@ -1605,9 +1605,9 @@ REVIEWED_INFO_EVENTS = frozenset(
     sync_missing_session_key sync_no_target_sessions sync_notice_shown sync_payload
     sync_retry_scheduled sync_session_key sync_skipped_no_auth sync_start
     sync_start_delayed sync_stopped_watcher telemetry_flushed trace_skipped_low_signal
-    trace_store_noresult trace_stored unavailable update_check warmup_drain_backoff
-    warmup_drain_budget_exceeded warmup_drain_skipped_locked warmup_drained
-    warmup_verify_unavailable
+    trace_store_noresult trace_stored turn_numbers unavailable update_check
+    warmup_drain_backoff warmup_drain_budget_exceeded warmup_drain_skipped_locked
+    warmup_drained warmup_verify_unavailable
     """.split()
 )
 
