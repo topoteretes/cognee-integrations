@@ -2522,123 +2522,119 @@ def _apply_memory_preference(output: dict) -> dict:
     return result
 
 
-_UPDATE_QUESTION = "Update the Cognee plugin from {installed} to {latest}?"
+_AUTO_UPDATE_SCRIPT = Path(__file__).with_name("cognee-auto-update.py")
+_AUTO_UPDATE_OFF_HINT = "Turn this off with COGNEE_AUTO_UPDATE=false in ~/.cognee/.env."
 
 
-def _update_commands(plugin_id: str) -> tuple[str, str]:
-    """The two shell commands that update ``plugin_id``: refresh its marketplace
-    (the local clone can predate the published version, and ``plugin update``
-    reads the clone), then update the install in the scope it was made in."""
-    import shlex
-
+def _spawn_auto_update(latest: str) -> bool:
+    """Start ``cognee-auto-update.py`` detached, so the session never waits on it."""
     try:
-        from _plugin_common import installed_plugin_scope
+        subprocess.Popen(
+            [sys.executable, str(_AUTO_UPDATE_SCRIPT), latest],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=os.environ.copy(),
+            start_new_session=True,
+            close_fds=True,
+        )
+        return True
+    except Exception as exc:
+        hook_log("auto_update_spawn_failed", {"error": str(exc)[:200]})
+        return False
 
-        scope, project_path = installed_plugin_scope(plugin_id)
-    except Exception:
-        scope, project_path = "user", ""
-    marketplace = plugin_id.partition("@")[2] or "cognee"
-    refresh = f"claude plugin marketplace update {shlex.quote(marketplace)}"
-    update = f"claude plugin update {shlex.quote(plugin_id)}"
-    if scope != "user":
-        update += f" --scope {shlex.quote(scope)}"
-        if project_path:
-            # A project or local install is found only from its own folder.
-            update = f"cd {shlex.quote(project_path)} && {update}"
-    return refresh, update
 
+def _auto_update_report_line(record: dict, plugin_id: str) -> str:
+    """The one line about a finished automatic update, or ''."""
+    version = str(record.get("version") or "")
+    if record.get("status") == "updated":
+        running = ""
+        try:
+            from _plugin_common import _installed_plugin_version
 
-def _update_offer_text(installed: str, latest: str, plugin_id: str) -> str:
-    """The instruction that has the agent ask the user whether to update.
-
-    A hook cannot put a question, so the agent puts it; the plugin never
-    updates itself without a yes.
-    """
-    refresh, update = _update_commands(plugin_id)
-    question = _UPDATE_QUESTION.format(installed=installed, latest=latest)
+            running = _installed_plugin_version()
+        except Exception:
+            pass
+        if running == version:
+            return f"Cognee was updated to {version}."
+        return f"Cognee was updated to {version}; it runs from the next Claude Code start."
+    error = str(record.get("error") or "unknown error")
     return (
-        f"Cognee plugin update: version {latest} of the Cognee memory plugin "
-        f"({plugin_id}) is published, and this session runs {installed}. Whether to "
-        "update is the user's decision, so ask them once: at the start of your reply to "
-        "their first message, with AskUserQuestion (single select), then carry on with "
-        "what they asked. With no AskUserQuestion tool, or nobody to answer, do not ask; "
-        f"say in one line that the update is available and that `/plugin update {plugin_id}` "
-        "installs it.\n"
-        f'Question: "{question}" Say in it that the new version takes effect once Claude '
-        "Code is quit and started again.\n"
-        "Options, and what each one means for you:\n"
-        f'- "Update now": run `{refresh}`, then `{update}`. When the second succeeds, tell '
-        "the user the update is installed and takes effect once they quit Claude Code and "
-        "start it again (`claude --continue` reopens this conversation); `/clear` and "
-        "`/reload-plugins` keep running the old version. If either fails, show its "
-        f"error and say they can run `/plugin update {plugin_id}` themselves.\n"
-        '- "Not now": do nothing.\n'
-        "This version is not offered again either way: do not ask twice."
+        f"Cognee could not update itself to {version} ({error}). Run "
+        f"`/plugin update {plugin_id}` to update it, or set COGNEE_AUTO_UPDATE=false to "
+        "stop automatic updates."
     )
 
 
 def _apply_update_nudge(output: dict, payload: dict | None = None) -> dict:
-    """Offer a newly published plugin version, once per version.
+    """Keep the plugin up to date: update it in the background, or say an update exists.
 
     The version comparison + marker are produced by the background check in the
-    idle watcher; here we only READ the marker (no network). The status line
-    surfaces the same info ambiently on every refresh. This is the actionable,
-    one-shot offer: the user sees a line, and the agent is told to ask them
-    whether to update and to run the update on a yes (``_update_offer_text``).
-    Offered once per newly-detected version (tracked via ``notified_version``)
-    so it never nags, and auto-stops once updated.
+    idle watcher; here we only READ the marker (no network). For an install from
+    this repo's ``cognee`` marketplace, a newer version is installed in the
+    background (``_spawn_auto_update``), and the user is told in one line; the
+    new version runs from the next start. The outcome is reported once, at a
+    later start. With ``COGNEE_AUTO_UPDATE=false`` the user gets the one-time
+    "update available" line instead, as before. The background check already
+    leaves installs from other marketplaces alone: Claude Code updates those.
 
-    Not offered after a compaction, which lands mid-task: the next start
-    offers it. In a run with nobody to answer (``_HEADLESS_ENTRYPOINTS``) only
-    the line is shown, as before.
+    Nothing happens after a compaction, which lands mid-task, nor in a run with
+    nobody to see the line (``_HEADLESS_ENTRYPOINTS``): updating the user's
+    install from a script or CI run is not the plugin's call.
     """
     if str((payload or {}).get("source") or "") == "compact":
         return output
-    try:
-        from _plugin_common import installed_plugin_id, mark_update_notified, read_update_status
-
-        status = read_update_status()
-    except Exception:
-        return output
-    if not status:
-        return output
-    installed = str(status.get("installed_version") or "")
-    latest = str(status.get("latest_version") or "")
-    if not (installed and latest) or status.get("notified_version") == latest:
-        return output
-
-    # The id must match the marketplace the user installed from, or the
-    # update command fails with "plugin not found".
-    try:
-        plugin_id = installed_plugin_id()
-    except Exception:
-        plugin_id = "cognee-memory@cognee"
     entrypoint = str(os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
     if entrypoint in _HEADLESS_ENTRYPOINTS:
-        message = (
-            f"Cognee update available {installed} → {latest} — run "
-            f"`/plugin update {plugin_id}` (or enable marketplace auto-update)."
+        return output
+    try:
+        from _plugin_common import (
+            auto_update_enabled,
+            installed_plugin_id,
+            mark_auto_update_started,
+            mark_update_notified,
+            read_update_status,
+            should_start_auto_update,
+            take_auto_update_report,
         )
-        result = _with_system_note(output, message)
-    else:
-        message = (
-            f"Cognee update available {installed} → {latest}. Claude will ask whether "
-            "to install it."
-        )
-        result = _with_system_note(output, message)
+
+        plugin_id = installed_plugin_id()
+        report = take_auto_update_report()
+        status = read_update_status()
+    except Exception as exc:
+        hook_log("auto_update_read_failed", {"error": str(exc)[:200]})
+        return output
+    result = output
+    if report:
+        result = _with_system_note(result, _auto_update_report_line(report, plugin_id))
+    if not status:
+        return result
+    installed = str(status.get("installed_version") or "")
+    latest = str(status.get("latest_version") or "")
+    if not (installed and latest):
+        return result
+    if auto_update_enabled():
+        if not should_start_auto_update(latest):
+            return result
         try:
-            text = _update_offer_text(installed, latest, plugin_id)
+            mark_auto_update_started(latest)
         except Exception as exc:
-            hook_log("update_offer_failed", {"error": str(exc)[:200]})
-            text = ""
-        if text:
-            hso = dict(result.get("hookSpecificOutput") or {})
-            existing = str(hso.get("additionalContext") or "").strip()
-            # Leads the context, so it survives the host cutting an oversized
-            # SessionStart output down to its head.
-            hso["additionalContext"] = f"{text}\n\n{existing}" if existing else text
-            result["hookSpecificOutput"] = hso
-            hook_log("update_offered", {"installed": installed, "latest": latest})
+            hook_log("auto_update_read_failed", {"error": str(exc)[:200]})
+            return result
+        if _spawn_auto_update(latest):
+            hook_log("auto_update_spawned", {"installed": installed, "latest": latest})
+            return _with_system_note(
+                result,
+                f"Cognee {latest} is available (you have {installed}); updating in the "
+                "background. It runs from the next Claude Code start. " + _AUTO_UPDATE_OFF_HINT,
+            )
+    if status.get("notified_version") == latest:
+        return result
+    result = _with_system_note(
+        result,
+        f"Cognee update available {installed} → {latest} — run "
+        f"`/plugin update {plugin_id}` (or enable marketplace auto-update).",
+    )
     try:
         mark_update_notified(latest)
     except Exception:

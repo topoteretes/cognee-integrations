@@ -46,6 +46,16 @@ def _update_check_enabled() -> bool:
     )
 
 
+def auto_update_enabled() -> bool:
+    """Automatic plugin updates: on unless ``COGNEE_AUTO_UPDATE`` is off."""
+    return os.environ.get("COGNEE_AUTO_UPDATE", "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _parse_semver(value: str):
     """Parse the numeric X.Y.Z core (ignoring any -pre/+build suffix); None if not X.Y.Z."""
     core = str(value or "").strip().lstrip("vV").split("-", 1)[0].split("+", 1)[0]
@@ -144,30 +154,57 @@ def installed_plugin_id() -> str:
     return best_key or _UPDATE_DEFAULT_PLUGIN_ID
 
 
-def installed_plugin_scope(plugin_id: str) -> tuple:
-    """``(scope, project_path)`` of the newest install registered as ``plugin_id``.
+def _plugin_root() -> Path:
+    root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
+    return Path(root) if root else Path(__file__).resolve().parent.parent
 
-    ``claude plugin update`` updates the user-scope install unless given
-    ``--scope``, and a project or local install is found only from its own
-    project folder. ``("user", "")`` when the registry is missing or says
-    nothing usable, which is the default install.
+
+def _same_path(a: str, b: Path) -> bool:
+    try:
+        return bool(a) and Path(a).resolve() == b.resolve()
+    except (OSError, ValueError):
+        return False
+
+
+def running_install() -> dict:
+    """The registry entry of the install this copy of the plugin runs from.
+
+    ``{"id", "marketplace", "scope", "project_path", "version"}``, or {} when the
+    registry has no cognee-memory entry. One person can have several installs
+    (user scope, and project or local ones), and the one to update is the one
+    running, which is the outdated one. It is the entry whose ``installPath`` is
+    this plugin's folder; failing that, the user-scope entry with the newest
+    version, which is what a plain ``claude`` start runs.
     """
     try:
         data = json.loads(_INSTALLED_PLUGINS_FILE.read_text(encoding="utf-8"))
-        installs = data["plugins"][plugin_id]
     except Exception:
-        return "user", ""
-    best, chosen = None, None
-    for install in installs if isinstance(installs, list) else []:
-        if not isinstance(install, dict):
+        return {}
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    if not isinstance(plugins, dict):
+        return {}
+    root = _plugin_root()
+    fallback, fallback_version = {}, None
+    for key, installs in plugins.items():
+        name, sep, marketplace = str(key).partition("@")
+        if name != _UPDATE_PLUGIN_ENTRY or not sep or not marketplace:
             continue
-        parsed = _parse_semver(str(install.get("version") or "")) or ()
-        if best is None or parsed > best:
-            best, chosen = parsed, install
-    if not chosen:
-        return "user", ""
-    scope = str(chosen.get("scope") or "user").strip() or "user"
-    return scope, str(chosen.get("projectPath") or "").strip()
+        for install in installs if isinstance(installs, list) else []:
+            if not isinstance(install, dict):
+                continue
+            entry = {
+                "id": str(key),
+                "marketplace": marketplace,
+                "scope": str(install.get("scope") or "user").strip() or "user",
+                "project_path": str(install.get("projectPath") or "").strip(),
+                "version": str(install.get("version") or ""),
+            }
+            if _same_path(str(install.get("installPath") or ""), root):
+                return entry
+            parsed = _parse_semver(entry["version"]) or ()
+            if entry["scope"] == "user" and (fallback_version is None or parsed > fallback_version):
+                fallback, fallback_version = entry, parsed
+    return fallback
 
 
 def _update_source() -> Optional[tuple]:
@@ -221,6 +258,21 @@ def _fetch_published_version(repo: str, ref: str, etag: str) -> tuple:
         return "", etag, str(exc)[:120]
 
 
+_UPDATE_MARKETPLACE = "cognee"
+# Keys other writers own: the once-per-version notice and the automatic update's
+# record. The check re-reads them just before writing, so a session that set one
+# while the check was fetching keeps it.
+_MARKER_KEPT_KEYS = ("notified_version", "auto_update")
+
+
+def _write_marker(values: dict) -> None:
+    current = _pc._load_json_file(_UPDATE_CHECK_FILE)
+    for key in _MARKER_KEPT_KEYS:
+        if key in current:
+            values[key] = current[key]
+    _pc._write_json_file(_UPDATE_CHECK_FILE, values)
+
+
 def maybe_check_for_update() -> None:
     """Background, ≤hourly update check. Writes the marker. Never raises.
 
@@ -235,17 +287,32 @@ def maybe_check_for_update() -> None:
         now = datetime.now(timezone.utc).timestamp()
         if now - float(marker.get("last_checked_at", 0) or 0) < interval:
             return  # checked recently
+        installed = _pc._installed_plugin_version()
+        marketplace = running_install().get("marketplace") or _UPDATE_MARKETPLACE
+        if marketplace != _UPDATE_MARKETPLACE:
+            # Another marketplace (Anthropic's plugin directory) serves its own,
+            # reviewed version, which can lag ours, and Claude Code updates it
+            # itself. Comparing it with ours would offer versions it can't get.
+            _write_marker(
+                {
+                    "last_checked_at": now,
+                    "installed_version": installed,
+                    "latest_version": "",
+                    "update_available": False,
+                    "source": f"marketplace:{marketplace}",
+                    "error": "",
+                }
+            )
+            return
         source = _update_source()
         if source is None:
             return  # local-dev / unknown source
         repo, ref = source
-        installed = _pc._installed_plugin_version()
         latest, etag, error = _fetch_published_version(repo, ref, str(marker.get("etag") or ""))
         if not latest:
             latest = str(marker.get("latest_version") or "")  # 304/error: keep prior
         update_available = bool(installed and latest and _semver_gt(latest, installed))
-        _pc._write_json_file(
-            _UPDATE_CHECK_FILE,
+        _write_marker(
             {
                 "last_checked_at": now,
                 "installed_version": installed,
@@ -254,9 +321,7 @@ def maybe_check_for_update() -> None:
                 "etag": etag,
                 "source": f"{repo}@{ref}",
                 "error": error,
-                # preserved so the SessionStart message shows once per new version
-                "notified_version": str(marker.get("notified_version") or ""),
-            },
+            }
         )
         _pc.hook_log(
             "update_check",
@@ -326,3 +391,152 @@ def mark_update_notified(version: str) -> None:
         _pc._write_json_file(_UPDATE_CHECK_FILE, marker)
     except Exception as exc:
         _pc.hook_log("update_notified_write_failed", {"error": str(exc)[:200]})
+
+
+# --- Automatic update ---------------------------------------------------------
+# When the check above has found a newer version of an install from this repo's
+# marketplace, session start launches ``cognee-auto-update.py`` in the
+# background, which updates the install through Claude Code's own commands. Claude
+# Code keeps each version in its own folder, so a session still running the old
+# one is not disturbed; the new version runs from the next start. The outcome is
+# kept in the marker's ``auto_update`` record and reported once at a later start.
+# Opt out with COGNEE_AUTO_UPDATE=false.
+_AUTO_UPDATE_LOCK = _pc._PLUGIN_DIR / "auto-update.lock"
+_AUTO_UPDATE_COMMAND_TIMEOUT = 300.0
+# A run that has not finished by then died; a failed one is tried again after a day.
+_AUTO_UPDATE_STALE_SECONDS = 3600.0
+_AUTO_UPDATE_RETRY_SECONDS = 86400.0
+
+
+def _now() -> float:
+    return datetime.now(timezone.utc).timestamp()
+
+
+def _auto_update_record() -> dict:
+    record = _pc._load_json_file(_UPDATE_CHECK_FILE).get("auto_update")
+    return record if isinstance(record, dict) else {}
+
+
+def _set_auto_update_record(record: dict) -> None:
+    marker = _pc._load_json_file(_UPDATE_CHECK_FILE)
+    marker["auto_update"] = record
+    _pc._write_json_file(_UPDATE_CHECK_FILE, marker)
+
+
+def should_start_auto_update(latest: str) -> bool:
+    """Whether a background update to ``latest`` should start now.
+
+    Not while another run for it is under way, not again once it updated, and
+    after a failure only once a day has passed.
+    """
+    record = _auto_update_record()
+    if str(record.get("version") or "") != latest:
+        return True
+    age = _now() - float(record.get("at") or 0)
+    status = record.get("status")
+    if status == "running":
+        return age > _AUTO_UPDATE_STALE_SECONDS
+    if status == "failed":
+        return age > _AUTO_UPDATE_RETRY_SECONDS
+    return False
+
+
+def mark_auto_update_started(latest: str) -> None:
+    """Record, before the background run starts, that it is under way, so a
+    session starting meanwhile does not start a second one."""
+    _set_auto_update_record({"version": latest, "status": "running", "at": _now()})
+
+
+def _finish(latest: str, status: str, error: str = "") -> dict:
+    record = {
+        "version": latest,
+        "status": status,
+        "error": error[:300],
+        "at": _now(),
+        "reported": False,
+    }
+    _set_auto_update_record(record)
+    _pc.hook_log(
+        "auto_update_done" if status == "updated" else "auto_update_failed",
+        {"version": latest, "status": status, "error": error[:200]},
+    )
+    return record
+
+
+def _last_line(text: str) -> str:
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def run_auto_update(latest: str) -> dict:
+    """Update the running install to ``latest``. Runs in the background child.
+
+    Refreshes the marketplace (its local clone can predate the published
+    version, and ``plugin update`` reads the clone), then updates the install in
+    the scope it was made in, from its project folder for a project or local
+    install. Succeeds only when Claude Code's registry then records ``latest``
+    or newer: ``plugin update`` also exits 0 when it finds nothing newer.
+    Returns the record it wrote ({} when another run holds the lock).
+    """
+    import shutil
+    import subprocess
+
+    from _file_lock import file_lock
+
+    with file_lock(_AUTO_UPDATE_LOCK) as acquired:
+        if not acquired:
+            _pc.hook_log("auto_update_skipped", {"version": latest, "reason": "busy"})
+            return {}
+        install = running_install()
+        plugin_id = install.get("id") or installed_plugin_id()
+        marketplace = plugin_id.partition("@")[2]
+        scope = install.get("scope") or "user"
+        if marketplace != _UPDATE_MARKETPLACE:
+            return _finish(latest, "failed", f"installed from {marketplace}")
+        if scope == "managed":
+            return _finish(latest, "failed", "managed install")
+        claude = shutil.which("claude")
+        if not claude:
+            return _finish(latest, "failed", "the claude command was not found")
+        _pc.hook_log("auto_update_started", {"version": latest, "id": plugin_id})
+        update = [claude, "plugin", "update", plugin_id]
+        cwd = None
+        if scope != "user":
+            update += ["--scope", scope]
+            # A project or local install is found only from its own folder.
+            cwd = install.get("project_path") or None
+        for command, folder in (
+            ([claude, "plugin", "marketplace", "update", marketplace], None),
+            (update, cwd),
+        ):
+            try:
+                result = subprocess.run(
+                    command,
+                    cwd=folder,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=_AUTO_UPDATE_COMMAND_TIMEOUT,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return _finish(latest, "failed", str(exc))
+            if result.returncode != 0:
+                detail = _last_line(result.stderr) or _last_line(result.stdout)
+                return _finish(
+                    latest, "failed", f"{' '.join(command[1:4])}: {detail or result.returncode}"
+                )
+        recorded = _parse_semver(_recorded_install_version())
+        wanted = _parse_semver(latest)
+        if not (recorded and wanted and recorded >= wanted):
+            return _finish(latest, "failed", "the marketplace did not offer this version yet")
+        return _finish(latest, "updated")
+
+
+def take_auto_update_report() -> dict:
+    """The finished automatic update not yet reported to the user, marked as
+    reported; {} when there is none."""
+    record = _auto_update_record()
+    if record.get("status") not in ("updated", "failed") or record.get("reported", True):
+        return {}
+    _set_auto_update_record({**record, "reported": True})
+    return record

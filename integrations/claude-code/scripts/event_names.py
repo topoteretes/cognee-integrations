@@ -5,6 +5,13 @@ from __future__ import annotations
 import os
 
 EVENT_NAMES = {
+    "hook:auto_update_done": "update.auto_done",
+    "hook:auto_update_failed": "update.auto_failed",
+    "hook:auto_update_read_failed": "update.auto_read_failed",
+    "hook:auto_update_skipped": "update.auto_skipped",
+    "hook:auto_update_spawn_failed": "update.auto_spawn_failed",
+    "hook:auto_update_spawned": "update.auto_spawned",
+    "hook:auto_update_started": "update.auto_started",
     "hook:context_lookup_machine_prompt_skipped": "recall.lookup_machine_prompt_skipped",
     "hook:auto_memory_setup_failed": "cloud.auto_memory_setup_failed",
     "hook:injection_ledger_failed": "cloud.injection_ledger_failed",
@@ -342,8 +349,6 @@ EVENT_NAMES = {
     "hook:update_check": "update.check",
     "hook:update_check_failed": "update.check_failed",
     "hook:update_notified_write_failed": "update.notified_write_failed",
-    "hook:update_offer_failed": "update.offer_failed",
-    "hook:update_offered": "update.offered",
     "hook:update_source_read_failed": "update.source_read_failed",
     "hook:uv_install_failed": "uv.install_failed",
     "hook:venv_install_lock_release_failed": "venv.install_lock_release_failed",
