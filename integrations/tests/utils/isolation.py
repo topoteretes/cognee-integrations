@@ -57,6 +57,8 @@ ISOLATED_MODULES = (
     "_read_gate",
     "_enola",
     "_hold",
+    "_edit_verdict",
+    "_edits",
     "_conclusions",
     "_read_answers",
     "_read_memory",

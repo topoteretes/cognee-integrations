@@ -440,6 +440,8 @@ EVENT_NAMES = {
     "_read_gate:passed": "read.passed",
     "_read_gate:failed": "read.failed",
     "_enola:unavailable": "enola.unavailable",
+    "_edits:classified": "edit.classified",
+    "_edits:failed": "edit.failed",
     "_hold:held": "hold.held",
     "_hold:released": "hold.released",
     "_hold:failed": "hold.failed",
