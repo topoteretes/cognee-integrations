@@ -63,6 +63,7 @@ ISOLATED_MODULES = (
     "_command_edits",
     "_edit_stop",
     "_edit_check",
+    "_edit_handover",
     "_edit_record",
     "_edit_checkout",
     "_run_notes",

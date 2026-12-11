@@ -37,6 +37,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edits:failed` | `edit.failed` |
 | `_edits:stopped` | `edit.stopped` |
 | `_edits:refused` | `edit.refused` |
+| `_edit_handover:rewritten` | `handover.rewritten` |
+| `_edit_handover:returned` | `handover.returned` |
+| `_edit_handover:refused` | `handover.refused` |
+| `_edit_handover:failed` | `handover.failed` |
 | `_hold:held` | `hold.held` |
 | `_hold:released` | `hold.released` |
 | `_hold:failed` | `hold.failed` |
@@ -586,7 +590,15 @@ an edit failed, with `step` and `error`; the edit itself is never affected.
 (`_edit_stop.py`), with `path`, `tool`, the number of `users`, `prompt_id` and
 `agent_id`. With it comes `hold.held` (key `edit:<file>`), and later `hold.released`
 with the outcome `handed` (the edit subagent made the change) or `repeated` (Claude sent
-the edit again and made it itself). `edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
+the edit again and made it itself). `handover.returned`: the edit or the check subagent returned (`_edit_handover.py`), with
+`agent` (`cognee-edit`, `cognee-check`), `agent_id`, `prompt_id`, whether its answer
+ended with a conclusion `list`, the counts `problem`, `passed` and `unchecked`, and what
+it cost: `tokens` and `duration_ms`, as Claude Code reports them. `handover.rewritten`:
+its `Agent` call was made to run in the foreground. `handover.refused`: the check
+subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step failed, with
+`step` and `error`; the call went through unchanged.
+
+`edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
 how many were `classified` and how many are `left` unknown: the code index did not
 hold them as they are now, or the time was over.
 

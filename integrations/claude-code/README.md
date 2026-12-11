@@ -1126,8 +1126,14 @@ subagent makes the change with the files that use the code in view, and tests it
   it runs. It is recorded after it, as before.
 - `COGNEE_CODING_EDIT_STOP=false` keeps the record and the verdicts, and stops nothing.
 
-A second subagent, `cognee-check`, tests a finished change. Its definition is here;
-the plugin does not ask for it yet.
+A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,
+or right after Claude made the change itself, the plugin asks Claude to start it, and
+names the files that changed and those that use the changed code and that nobody has
+opened in the session. It never changes the project. When it returns, the user sees
+`Cognee · check approved (4 check scripts run)`, or `Cognee · check found 1 problem: …`.
+
+Both subagents run in the foreground: the plugin sets that on Claude's `Agent` call,
+since it can only act when the call returns.
 
 ## Forget (delete) behavior
 

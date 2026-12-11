@@ -799,13 +799,24 @@ def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
     assert [(d["path"], d["users"]) for d in refused] == [("app/queue.py", 3)]
     # The same edit again: Claude makes the change itself. It goes through, and is logged.
     before, after = session.try_edit(session.queue, *SHARED)
-    assert (before, after) == ({}, {})
+    assert before == {}
     [edit] = session.edits(temp_home)
     assert (edit["verdict"], len(edit["users"])) == ("nontrivial", 3)
-    assert _holds(claude, temp_home) == [("held", ""), ("released", "repeated")]
-    # And so does every later edit to that file in the turn. The next turn stops again.
+    assert _holds(claude, temp_home)[:2] == [("held", ""), ("released", "repeated")]
+    # Claude made a change to shared code itself: it is asked to have it checked, and
+    # told which of the files that use the code nobody has opened. Once per file.
+    request = after["hookSpecificOutput"]["additionalContext"]
+    assert after["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert (
+        "`cognee-check` subagent" in request
+        and "the change you just made to app/queue.py" in request
+    )
+    assert (
+        "nobody has opened in this session" not in request
+    )  # none of them exists in this checkout
+    # Every later edit to that file in the turn goes through, and is not asked about again.
     session.index(session.queue)
-    assert session.try_edit(session.queue, INFO, DEBUG)[0] == {}
+    assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {})
     session.index(session.queue)
     assert _denied(session.try_edit(session.queue, DEBUG, INFO, prompt="prompt-0002")[0])
 
@@ -818,6 +829,12 @@ def test_the_edit_subagents_change_is_the_handover_and_is_never_stopped(session,
     [edit] = session.edits(temp_home)
     assert (edit["agent_id"], edit["verdict"]) == (AGENT, "nontrivial")
     assert _holds(claude, temp_home) == [("held", ""), ("released", "handed")]
+    # The check subagent tests: a write of its own outside .cognee/adhoc/ is refused.
+    checker = {"agent_id": "ab33333333333333c", "agent_type": "cognee-memory:cognee-check"}
+    refused = _denied(session.try_edit(session.queue, DEBUG, INFO, **checker)[0])
+    assert refused.startswith("Cognee · you check this change, you do not make it")
+    script = session.root / ".cognee" / "adhoc" / "probe.py"
+    assert session.try_edit(script, "", "print(1)\n", tool="Write", **checker)[0] == {}
 
 
 def test_a_small_edit_is_asked_about_once_before_it_and_goes_through(session, temp_home):
