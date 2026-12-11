@@ -80,6 +80,9 @@ class MockCogneeServer:
         # None: a server from before the enola routes (404). A dict gives the answers
         # of POST /api/v1/enola/call by "<tool>:<focus>", or by "<tool>" alone.
         self._enola_answers: dict | None = None
+        # None: a server from before the route that says what the index holds
+        # (SDK-2026a). A dict is the body of POST /api/v1/enola/refresh/status.
+        self._enola_index: dict | None = None
         # (method, path) -> (status, body): short-circuits the normal handler.
         self._forced: dict[tuple[str, str], tuple[int, Any]] = {}
         self.calls: list[dict[str, Any]] = []
@@ -267,6 +270,7 @@ class MockCogneeServer:
         # from before these routes; a test gives the answer with force_response.
         route("/api/v1/enola/call", "POST", self._enola_call)
         route("/api/v1/enola/refresh", "POST", self._enola_refresh)
+        route("/api/v1/enola/refresh/status", "POST", self._enola_refresh_status)
 
         # plugin identity provisioning (per-plugin agent sub-user + key).
         route(
@@ -353,6 +357,31 @@ class MockCogneeServer:
         to a server from before these routes.
         """
         self._enola_answers = None if answers is None else dict(answers)
+
+    def set_enola_index(
+        self, hashes: dict | None, *, refreshing: bool = False, last_error: str | None = None
+    ) -> None:
+        """Say which content the code index holds: ``{"app/queue.py": "<sha256>"}``.
+
+        A file that is asked about and not in ``hashes`` is not indexed (null). None
+        goes back to a server from before this route.
+        """
+        if hashes is None:
+            self._enola_index = None
+        else:
+            self._enola_index = {
+                "hashes": dict(hashes),
+                "refreshing": refreshing,
+                "last_error": last_error,
+            }
+
+    def _enola_refresh_status(self, req: Request) -> Response:
+        self._record(req)
+        if self._enola_index is None:
+            return _json(404, {"detail": "Not Found"})
+        files = (req.get_json(silent=True) or {}).get("files") or []
+        hashes = {str(each): self._enola_index["hashes"].get(str(each)) for each in files}
+        return _json(200, {"available": True, **self._enola_index, "hashes": hashes})
 
     def _enola_call(self, req: Request) -> Response:
         self._record(req)

@@ -113,6 +113,58 @@ def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
     mock_server.assert_called("POST", REFRESH, checkout=CHECKOUT)
 
 
+STATUS = "/api/v1/enola/refresh/status"
+HASH = "9f86d081884c7d659a2feae0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+
+def test_the_index_says_which_content_of_each_file_it_holds(enola, mock_server, tmp_path):
+    checkout = str(tmp_path)
+    mock_server.set_enola_index({"app/queue.py": HASH, "app/other.py": HASH}, refreshing=True)
+    absolute = str(tmp_path / "app" / "queue.py")
+    state = enola.index_state(checkout, [absolute, "app/new.py", "app/gone.py"])
+    # Every path comes back as it was given; a file the index does not have is None.
+    assert state == {
+        "hashes": {absolute: HASH, "app/new.py": None, "app/gone.py": None},
+        "refreshing": True,
+        "last_error": None,
+    }
+    # The server is asked with the names enola lists files by.
+    sent = mock_server.assert_called("POST", STATUS)["json"]
+    assert sent == {"checkout": checkout, "files": ["app/gone.py", "app/new.py", "app/queue.py"]}
+
+
+def test_a_refresh_that_failed_keeps_its_hashes_and_says_so(enola, mock_server):
+    mock_server.set_enola_index({"q.py": HASH}, last_error="snapshot failed")
+    assert enola.index_state(CHECKOUT, ["q.py"]) == {
+        "hashes": {"q.py": HASH},
+        "refreshing": False,
+        "last_error": "snapshot failed",
+    }
+
+
+@pytest.mark.parametrize(
+    "status, body",
+    [
+        (200, {"available": False, "reason": "This server does not accept local file paths."}),
+        (404, {"detail": "Not Found"}),  # a server from before this route
+    ],
+)
+def test_a_server_that_cannot_say_gives_no_hash_and_a_reason_to_stop_waiting(
+    enola, mock_server, suite, temp_home, status, body
+):
+    if status == 200:
+        mock_server.set_enola_index({})
+        mock_server.force_response("POST", STATUS, status, body)
+    state = enola.index_state(CHECKOUT, ["q.py"])
+    assert state["hashes"] == {"q.py": None} and state["refreshing"] is False
+    assert state["last_error"]
+    assert [each["tool"] for each in _unavailable(suite, temp_home)] == ["refresh_status"]
+    # It is then left alone, as after any question it could not answer.
+    asked = [call for call in mock_server.calls if call["path"] == STATUS]
+    assert enola.index_state(CHECKOUT, ["q.py"])["last_error"]
+    assert [call for call in mock_server.calls if call["path"] == STATUS] == asked
+
+
 def test_the_receipt_dates_the_index(enola, recorded):
     # 2026-12-11T13:47:05Z, to the second: what an answer of enola is as old as.
     assert enola.parse_snapshot_time(recorded["snapshot_receipt"]["text"]) == 1796996825.0

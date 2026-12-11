@@ -56,6 +56,8 @@ ISOLATED_MODULES = (
     "_read_intent",
     "_read_gate",
     "_enola",
+    "_hold",
+    "_conclusions",
     "_read_answers",
     "_read_memory",
     "_turn_lines",
