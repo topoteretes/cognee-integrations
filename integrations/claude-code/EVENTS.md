@@ -42,6 +42,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edit_handover:refused` | `handover.refused` |
 | `_edit_handover:failed` | `handover.failed` |
 | `_edit_handover:turn_numbers` | `handover.turn_numbers` |
+| `_edit_structure:finding` | `structure.finding` |
+| `_edit_structure:failed` | `structure.failed` |
 | `_hold:held` | `hold.held` |
 | `_hold:released` | `hold.released` |
 | `_hold:failed` | `hold.failed` |
@@ -606,6 +608,12 @@ and `repeated` by Claude; `edit_runs` and `check_runs`; `checks_approved`,
 sum of what those subagents cost. Not the main conversation's own tokens. Logged again
 when a turn ends more than once with other numbers: the last event of a `prompt_id`
 holds its totals.
+
+`structure.finding`: the code index compared the code before and after an edit and
+found something new in its structure (`_edit_structure.py`), such as a dependency cycle:
+`files` (how many edited files the new index holds) and `found` (how many findings were
+new). They were given to Claude and shown to the user. `structure.failed`: a step
+failed, with `step` and `error`; nothing was reported.
 
 `edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
 how many were `classified` and how many are `left` unknown: the code index did not

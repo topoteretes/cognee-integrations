@@ -24,6 +24,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `cognee-check` subagent, with the files that changed and the callers nobody has
   opened. The user sees `Cognee · check approved (4 check scripts run)` or `Cognee ·
   check found 1 problem: …`.
+- **A cycle an edit added is reported (SDK-2026b).** Once the code index has an edit,
+  the plugin asks what the new index added to the structure of the code. A new
+  dependency cycle goes to Claude with its next tool result, and the user sees `Cognee ·
+  the edit to queue.py added a dependency cycle: app → tools → app (sent to Claude)`.
 - **Every edit of a turn is recorded, with whether it is trivial (SDK-2026a).** With
   coding memory on, in a checkout the local server has indexed, each change Claude makes
   with an edit tool or through a Bash command gets a verdict: trivial (not code, or no

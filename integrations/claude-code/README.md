@@ -1125,7 +1125,8 @@ subagent makes the change with the files that use the code in view, and tests it
 - **Only a verdict stops an edit.** When the plugin cannot tell before the edit (the
   code index is behind, enola is late, the file is new), the edit goes through.
 - **A change a Bash command makes cannot be stopped:** nothing names its files before
-  it runs. It is recorded after it, as before.
+  it runs. It is recorded after it, and when it changed code other files use, Claude
+  is asked to have it checked.
 - `COGNEE_CODING_EDIT_STOP=false` keeps the record and the verdicts, and stops nothing.
 
 A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,
@@ -1138,6 +1139,15 @@ code to the edit subagent`.
 
 Both subagents run in the foreground: the plugin sets that on Claude's `Agent` call,
 since it can only act when the call returns.
+
+#### What an edit did to the structure
+
+Some damage is not in the lines an edit changed: an import that closes a dependency
+cycle. Once the code index has an edit, the plugin asks enola what the new index added
+to the structure of the code. A finding goes to Claude with its next tool result, and
+the user sees `Cognee · the edit to queue.py added a dependency cycle: app → tools → app
+(sent to Claude)`. enola finds cycles between packages, not between two files of one
+package.
 
 ## Forget (delete) behavior
 

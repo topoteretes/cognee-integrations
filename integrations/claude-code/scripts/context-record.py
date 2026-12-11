@@ -124,10 +124,25 @@ def _track_command_changes(payload: dict) -> None:
     if not _edit_area.is_area_on():
         return
     import _command_edits
+    import _edit_structure
 
+    # What the edits before this command did to the structure, now that the index has them.
+    finding = _edit_structure.collect_findings(payload)
     line = _command_edits.track_command_changes(payload)
-    if line:
-        print(json.dumps({"systemMessage": line}))  # Claude Code shows only this field
+    import _edit_handover
+
+    # A command changed code other files use: it could not be stopped, so ask for the check.
+    request = _edit_handover.write_request_after_command(payload)
+    lines = [text for text in (finding.line if finding else "", line) if text]
+    context = "\n\n".join(text for text in (finding.context if finding else "", request) if text)
+    output = {}
+    if context:
+        specific = {"hookEventName": "PostToolUse", "additionalContext": context}
+        output["hookSpecificOutput"] = specific
+    if lines:
+        output["systemMessage"] = "\n".join(lines)  # Claude Code shows only this field
+    if output:
+        print(json.dumps(output))
 
 
 def main() -> None:

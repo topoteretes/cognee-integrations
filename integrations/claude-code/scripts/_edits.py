@@ -399,7 +399,21 @@ def record_changes(changes: list, root: str, started: float) -> str:
         _log_verdict(verdict, rel_path, call.tool, took_ms=took_ms, **ids)
         line = _admit_small_edit_line(call, rel_path, verdict.symbols) if line_is_due else ""
         lines.append(line or change.classified.late_line)
+    _wait_for_index_of_changed_code(first.session_id, root, changes)
     return next((line for line in lines if line), "")
+
+
+def _wait_for_index_of_changed_code(session_id: str, root: str, changes: list) -> None:
+    """Note the code these changes left, so that the structure before and after them
+    is compared once the index has it (``_edit_structure``)."""
+    import _edit_structure
+
+    code = {
+        change.call.path: change.after_hash
+        for change in changes
+        if change.after_hash and name_kind_of_file(change.call.path) == READ_CODE
+    }
+    _edit_structure.note_changed_code(session_id, root, code)
 
 
 def request_new_index(root: str) -> None:

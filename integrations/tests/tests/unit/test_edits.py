@@ -907,3 +907,83 @@ def test_what_python_writes_by_itself_is_not_a_change_of_the_turn(session, temp_
 
     session.bash("python3 check.py", change)
     assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["report.txt"]
+
+
+# -- What an edit did to the structure of the code (SDK-2026b) ---------------------------------
+
+CYCLE = "Cognee · the edit to queue.py added a dependency cycle: app → tools → app (sent to Claude)"
+
+
+def test_enolas_comparison_of_two_indexes_is_read_strictly(claude, isolated_modules, recorded):
+    structure = isolated_modules(claude, "_edit_structure")
+    assert structure.parse_regressions(recorded["diff_snapshot:none"]["text"]) == []
+    [cycle] = structure.parse_regressions(recorded["diff_snapshot:cycle"]["text"])
+    assert cycle.title == "Cyclic dependency detected (2 modules)"
+    assert cycle.description.startswith("The following modules form a dependency cycle: app -> ")
+    for other in ("", "No pinned baseline found.", "# Architecture diff\n\nnothing else"):
+        assert structure.parse_regressions(other) is None
+    # A count that does not match what follows is not believed.
+    short = recorded["diff_snapshot:cycle"]["text"].replace("introduced (1)", "introduced (2)")
+    assert structure.parse_regressions(short) is None
+
+
+def test_a_cycle_an_edit_added_is_given_to_claude_once_the_index_has_the_edit(
+    session, claude, temp_home, recorded
+):
+    readme = session.root / "README.md"
+    session.serve("one_symbol", diff_snapshot=recorded["diff_snapshot:cycle"])
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    # The index still holds the file from before the edit: nothing to compare yet.
+    assert session.edit(readme, "hello", "hello there") == {}
+    assert "diff_snapshot" not in [tool for tool, _target in session.asked()]
+    # The index has caught up. The next hook asks what the new index added.
+    session.index(session.queue)
+    output = session.edit(readme, "there", "again")
+    assert output["systemMessage"] == CYCLE
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert (
+        context.splitlines()[0]
+        == "## Cognee · this change added a problem to the structure of the code"
+    )
+    assert "Cyclic dependency detected (2 modules): The following modules form a" in context
+    assert context.splitlines()[-1] == "Fix it, or say in your answer why it stays."
+    asked = [c["json"] for c in session.server.calls if c["json"].get("tool") == "diff_snapshot"]
+    assert [call["arguments"] for call in asked] == [
+        {"baseline": "previous", "output_mode": "compact"}
+    ]
+    found = [d for event, d in hook_events(claude, temp_home) if event == "finding"]
+    assert [(d["files"], d["found"]) for d in found] == [(1, 1)]
+    # Said once: the same finding in a later comparison is not reported again.
+    session.edit(session.queue, DEBUG, INFO, prompt="prompt-0002")
+    session.index(session.queue)
+    assert session.edit(readme, "again", "once more", prompt="prompt-0002") == {}
+
+
+def test_an_edit_that_adds_nothing_to_the_structure_says_nothing(session, temp_home, recorded):
+    session.serve("one_symbol", diff_snapshot=recorded["diff_snapshot:none"])
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    # After a command, too: the hook after it compares before it looks at its own changes.
+    assert session.bash("make docs", lambda: (session.root / "notes.txt").write_text("x\n")) == {}
+    asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
+    assert asked.count("diff_snapshot") == 1
+    # Nothing is waited for any more: the next hook does not ask again.
+    session.bash("make more", lambda: (session.root / "more.txt").write_text("x\n"))
+    asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
+    assert asked.count("diff_snapshot") == 1
+
+
+def test_a_command_that_changed_shared_code_is_followed_by_the_request_for_a_check(
+    session, temp_home
+):
+    # It could not be stopped: nothing names a command's files before it runs.
+    session.serve("two_symbols", side="new")
+    change = lambda: session.replace(session.queue, *SHARED)  # noqa: E731
+    output = session.bash("sed -i s/x/y/ app/queue.py", change, indexed=[session.queue])
+    request = output["hookSpecificOutput"]["additionalContext"]
+    assert "`cognee-check` subagent" in request
+    assert "the change your last command made to app/queue.py" in request
+    [edit] = session.edits(temp_home)
+    assert (edit["tool"], edit["verdict"]) == ("Bash", "nontrivial")
+    # Once per file per turn.
+    assert session.bash("make docs", lambda: (session.root / "n.txt").write_text("x\n")) == {}

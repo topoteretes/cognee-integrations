@@ -1,5 +1,5 @@
 {
- "_about": "Answers of enola 0.5.4 (the version cognee pins) recorded on 2026-12-11 over the scratch repository of enola_answers.json, with a function `_backoff` nothing uses added at the end of app/queue.py. `diff:<case>` is the unified diff of one edit; `locate:old:<case>` is enola's answer for it from the index of the file before the edit, `locate:new:<case>` from the index after it, and `locate:new_before_refresh:<case>` / `locate:old_after_refresh:<case>` are the answers of the index that does NOT hold that side: they name other symbols or none, which is why an edit is classified only against the content the index holds. `hash:<case>` is the index's entry for the file after the edit and the SHA-256 of the file on disk. `impact:<name>` is impact_analysis at depth 1, compact.",
+ "_about": "Answers of enola 0.5.4 (the version cognee pins) recorded on 2026-12-11 over the scratch repository of enola_answers.json, with a function `_backoff` nothing uses added at the end of app/queue.py. `diff:<case>` is the unified diff of one edit; `locate:old:<case>` is enola's answer for it from the index of the file before the edit, `locate:new:<case>` from the index after it, and `locate:new_before_refresh:<case>` / `locate:old_after_refresh:<case>` are the answers of the index that does NOT hold that side: they name other symbols or none, which is why an edit is classified only against the content the index holds. `hash:<case>` is the index's entry for the file after the edit and the SHA-256 of the file on disk. `impact:<name>` is impact_analysis at depth 1, compact. `diff_snapshot:none` and `diff_snapshot:cycle` are diff_snapshot (baseline previous, compact) after a new import inside one package, and after one that closes a cycle between two packages.",
  "impact:app/queue._backoff": {
   "is_error": false,
   "text": "# Impact: app/queue._backoff\n\nNo dependents found.\n\n_Stats: 1 visited, max depth 0._\n"
@@ -251,5 +251,13 @@
    }
   ],
   "disk_sha256": "15ae58fb72fe589caf669fad7d20ee3402c313859b25a2bed59eaa686e18a7e8"
+ },
+ "diff_snapshot:none": {
+  "is_error": false,
+  "text": "# Architecture diff\n\n_Baseline 2026-12-11T13:47:05Z \u2192 current 2026-12-11T13:47:05Z._\n\n## Regressions introduced (0)\n\nNone \u2014 the change introduced no new findings.\n\n## Structural changes\n\n- dependency: +1 / -0\n- edges: +1 / -0\n\n"
+ },
+ "diff_snapshot:cycle": {
+  "is_error": false,
+  "text": "# Architecture diff\n\n_Baseline 2026-12-11T13:47:28Z \u2192 current 2026-12-11T13:47:28Z._\n\n## Regressions introduced (1)\n\n### 1. Cyclic dependency detected (2 modules)\n- explainer: cycles \u00b7 confidence: 1.00\n- The following modules form a dependency cycle: app -> tools -> app. This can cause initialization issues, make refactoring harder, and indicates tight coupling.\n- evidence (2):\n    - app \u2014 module \"app\" is part of the cycle\n    - tools \u2014 module \"tools\" is part of the cycle\n- suggested actions:\n    - Introduce an interface to break the cycle\n    - Extract shared types to a separate package\n    - Consider merging tightly coupled modules\n\n## Structural changes\n\n- dependency: +1 / -0\n- edges: +1 / -0\n- facts changed (props): 1\n\n## New coupling \u2014 edges added (1)\n\n- app/log -> tools.report --imports--> tools/report\n\n## Facts added (1)\n\n- dependency app/log -> tools.report (app/log.py:3)\n\n## Facts changed (1)\n\n- module app (app:0)\n    distance: 1 \u2192 0.5\n    efferent: 0 \u2192 1\n    instability: 0 \u2192 0.5\n\n"
  }
 }

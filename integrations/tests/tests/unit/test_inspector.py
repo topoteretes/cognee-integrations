@@ -1573,8 +1573,8 @@ REVIEWED_INFO_EVENTS = frozenset(
     env_file_template_created exit_sync_deferred exit_target_switched
     exit_watcher_already_running exit_watcher_started exiting file_context_injected
     file_context_skipped final_sync_once_already_claimed final_sync_once_claimed
-    final_sync_once_no_token final_sync_once_pruned final_sync_once_released held
-    hook_run host_python_too_old_for_venv https_context_no_ca_bundle idle_trigger
+    final_sync_once_no_token final_sync_once_pruned final_sync_once_released finding
+    held hook_run host_python_too_old_for_venv https_context_no_ca_bundle idle_trigger
     idle_watcher_restarted improve_fired improve_incomplete_drain improve_throttled
     improve_unsupported late launch_dataset_ids_skipped legacy_config_json_removed line
     llm_key_check_inconclusive llm_key_check_skipped llm_key_not_set llm_key_ok
