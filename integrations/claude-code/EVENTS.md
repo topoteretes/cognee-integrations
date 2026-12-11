@@ -403,6 +403,21 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:telemetry_send_failed` | `telemetry.send_failed` |
 | `hook:telemetry_spawn_failed` | `telemetry.spawn_failed` |
 | `exit-watcher:telemetry_send_failed` | `exit_watcher.telemetry_send_failed` |
+| `hook:coding_lessons_unsupported` | `coding.lessons_unsupported` |
+| `hook:coding_lessons_failed` | `coding.lessons_failed` |
+| `hook:coding_lessons_unchecked` | `coding.lessons_unchecked` |
+| `hook:coding_start_lessons` | `coding.start_lessons` |
+| `hook:coding_prompt_lessons` | `coding.prompt_lessons` |
+| `hook:coding_cross_project_lessons` | `coding.cross_project_lessons` |
+| `hook:coding_file_lessons` | `coding.file_lessons` |
+| `hook:coding_lessons_used` | `coding.lessons_used` |
+| `hook:coding_learning_signal` | `coding.learning_signal` |
+| `hook:coding_learning_skipped` | `coding.learning_skipped` |
+| `hook:coding_learning_started` | `coding.learning_started` |
+| `hook:coding_learning_run` | `coding.learning_run` |
+| `hook:coding_learning_failed` | `coding.learning_failed` |
+| `hook:coding_lesson_learned` | `coding.lesson_learned` |
+| `hook:improve_checkout_failed` | `improve.checkout_failed` |
 | `hook:coding_block_delivered` | `coding.block_delivered` |
 | `hook:coding_capture_failed` | `coding.capture_failed` |
 | `hook:coding_capture_no_session_key` | `coding.capture_no_session_key` |
@@ -494,6 +509,41 @@ its timeout leaves no record.
 `context_record.read_without_lines`: a `Read` of a text file came back without
 `startLine` and `numLines`, so the record holds the file without its lines. `fields`
 names the fields the host sent instead (never their content).
+
+## Coding lessons and learning runs
+
+Written with coding memory on (SDK-2027). Lessons are named by id; their text is not in
+these records. It is in the `turn.line` record of the line that showed it (see
+[Turn lines](#turn-lines)). Every record stays in the local log and is never sent anywhere.
+
+- `coding.lessons_unsupported`: the server has no `coding_lessons_v1`; `base_url`.
+- `coding.lessons_unchecked`: the server was sent the checkout and could not read it
+  (`stampsChecked: false`), most often because it runs without `ACCEPT_LOCAL_FILE_PATH=true`;
+  `checkout_sent`.
+- `coding.lessons_failed`: a moment gave nothing because of an error; `moment` (`start`,
+  `prompt`, `file`, `stop` or `use`) and `error`.
+- `coding.start_lessons`: the lessons given at session start, or on the first prompt when the
+  start could not; `lessons` (ids), `total` (the project's lessons), `open_items` (to-do items
+  shown), `stamps_checked`, `source` (the SessionStart source, or `prompt`).
+- `coding.prompt_lessons`, `coding.cross_project_lessons`: the lessons a prompt gave from the
+  project, or from other projects; `lessons`.
+- `coding.file_lessons`: the lessons a file's first read gave; `lessons` and `context` (`main`
+  or `agent-<id>`).
+- `coding.lessons_used`: the lessons a turn cited, at its end; `lessons` and `sent` (whether
+  the server took every use).
+- `coding.learning_signal`: a turn held a signal; `signal` (`command_fixed` or
+  `change_reached`), `program` (the command's program, for `command_fixed`), `changed` and
+  `user` (the file names, for `change_reached`), and `log_only`.
+- `coding.learning_skipped`: a signal started no run; `reason` (`busy`: a run of the project
+  holds the lock; `gap`: the project ran one less than `COGNEE_LEARNING_GAP` ago) and the
+  signal's fields.
+- `coding.learning_started`: a run was started; the signal's fields.
+- `coding.learning_run`: the run asked the server to learn; `ok`, and `reason` for a local
+  run, or `cloud: true` when it was handed to the cloud worker (which may defer it).
+- `coding.learning_failed`: `step` (`spawn`, `payload`, `run`, `start` or `learned`) and
+  `error`.
+- `coding.lesson_learned`: a run's stored lessons were shown; `lessons` (ids).
+- `improve.checkout_failed`: the checkout could not be added to an improve; `error`.
 
 ## Turn lines
 

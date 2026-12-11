@@ -327,6 +327,19 @@ def test_compaction_appends_the_lessons_block(suite, session_start, cm, monkeypa
     monkeypatch.setattr(cm, "last_request", lambda key: "fix it")
     monkeypatch.setattr(cm, "deliver", lambda key, request, cwd: "LESSONS BLOCK")
     monkeypatch.setattr(session_start, "get_session_key", lambda: SESSION_KEY)
+    asked: list = []
+    if suite.name == "claude-code":
+        # Claude Code gives the start lessons (SDK-2027): text for the model and
+        # lines for the user, again after a compaction.
+        lessons = importlib.import_module("_coding_lessons")
+        monkeypatch.setattr(lessons, "unsupported_notice", lambda: "")
+        monkeypatch.setattr(
+            lessons,
+            "at_start",
+            lambda session_id, cwd, source: (
+                asked.append((session_id, source)) or ("LESSONS BLOCK", "Cognee · shop · 1 lesson")
+            ),
+        )
     # Claude Code runs the whole SessionStart on a compaction, so the block
     # follows what the rest put in (a sync notice here). Codex answers it with
     # the lessons block alone and never calls _start.
@@ -341,8 +354,26 @@ def test_compaction_appends_the_lessons_block(suite, session_start, cm, monkeypa
     context = result["hookSpecificOutput"]["additionalContext"]
     if suite.name == "claude-code":
         assert context.index("NOTICE") < context.index("LESSONS BLOCK")
+        assert asked == [("s1", "compact")]
+        assert "Cognee · shop · 1 lesson" in result["systemMessage"]
     else:
         assert context == "LESSONS BLOCK"
+
+
+def test_a_server_without_the_lessons_request_is_named_at_start(
+    suite, session_start, cm, monkeypatch, capsys
+):
+    if suite.name != "claude-code":
+        pytest.skip("lessons at session start are a Claude Code feature (SDK-2027)")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
+    lessons = importlib.import_module("_coding_lessons")
+    monkeypatch.setattr(lessons, "supported", lambda **k: False)
+    monkeypatch.setattr(lessons, "at_start", lambda *a: pytest.fail("no lessons to ask for"))
+    _fake_start(session_start, monkeypatch, {})
+    result = _run_main(session_start, monkeypatch, capsys, {"session_id": "s1"})
+    assert result["systemMessage"] == (
+        "Cognee · lessons are off (this Cognee server has no lesson store; update cognee)"
+    )
 
 
 def test_coding_session_is_recorded_without_a_recap(suite, session_start, cm, monkeypatch, capsys):

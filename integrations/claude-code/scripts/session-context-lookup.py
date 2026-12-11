@@ -80,15 +80,11 @@ from _plugin_common import (
 from _recall_http import DOWN, SLOW, classify_transport_exception
 from _recall_text import (
     PASSAGE_SEPARATOR,
-    begin_turn,
     code_facts,
     credit_enabled,
-    credit_instruction,
     format_code_facts,
-    has_credited,
     is_session_transcript,
     item_mark,
-    mark_injected,
     passage_origin,
     split_passages,
     split_sections,
@@ -627,13 +623,6 @@ def _skipped_receipt(prompt: str, service_url: str, skipped: str) -> None:
 
 
 async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | None, int | None]:
-    if credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT):
-        # First, so a recall that returns early is not an injected turn and
-        # the Stop hook cannot credit the previous turn's memory to it (SDK-1071).
-        try:
-            begin_turn(_plugin_common._PLUGIN_DIR, get_session_key())
-        except Exception as exc:
-            hook_log("memory_credit_write_failed", {"error": str(exc)[:200]})
     config = load_config()
     runtime = resolve_runtime_mode()
     hook_log(
@@ -1165,8 +1154,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
 
     if scope_timeouts:
         header += "; memory recall timed out"
-    # Mark each recalled item so the answer can credit it (SDK-1071); ``marked``
-    # holds the text each one opens with, to count the ones that are injected.
+    # Mark each recalled item with the dataset it came from (SDK-1071). The model
+    # is no longer asked to end its answer with a credit line (SDK-2027).
     cite = credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT)
     marked: list = []
     memory_sections = _injection_sections(by_source, cite, marked, answer=answer_mode)
@@ -1177,26 +1166,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     header += reserved_drop
     hint = _report_hint(prompt)
     hint_sections = [{"entries": [hint], "required": True, "counted": False}] if hint else []
-    # The credit instruction goes right under the header, not after the memory:
-    # Claude Code replaces hook context over 10,000 characters with a file and a
-    # 2 KB preview, so anything at the end could be cut off. Reserved with the
-    # largest count and corrected after fitting, which can only shrink it; never
-    # deduplicated, since the count changes the meaning. It outranks every memory
-    # entry but is not required: at the smallest budget it gives way rather than
-    # fail the whole recall (SDK-1071).
-    first_credit = bool(marked) and not has_credited(_plugin_common._PLUGIN_DIR, _key)
-    reserved_instruction = credit_instruction(first_credit, len(marked)) if marked else ""
-    instruction_sections = (
-        [{"entries": [reserved_instruction], "priority": 100, "counted": False, "dedupe": False}]
-        if reserved_instruction
-        else []
-    )
-    sections = (
-        [{"entries": [header], "required": True}]
-        + instruction_sections
-        + hint_sections
-        + memory_sections
-    )
+    sections = [{"entries": [header], "required": True}] + hint_sections + memory_sections
     if not total and not scope_timeouts:
         sections.append(
             {"entries": ["(no memory matches for this prompt)"], "priority": 1, "counted": False}
@@ -1270,18 +1240,6 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             reserved_drop, f"; {dropped} dropped to fit" if dropped else "", 1
         )
     full_context = actual_header + full_context[len(full_context.split("\n", 1)[0]) :]
-    if reserved_instruction and reserved_instruction in full_context:
-        # Only what survived the budget and the dedupe was injected on this turn.
-        found = sum(1 for opening in marked if opening in full_context)
-        if found:
-            instruction = credit_instruction(first_credit, found)
-            full_context = full_context.replace(reserved_instruction, instruction, 1)
-            try:
-                mark_injected(_plugin_common._PLUGIN_DIR, _key)
-            except Exception as exc:
-                hook_log("memory_credit_write_failed", {"error": str(exc)[:200]})
-        else:
-            full_context = full_context.replace("\n\n" + reserved_instruction, "", 1)
     injection_stats["context_chars"] = len(full_context)
     if total:
         _totals["turns_with_hits"] += 1
@@ -1410,32 +1368,50 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
 
 
 def _coding_prompt(payload: dict) -> dict | None:
-    """Coding memory (SDK-1336): record the request's start, then give the lessons
-    block once per session instead of a recall per prompt. Fails open."""
+    """Coding memory: record the request's start, then give the lessons this prompt
+    calls for (SDK-2027) instead of a recall. Fails open.
+
+    The text for the model is the lessons near the prompt that the conversation
+    lacks (and the start lessons, when SessionStart could not give them). The
+    lines for the user went through the turn's budget: the lessons given, and
+    what the last learning run stored.
+    """
+    import _coding_learning
+    import _coding_lessons
     import _coding_memory
 
     prompt = payload.get("prompt", "")
     prompt = prompt if isinstance(prompt, str) else ""
     cwd = str(payload.get("cwd") or "") or os.getcwd()
+    session_id = str(payload.get("session_id") or "")
+    prompt_id = str(payload.get("prompt_id") or "")
     key = get_session_key()
-    block = ""
+    context, lines = "", []
     try:
         with quiet_hook_output("session-context-lookup"):
             _coding_memory.begin_turn(key, prompt, cwd)
-            from _capture_policy import sanitize
+            if _coding_lessons.enabled() and _coding_memory.server_supported():
+                from _capture_policy import sanitize
 
-            block = _coding_memory.deliver(key, str(sanitize(prompt)), cwd)
+                learned = _coding_learning.learned(session_id, prompt_id)
+                context, given = _coding_lessons.for_prompt(
+                    session_id, prompt_id, str(sanitize(prompt)), cwd
+                )
+                lines = [line for line in (learned, given) if line]
     except Exception as exc:
         hook_log("coding_delivery_failed", {"error": str(exc)[:200]})
         return None
-    if not block:
+    if not context and not lines:
         return None
-    return {
-        "hookSpecificOutput": {
+    output: dict = {}
+    if context:
+        output["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",
-            "additionalContext": block,
+            "additionalContext": context,
         }
-    }
+    if lines:
+        output["systemMessage"] = "\n".join(lines)
+    return output
 
 
 def _recall_answer_enabled() -> bool:
@@ -1500,7 +1476,8 @@ def main():
         return
 
     if coding_memory_enabled():
-        output = log_notice_lines_as_turn_lines(_coding_prompt(payload), payload)
+        # Its lines went through the turn's budget where they were made.
+        output = _coding_prompt(payload)
         if output:
             print(json.dumps(output))
         return

@@ -557,10 +557,13 @@ function formatSearch(stdout: string, exitCode: number): { text: string; count: 
   }
   if (Array.isArray(parsed)) {
     const entries = parsed.filter(x => x && typeof x === 'object') as Record<string, unknown>[]
-    if (entries.length === 0) return { text: 'No memories matched.', count: 0, isError: false }
+    // An empty list is said by the caller's line alone: "found 0 results in <where>".
+    if (entries.length === 0) return { text: '', count: 0, isError: false }
     const blocks = entries.map((entry, i) => {
+      // Where the hit came from: its lane, and its dataset when the server names one.
       const source = asText(entry.source) || 'memory'
-      return `### ${i + 1}. ${source}\n${hitText(entry).trim()}`
+      const dataset = asText(entry.dataset_name)
+      return `### ${i + 1}. ${source}${dataset ? ` · dataset ${dataset}` : ''}\n${hitText(entry).trim()}`
     })
     return { text: blocks.join('\n\n'), count: entries.length, isError: false }
   }
@@ -1242,7 +1245,8 @@ export const register: Register = (on, options) => {
     // (the default) and an unknown mode may read the dataset(s) the server picks.
     const where = datasetId ? `dataset ${datasetId}` : scope === '--code' ? 'the code graph' : recallMode === 'pinned' ? 'the active dataset' : 'memory'
     if (shown.isError) return { deny: shown.text }
-    return { result: `${cogneeLine([`found ${plural(shown.count, 'result')} in ${where}`])}\n\n${shown.text}` }
+    const found = cogneeLine([`found ${plural(shown.count, 'result')} in ${where}`])
+    return { result: shown.text ? `${found}\n\n${shown.text}` : found }
   }).catch($ => {
     clearActive($)
     return { deny: cogneeLine(['the search failed inside the plugin'], 'try the cognee-search skill') }

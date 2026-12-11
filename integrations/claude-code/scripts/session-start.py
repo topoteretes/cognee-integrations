@@ -881,6 +881,12 @@ def _ensure_local_server_running(
         # pick the user the plugin logs in as; a non-default user must already exist.
         server_env.setdefault("DEFAULT_USER_EMAIL", _LOCAL_DEFAULT_USER_EMAIL)
         server_env.setdefault("DEFAULT_USER_PASSWORD", _LOCAL_DEFAULT_USER_PASSWORD)
+        # Coding memory sends the checkout's path with every lessons request and
+        # improve, so the server can judge and stamp lessons against the code. A
+        # server refuses a path from an API request unless this is set (cognee
+        # #6639); it binds localhost only. setdefault: an operator's value wins.
+        if coding_memory_enabled():
+            server_env.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
         # The server's console output must not inherit this worker's stdio
         # (bootstrap.log — that is how it reached gigabytes: every line the
         # server printed for as long as it ran), but it must not vanish either:
@@ -3555,47 +3561,44 @@ def main():
 
 
 def _coding_session_start(output: dict, payload: dict) -> dict:
-    """Coding memory (SDK-1336) at SessionStart.
+    """Coding memory at SessionStart.
 
     The steer, recap and digest are skipped where they are added; what else is
     already in the output (an OFFLINE instruction, the sync notice) is kept.
-    After a compaction the lessons block is appended again (the compaction
-    dropped it). Also checks once that the server takes the event times coding
-    mode needs, and says so when it does not (memory is then off), and starts
-    filling the lesson cache in the background.
+    Checks once that the server takes the event times coding mode needs, and
+    says so when it does not (memory is then off). Otherwise it gives the
+    project's lessons and open to-do items (``_coding_lessons.at_start``,
+    SDK-2027): the block for the model, the lines for the user. After a
+    compaction or ``/clear`` they are given again, since the conversation lost
+    them; when the server is not up yet, the first prompt gives them.
     """
+    import _coding_lessons
     import _coding_memory
 
     result = dict(output or {})
     hso = dict(result.get("hookSpecificOutput") or {})
     hso.setdefault("hookEventName", "SessionStart")
-    key = get_session_key()
     cwd = str(payload.get("cwd") or "") or os.getcwd()
+    notice = ""
     try:
         with quiet_hook_output("session-start"):
             support = _coding_memory.check_server_support(refresh=True, timeout=3.0)
-        if support.get("ok") is False:
-            notice = _messages.problem("coding memory is off", str(support.get("reason") or ""))
-            top = str(result.get("systemMessage") or "").strip()
-            result["systemMessage"] = f"{top}\n{notice}".strip()
-        elif payload.get("source") == "compact" and key:
-            _coding_memory.reset_delivery(key)
-            with quiet_hook_output("session-start"):
-                block = _coding_memory.deliver(key, _coding_memory.last_request(key), cwd)
-            if block:
-                existing = str(hso.get("additionalContext") or "").strip()
-                hso["additionalContext"] = f"{existing}\n\n{block}" if existing else block
-        elif key:
-            import importlib.util
-
-            spec = importlib.util.spec_from_file_location(
-                "send_unit", os.path.join(os.path.dirname(__file__), "send-unit.py")
-            )
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            module.spawn_warm(cwd)
+            if support.get("ok") is False:
+                notice = _messages.problem("coding memory is off", str(support.get("reason") or ""))
+            else:
+                notice = _coding_lessons.unsupported_notice()
+                if not notice:
+                    block, notice = _coding_lessons.at_start(
+                        str(payload.get("session_id") or ""), cwd, str(payload.get("source") or "")
+                    )
+                    if block:
+                        existing = str(hso.get("additionalContext") or "").strip()
+                        hso["additionalContext"] = f"{existing}\n\n{block}" if existing else block
     except Exception as exc:
         hook_log("coding_session_start_failed", {"error": str(exc)[:200]})
+    if notice:
+        top = str(result.get("systemMessage") or "").strip()
+        result["systemMessage"] = f"{top}\n{notice}".strip()
     result["hookSpecificOutput"] = hso
     return result
 

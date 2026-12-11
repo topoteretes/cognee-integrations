@@ -220,7 +220,7 @@ HARMLESS_FAILURES = ("runtime_state_",)
 # reviewed list, so a new event is classed on purpose.
 FAILURE_WORDS = re.compile(
     r"fail|error|blocked|denied|exception|crash|timeout|rejected|invalid|unusable|"
-    r"unreadable|unhealthy|fatal|bad_response|exited_before|_down$"
+    r"unreadable|unhealthy|unchecked|fatal|bad_response|exited_before|_down$"
 )
 # How a hook tells Claude Code to block what it is about (a tool call, a prompt):
 # exit status 2. A deliberate refusal, not a failure of the hook.

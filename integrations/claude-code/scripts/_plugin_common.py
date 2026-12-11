@@ -5578,6 +5578,15 @@ def improve_session_via_http(dataset: str, session_id: str, *, timeout: float = 
     if canonical_id:
         improve_payload["dataset_id"] = canonical_id
     try:
+        # Coding memory: the checkout lets the server judge and stamp the lessons.
+        from _coding_lessons import session_checkout
+
+        checkout = session_checkout()
+        if checkout:
+            improve_payload["checkout"] = checkout
+    except Exception as exc:
+        hook_log("improve_checkout_failed", {"error": str(exc)[:200]})
+    try:
         result = _json_http_request(
             "/api/v1/improve",
             improve_payload,

@@ -48,7 +48,9 @@ PROBLEM, INFO, ROUTINE = "problem", "info", "routine"
 LINE_KINDS = {
     "problem": (PROBLEM, "problem", "problems"),
     "lessons_given": (INFO, "lesson given", "lessons given"),
+    "lesson_for_file": (INFO, "lesson given for a file", "lessons given for files"),
     "lesson_applied": (INFO, "lesson applied", "lessons applied"),
+    "lesson_learned": (INFO, "lesson learned", "lessons learned"),
     "search_answered": (
         INFO,
         "search answered from the code index",

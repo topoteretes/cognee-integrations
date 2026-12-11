@@ -183,6 +183,22 @@ def record_lessons_received(session_id: str, context: str, lesson_ids) -> None:
     _update(session_id, context, change)
 
 
+def note_asked(session_id: str, context: str, path: str) -> None:
+    """Record that the server answered for ``path``'s lessons in ``context``."""
+
+    def change(data: dict) -> None:
+        asked = data.setdefault("asked", [])
+        if path not in asked:
+            asked.append(path)
+
+    _update(session_id, context, change)
+
+
+def asked(session_id: str, context: str) -> list:
+    """The files whose lessons the server answered for in ``context``."""
+    return list(_load(_path(session_id, context)).get("asked") or [])
+
+
 def lessons(session_id: str, context: str) -> list:
     """The ids of the lessons ``context`` has received, in the order given."""
     return list(_load(_path(session_id, context)).get("lessons") or [])

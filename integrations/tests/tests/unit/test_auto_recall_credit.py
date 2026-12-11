@@ -113,13 +113,13 @@ def test_what_the_hook_sends_and_injects_follows_the_recall_mode(
         assert "Crediting Cognee memory" not in context and "[m1" not in context
         assert DATASET not in context
         return
-    assert "Crediting Cognee memory" in context
     if suite.name == "claude-code":
-        # Items are marked with where they came from, not numbered (SDK-1393),
-        # and the braille mark stands in for the brain under the answer.
-        assert "> Cognee · <what you remembered>, from the <dataset> dataset" in context
+        # Items are marked with where they came from, not numbered (SDK-1393).
+        # The answer is no longer asked to end with a credit line (SDK-2027).
+        assert "Crediting Cognee memory" not in context and "> Cognee" not in context
         assert "[m1" not in context and "\U0001f9e0" not in context
         return
+    assert "Crediting Cognee memory" in context
     if suite.name == "codex":
         # Marked as on Claude Code (SDK-1393); the agent writes the braille
         # logotype itself, Codex having no way to draw it under the answer.

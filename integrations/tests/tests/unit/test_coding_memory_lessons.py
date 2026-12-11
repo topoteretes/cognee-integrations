@@ -372,6 +372,19 @@ def test_the_prompt_hook_writes_one_context_carrying_the_block(
         deliver=lambda *args, **kwargs: "Project memory (Cognee): BLOCK-7731",
     )
     monkeypatch.setitem(sys.modules, "_coding_memory", stub)
+    if suite.name == "claude-code":
+        # Claude Code gives lessons per prompt (SDK-2027), with a line for the user.
+        stub.server_supported = lambda: True
+        lessons = types.SimpleNamespace(
+            enabled=lambda: True,
+            for_prompt=lambda session_id, prompt_id, prompt, cwd: (
+                "Project memory (Cognee): BLOCK-7731",
+                "Cognee · 1 lesson for this prompt",
+            ),
+        )
+        monkeypatch.setitem(sys.modules, "_coding_lessons", lessons)
+        learning = types.SimpleNamespace(learned=lambda session_id, prompt_id: "")
+        monkeypatch.setitem(sys.modules, "_coding_learning", learning)
     payload = {"session_id": "s-1", "prompt": "Fix the parser", "cwd": str(tmp_path)}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
     capsys.readouterr()
@@ -383,3 +396,5 @@ def test_the_prompt_hook_writes_one_context_carrying_the_block(
     assert len(outputs) == 1, lines
     context = outputs[0]["hookSpecificOutput"]["additionalContext"]
     assert context == "Project memory (Cognee): BLOCK-7731"
+    if suite.name == "claude-code":
+        assert outputs[0]["systemMessage"] == "Cognee · 1 lesson for this prompt"

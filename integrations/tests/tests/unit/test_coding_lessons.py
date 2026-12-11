@@ -1,0 +1,550 @@
+"""Lessons at session start, on each prompt and on the first read of a file (SDK-2027).
+
+Claude Code only. The server is a fake of the lessons request (cognee SDK-2023):
+it filters, orders and cuts as the real one does, and records every request.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import time
+import uuid
+
+import pytest
+from utils.hooklog import hook_events
+from utils.suites import state_dir
+
+SESSION, PROMPT, AGENT = "session-lessons-1", "prompt-0001", "ad83236d7eb2244bf"
+DATASET = "11111111-1111-4111-8111-111111111111"
+OTHER_DATASET = "22222222-2222-4222-8222-222222222222"
+SCOPE = ["project-shop-0123456789abcdef"]
+OLD_SCOPE = ["project-shop-fedcba9876543210"]
+OTHER = ["project-cognee-00000000000000aa"]
+#: The tests' dates are in December 2026; "today" is pinned so the year stays off.
+TODAY = datetime.date(2026, 12, 11)
+
+
+class _Today(datetime.date):
+    @classmethod
+    def today(cls):
+        return TODAY
+
+
+def lesson(
+    number: int,
+    statement: str,
+    *,
+    uses: int = 0,
+    sets=None,
+    files=(),
+    distance=None,
+    status="",
+    moved_to="",
+    origin="session",
+) -> dict:
+    metadata = {"session_date": f"2026-12-{number % 28 or 28:02d}", "git_branch": "main"}
+    if origin == "markdown":
+        metadata = {"source_file": "README.md"}
+    row = {
+        # The number is the tag: lesson 3 is [L-000003].
+        "dataId": str(uuid.UUID(int=number << 104)),
+        "statement": statement,
+        "origin": origin,
+        "projectNodeSets": list(SCOPE if sets is None else sets),
+        "metadata": metadata,
+        "gateStatus": "passed",
+        "useCount": uses,
+        "_files": list(files),
+    }
+    if distance is not None:
+        row["distance"] = distance
+    if status:
+        row["stampStatus"] = status
+    if moved_to:
+        row["movedTo"] = moved_to
+    return row
+
+
+class Server:
+    """The lessons request, as cognee answers it."""
+
+    def __init__(self, rows=(), todo=()):
+        self.rows = {DATASET: list(rows)}
+        self.todo = list(todo)
+        self.requests: list = []
+        self.uses: list = []
+        self.delay = 0.0
+
+    def ask(self, dataset_id, body, timeout):
+        self.requests.append((dataset_id, dict(body)))
+        if self.delay:
+            time.sleep(self.delay)
+        scope = sorted(body["projectNodeSets"])
+        rows = list(self.rows.get(dataset_id, []))
+        own = [row for row in rows if sorted(row["projectNodeSets"]) == scope]
+        if "file" in body:
+            rows = [row for row in rows if body["file"] in row["_files"]]
+        if "query" not in body:
+            rows = [row for row in rows if row in own]
+            rows.sort(key=lambda row: row["useCount"], reverse=True)
+        else:
+            if body.get("projects") == "own":
+                rows = [row for row in rows if row in own]
+            elif body.get("projects") == "others":
+                rows = [row for row in rows if row not in own]
+            if body.get("onlyUnstampedFromOtherProjects"):
+                rows = [row for row in rows if row in own or not row["_files"]]
+            if "maxDistance" in body:
+                rows = [
+                    row
+                    for row in rows
+                    if row.get("distance") is not None and row["distance"] <= body["maxDistance"]
+                ]
+            rows.sort(key=lambda row: row.get("distance", 9))
+        total = len(rows)
+        if body.get("limit"):
+            rows = rows[: body["limit"]]
+        return {
+            "stampsChecked": bool(body.get("checkout")),
+            "totalLessons": total,
+            "lessons": [{k: v for k, v in row.items() if k != "_files"} for row in rows],
+            "todoItems": self.todo if dataset_id == DATASET else [],
+        }
+
+
+@pytest.fixture
+def server():
+    return Server()
+
+
+@pytest.fixture
+def cl(suite, isolated_modules, monkeypatch, server, tmp_path):
+    """``_coding_lessons`` in coding mode, on the fake server, in project ``shop``."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: lessons at these moments are a Claude Code feature")
+    module = isolated_modules(suite, "_coding_lessons")
+    monkeypatch.setattr(module, "date", _Today)
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
+    monkeypatch.delenv("COGNEE_HOOK_SERVER_WAIT", raising=False)
+    root = tmp_path / "shop"
+    root.mkdir()
+    project = {
+        "dataset_id": DATASET,
+        "scopes": [SCOPE],
+        "name": "shop",
+        "root": str(root),
+        "checkout": str(root),
+        "branch": "main",
+    }
+    monkeypatch.setattr(module, "supported", lambda **k: True)
+    monkeypatch.setattr(module, "project_of", lambda cwd: project)
+    monkeypatch.setattr(module, "_ask", server.ask)
+    monkeypatch.setattr(
+        module, "_send_uses", lambda datasets: server.uses.append(dict(datasets)) or True
+    )
+    module.project = project
+    module.root = root
+    return module
+
+
+def _events(suite, home, name) -> list:
+    return [detail for event, detail in hook_events(suite, home) if event == name]
+
+
+def _state(suite, home) -> dict:
+    path = state_dir(suite, home) / "sessions" / SESSION / "lessons.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+# -- Session start -----------------------------------------------------------------------
+
+
+def test_start_shows_one_header_with_the_counts_and_the_ten_most_used_lessons(
+    suite, cl, server, temp_home
+):
+    server.rows[DATASET] = [lesson(n, f"Lesson number {n}.", uses=n) for n in range(1, 12)]
+    server.rows[DATASET].append(lesson(12, "Read the README first.", uses=40, origin="markdown"))
+    server.todo = [{"id": "t1", "text": "Finish the stamp test", "updatedAt": "2026-12-09T10:00"}]
+
+    context, message = cl.at_start(SESSION, str(cl.root))
+
+    shown = message.splitlines()
+    assert shown[0] == "Cognee · shop · 12 lessons · 1 open item"
+    lessons = [line for line in shown[1:] if not line.startswith("- open:")]
+    assert len(lessons) == 10
+    # Most used first, each with when and from what it was learned.
+    assert lessons[0] == '- "Read the README first." · from README.md'
+    assert lessons[1] == '- "Lesson number 11." · learned 11 Dec from a session on main'
+    assert all(" · learned " in line or " · from " in line for line in lessons)
+    assert shown[-1] == '- open: "Finish the stamp test (from 9 Dec)"'
+
+    assert context.startswith("## Cognee · lessons for shop\n")
+    assert context.count("\n- [L-") == 10
+    assert "- Finish the stamp test (from 9 Dec)" in context
+    # One request, for ten lessons of this branch, with the checkout.
+    assert server.requests == [
+        (
+            DATASET,
+            {
+                "projectNodeSets": SCOPE,
+                "limit": 10,
+                "gitBranch": "main",
+                "checkout": str(cl.root),
+            },
+        )
+    ]
+    state = _state(suite, temp_home)
+    assert state["start_given"] is True and state["own_total"] == 12
+    logged = _events(suite, temp_home, "coding_start_lessons")[0]
+    assert len(logged["lessons"]) == 10 and logged["total"] == 12
+    # The log names ids, never the text.
+    assert "Lesson number" not in json.dumps(hook_events(suite, temp_home))
+
+
+def test_a_resumed_session_gets_only_what_it_lacks_and_a_compaction_gets_all_again(cl, server):
+    server.rows[DATASET] = [lesson(1, "Run the tests with `ENV=test pytest`.")]
+    assert cl.at_start(SESSION, str(cl.root))[0]
+    assert cl.at_start(SESSION, str(cl.root), "resume") == ("", "")
+    again, message = cl.at_start(SESSION, str(cl.root), "compact")
+    assert "[L-000001]" in again and message.startswith("Cognee · shop · 1 lesson")
+
+
+def test_a_project_without_lessons_or_open_items_is_silent_at_start(suite, cl, temp_home):
+    assert cl.at_start(SESSION, str(cl.root)) == ("", "")
+    assert _state(suite, temp_home)["own_total"] == 0
+
+
+def test_lessons_of_an_earlier_scope_of_the_project_count_too(cl, server):
+    cl.project["scopes"] = [SCOPE, OLD_SCOPE]
+    server.rows[DATASET] = [
+        lesson(1, "New scope lesson.", uses=1),
+        lesson(2, "Old scope lesson.", uses=5, sets=OLD_SCOPE),
+    ]
+    _context, message = cl.at_start(SESSION, str(cl.root))
+    assert message.splitlines()[:3] == [
+        "Cognee · shop · 2 lessons",
+        '- "Old scope lesson." · learned 2 Dec from a session on main',
+        '- "New scope lesson." · learned 1 Dec from a session on main',
+    ]
+
+
+def test_nothing_is_given_at_start_without_the_servers_lessons_request(cl, server, monkeypatch):
+    monkeypatch.setattr(cl, "supported", lambda **k: False)
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    assert cl.at_start(SESSION, str(cl.root)) == ("", "")
+    assert server.requests == []
+    assert cl.unsupported_notice() == (
+        "Cognee · lessons are off (this Cognee server has no lesson store; update cognee)"
+    )
+
+
+# -- Each prompt ---------------------------------------------------------------------------
+
+
+def test_a_prompt_gets_the_nearest_lessons_it_lacks_and_none_twice(suite, cl, server, temp_home):
+    server.rows[DATASET] = [
+        lesson(1, "Most used.", uses=9, distance=0.9),
+        *[lesson(n, f"Near lesson {n}.", distance=n / 10) for n in range(2, 7)],
+    ]
+    # Start gives one lesson: the cap is lowered so the rest stays for the prompts.
+    cl.START_LIMIT = 1
+    cl.at_start(SESSION, str(cl.root))
+    server.requests.clear()
+
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do I run the queue tests?", str(cl.root))
+
+    assert line == 'Cognee · 3 lessons for this prompt: "Near lesson 2." and 2 more'
+    assert context.startswith("## Cognee · lessons for this prompt\n")
+    assert [part[:10] for part in context.split("\n- ")[1:]] == [
+        "[L-000002]",
+        "[L-000003]",
+        "[L-000004]",
+    ]
+    assert "Near lesson 2." in context and "Near lesson 4." in context
+    assert "Near lesson 6." not in context  # farther than the cutoff, 0.5
+    (_dataset, body) = server.requests[0]
+    assert body["projects"] == "own" and body["maxDistance"] == 0.5
+    assert body["query"] == "how do I run the queue tests?"
+
+    # The next prompt gets only the one lesson within the cutoff it lacks.
+    context, line = cl.for_prompt(SESSION, "prompt-0002", "and the worker tests?", str(cl.root))
+    assert line == 'Cognee · 1 lesson for this prompt: "Near lesson 5."'
+    assert cl.for_prompt(SESSION, "prompt-0003", "and again?", str(cl.root)) == ("", "")
+    assert len(_events(suite, temp_home, "coding_prompt_lessons")) == 2
+
+
+def test_a_prompt_that_matches_no_lesson_shows_no_line(cl, server):
+    server.rows[DATASET] = [lesson(1, "Far away.", distance=0.95)]
+    cl.at_start(SESSION, str(cl.root), "compact")
+    assert cl.for_prompt(SESSION, PROMPT, "an unrelated question", str(cl.root)) == ("", "")
+
+
+def test_the_first_prompt_gives_the_start_lessons_when_session_start_could_not(cl, server):
+    server.rows[DATASET] = [lesson(1, "Use the worker queue.", uses=3, distance=0.2)]
+    context, line = cl.for_prompt(SESSION, PROMPT, "how does the queue work?", str(cl.root))
+    assert line.splitlines() == [
+        "Cognee · shop · 1 lesson",
+        '- "Use the worker queue." · learned 1 Dec from a session on main',
+    ]
+    assert context.count("[L-") == 1 + cl.INSTRUCTION.count("[L-")
+    assert cl.for_prompt(SESSION, "prompt-0002", "how does the queue work?", str(cl.root)) == (
+        "",
+        "",
+    )
+
+
+def test_the_start_shows_the_newest_open_items_and_counts_them_all(cl, server):
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    server.todo = [
+        {"id": f"t{n}", "text": f"Item {n}", "updatedAt": f"2026-12-0{n}T10:00"}
+        for n in range(1, 10)
+    ]
+    _context, message = cl.at_start(SESSION, str(cl.root))
+    shown = message.splitlines()
+    assert shown[0] == "Cognee · shop · 1 lesson · 9 open items"
+    assert [line for line in shown if line.startswith("- open:")] == [
+        f'- open: "Item {n} (from {n} Dec)"' for n in range(5, 10)
+    ]
+
+
+def test_without_a_branch_the_start_shows_no_open_items(cl, server):
+    cl.project["branch"] = ""
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    server.todo = [{"id": "t1", "text": "Another branch's item", "updatedAt": "2026-12-09"}]
+    context, message = cl.at_start(SESSION, str(cl.root))
+    assert "open" not in message
+    assert "Another branch's item" not in context
+
+
+def test_a_server_that_cannot_read_the_checkout_says_so_at_start(cl, server, monkeypatch):
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    ask = server.ask
+    monkeypatch.setattr(cl, "_ask", lambda *args: {**ask(*args), "stampsChecked": False})
+    _context, message = cl.at_start(SESSION, str(cl.root))
+    assert message.splitlines()[-1] == (
+        "Cognee · lessons are not checked against your code (the Cognee server cannot "
+        "read this checkout; set ACCEPT_LOCAL_FILE_PATH=true on it)"
+    )
+
+
+def test_a_late_server_costs_the_prompt_nothing_but_one_line(cl, server, monkeypatch):
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    server.rows[DATASET] = [lesson(1, "A lesson.", distance=0.1)]
+    cl.at_start(SESSION, str(cl.root))
+    server.delay = 0.4
+    context, line = cl.for_prompt(SESSION, PROMPT, "a question about it", str(cl.root))
+    assert context == ""
+    assert line == "Cognee · Cognee's lessons did not answer in 0.05 s; this prompt got none"
+
+
+# -- Lessons of other projects ----------------------------------------------------------------
+
+
+def test_a_project_without_lessons_gets_unstamped_lessons_of_other_projects(
+    suite, cl, server, temp_home, monkeypatch
+):
+    plugin_common = __import__("_plugin_common")
+    monkeypatch.setattr(
+        plugin_common, "resolve_active_dataset_ids", lambda *a: (DATASET, [DATASET, OTHER_DATASET])
+    )
+    server.rows[DATASET] = [
+        lesson(1, "Pin the cognee version in CI.", sets=OTHER, distance=0.6),
+        lesson(2, "Stamped on their code.", sets=OTHER, distance=0.1, files=["api.py"]),
+        lesson(3, "Too far.", sets=OTHER, distance=0.85),
+    ]
+    server.rows[OTHER_DATASET] = [lesson(4, "From a shared dataset.", sets=OTHER, distance=0.7)]
+    cl.at_start(SESSION, str(cl.root))
+    server.requests.clear()
+
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do I pin versions?", str(cl.root))
+
+    assert line == 'Cognee · 2 lessons from cognee: "Pin the cognee version in CI." and 1 more'
+    assert context.startswith("## Cognee · lessons from your other projects\n")
+    assert "(from the project cognee)" in context
+    assert "Stamped on their code." not in context and "Too far." not in context
+    cross = [body for _dataset, body in server.requests if body.get("projects") == "others"]
+    assert len(cross) == 2 and all(
+        body["onlyUnstampedFromOtherProjects"]
+        and body["maxDistance"] == 0.8
+        and body["limit"] == 5
+        and "checkout" not in body
+        for body in cross
+    )
+    assert len(_events(suite, temp_home, "coding_cross_project_lessons")[0]["lessons"]) == 2
+
+
+def test_no_lesson_of_another_project_within_the_cutoff_shows_no_line(cl, server):
+    server.rows[DATASET] = [lesson(1, "Too far.", sets=OTHER, distance=0.85)]
+    cl.at_start(SESSION, str(cl.root))
+    assert cl.for_prompt(SESSION, PROMPT, "an unrelated question", str(cl.root)) == ("", "")
+
+
+# -- The first read of a file --------------------------------------------------------------------
+
+
+def _note_read(path: str, context: str = "main") -> None:
+    record = __import__("_context_record")
+    record.record_lines_read(SESSION, context, path, 1, 50)
+
+
+def test_the_first_read_of_a_file_gets_its_lessons_and_a_second_read_nothing(
+    suite, cl, server, temp_home
+):
+    queue = str(cl.root / "src" / "queue.py")
+    server.rows[DATASET] = [
+        lesson(1, "Retry a queue job at most three times.", files=["src/queue.py"]),
+        lesson(2, "About another file.", files=["src/worker.py"]),
+    ]
+    # Start gives the most used lesson only, so the file's lesson is still new.
+    server.rows[DATASET].append(lesson(3, "Most used.", uses=5))
+    cl.START_LIMIT = 1
+    cl.at_start(SESSION, str(cl.root))
+    server.requests.clear()
+
+    context, line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+
+    assert line == 'Cognee · 1 lesson for queue.py: "Retry a queue job at most three times."'
+    assert context.startswith("## Cognee · lessons for queue.py\n")
+    assert "About another file." not in context
+    assert server.requests[0][1]["file"] == "src/queue.py"
+
+    # The read happened (PostToolUse recorded it): a second read asks nothing.
+    _note_read(queue)
+    server.requests.clear()
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root)) == ("", "")
+    assert server.requests == []
+    assert _events(suite, temp_home, "coding_file_lessons")[0]["context"] == "main"
+
+
+def test_a_late_first_answer_for_a_file_is_asked_again_on_the_next_read(cl, server, monkeypatch):
+    queue = str(cl.root / "queue.py")
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    server.rows[DATASET].append(lesson(1, "Retry a queue job three times.", files=["queue.py"]))
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    server.delay = 0.4
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))[0] == ""
+    _note_read(queue)  # the read went ahead and PostToolUse recorded it
+    server.delay = 0.0
+    context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert "Retry a queue job three times." in context
+
+
+def test_a_subagent_is_its_own_context_and_its_line_waits_for_the_end_of_the_turn(cl, server):
+    queue = str(cl.root / "queue.py")
+    server.rows[DATASET] = [lesson(1, "Retry a queue job three times.", files=["queue.py"])]
+    cl.at_start(SESSION, str(cl.root))
+    # The main conversation got the lesson at start: its read adds nothing.
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root)) == ("", "")
+    context, line = cl.for_file(SESSION, PROMPT, AGENT, queue, str(cl.root))
+    assert "Retry a queue job three times." in context
+    assert line == ""  # the user does not see a subagent's line until the turn ends
+    turn_lines = __import__("_turn_lines")
+    assert turn_lines.close_turn_and_collect_lines(SESSION, PROMPT) == [
+        'Cognee · 1 lesson for queue.py: "Retry a queue job three times."'
+    ]
+    _note_read(queue, f"agent-{AGENT}")
+    assert cl.for_file(SESSION, PROMPT, AGENT, queue, str(cl.root)) == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("status", "moved_to", "note"),
+    [
+        ("changed", "", "(code changed)"),
+        ("moved", "src/worker.py", "(moved to worker.py)"),
+        ("removed", "", "(code removed)"),
+        ("several_matches", "", "(several matches)"),
+        ("unchanged", "", ""),
+    ],
+)
+def test_a_lesson_says_what_happened_to_the_code_it_names(cl, server, status, moved_to, note):
+    server.rows[DATASET] = [
+        lesson(1, "Retry three times.", files=["queue.py"], status=status, moved_to=moved_to)
+    ]
+    context, _line = cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root))
+    last = context.splitlines()[-1]
+    assert last == (
+        "- [L-000001] Retry three times. (learned 1 Dec from a session on main)"
+        + (f" {note}" if note else "")
+    )
+
+
+def test_a_file_outside_the_repository_and_a_project_without_lessons_cost_no_request(
+    cl, server, tmp_path
+):
+    server.rows[DATASET] = [lesson(1, "A lesson.", files=["queue.py"])]
+    assert cl.for_file(SESSION, PROMPT, "", str(tmp_path / "elsewhere.py"), str(cl.root)) == (
+        "",
+        "",
+    )
+    assert server.requests == []
+    server.rows[DATASET] = []
+    cl.at_start(SESSION, str(cl.root))
+    server.requests.clear()
+    assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
+    assert server.requests == []
+
+
+# -- The end of a turn -----------------------------------------------------------------------------
+
+
+def test_a_cited_lesson_is_counted_once_and_shown_as_applied(suite, cl, server, temp_home):
+    server.rows[DATASET] = [
+        lesson(0xABCDEF, "Run the plugin tests with `ENV=test pytest`."),
+        lesson(2, "Never used."),
+    ]
+    cl.at_start(SESSION, str(cl.root))
+    turn = {"texts": ["I ran the tests with the test env [L-abcdef]."], "calls": []}
+
+    assert cl.end_of_turn(SESSION, PROMPT, turn) == [
+        'Cognee · applied "Run the plugin tests with `ENV=test pytest`."'
+    ]
+    used = str(uuid.UUID(int=0xABCDEF << 104))
+    assert server.uses == [{used: DATASET}]
+    assert _events(suite, temp_home, "coding_lessons_used") == [{"lessons": [used], "sent": True}]
+    # A second Stop of the same turn does not count it again.
+    assert cl.end_of_turn(SESSION, PROMPT, turn) == []
+    assert len(server.uses) == 1
+
+
+def test_running_the_command_a_lesson_names_does_not_count_as_using_it(cl, server):
+    server.rows[DATASET] = [
+        lesson(1, "Never run `git push --force` on main."),
+        lesson(2, "Run `go test` before pushing."),
+    ]
+    cl.at_start(SESSION, str(cl.root))
+    calls = [
+        {"name": "Bash", "input": {"command": "git push --force origin main"}},
+        {"name": "Bash", "input": {"command": "cargo test --all"}},
+    ]
+    assert cl.end_of_turn(SESSION, PROMPT, {"texts": ["done"], "calls": calls}) == []
+    assert server.uses == []
+
+
+def test_only_a_bracketed_tag_counts_as_a_citation(cl, server):
+    server.rows[DATASET] = [lesson(0xAAAAAA, "Retry three times.")]
+    cl.at_start(SESSION, str(cl.root))
+    bare = {"texts": ["I will not follow L-aaaaaa here."], "calls": []}
+    assert cl.end_of_turn(SESSION, PROMPT, bare) == []
+    cited = {"texts": ["Following [L-aaaaaa], I retried."], "calls": []}
+    applied = cl.end_of_turn(SESSION, "prompt-0002", cited)
+    assert applied == ['Cognee · applied "Retry three times."']
+
+
+def test_a_date_of_an_earlier_year_names_the_year(cl):
+    assert cl._day("2026-12-03T10:00") == "3 Dec"
+    assert cl._day("2025-12-03") == "3 Dec 2025"
+
+
+def test_a_tag_is_the_first_six_hex_digits_of_the_lesson_id(cl):
+    assert cl.tag("3F2A1C9e-0000-4000-8000-000000000000") == "L-3f2a1c"
+
+
+def test_lessons_switched_off_give_nothing_anywhere(cl, server, monkeypatch):
+    monkeypatch.setenv("COGNEE_CODING_LESSONS", "off")
+    server.rows[DATASET] = [lesson(1, "A lesson.", files=["queue.py"], distance=0.1)]
+    assert cl.at_start(SESSION, str(cl.root)) == ("", "")
+    assert cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root)) == ("", "")
+    assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
+    assert server.requests == []
