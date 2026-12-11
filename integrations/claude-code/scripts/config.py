@@ -132,8 +132,9 @@ _ENV_MAP = {
     "COGNEE_PREFER_MEMORY": "prefer_cognee_memory",
     "COGNEE_PLUGIN_IDENTITY": "plugin_identity",
     "COGNEE_SHARED_AGENT_MEMORY": "shared_agent_memory",
-    # Coding memory mode (SDK-1336): capture once per request, one lesson block
-    # per session. Off unless set to true.
+    # Coding memory mode (SDK-1336): capture once per request, and lessons at
+    # session start, on each prompt and on a file's first read (SDK-2027). Off
+    # unless set to true.
     # Background remember + cognify polling (read at the call sites via _float_env;
     # registered here for config-file support and discoverability).
     "COGNEE_COGNIFY_POLL_INTERVAL": "cognify_poll_interval",

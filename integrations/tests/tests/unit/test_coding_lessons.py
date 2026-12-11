@@ -6,6 +6,7 @@ it filters, orders and cuts as the real one does, and records every request.
 
 from __future__ import annotations
 
+import datetime
 import json
 import time
 import uuid
@@ -20,6 +21,14 @@ OTHER_DATASET = "22222222-2222-4222-8222-222222222222"
 SCOPE = ["project-shop-0123456789abcdef"]
 OLD_SCOPE = ["project-shop-fedcba9876543210"]
 OTHER = ["project-cognee-00000000000000aa"]
+#: The tests' dates are in December 2026; "today" is pinned so the year stays off.
+TODAY = datetime.date(2026, 12, 11)
+
+
+class _Today(datetime.date):
+    @classmethod
+    def today(cls):
+        return TODAY
 
 
 def lesson(
@@ -115,6 +124,7 @@ def cl(suite, isolated_modules, monkeypatch, server, tmp_path):
     if suite.name != "claude-code":
         pytest.skip(f"{suite.name}: lessons at these moments are a Claude Code feature")
     module = isolated_modules(suite, "_coding_lessons")
+    monkeypatch.setattr(module, "date", _Today)
     monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
     monkeypatch.delenv("COGNEE_HOOK_SERVER_WAIT", raising=False)
     root = tmp_path / "shop"
@@ -284,6 +294,40 @@ def test_the_first_prompt_gives_the_start_lessons_when_session_start_could_not(c
     )
 
 
+def test_the_start_shows_the_newest_open_items_and_counts_them_all(cl, server):
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    server.todo = [
+        {"id": f"t{n}", "text": f"Item {n}", "updatedAt": f"2026-12-0{n}T10:00"}
+        for n in range(1, 10)
+    ]
+    _context, message = cl.at_start(SESSION, str(cl.root))
+    shown = message.splitlines()
+    assert shown[0] == "Cognee · shop · 1 lesson · 9 open items"
+    assert [line for line in shown if line.startswith("- open:")] == [
+        f'- open: "Item {n} (from {n} Dec)"' for n in range(5, 10)
+    ]
+
+
+def test_without_a_branch_the_start_shows_no_open_items(cl, server):
+    cl.project["branch"] = ""
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    server.todo = [{"id": "t1", "text": "Another branch's item", "updatedAt": "2026-12-09"}]
+    context, message = cl.at_start(SESSION, str(cl.root))
+    assert "open" not in message
+    assert "Another branch's item" not in context
+
+
+def test_a_server_that_cannot_read_the_checkout_says_so_at_start(cl, server, monkeypatch):
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    ask = server.ask
+    monkeypatch.setattr(cl, "_ask", lambda *args: {**ask(*args), "stampsChecked": False})
+    _context, message = cl.at_start(SESSION, str(cl.root))
+    assert message.splitlines()[-1] == (
+        "Cognee · lessons are not checked against your code (the Cognee server cannot "
+        "read this checkout; set ACCEPT_LOCAL_FILE_PATH=true on it)"
+    )
+
+
 def test_a_late_server_costs_the_prompt_nothing_but_one_line(cl, server, monkeypatch):
     monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
     server.rows[DATASET] = [lesson(1, "A lesson.", distance=0.1)]
@@ -373,6 +417,20 @@ def test_the_first_read_of_a_file_gets_its_lessons_and_a_second_read_nothing(
     assert _events(suite, temp_home, "coding_file_lessons")[0]["context"] == "main"
 
 
+def test_a_late_first_answer_for_a_file_is_asked_again_on_the_next_read(cl, server, monkeypatch):
+    queue = str(cl.root / "queue.py")
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    server.rows[DATASET].append(lesson(1, "Retry a queue job three times.", files=["queue.py"]))
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    server.delay = 0.4
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))[0] == ""
+    _note_read(queue)  # the read went ahead and PostToolUse recorded it
+    server.delay = 0.0
+    context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert "Retry a queue job three times." in context
+
+
 def test_a_subagent_is_its_own_context_and_its_line_waits_for_the_end_of_the_turn(cl, server):
     queue = str(cl.root / "queue.py")
     server.rows[DATASET] = [lesson(1, "Retry a queue job three times.", files=["queue.py"])]
@@ -450,23 +508,33 @@ def test_a_cited_lesson_is_counted_once_and_shown_as_applied(suite, cl, server, 
     assert len(server.uses) == 1
 
 
-def test_running_the_command_a_lesson_names_counts_as_using_it(cl, server):
-    server.rows[DATASET] = [lesson(1, "Run the plugin tests with `ENV=test pytest`, not bare.")]
+def test_running_the_command_a_lesson_names_does_not_count_as_using_it(cl, server):
+    server.rows[DATASET] = [
+        lesson(1, "Never run `git push --force` on main."),
+        lesson(2, "Run `go test` before pushing."),
+    ]
     cl.at_start(SESSION, str(cl.root))
-    ran = {"name": "Bash", "input": {"command": "cd integrations/tests &&  ENV=test pytest -q"}}
-    assert cl.end_of_turn(SESSION, PROMPT, {"texts": [], "calls": [ran]}) == [
-        'Cognee · applied "Run the plugin tests with `ENV=test pytest`, not bare."'
+    calls = [
+        {"name": "Bash", "input": {"command": "git push --force origin main"}},
+        {"name": "Bash", "input": {"command": "cargo test --all"}},
     ]
-    other = {"name": "Bash", "input": {"command": "pytest -q"}}
-    assert cl.end_of_turn(SESSION, "prompt-0002", {"texts": ["done"], "calls": [other]}) == []
+    assert cl.end_of_turn(SESSION, PROMPT, {"texts": ["done"], "calls": calls}) == []
+    assert server.uses == []
 
 
-def test_a_command_is_a_code_span_that_starts_with_a_program(cl):
-    assert cl.commands_in("Run `ENV=test pytest` and `uv run ruff check .`.") == [
-        "ENV=test pytest",
-        "uv run ruff check .",
-    ]
-    assert cl.commands_in("Edit `queue.py`, call `retry(job, times=3)` or `Queue.retry`.") == []
+def test_only_a_bracketed_tag_counts_as_a_citation(cl, server):
+    server.rows[DATASET] = [lesson(0xAAAAAA, "Retry three times.")]
+    cl.at_start(SESSION, str(cl.root))
+    bare = {"texts": ["I will not follow L-aaaaaa here."], "calls": []}
+    assert cl.end_of_turn(SESSION, PROMPT, bare) == []
+    cited = {"texts": ["Following [L-aaaaaa], I retried."], "calls": []}
+    applied = cl.end_of_turn(SESSION, "prompt-0002", cited)
+    assert applied == ['Cognee · applied "Retry three times."']
+
+
+def test_a_date_of_an_earlier_year_names_the_year(cl):
+    assert cl._day("2026-12-03T10:00") == "3 Dec"
+    assert cl._day("2025-12-03") == "3 Dec 2025"
 
 
 def test_a_tag_is_the_first_six_hex_digits_of_the_lesson_id(cl):

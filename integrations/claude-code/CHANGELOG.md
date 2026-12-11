@@ -57,15 +57,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   cognee server with `coding_lessons_v1` (SDK-2023); session start says so on an older one.
 - **Applied lessons are counted (SDK-2027).** Each lesson carries a tag (`[L-3f2a1c]`) that
   Claude writes where it follows the lesson. At the end of a turn a lesson whose tag the turn
-  cites, or whose command the turn ran, is shown as `Cognee · applied "…"` and its use count on
-  the server goes up by one.
+  cites in brackets is shown as `Cognee · applied "…"` and its use count on the server goes up
+  by one. A turn that a task notification started reads only what came after the previous
+  turn, so an earlier citation is not counted twice.
 - **A turn worth learning from starts a learning run (SDK-2027).** A command that failed and
   then passed, or a change that reached a file importing the changed one, starts `improve`
   in the background when the turn ends: `Cognee · learning from this turn (…)`, and later
   `Cognee · learned "…"`. One run per project at a time, at most one every 10 minutes
   (`COGNEE_LEARNING_GAP`); `COGNEE_LEARNING_SIGNALS=log` only logs the signals.
 - **Learning runs carry the checkout (SDK-2027).** With a server on this machine, `improve`
-  sends the session's checkout, so the server can judge and stamp the lessons it writes.
+  sends the session's checkout, so the server can judge and stamp the lessons it writes. The
+  local server the plugin starts in coding mode runs with `ACCEPT_LOCAL_FILE_PATH=true`, which
+  the server needs to read a path from a request; session start says so when a server cannot
+  read the checkout.
 
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from

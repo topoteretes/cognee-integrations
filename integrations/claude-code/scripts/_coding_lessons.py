@@ -17,12 +17,13 @@ SDK-2023, capability ``coding_lessons_v1``):
 A context (the main conversation, or one subagent) gets a lesson at most once:
 ``_context_record`` keeps the ids. Every lesson carries a tag such as
 ``[L-3f2a1c]`` that Claude writes where it follows the lesson; ``end_of_turn``
-counts a lesson as used when the turn cites its tag or runs the command it
-names, and tells the server.
+counts a lesson as used when the turn cites its tag in brackets, ``[L-3f2a1c]``,
+and tells the server.
 
 Each moment returns the text for the model and the line for the user. Nothing
 here raises into a hook: a failure is logged and the moment gives nothing. The
-log names lesson ids, never their text.
+``coding.*`` events name lesson ids; a line shown to the user, which quotes the
+lesson, is also written to the local log as ``turn.line`` (``EVENTS.md``).
 """
 
 from __future__ import annotations
@@ -88,10 +89,9 @@ _STATUS_NOTES = {
     "removed": "(code removed)",
     "several_matches": "(several matches)",
 }
-_TAG_RE = re.compile(r"\bL-([0-9a-f]{6})\b")
-_CODE_SPAN_RE = re.compile(r"`([^`\n]{3,200})`")
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
-_PROGRAM_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+#: A cited tag: the bracketed form the block asks for. A bare ``L-xxxxxx`` is not a
+#: citation ("I will not follow L-3f2a1c here").
+_TAG_RE = re.compile(r"\[L-([0-9a-f]{6})\]")
 _PROJECT_TAG_RE = re.compile(r"^project-(.+)-[0-9a-f]{16}$")
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
@@ -171,7 +171,7 @@ def _state_path(session_id: str) -> Path:
 
 
 def read_state(session_id: str) -> dict:
-    """``{"start_given", "own_total", "known": {id: {"s", "c", "d"}}, "counted"}``."""
+    """``{"start_given", "own_total", "known": {id: {"s", "d"}}, "counted"}``."""
     import _coding_memory
 
     try:
@@ -199,7 +199,6 @@ def _remember(session_id: str, context: str, lessons: list, **fields) -> None:
         for item in lessons:
             known[item["id"]] = {
                 "s": item["statement"][:STATEMENT_CAP],
-                "c": commands_in(item["statement"]),
                 "d": item["dataset_id"],
             }
         data.update(fields)
@@ -410,21 +409,6 @@ def tag(lesson_id: str) -> str:
     return "L-" + str(lesson_id).replace("-", "")[:6].lower()
 
 
-def commands_in(statement: str) -> list:
-    """The commands a lesson names: code spans that start with a program and have
-    an argument or a variable (``ENV=test pytest``), not a file or a function."""
-    found = []
-    for span in _CODE_SPAN_RE.findall(statement):
-        words = span.split()
-        program = [word for word in words if not _ASSIGNMENT_RE.match(word)]
-        if len(words) < 2 or not program or not _PROGRAM_RE.match(program[0]):
-            continue
-        if span.rstrip().endswith(")"):
-            continue
-        found.append(" ".join(words))
-    return found[:3]
-
-
 def status_note(lesson: dict) -> str:
     """What happened to the code the lesson names: ``(code changed)`` and so on."""
     if lesson["status"] == "moved":
@@ -508,10 +492,24 @@ def _todo_text(item: dict) -> str:
 # -- Session start ----------------------------------------------------------------------
 
 
+def _open_items(project: dict, answer: dict) -> list:
+    """The newest ``OPEN_ITEMS_SHOWN`` to-do items of this branch, oldest first.
+
+    Without a branch (a detached HEAD, a folder that is not a checkout) the
+    request names none and the server answers every branch's items, which are
+    not this branch's: none are shown.
+    """
+    if not project.get("branch"):
+        return []
+    items = sorted(answer["todo"], key=lambda item: str(item.get("updatedAt") or ""))
+    return items[-OPEN_ITEMS_SHOWN:]
+
+
 def _start_parts(project: dict, answer: dict, received: set) -> dict:
     """The start block, the user's lines and the lessons they hold."""
     new, lines = _fit([item for item in answer["lessons"] if item["id"] not in received])
-    todo = answer["todo"][:OPEN_ITEMS_SHOWN]
+    todo = _open_items(project, answer)
+    open_count = len(answer["todo"]) if todo else 0
     if not new and not todo:
         return {"context": "", "message": "", "lessons": []}
     extra = []
@@ -523,7 +521,7 @@ def _start_parts(project: dict, answer: dict, received: set) -> dict:
         _messages.line(
             project["name"],
             _count(answer["total"], "lesson"),
-            _count(len(todo), "open item") if todo else "",
+            _count(open_count, "open item") if todo else "",
         )
     ]
     shown.extend(
@@ -570,12 +568,22 @@ def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
         {
             "lessons": [item["id"] for item in parts["lessons"]],
             "total": answer["total"],
-            "open_items": len(answer["todo"][:OPEN_ITEMS_SHOWN]),
+            "open_items": len(_open_items(project, answer)),
             "stamps_checked": answer["stamps_checked"],
             "source": source,
         },
     )
-    return parts["context"], parts["message"]
+    message = parts["message"]
+    if project["checkout"] and not answer["stamps_checked"]:
+        # The server was sent the checkout and could not read it: lessons are
+        # stored unjudged and none are found by file. Say so once, at the start.
+        hook_log("coding_lessons_unchecked", {"checkout_sent": True})
+        notice = _messages.problem(
+            "lessons are not checked against your code",
+            "the Cognee server cannot read this checkout; set ACCEPT_LOCAL_FILE_PATH=true on it",
+        )
+        message = f"{message}\n{notice}" if message else notice
+    return parts["context"], message
 
 
 # -- Each prompt ------------------------------------------------------------------------
@@ -653,7 +661,7 @@ def for_prompt(session_id: str, prompt_id: str, prompt: str, cwd: str) -> tuple[
                 {
                     "lessons": [item["id"] for item in start["lessons"]],
                     "total": answers["start"]["total"],
-                    "open_items": len(answers["start"]["todo"][:OPEN_ITEMS_SHOWN]),
+                    "open_items": len(_open_items(project, answers["start"])),
                     "stamps_checked": answers["start"]["stamps_checked"],
                     "source": "prompt",
                 },
@@ -719,8 +727,10 @@ def for_file(
         return "", ""
     try:
         context = record.context_name(agent_id)
-        seen = {os.path.normpath(path) for path in record.reads(session_id, context)}
-        if os.path.normpath(file_path) in seen:
+        # A file counts as done once the server answered for it, not once it was
+        # read: a late or failed answer is asked again on the next read.
+        target = os.path.normpath(file_path)
+        if target in {os.path.normpath(path) for path in record.asked(session_id, context)}:
             return "", ""
         state = read_state(session_id)
         if state.get("start_given") and not state.get("own_total"):
@@ -740,7 +750,10 @@ def for_file(
             waited_for="Cognee's lessons",
             instead="this read got none",
         )
-        if answer.late or not answer.value:
+        if answer.late:
+            return "", answer.line
+        record.note_asked(session_id, context, target)
+        if not answer.value:
             return "", answer.line
         received = set(record.lessons(session_id, context))
         new, lines = _fit([item for item in answer.value if item["id"] not in received])
@@ -769,20 +782,16 @@ def for_file(
 # -- The end of a turn ---------------------------------------------------------------------
 
 
-def used_lessons(known: dict, texts: list, commands: list) -> list:
+def used_lessons(known: dict, texts: list) -> list:
     """The ids of the lessons a turn used, in the order ``known`` holds them.
 
     A lesson is used when a text of the turn (Claude's or a subagent's) cites its
-    tag, or a command of the turn contains the command the lesson names.
+    tag in brackets. Commands are not matched: a lesson that quotes a command is
+    not followed just because the turn ran a command that contains it (a lesson
+    may forbid that command, or quote one that is part of another).
     """
     cited = {match for text in texts for match in _TAG_RE.findall(str(text or ""))}
-    ran = [" ".join(str(command or "").split()) for command in commands]
-    used = []
-    for lesson_id, entry in known.items():
-        named = [c for c in (entry.get("c") or []) if c]
-        if tag(lesson_id)[2:] in cited or any(c in command for c in named for command in ran):
-            used.append(lesson_id)
-    return used
+    return [lesson_id for lesson_id in known if tag(lesson_id)[2:] in cited]
 
 
 def end_of_turn(session_id: str, prompt_id: str, turn: dict) -> list:
@@ -799,15 +808,8 @@ def end_of_turn(session_id: str, prompt_id: str, turn: dict) -> list:
         known = state.get("known") if isinstance(state.get("known"), dict) else {}
         if not known:
             return []
-        commands = [
-            (call.get("input") or {}).get("command")
-            for call in turn.get("calls") or []
-            if call.get("name") == "Bash" and isinstance(call.get("input"), dict)
-        ]
         counted = set((state.get("counted") or {}).get(prompt_id) or []) if prompt_id else set()
-        used = [
-            i for i in used_lessons(known, turn.get("texts") or [], commands) if i not in counted
-        ]
+        used = [i for i in used_lessons(known, turn.get("texts") or []) if i not in counted]
         if not used:
             return []
 

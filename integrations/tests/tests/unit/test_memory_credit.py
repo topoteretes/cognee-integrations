@@ -505,9 +505,9 @@ def test_marks_name_the_dataset_and_no_document(lookup, monkeypatch):
     assert "document" not in ctx.replace("<document>", "")
 
 
-def test_a_block_dropped_by_the_budget_is_not_counted(suite, lookup, monkeypatch):
+def test_a_block_dropped_by_the_budget_leaves_the_rest_of_its_dataset(suite, lookup, monkeypatch):
     """A block whose only entry cannot fit is dropped; the passage from the same
-    dataset, whose mark is the same, survives and does not make it count."""
+    dataset, whose mark is the same, survives."""
     if suite.name != "claude-code":
         pytest.skip("only Claude Code fits memory to a size budget")
     huge = "- " + "the order was returned " * 600
@@ -526,14 +526,13 @@ def test_a_block_dropped_by_the_budget_is_not_counted(suite, lookup, monkeypatch
     assert "[dataset ds1]\n### order" in ctx  # the later entities block is kept
 
 
-def test_nothing_injected_has_no_instruction(suite, lookup, monkeypatch, rt):
+def test_a_passage_larger_than_the_budget_is_not_injected(suite, lookup, monkeypatch):
     if suite.name != "claude-code":
         pytest.skip("only Claude Code fits memory to a size budget")
     huge = "Cognee doc: " + "detail " * 2000
     recall = {"graph": [_graph("ds1", f"## Relevant passages\n{huge}")]}
     ctx = _context(drive_recall(lookup, monkeypatch, recall=recall))
-    assert "Crediting Cognee memory" not in ctx and huge not in ctx
-    assert not _injected(rt, lookup)
+    assert huge not in ctx
 
 
 def test_an_earlier_session_turn_is_marked_with_its_origin(suite, lookup, monkeypatch):

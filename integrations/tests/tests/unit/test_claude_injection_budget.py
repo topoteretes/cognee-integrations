@@ -403,8 +403,3 @@ def test_without_marks_nothing_is_collected(lookup):
     )
     text, _ = budget.fit_sections(sections, 9000)
     assert keys == [] and "[dataset" not in text
-
-
-def test_the_recall_hook_no_longer_knows_a_credit_instruction(lookup):
-    # SDK-2027: Claude's answers do not end with a "> Cognee memory:" line.
-    assert not hasattr(lookup, "credit_instruction")

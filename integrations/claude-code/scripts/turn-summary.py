@@ -60,7 +60,18 @@ def _coding_lines(payload: dict, session_id: str, prompt_id: str) -> list:
         candidate, _source = resolve_session_key_from_payload(payload)
         if candidate:
             set_session_key(candidate)
-        turn = read_turn(str(payload.get("transcript_path") or ""))
+        # Read only what came after the record the previous Stop read: a turn
+        # that a task notification started must not count the earlier turn again.
+        state = _coding_lessons.read_state(session_id) if session_id else {}
+        mark = str(state.get("turn_mark") or "")
+        turn = read_turn(str(payload.get("transcript_path") or ""), after=mark)
+        if session_id and turn.get("last_record") and turn["last_record"] != mark:
+            try:
+                _coding_lessons._update_state(
+                    session_id, lambda data: data.update(turn_mark=turn["last_record"])
+                )
+            except OSError:
+                pass  # a busy state: the next Stop reads from the last request
         answer = str(payload.get("last_assistant_message") or "")
         if answer and answer != "null":
             turn["texts"].append(answer)

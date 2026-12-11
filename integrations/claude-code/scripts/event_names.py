@@ -406,6 +406,7 @@ EVENT_NAMES = {
     "exit-watcher:telemetry_send_failed": "exit_watcher.telemetry_send_failed",
     "hook:coding_lessons_unsupported": "coding.lessons_unsupported",
     "hook:coding_lessons_failed": "coding.lessons_failed",
+    "hook:coding_lessons_unchecked": "coding.lessons_unchecked",
     "hook:coding_start_lessons": "coding.start_lessons",
     "hook:coding_prompt_lessons": "coding.prompt_lessons",
     "hook:coding_cross_project_lessons": "coding.cross_project_lessons",

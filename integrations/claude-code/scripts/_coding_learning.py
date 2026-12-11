@@ -113,7 +113,9 @@ def programs(command: str) -> list:
 
 
 def _failed(call: dict) -> bool:
-    if not call.get("is_error"):
+    # A failure names its exit code (``Exit code N``); a call without one never
+    # ran (denied, or blocked before it started) and is not a failure.
+    if not call.get("is_error") or call.get("exit_code") is None:
         return False
     ran = programs((call.get("input") or {}).get("command"))
     # The exit code of a line is its last program's.
@@ -298,7 +300,7 @@ def note_run(session_id: str) -> None:
 
 def _stored(rows, since: float) -> list | None:
     """The lessons the session's runs stored since ``since``; None while none reported."""
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     reported = False
     stored: dict = {}
@@ -307,11 +309,16 @@ def _stored(rows, since: float) -> list | None:
         if not isinstance(lessons, dict):
             continue
         try:
-            started = datetime.fromisoformat(
+            parsed = datetime.fromisoformat(
                 str(row.get("started_at") or row.get("created_at")).replace("Z", "+00:00")
-            ).timestamp()
+            )
         except ValueError:
             continue
+        # The server keeps times in UTC; on SQLite it sends them without an offset,
+        # which Python would read as this machine's local time.
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        started = parsed.timestamp()
         if started < since - 60:
             continue
         reported = True

@@ -6,10 +6,13 @@ transcript the way the capture does (``_coding_memory.parse_claude``).
 it holds the user's last request, and then only the subagent transcripts written
 since that request.
 
-It returns ``{"request_time", "texts", "calls"}``: every text Claude and its
-subagents wrote in the turn, and every finished tool call as ``{"id", "name",
-"input", "output", "is_error", "exit_code", "time"}``, oldest first. ``exit_code``
-is 0 for a call that did not fail and None when a failure names none.
+It returns ``{"request_time", "texts", "calls", "last_record"}``: every text
+Claude and its subagents wrote in the turn, and every finished tool call as
+``{"id", "name", "input", "output", "is_error", "exit_code", "time"}``, oldest
+first. ``exit_code`` is 0 for a call that did not fail and None when a failure
+names none (a call that never ran: denied or blocked). ``last_record`` is the
+uuid of the last main-transcript record read; the next call passes it as
+``after`` and reads only what came later.
 """
 
 from __future__ import annotations
@@ -70,14 +73,30 @@ def _is_request(item: dict) -> bool:
     return bool(text) and not text.startswith(_NOT_A_REQUEST)
 
 
-def _since_last_request(transcript: Path) -> list:
-    """The main transcript's records from the user's last request on."""
+def _since_last_request(transcript: Path, after: str = "") -> list:
+    """The main transcript's records from the user's last request on.
+
+    ``after`` is the uuid of the last record an earlier Stop read. A turn that a
+    task notification or a message from another session started has no request
+    of its own, so the last request is the earlier turn's: the records after
+    ``after`` are this turn's, and nothing is read twice.
+    """
     window = WINDOW_BYTES
     while True:
         records, whole = _records(transcript, window)
+        mark = -1
+        if after:
+            for index in range(len(records) - 1, -1, -1):
+                if records[index].get("uuid") == after:
+                    mark = index
+                    break
         for index in range(len(records) - 1, -1, -1):
             if _is_request(records[index]):
-                return records[index:]
+                return records[max(index, mark + 1) :]
+            if index <= mark:
+                return records[mark + 1 :]
+        if mark >= 0:
+            return records[mark + 1 :]
         if whole:
             return []
         window *= WINDOW_GROWTH
@@ -122,20 +141,25 @@ def _collect(records: list, since: str, texts: list, uses: dict, results: dict) 
                     }
 
 
-def read_turn(transcript_path: str) -> dict:
-    """The texts and tool calls of the turn that just ended; see the module docstring."""
-    empty = {"request_time": "", "texts": [], "calls": []}
+def read_turn(transcript_path: str, after: str = "") -> dict:
+    """The texts and tool calls of the turn that just ended; see the module docstring.
+
+    ``after``: the ``last_record`` an earlier call returned, so that a turn without
+    a request of its own does not read the earlier turn again.
+    """
+    empty = {"request_time": "", "texts": [], "calls": [], "last_record": after}
     transcript = Path(str(transcript_path or "")).expanduser()
     if not transcript.is_file():
         return empty
-    main = _since_last_request(transcript)
+    main = _since_last_request(transcript, after)
     if not main:
         return empty
     since = str(main[0].get("timestamp") or "")
+    last_record = next((str(item["uuid"]) for item in reversed(main) if item.get("uuid")), after)
     texts: list = []
     uses: dict = {}
     results: dict = {}
-    _collect(main[1:], "", texts, uses, results)
+    _collect(main, "", texts, uses, results)
     started = _epoch(since)
     for path in _claude_files(transcript)[1:]:
         try:
@@ -159,4 +183,4 @@ def read_turn(transcript_path: str) -> dict:
                 call["output"] = output[match.end() :]
         calls.append(call)
     calls.sort(key=lambda call: call["time"])
-    return {"request_time": since, "texts": texts, "calls": calls}
+    return {"request_time": since, "texts": texts, "calls": calls, "last_record": last_record}

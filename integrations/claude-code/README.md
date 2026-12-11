@@ -527,7 +527,11 @@ queue (the cloud spool in cloud mode, the replay buffer otherwise), so nothing i
 down. `improve` runs at session end (after the queue is drained), once a day in long sessions
 (`COGNEE_IMPROVE_COOLDOWN`), and right after a turn that holds a learning signal
 ([Learning from a turn](#learning-from-a-turn)). With a server on this machine every `improve`
-carries the session's checkout, so the server can judge and stamp the lessons it writes.
+carries the session's checkout, so the server can judge and stamp the lessons it writes. A
+server refuses a path from an API request unless it runs with `ACCEPT_LOCAL_FILE_PATH=true`: the
+plugin sets it on the local server it starts in coding mode; set it yourself on a server you
+start. Without it, lessons are stored unjudged and none are found by file, and session start
+says `Cognee · lessons are not checked against your code`.
 
 ### Lessons at the moments they matter
 
@@ -547,19 +551,23 @@ the user sees every lesson Claude gets:
   asks nothing. A subagent's line is shown when the turn ends.
 - **Stamps.** A lesson stamped on code says what happened to that code since: `(code changed)`,
   `(moved to worker.py)`, `(code removed)` or `(several matches)`. Only a server on this machine
-  can read the checkout, so only there are stamps checked and lessons found by file.
+  can read the checkout, so only there are stamps checked. The first read of a file sends the
+  file's path, relative to the repository (`src/queue.py`), to any server, remote ones included.
 - **Other projects.** While the project has no lessons of its own, each prompt asks for lessons
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their
   project: `Cognee · 1 lesson from cognee: "…"`.
 - **Applied lessons.** Every lesson carries a tag, `[L-3f2a1c]` (the start of its id), and
   Claude is asked to write the tag where it follows the lesson. When a turn ends, a lesson counts
-  as used when the turn's text (Claude's or a subagent's) cites its tag or a command of the turn
-  contains the command the lesson names. The user sees `Cognee · applied "…"` and the server adds
+  as used when the turn's text (Claude's or a subagent's) cites its tag in brackets. A bare
+  `L-3f2a1c` does not count, and neither does running a command the lesson quotes. A turn that a
+  task notification or a message from another session started reads only what came after the
+  previous turn, so an earlier citation is not counted again. The user sees `Cognee · applied "…"` and the server adds
   one to the lesson's use count (`POST …/lessons/use`), which is what orders the start list.
 - **Waiting.** Inside a turn a hook waits at most 2 s for the server (`COGNEE_HOOK_SERVER_WAIT`);
   a late answer gives nothing and the prompt or the read goes through. The first prompt waits up
-  to 8 s when it has to give the start lessons.
+  to 8 s when it has to give the start lessons. A file whose lessons came too late is asked for
+  again on its next read.
 - **Server.** The lessons request needs a cognee server with the capability `coding_lessons_v1`
   (SDK-2023). On an older one no lessons are given and session start says `Cognee · lessons are
   off`. `COGNEE_CODING_LESSONS=false` turns all of this off.
@@ -571,7 +579,8 @@ signals in its tool calls start one in the background, with no model involved:
 
 - **A command was fixed:** a command failed and a later run of the same program in the turn
   passed (`pytest`, then `ENV=test pytest`). Programs that answer with exit code 1 (`grep`, `rg`,
-  `test`, `diff`, `cmp`) do not fail that way.
+  `test`, `diff`, `cmp`) do not fail that way, and a call that never ran (denied, or blocked
+  before it started) has no exit code and is not a failure.
 - **A change reached a file that uses it:** Claude edited a file and also a file that imports it
   (Python and JavaScript/TypeScript imports, read from the edited files). Tests are left out,
   since a test changes with its code in most turns.
@@ -750,7 +759,11 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
-| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops the lesson block and its warm-up at session start; the other two are the switches for the edits and review features as they arrive. `READS=false` turns off the [repeated reads](#repeated-reads) area, which is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two are the switches for the edits and review features as they arrive. `READS=false` turns off the [repeated reads](#repeated-reads) area, which is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
+| `COGNEE_LESSON_CUTOFF` | `0.5` | Largest distance from the prompt of a project lesson given on a prompt; a value outside `0` (excluded) to `2` falls back to the default |
+| `COGNEE_LESSON_CROSS_CUTOFF` | `0.8` | The same for lessons of other projects, while the project has none; same range |
+| `COGNEE_LEARNING_GAP` | `600` | Seconds between two learning runs of one project started by turn signals; `0` or more, else the default |
+| `COGNEE_LEARNING_SIGNALS` | unset (on) | `log` only logs the signals and starts no run; `off` (or `0`, `false`, `no`) ignores them |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 

@@ -64,6 +64,8 @@ def test_a_failed_command_and_a_later_pass_of_the_same_program_is_a_signal(learn
         [bash("test -f x", exit_code=1), bash("test -f y")],
         [bash("pytest | grep FAILED", exit_code=1), bash("pytest | grep FAILED")],
         [bash("cd src && pytest", exit_code=1), bash("cd src && ls")],  # only cd repeats
+        # A call that never ran (denied or blocked) has no exit code: not a failure.
+        [{**bash("git push --force", exit_code=1), "exit_code": None}, bash("git status")],
     ],
 )
 def test_what_is_not_a_fixed_command(learning, calls):
@@ -202,6 +204,25 @@ def test_signals_can_be_logged_only_or_switched_off(
 # -- What the run stored ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("zone", ["Europe/Belgrade", "America/Los_Angeles", "UTC"])
+def test_a_run_time_without_an_offset_is_read_as_utc(learning, monkeypatch, zone):
+    # A local server on SQLite sends ``started_at`` in UTC without an offset.
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        now = time.time()
+        fresh = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
+        stale = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - 3 * 3600))
+        stored = {"stored": [{"data_id": "d1", "statement": "A lesson."}], "rejected": []}
+        assert learning._stored([{"started_at": fresh, "lessons": stored}], now - 5) == [
+            {"data_id": "d1", "statement": "A lesson."}
+        ]
+        assert learning._stored([{"started_at": stale, "lessons": stored}], now - 5) is None
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+
+
 def test_the_lesson_a_run_stored_is_shown_once_and_an_empty_run_is_silent(
     suite, learning, temp_home, monkeypatch
 ):
@@ -312,8 +333,32 @@ def test_subagents_of_the_turn_are_read_and_older_ones_are_not(reader, tmp_path)
     assert "Lessons used: L-cccccc" in turn["texts"]
 
 
+@pytest.mark.parametrize(
+    "start",
+    [
+        {"text": "<task-notification>background tests finished</task-notification>"},
+        {"text": "a message from another session", "isMeta": True},
+    ],
+)
+def test_a_turn_without_a_request_of_its_own_reads_only_what_came_after(reader, tmp_path, start):
+    path = _transcript(tmp_path / "session.jsonl")
+    first = reader.read_turn(str(path))
+    assert first["last_record"] == "a2"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    extra = {"isMeta": True} if start.get("isMeta") else {}
+    records.append(user("n1", start["text"], "2026-12-10T10:06:00.000Z", **extra))
+    records.append(said("a3", "Noted, the tests passed.", "2026-12-10T10:06:05.000Z"))
+    write_records(path, records)
+    second = reader.read_turn(str(path), after=first["last_record"])
+    assert second["texts"] == ["Noted, the tests passed."]
+    assert second["calls"] == []
+    assert second["last_record"] == "a3"
+    # Without the mark, the earlier turn is read again (the defect this guards).
+    assert "The env is missing [L-bbbbbb]." in reader.read_turn(str(path))["texts"]
+
+
 def test_no_transcript_or_no_request_is_an_empty_turn(reader, tmp_path):
-    empty = {"request_time": "", "texts": [], "calls": []}
+    empty = {"request_time": "", "texts": [], "calls": [], "last_record": ""}
     assert reader.read_turn(str(tmp_path / "missing.jsonl")) == empty
     assert reader.read_turn("") == empty
     path = write_records(tmp_path / "s.jsonl", [said("a", "hi", "2026-12-10T10:00:00.000Z")])
