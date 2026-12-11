@@ -188,6 +188,16 @@ def read_turn_edits(session_id: str, prompt_id: str) -> dict:
     return turn if isinstance(turn, dict) else {}
 
 
+def list_session_files(session_id: str) -> list:
+    """The files the session's recent turns changed, as absolute paths."""
+    try:
+        turns = _load_record(_find_record_path(session_id))["turns"].values()
+    except (OSError, ValueError):
+        return []
+    files = [path for turn in turns for path in turn.get("changed_files") or []]
+    return list(dict.fromkeys(str(path) for path in files))
+
+
 def _record_edit(session_id: str, prompt_id: str, edit: dict) -> bool:
     """Add ``edit`` to its turn; True when the file's line may be shown now (once per turn)."""
 

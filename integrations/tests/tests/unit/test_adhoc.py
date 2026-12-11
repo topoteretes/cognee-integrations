@@ -142,7 +142,7 @@ def test_a_settings_file_the_plugin_creates_stays_out_of_git(claude, run_hook, r
     assert _git_status(repo) == "", "it holds paths of this machine"
 
 
-def test_allow_adds_the_two_rules_and_keeps_the_user_s_settings(claude, run_hook, repo, temp_home):
+def test_allow_adds_the_rules_and_keeps_the_user_s_settings(claude, run_hook, repo, temp_home):
     settings = repo / ".claude" / "settings.local.json"
     settings.parent.mkdir()
     settings.write_text(json.dumps({"permissions": {"allow": ["Bash(npm test *)"]}, "env": {}}))
@@ -155,6 +155,8 @@ def test_allow_adds_the_two_rules_and_keeps_the_user_s_settings(claude, run_hook
         f"Bash({launcher} *)",
         # Forward slashes on every system: that is how a permission rule names a path.
         f"Edit(/{repo.as_posix()}/.cognee/adhoc/**)",
+        # cognee-enola, which a subagent asks the code index with (SDK-2026a).
+        f"Bash({launcher.with_name('cognee-enola')} *)",
     ]
     assert data["env"] == {}
     # The file was the user's before: whether git lists it stays their decision.
@@ -172,10 +174,28 @@ def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
     assert start._prepare_check_scripts({"cwd": str(repo), "source": "startup"}) is None
     launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
     assert launcher.exists() and "cognee-adhoc.py" in launcher.read_text(encoding="utf-8")
+    enola = launcher.with_name("cognee-enola")
+    assert enola.exists() and "cognee-enola.py" in enola.read_text(encoding="utf-8")
     assert "/.cognee/adhoc/" in (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
     assert not (repo / ".claude").exists()
     source = (claude.scripts_dir / "session-start.py").read_text(encoding="utf-8")
     assert "AskUserQuestion" not in source.split("def _prepare_check_scripts")[1].split("\ndef ")[0]
+
+
+def test_a_checkout_that_allowed_check_scripts_gets_the_rule_of_a_later_command(
+    claude, hook_module, monkeypatch, run_hook, repo, temp_home
+):
+    # It said yes when cognee-adhoc was the only command: cognee-enola must not prompt.
+    assert run_hook(claude, "cognee-adhoc.py", "--allow", cwd=repo).returncode == 0
+    settings = repo / ".claude" / "settings.local.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["permissions"]["allow"] = data["permissions"]["allow"][:2]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    start = hook_module(claude, "session-start.py")
+    monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
+    start._prepare_check_scripts({"cwd": str(repo), "source": "startup"})
+    allowed = json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"]
+    assert len(allowed) == 3 and allowed[2].endswith("cognee-enola *)")
 
 
 # -- The manifest of a session's runs (SDK-2026a) ----------------------------------------------
