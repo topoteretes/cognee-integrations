@@ -53,6 +53,7 @@ ISOLATED_MODULES = (
     "_injection_budget",
     "_injection_ledger",
     "_context_record",
+    "_read_intent",
     "_turn_lines",
     "_server_wait",
     "_adhoc",

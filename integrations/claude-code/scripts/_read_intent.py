@@ -1,0 +1,459 @@
+"""What one tool call is about to read (SDK-2025).
+
+``classify_read_intent`` turns a ``Read``, ``Grep``, ``Glob`` or ``Bash`` call into one
+intent: a file read, a search, a layout listing or a history lookup. It returns
+``None`` for every call it is not sure about, and such a call goes through untouched.
+So a Bash line is a read only when the whole line is one read: one command, at most
+piped into ``head`` or ``tail``, and written with the flags listed here.
+
+Standard library only, and it never opens a file: ``resolve_path`` follows symbolic
+links, and that is all it asks the file system.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+from typing import NamedTuple
+
+from _capture_policy import _sensitive_path
+
+
+class FileRead(NamedTuple):
+    """Lines ``first``..``last`` of ``path``, 0 where the call does not say.
+
+    ``whole`` says the call asks for the file without a range.
+    """
+
+    path: str
+    first: int = 0
+    last: int = 0
+    whole: bool = False
+
+
+class Search(NamedTuple):
+    """A text search.
+
+    ``path`` is the one file or folder searched, ``""`` when there are several.
+    ``literal_name`` is the pattern when it is a plain identifier matched with its
+    case, else ``""``. ``whole_tree`` says that nothing narrows the search below the
+    working directory: no path, file pattern or file type.
+    """
+
+    pattern: str
+    path: str
+    literal_name: str = ""
+    whole_tree: bool = False
+
+
+class Layout(NamedTuple):
+    """A listing of every file under ``path``, with no name filter."""
+
+    path: str
+
+
+class History(NamedTuple):
+    """``git log`` or ``git blame`` (``kind``) of ``path``; ``""`` when no path is named."""
+
+    kind: str
+    path: str
+
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_ENV_PREFIX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_OPERATOR = re.compile(r"[();<>|&]+\Z")
+_COUNT = re.compile(r"\d+\Z")
+#: ``sed -n`` scripts that print a range: ``12p``, ``12,40p``, ``12,$p``.
+_SED_PRINT = re.compile(r"(\d+)(?:,(\d+|\$))?p\Z")
+#: Errors sent to nowhere change nothing about what the command reads.
+_ERRORS_DROPPED = re.compile(r"(?<=\s)2>\s?/dev/null(?=\s|\Z)")
+#: Not text, so there are no lines to record or to refuse.
+_NOT_TEXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".ipynb")
+_EXPANDED = set("*?[]{}$")
+_HEAD_DEFAULT = 10
+
+# Search flags that leave the question unchanged. Any other flag, such as -c, -l, -v
+# or -A, changes what the search returns, and the call is not classified.
+_SEARCH_PLAIN = set("rRnHhIsEFPw")
+_SEARCH_PLAIN_LONG = {
+    "--recursive",
+    "--line-number",
+    "--with-filename",
+    "--no-filename",
+    "--no-heading",
+    "--heading",
+    "--hidden",
+    "--no-messages",
+    "--word-regexp",
+    "--fixed-strings",
+    "--extended-regexp",
+    "--no-ignore",
+}
+#: Flags that match without the case of the pattern.
+_SEARCH_ANY_CASE = {"i", "S", "--ignore-case", "--smart-case"}
+#: Flags that narrow the search to some files; each takes a value.
+_SEARCH_NARROWING = {"g", "t", "T", "--glob", "--type", "--type-not", "--include", "--exclude"}
+_SEARCH_NARROWING |= {"--exclude-dir", "--iglob"}
+#: Flags that only cut the output or colour it; each takes a value.
+_SEARCH_VALUE = {"m", "--max-count", "--color", "--colour", "--max-depth", "--max-columns"}
+
+
+def resolve_path(path: str, cwd: str) -> str:
+    """The one form of ``path`` the record uses: absolute, with no ``..`` or symbolic link."""
+    return os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(path)))
+
+
+def _is_plain_path(word: str) -> bool:
+    """False for a word the shell would expand: the real path is not known here."""
+    return bool(word) and not _EXPANDED & set(word)
+
+
+def _is_readable_text(path: str) -> bool:
+    return not path.lower().endswith(_NOT_TEXT) and not _sensitive_path(path)
+
+
+def _file_read(path: str, cwd: str, first: int = 0, last: int = 0, whole: bool = False):
+    if not path:
+        return None
+    resolved = resolve_path(path, cwd)
+    return FileRead(resolved, first, last, whole) if _is_readable_text(resolved) else None
+
+
+def _search(pattern: str, paths: list, cwd: str, *, any_case: bool, narrowed: bool):
+    if not pattern or any(_sensitive_path(path) for path in paths):
+        return None
+    here = resolve_path(".", cwd)
+    if not paths:
+        path = here
+    elif len(paths) == 1 and _is_plain_path(paths[0]):
+        path = resolve_path(paths[0], cwd)
+    else:
+        path = ""
+    whole_tree = not narrowed and path == here
+    name = pattern if _IDENTIFIER.match(pattern) and not any_case else ""
+    return Search(pattern, path, name, whole_tree)
+
+
+# ---------------------------------------------------------------------------
+# The Read, Grep and Glob tools
+# ---------------------------------------------------------------------------
+
+
+def _number(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _from_read_tool(tool_input: dict, cwd: str):
+    if tool_input.get("pages"):
+        return None
+    offset, limit = _number(tool_input.get("offset")), _number(tool_input.get("limit"))
+    first = offset or 1
+    last = first + limit - 1 if limit else 0
+    whole = not offset and not limit
+    return _file_read(str(tool_input.get("file_path") or ""), cwd, first, last, whole)
+
+
+def _from_grep_tool(tool_input: dict, cwd: str):
+    if tool_input.get("output_mode") == "count" or tool_input.get("multiline"):
+        return None
+    if any(tool_input.get(key) for key in ("-A", "-B", "-C", "context")):
+        return None
+    path = str(tool_input.get("path") or "")
+    return _search(
+        str(tool_input.get("pattern") or ""),
+        [path] if path else [],
+        cwd,
+        any_case=bool(tool_input.get("-i")),
+        narrowed=bool(tool_input.get("glob") or tool_input.get("type")),
+    )
+
+
+def _from_glob_tool(tool_input: dict, cwd: str):
+    if str(tool_input.get("pattern") or "") not in ("**", "**/*"):
+        return None  # a pattern with a name in it looks for files, it does not list them all
+    return Layout(resolve_path(str(tool_input.get("path") or "."), cwd))
+
+
+# ---------------------------------------------------------------------------
+# Bash
+# ---------------------------------------------------------------------------
+
+
+def _split_command(command: str):
+    """The words of ``command`` and the operators between them, or None."""
+    if "`" in command or "$(" in command or "\n" in command.strip():
+        return None
+    lexer = shlex.shlex(_ERRORS_DROPPED.sub("", command), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:  # an unbalanced quote
+        return None
+
+
+def _line_count(words: list):
+    """The N of ``head``/``tail`` options (``-n N``, ``-nN``, ``-N``), and the other words.
+
+    N is 0 when the options do not give a plain count, and None for an option that
+    is not about lines.
+    """
+    count, rest, index = _HEAD_DEFAULT, [], 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word in ("-n", "--lines"):
+            value = words[index] if index < len(words) else ""
+            index += 1
+        elif word.startswith("--lines="):
+            value = word[len("--lines=") :]
+        elif word.startswith("-n"):
+            value = word[2:]
+        elif word.startswith("-") and len(word) > 1:
+            value = word[1:]
+            if not _COUNT.match(value):
+                return None, []
+        else:
+            rest.append(word)
+            continue
+        count = int(value) if _COUNT.match(value) else 0
+    return count, rest
+
+
+def _from_cat(words: list, cwd: str):
+    files = [word for word in words if not word.startswith("-")]
+    flags = [word for word in words if word.startswith("-")]
+    if len(files) != 1 or any(flag not in ("-n", "-b") for flag in flags):
+        return None
+    if not _is_plain_path(files[0]):
+        return None
+    return _file_read(files[0], cwd, 1, 0, whole=True)
+
+
+def _from_head(words: list, cwd: str):
+    count, files = _line_count(words)
+    if count is None or len(files) != 1 or not _is_plain_path(files[0]):
+        return None
+    return _file_read(files[0], cwd, 1 if count else 0, count)
+
+
+def _from_tail(words: list, cwd: str):
+    count, files = _line_count(words)
+    if count is None or len(files) != 1 or not _is_plain_path(files[0]):
+        return None  # also ``tail -f``, which follows a file
+    return _file_read(files[0], cwd)  # which lines these are depends on the file's length
+
+
+def _from_sed(words: list, cwd: str):
+    if len(words) != 3 or words[0] != "-n" or not _is_plain_path(words[2]):
+        return None
+    match = _SED_PRINT.match(words[1])
+    if not match:
+        return None
+    first = int(match.group(1))
+    end = match.group(2)
+    last = first if end is None else (0 if end == "$" else int(end))
+    if first < 1 or (last and last < first):
+        return None
+    return _file_read(words[2], cwd, first, last)
+
+
+def _from_search(program: str, words: list, cwd: str):
+    """``grep`` or ``rg``: the pattern, the paths, and whether a flag changes the question."""
+    patterns, plain, any_case, narrowed = [], [], False, False
+    recursive = program == "rg"
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            plain.extend(words[index:])
+            break
+        if not word.startswith("-") or word == "-":
+            plain.append(word)
+            continue
+        if word.startswith("--"):
+            name, _, value = word.partition("=")
+            flags = [name]
+        else:
+            flags, value = list(word[1:]), ""
+        for position, flag in enumerate(flags):
+            takes_value = flag in _SEARCH_NARROWING or flag in _SEARCH_VALUE or flag == "e"
+            if takes_value and not value:
+                value = word[position + 2 :] if len(flag) == 1 else ""
+                if not value:
+                    if index >= len(words):
+                        return None
+                    value = words[index]
+                    index += 1
+            if flag in ("e", "--regexp"):
+                patterns.append(value)
+            elif flag in _SEARCH_NARROWING:
+                narrowed = True
+            elif flag in _SEARCH_ANY_CASE:
+                any_case = True
+            elif flag in ("r", "R", "--recursive"):
+                recursive = True
+            elif not (flag in _SEARCH_VALUE or flag in _SEARCH_PLAIN or flag in _SEARCH_PLAIN_LONG):
+                return None
+            if takes_value:
+                break
+    if not patterns:
+        if not plain:
+            return None
+        patterns.append(plain.pop(0))
+    if len(patterns) != 1:
+        return None  # several patterns are several questions
+    if not recursive and not plain:
+        return None  # grep without a file reads its input, which is not a file here
+    if not recursive or not all(map(_is_plain_path, plain)):
+        narrowed = True
+    return _search(patterns[0], plain, cwd, any_case=any_case, narrowed=narrowed)
+
+
+def _from_ls(words: list, cwd: str):
+    flags = "".join(word[1:] for word in words if word.startswith("-") and word[1:2] != "-")
+    paths = [word for word in words if not word.startswith("-")]
+    if "R" not in flags or len(paths) > 1 or any(w.startswith("--") for w in words):
+        return None
+    return _layout(paths, cwd)
+
+
+def _from_tree(words: list, cwd: str):
+    paths, index = [], 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word in ("-L", "-I"):
+            index += 1
+        elif word in ("-P", "--prune", "-o") or word.startswith("--"):
+            return None
+        elif not word.startswith("-"):
+            paths.append(word)
+    return _layout(paths, cwd) if len(paths) <= 1 else None
+
+
+def _from_find(words: list, cwd: str):
+    paths, index = [], 0
+    while index < len(words) and not words[index].startswith(("-", "!")):
+        paths.append(words[index])
+        index += 1
+    while index < len(words):
+        word = words[index]
+        if word in ("-type", "-maxdepth", "-mindepth") and index + 1 < len(words):
+            index += 2
+        elif word in ("-not", "!") and words[index + 1 : index + 2] == ["-path"]:
+            index += 3
+        elif word == "-print":
+            index += 1
+        else:
+            return None  # a filter on names or dates, or an action such as -delete or -exec
+    return _layout(paths, cwd) if len(paths) <= 1 and index == len(words) else None
+
+
+def _layout(paths: list, cwd: str):
+    path = paths[0] if paths else "."
+    return Layout(resolve_path(path, cwd)) if _is_plain_path(path) else None
+
+
+def _from_git(words: list, cwd: str):
+    if not words or words[0] not in ("log", "blame"):
+        return None
+    kind, rest = words[0], words[1:]
+    if "--" in rest:
+        named = rest[rest.index("--") + 1 :]
+    elif kind == "blame":
+        named = [word for word in rest if not word.startswith("-")][-1:]
+    else:
+        named = []  # without ``--`` a word after ``git log`` can be a branch
+    if len(named) > 1 or (kind == "blame" and not named):
+        return None
+    if named and (not _is_plain_path(named[0]) or _sensitive_path(named[0])):
+        return None
+    return History(kind, resolve_path(named[0], cwd) if named else "")
+
+
+_COMMANDS = {
+    "cat": _from_cat,
+    "head": _from_head,
+    "tail": _from_tail,
+    "sed": _from_sed,
+    "ls": _from_ls,
+    "tree": _from_tree,
+    "find": _from_find,
+    "git": _from_git,
+}
+_SEARCH_PROGRAMS = ("grep", "egrep", "fgrep", "rg")
+
+
+def _cut_by_pipes(intent, pipes: list):
+    """``intent`` after ``| head`` or ``| tail``: the same question, with fewer lines."""
+    for program, words in pipes:
+        count, files = _line_count(words)
+        if program not in ("head", "tail") or count is None or files:
+            return None
+    if not pipes or not isinstance(intent, FileRead):
+        return intent
+    program, words = pipes[0]
+    count = _line_count(words)[0]
+    if len(pipes) > 1 or program == "tail" or not count or not intent.first:
+        return FileRead(intent.path)  # which lines are left is not known here
+    end = intent.first + count - 1
+    return FileRead(intent.path, intent.first, min(end, intent.last) if intent.last else end)
+
+
+def _from_bash(tool_input: dict, cwd: str):
+    words = _split_command(str(tool_input.get("command") or ""))
+    if not words:
+        return None
+    if len(words) > 3 and words[0] == "cd" and words[2] == "&&":
+        if not _is_plain_path(words[1]) or _OPERATOR.match(words[1]):
+            return None
+        cwd, words = resolve_path(words[1], cwd), words[3:]
+    stages, stage = [], []
+    for word in words:
+        if word == "|":
+            stages.append(stage)
+            stage = []
+        elif _OPERATOR.match(word):
+            return None  # a second command, a redirection or a subshell
+        else:
+            stage.append(word)
+    stages.append(stage)
+    while stages[0] and _ENV_PREFIX.match(stages[0][0]):
+        stages[0].pop(0)
+    if not all(stages):
+        return None
+    program, arguments = stages[0][0], stages[0][1:]
+    if program in _SEARCH_PROGRAMS:
+        intent = _from_search(program, arguments, cwd)
+    elif program in _COMMANDS:
+        intent = _COMMANDS[program](arguments, cwd)
+    else:
+        return None
+    if intent is None:
+        return None
+    return _cut_by_pipes(intent, [(stage[0], stage[1:]) for stage in stages[1:]])
+
+
+_TOOLS = {
+    "Read": _from_read_tool,
+    "Grep": _from_grep_tool,
+    "Glob": _from_glob_tool,
+    "Bash": _from_bash,
+}
+
+
+def classify_read_intent(tool: str, tool_input, cwd: str):
+    """The intent of one tool call, or None when it is not a read this module is sure of."""
+    classify = _TOOLS.get(tool)
+    if classify is None or not isinstance(tool_input, dict):
+        return None
+    try:
+        return classify(tool_input, cwd)
+    except (ValueError, TypeError, IndexError):
+        return None
