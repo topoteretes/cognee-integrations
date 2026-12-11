@@ -29,6 +29,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_turn_lines:failed` | `turn.failed` |
 | `turn-summary:failed` | `turn.summary_failed` |
 | `_server_wait:late` | `server.late` |
+| `_read_gate:refused` | `read.refused` |
+| `_read_gate:passed` | `read.passed` |
+| `_read_gate:failed` | `read.failed` |
+| `_enola:unavailable` | `enola.unavailable` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -94,6 +98,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_index_confirm_started` | `code.index_confirm_started` |
 | `hook:code_index_offered` | `code.index_offered` |
 | `hook:code_index_status_failed` | `code.index_status_failed` |
+| `hook:code_index_refresh_failed` | `code.index_refresh_failed` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
@@ -498,16 +503,56 @@ written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
 - `kind` and `group`: the line's type and its group (`problem`, `info` or `routine`).
 - `decision`: `shown`; `repeated` (its type was already shown this turn, so it is only
   counted); `held` (the turn's budget was used up); `waiting` (sent from inside a
-  subagent, where the user does not see it, so it waits for the end of the turn).
-  A waiting line is recorded again with `released: true` and its final decision when the
-  turn ends.
+  subagent, where the user does not see it, so it waits for the next Stop of the main
+  conversation). A subagent in the background runs on after the turn that started it, so
+  that Stop can end a later turn. A waiting line is recorded again with `released: true`,
+  its final decision and the `prompt_id` of the turn that ended.
 - `line`: the full line; `prompt_id`: the turn; `agent_id`: the subagent, when there is one.
 
 `server.late`: a hook waited for the server longer than its limit (`_server_wait.py`:
 2 s, or `COGNEE_HOOK_SERVER_WAIT`) and went on without the answer. Its `detail`: `what`
-did not answer, `waited_s`, `limit_s`, `prompt_id`, and `first` (the session's first late
-answer, the only one shown in chat).
+did not answer, `waited_s`, `limit_s`, `prompt_id`, `agent_id` inside a subagent, and
+`first` (the session's first late answer, the only one shown in chat). A `TimeoutError`
+that the request itself raises is not a late answer: it goes to the caller.
 
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
 be read or written (the line was shown anyway), or the Stop hook failed.
+
+## Reads
+
+Written by `_read_gate.py` and `_read_memory.py`, which run before `Read` (inside
+`file-context.py`) and before `Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is
+logged for a call that is not a read.
+
+`read.refused`: a read was refused once. Its `detail`: `tool`, `target` and `rule`:
+
+- `repeat`: unchanged content the context already read. `target` is the file's path, and
+  `lines` says which lines (`the whole file`, or `lines 10 to 20`);
+- `search`: a search of the whole checkout for a name, answered from the code index.
+  `target` is the name;
+- `overview`: a listing of every file, answered with the repository's overview. `target`
+  is the checkout;
+- `map`: a first full read of a large file, answered with the file's map. `target` is
+  the file's path.
+
+`read.passed`: a read that a rule matched went through. Its `detail`: `tool` and `reason`:
+
+- `handled_before`: it was refused once already for this content (with `target`);
+- `memory`: a search, `git log` or `git blame` was looked up in memory, with
+  `memory_hits`, the number of things added for Claude (0 when memory held nothing);
+- `late`: memory did not answer within the limit (see `server.late`);
+- `server_down`, `no_dataset`: memory was not asked;
+- `stale_index`: the code index is older than the code it would answer about (a file
+  changed, deleted or new, a commit, a branch switch), or its age could not be told. A
+  new index was asked for, and the call went through (with `target`).
+
+`read.failed`: the decision failed and the read went through, with `error`.
+
+`enola.unavailable`: a hook asked the code index (`_enola.py`) and could not get an
+answer, so its tool call went through unchanged. Its `detail`: `tool` (the enola tool,
+or `refresh`) and `reason`: `available_false` (the server cannot serve this checkout,
+with its own `server_reason`) or `http_error` (a server without these routes, or one
+that is down, with `error`). After it, that checkout's server is not asked again for
+five minutes. A late answer is `server.late`. Nothing is logged with Cognee Cloud, where
+the code index is off as a state.

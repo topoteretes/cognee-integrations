@@ -2,13 +2,16 @@
 
 One file per context under ``sessions/<session_id>/contexts/``: ``main.json`` for
 the main conversation, ``agent-<agent_id>.json`` for each subagent, holding
-``{"reads": {path: [[first, last], ...]}, "lessons": [id, ...]}``. Paths, line
-numbers and lesson ids only, never content.
+``{"reads": {path: [[first, last], ...]}, "lessons": [id, ...]}``. With the reads
+area (SDK-2025) it also holds ``stamps``, the size and change time each file had when
+it was read and whether it was read whole, and ``handled``, the targets a read hook
+has already answered once. Paths, numbers and ids only, never content.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from _file_lock import file_lock
@@ -50,13 +53,43 @@ def _update(session_id: str, context: str, change) -> None:
         atomic_json(path, data)
 
 
+def read_file_stamp(path: str):
+    """``{"size", "mtime_ns"}`` of the file now, or None when it cannot be read."""
+    try:
+        status = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return {"size": status.st_size, "mtime_ns": status.st_mtime_ns}
+
+
 def record_lines_read(
-    session_id: str, context: str, path: str, first: int = 0, last: int = 0
+    session_id: str,
+    context: str,
+    path: str,
+    first: int = 0,
+    last: int = 0,
+    *,
+    stamp: dict | None = None,
+    whole: bool = False,
 ) -> None:
-    """Record lines ``first``..``last`` of ``path``; without line numbers, the file only."""
+    """Record lines ``first``..``last`` of ``path``; without line numbers, the file only.
+
+    ``stamp`` is the file's ``read_file_stamp`` at the read. When it differs from the one
+    stored, the file has changed, and the lines recorded before are dropped: they
+    describe other content. ``whole`` says the read returned the whole file.
+    """
 
     def change(data: dict) -> None:
         ranges = data.setdefault("reads", {}).get(path, [])
+        if stamp is not None:
+            stamps = data.setdefault("stamps", {})
+            before = stamps.get(path) or {}
+            same = all(before.get(key) == stamp[key] for key in ("size", "mtime_ns"))
+            if not same:
+                ranges = []
+            # A file read whole stays "read whole" while it is unchanged, also after a
+            # later read of a part of it.
+            stamps[path] = {**stamp, "whole": whole or (same and bool(before.get("whole")))}
         if 0 < first <= last:
             ranges = ranges + [[first, last]]
         merged = []
@@ -73,6 +106,69 @@ def record_lines_read(
 def reads(session_id: str, context: str) -> dict:
     """``{path: [[first, last], ...]}`` that ``context`` has read."""
     return _load(_path(session_id, context)).get("reads") or {}
+
+
+def stamps(session_id: str, context: str) -> dict:
+    """``{path: {"size", "mtime_ns", "whole"}}`` of the files ``context`` has read."""
+    return _load(_path(session_id, context)).get("stamps") or {}
+
+
+def record_handled_target(session_id: str, context: str, key: str) -> bool:
+    """Record that a read hook answered ``key`` (``search:send_batch``) in ``context``.
+
+    True when this call is the first to record it, so of two hooks that run at the
+    same time only one answers.
+    """
+    first = []
+
+    def change(data: dict) -> None:
+        handled = list(data.get("handled") or [])
+        if key not in handled:
+            data["handled"] = [*handled, key]
+            first.append(key)
+
+    _update(session_id, context, change)
+    return bool(first)
+
+
+def was_target_handled(session_id: str, context: str, key: str) -> bool:
+    """Whether a read hook already answered ``key`` in ``context``."""
+    return key in (_load(_path(session_id, context)).get("handled") or [])
+
+
+def describe_repeated_lines(
+    session_id: str,
+    context: str,
+    path: str,
+    *,
+    whole: bool,
+    first: int,
+    last: int,
+    min_whole_bytes: int,
+):
+    """``(which lines a read of path repeats, the file's stamp now)``.
+
+    The description is ``"the whole file"`` for a read of the whole of a file that
+    ``context`` read whole and that has ``min_whole_bytes`` or more, ``"lines 10 to
+    20"`` for a range inside the lines it read, and ``""`` for a read that repeats
+    nothing: the file was never read here, or has changed since. The stamp is None
+    for a file that cannot be read.
+    """
+    stamp = read_file_stamp(path)
+    if stamp is None:
+        return "", None
+    data = _load(_path(session_id, context))
+    stored = (data.get("stamps") or {}).get(path) or {}
+    if any(stored.get(key) != stamp[key] for key in ("size", "mtime_ns")):
+        return "", stamp
+    if whole:
+        repeats = stored.get("whole") and stamp["size"] >= min_whole_bytes
+        return ("the whole file" if repeats else ""), stamp
+    if 0 < first <= last:
+        ranges = (data.get("reads") or {}).get(path) or []
+        if any(start <= first and last <= end for start, end in ranges):
+            return "lines {} to {}".format(first, last), stamp
+    return "", stamp
 
 
 def record_lessons_received(session_id: str, context: str, lesson_ids) -> None:

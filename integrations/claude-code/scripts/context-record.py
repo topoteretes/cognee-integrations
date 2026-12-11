@@ -3,9 +3,13 @@
 
 PostToolUse ``Read``, synchronous so the record is current for the next hook: the
 lines the tool returned, for the main conversation or the subagent named by
-``agent_id``. SessionStart ``clear``/``compact``: empty the record of the context
-the event names, the main conversation's unless it carries an ``agent_id``. Coding
-memory only; silent, and a failure only reaches hook.log.
+``agent_id``. PostToolUse ``Bash``: the same for a line that reads one file (``cat``,
+``head``, ``sed -n``), as ``_read_intent`` classifies it. Every path is stored in one
+form, so a ``cat`` and a ``Read`` of one file are two reads of it. SessionStart
+``clear``/``compact``: empty the record of the context the event names, the main
+conversation's unless it carries an ``agent_id``. It runs for every session: the reads
+area uses the record with and without coding memory. Only when both are off is there
+nothing to keep it for. Silent, and a failure only reaches hook.log.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import sys
 from pathlib import Path
 
 from _logfiles import append_event
-from config import coding_memory_enabled
+from config import coding_area_enabled, coding_memory_enabled
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
@@ -33,6 +37,7 @@ def _context(payload: dict) -> str:
 def _record_read(payload: dict) -> None:
     """PostToolUse ``Read``: add the lines the tool returned to the context's record."""
     import _context_record as record
+    from _read_intent import resolve_path
 
     path = str((payload.get("tool_input") or {}).get("file_path") or "")
     response = payload.get("tool_response")
@@ -46,9 +51,59 @@ def _record_read(payload: dict) -> None:
             fields = sorted(map(str, info))[:10] if isinstance(info, dict) else []
             _log("read_without_lines", fields=fields)
     if path:
+        path = resolve_path(path, str(payload.get("cwd") or ""))
         record.record_lines_read(
-            str(payload["session_id"]), _context(payload), path, first, first + count - 1
+            str(payload["session_id"]),
+            _context(payload),
+            path,
+            first,
+            first + count - 1,
+            stamp=record.read_file_stamp(path),
+            whole=count > 0 and count == info.get("totalLines"),
         )
+
+
+def _count_lines(path: str) -> int:
+    """How many lines the file has now; 0 when it cannot be read."""
+    lines, last = 0, b"\n"
+    try:
+        with open(path, "rb") as file:
+            while chunk := file.read(1 << 20):
+                lines += chunk.count(b"\n")
+                last = chunk[-1:]
+    except OSError:
+        return 0
+    return lines if last == b"\n" else lines + 1
+
+
+def _record_bash_read(payload: dict) -> None:
+    """PostToolUse ``Bash``: record a line that read one file, with the lines it returned."""
+    from _read_intent import FileRead, classify_read_intent
+
+    intent = classify_read_intent("Bash", payload.get("tool_input"), str(payload.get("cwd") or ""))
+    response = payload.get("tool_response")
+    if not isinstance(intent, FileRead) or not isinstance(response, dict):
+        return
+    output = response.get("stdout")
+    if response.get("interrupted") or not isinstance(output, str) or not output:
+        return  # nothing came back: a missing file, or a command that was stopped
+    import _context_record as record
+
+    # Claude Code cuts a long output. The lines Claude got are known only when as many
+    # came back as the file holds in the range the command asked for.
+    returned, total = len(output.splitlines()), _count_lines(intent.path)
+    asked_to = min(intent.last or total, total)
+    complete = intent.first > 0 and returned == asked_to - intent.first + 1
+    first = intent.first if complete else 0
+    record.record_lines_read(
+        str(payload["session_id"]),
+        _context(payload),
+        intent.path,
+        first,
+        first + returned - 1,
+        stamp=record.read_file_stamp(intent.path),
+        whole=intent.whole and complete,
+    )
 
 
 def _clear_after_compaction(payload: dict) -> None:
@@ -59,7 +114,7 @@ def _clear_after_compaction(payload: dict) -> None:
 
 
 def main() -> None:
-    if not coding_memory_enabled():
+    if not (coding_memory_enabled() or coding_area_enabled("reads")):
         return
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -68,6 +123,8 @@ def main() -> None:
             return
         if event == "PostToolUse" and payload.get("tool_name") == "Read":
             _record_read(payload)
+        elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
+            _record_bash_read(payload)
         elif event == "SessionStart" and payload.get("source") in ("clear", "compact"):
             _clear_after_compaction(payload)
     except Exception as exc:

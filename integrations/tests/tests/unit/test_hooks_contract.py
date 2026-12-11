@@ -97,6 +97,33 @@ def test_pretooluse_read_is_wired_to_file_context(suite, manifest):
                 assert 0 < int(hook.get("timeout", 0)) <= 15, "file context must stay cheap"
 
 
+def _groups_running(manifest, event: str, script: str) -> list:
+    return [
+        group
+        for group in manifest.get(event, [])
+        if any(script in str(hook.get("command", "")) for hook in group.get("hooks", []))
+    ]
+
+
+def test_the_reads_area_is_wired_before_and_after_the_tools_that_read(suite, manifest):
+    """Claude Code only (SDK-2025): one hook decides before each tool that can read.
+
+    ``Read`` is decided inside ``file-context.py``; ``read-gate.py`` has the other three.
+    Only a synchronous hook can refuse a call, and the record has to be current for the
+    next call, so both hooks are synchronous and short.
+    """
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the reads area is a Claude Code feature")
+    [gate] = _groups_running(manifest, "PreToolUse", "read-gate.py")
+    assert gate["matcher"] == "Bash|Grep|Glob"
+    [record] = _groups_running(manifest, "PostToolUse", "context-record.py")
+    assert record["matcher"] == "Read|Bash"
+    for group, script in ((gate, "read-gate.py"), (record, "context-record.py")):
+        [hook] = [h for h in group["hooks"] if script in h["command"]]
+        assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
+        assert "statusMessage" not in hook, "it runs on every Bash command: no spinner text"
+
+
 def test_every_python_hook_falls_back_to_python(suite, manifest):
     """Every `python3 x.py` must carry a `|| python x.py` fallback.
 
