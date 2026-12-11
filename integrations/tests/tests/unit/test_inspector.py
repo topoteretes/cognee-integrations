@@ -1546,7 +1546,7 @@ def test_failures_are_errors_and_routine_events_are_named_exactly(inspector):
 # them is a failure. Every other name in ``event_names.EVENT_NAMES`` is an error.
 REVIEWED_INFO_EVENTS = frozenset(
     """
-    adhoc_offered agent_lifecycle_unsupported agent_register_result
+    agent_lifecycle_unsupported agent_register_result
     agent_unregister_result agent_unregister_skipped_no_auth
     agent_unregister_skipped_no_session_name already_running_for_parent
     auto_improve_fired auto_improve_skipped_no_auth auto_improve_throttled
@@ -1606,6 +1606,8 @@ REVIEWED_INFO_EVENTS = frozenset(
     trace_store_noresult trace_stored update_check warmup_drain_backoff
     warmup_drain_budget_exceeded warmup_drain_skipped_locked warmup_drained
     warmup_verify_unavailable
+    code_index_confirm_started late line passed project_tag_chosen
+    read_without_lines refused summary unavailable
     """.split()
 )
 
