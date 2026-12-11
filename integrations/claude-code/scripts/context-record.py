@@ -10,6 +10,9 @@ form, so a ``cat`` and a ``Read`` of one file are two reads of it. SessionStart
 conversation's unless it carries an ``agent_id``. It runs for every session: the reads
 area uses the record with and without coding memory. Only when both are off is there
 nothing to keep it for. Silent, and a failure only reaches hook.log.
+
+With the edits area on (SDK-2026a), after a Bash command it also records the files
+the command changed as edits of the turn, and may show the line of a small edit.
 """
 
 from __future__ import annotations
@@ -113,6 +116,20 @@ def _clear_after_compaction(payload: dict) -> None:
     record.clear_record(str(payload["session_id"]), _context(payload))
 
 
+def _track_command_changes(payload: dict) -> None:
+    """PostToolUse ``Bash``, with the edits area on: record the files the command changed
+    as edits of the turn (``_command_edits``), and show the line of a small one."""
+    import _edit_area
+
+    if not _edit_area.is_area_on():
+        return
+    import _command_edits
+
+    line = _command_edits.track_command_changes(payload)
+    if line:
+        print(json.dumps({"systemMessage": line}))  # Claude Code shows only this field
+
+
 def main() -> None:
     if not (coding_memory_enabled() or coding_area_enabled("reads")):
         return
@@ -125,6 +142,7 @@ def main() -> None:
             _record_read(payload)
         elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
             _record_bash_read(payload)
+            _track_command_changes(payload)
         elif event == "SessionStart" and payload.get("source") in ("clear", "compact"):
             _clear_after_compaction(payload)
     except Exception as exc:

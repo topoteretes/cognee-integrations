@@ -563,7 +563,8 @@ five minutes. A late answer is `server.late`. Nothing is logged with Cognee Clou
 the code index is off as a state.
 
 `edit.classified`: an edit of the turn was recorded with its verdict (`_edits.py`). Its
-`detail`: `path` (relative to the checkout), `tool` (the edit tool, or `diff` when the
+`detail`: `path` (relative to the checkout), `tool` (the edit tool, `Bash` for a file a
+command changed, or `diff` when the
 verdict was made at the end of the turn from the file's whole diff), `verdict`
 (`trivial`, `nontrivial`, `unknown`), the number of `users` (other files that use what
 changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for an
@@ -571,7 +572,7 @@ unknown verdict its `reason`: `index_behind` (the code index holds neither the f
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 `enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
 file, or does not read its language), `outside_symbols` (the change is outside every function and class),
-`too_many_symbols`, `no_diff`. A trivial verdict for a file that is not code has the
+`too_many_symbols`, `no_diff`, `deleted` (a command removed the file). A trivial verdict for a file that is not code has the
 reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
 

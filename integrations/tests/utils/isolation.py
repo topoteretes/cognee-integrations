@@ -59,6 +59,8 @@ ISOLATED_MODULES = (
     "_hold",
     "_edit_verdict",
     "_edits",
+    "_edit_area",
+    "_command_edits",
     "_conclusions",
     "_read_answers",
     "_read_memory",

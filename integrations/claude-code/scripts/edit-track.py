@@ -21,21 +21,12 @@ import sys
 OBSERVER_CHILD_ENV = "COGNEE_OBSERVER_CHILD"
 
 
-_ON, _OFF = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
-
-
-def is_area_on() -> bool:
-    """``_edits.is_area_on``, from the environment alone: coding memory on, and the
-    edits area not switched off. A test holds the two together."""
-    memory = os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower()
-    area = os.environ.get("COGNEE_CODING_EDITS", "").strip().lower()
-    return memory in _ON and area not in _OFF
-
-
 def main() -> None:
     if os.environ.get(OBSERVER_CHILD_ENV, "").strip():
         return  # inside the process that serves the local server's own LLM calls
-    if not is_area_on():
+    import _edit_area
+
+    if not _edit_area.is_area_on():
         return
     try:
         payload = json.loads(sys.stdin.read() or "{}")
