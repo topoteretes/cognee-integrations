@@ -253,7 +253,8 @@ def _decide_memory(intent, payload: dict, session_id: str, deadline: float):
     if answer.late:
         _log("passed", reason="late", tool=tool)
         return Addition(line=answer.line) if answer.line else None
-    record.record_handled_target(session_id, context, key)
+    if not record.record_handled_target(session_id, context, key):
+        return None  # another hook of this context got the same answer a moment ago
     added = _format_memory(query, answer.value, cognee_session)
     hits = added.count("\n- ") if added else 0
     _log("passed", reason="memory", tool=tool, memory_hits=hits)
@@ -271,12 +272,41 @@ def _seconds_left(deadline: float) -> float:
     return max(deadline - time.monotonic(), 0.0)
 
 
-def _find_checkout(cwd: str) -> str:
-    """The checkout that contains ``cwd``, in the one form paths have here."""
-    from _project_identity import identify_project_and_checkout
+def _run_git(folder: str, deadline: float, *args: str) -> str:
+    """git's output for ``args`` in ``folder``, within what is left of the hook's limit.
+
+    Raises OSError when git fails or does not answer in that time: the caller then
+    takes the cautious side.
+    """
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            ["git", "-C", folder, *args],
+            capture_output=True,
+            text=True,
+            timeout=max(_seconds_left(deadline), 0.05),
+        )
+    except subprocess.SubprocessError as exc:
+        raise OSError(str(exc)[:200]) from exc
+    if done.returncode:
+        raise OSError(done.stderr.strip()[:200])
+    return done.stdout
+
+
+def _find_checkout(cwd: str, deadline: float) -> str:
+    """The checkout that contains ``cwd``, in the one form paths have here.
+
+    The folder itself outside git, or when git does not answer in time.
+    """
     from _read_intent import resolve_path
 
-    return resolve_path(identify_project_and_checkout(cwd or os.getcwd())["checkout"], cwd)
+    folder = cwd or os.getcwd()
+    try:
+        root = _run_git(folder, deadline, "rev-parse", "--show-toplevel").strip()
+    except OSError:
+        root = ""
+    return resolve_path(root or folder, folder)
 
 
 def _name_command(payload: dict, programs: tuple, default: str) -> str:
@@ -292,36 +322,39 @@ def _name_command(payload: dict, programs: tuple, default: str) -> str:
     return "ls -R" if named[0] == "ls" else named[0]
 
 
-def _list_changed_files(checkout: str) -> list:
-    """What may differ from an index of ``checkout``: files git sees as changed or new,
-    and git's own log of the checkout's moves (a commit, a branch switch, a pull)."""
-    import subprocess
-
-    def git(*args):
-        done = subprocess.run(
-            ["git", "-C", checkout, *args], capture_output=True, text=True, timeout=2
-        )
-        if done.returncode:
-            raise OSError(done.stderr.strip()[:200])
-        return done.stdout
-
-    listed = git("ls-files", "--modified", "--others", "--exclude-standard", "-z").split("\0")
-    moves = git("rev-parse", "--git-path", "logs/HEAD").strip()
+def _list_changed_files(checkout: str, deadline: float) -> list:
+    """What may differ from an index of ``checkout``: files git sees as changed, deleted
+    or new, and git's own log of the checkout's moves (a commit, a branch switch, a pull)."""
+    listed = _run_git(
+        checkout, deadline, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
+    ).split("\0")
+    moves = _run_git(checkout, deadline, "rev-parse", "--git-path", "logs/HEAD").strip()
     return [os.path.join(checkout, name) for name in (*listed, moves) if name]
 
 
-def _has_changed_since(checkout: str, indexed_at: float, path: str = "") -> bool:
+def _read_change_time(path: str) -> int:
+    """When ``path`` last changed, to the second. For a file that is gone, when its
+    folder last changed: deleting a file changes the folder it was in."""
+    while not os.path.lexists(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return int(os.stat(path).st_mtime)
+
+
+def _has_changed_since(checkout: str, indexed_at: float, path: str, deadline: float) -> bool:
     """Whether ``path``, or without it anything in ``checkout``, is newer than the index.
 
-    True also when that cannot be told (no index time, no git): an answer that may
-    describe older code is not given in place of the call.
+    True also when that cannot be told (no index time, no git, git too slow): an
+    answer that may describe older code is not given in place of the call.
     """
     if not indexed_at:
         return True
     try:
-        paths = [path] if path else _list_changed_files(checkout)
+        paths = [path] if path else _list_changed_files(checkout, deadline)
         # enola dates its index to the second: a change in that second counts as later.
-        return any(int(os.stat(each).st_mtime) >= int(indexed_at) for each in paths)
+        return any(_read_change_time(each) >= int(indexed_at) for each in paths)
     except (OSError, ValueError):
         return True
 
@@ -345,7 +378,8 @@ def _refuse_with_index_answer(payload: dict, session_id: str, checkout: str, rul
 
     agent_id = str(payload.get("agent_id") or "")
     prompt_id = str(payload.get("prompt_id") or "")
-    late_lines = []
+    context = record.context_name(agent_id)
+    late_lines, unanswered = [], []
 
     def ask(tool: str, arguments: dict):
         answer = _enola.ask_enola(
@@ -360,6 +394,8 @@ def _refuse_with_index_answer(payload: dict, session_id: str, checkout: str, rul
         )
         if answer.line:
             late_lines.append(answer.line)
+        if not answer.available:
+            unanswered.append(tool)
         return answer
 
     tool = str(payload.get("tool_name") or "")
@@ -367,15 +403,19 @@ def _refuse_with_index_answer(payload: dict, session_id: str, checkout: str, rul
     if not receipt.available or receipt.is_error:
         return Addition(line=late_lines[0]) if late_lines else None
     indexed_at = _enola.parse_snapshot_time(receipt.text)
-    if _has_changed_since(checkout, indexed_at, rule.get("file", "")):
+    if _has_changed_since(checkout, indexed_at, rule.get("file", ""), rule["deadline"]):
         # Ask for a new index, so that a later call can be answered from it.
         _enola.request_enola_refresh(checkout)
         _log("passed", reason="stale_index", tool=tool, target=rule["target"])
         return None
     found = build(ask)
     if found is None:
+        if not unanswered:
+            # enola answered, and has nothing to put in place of this call (a name it
+            # does not know, or knows in several places): it is not asked again here.
+            record.record_handled_target(session_id, context, rule["key"])
         return Addition(line=late_lines[0]) if late_lines else None
-    if not _claim_refusal(session_id, record.context_name(agent_id), rule["key"]):
+    if not _claim_refusal(session_id, context, rule["key"]):
         return None
     _log("refused", rule=rule["name"], tool=tool, target=rule["target"])
     shown = _turn_lines.admit_chat_line(
@@ -400,7 +440,7 @@ def _decide_large_file(intent: FileRead, payload: dict, session_id: str, deadlin
     key = "map:" + intent.path
     if stamp is None or stamp["size"] < LARGE_FILE_BYTES or _was_handled(payload, session_id, key):
         return None
-    checkout = _find_checkout(str(payload.get("cwd") or ""))
+    checkout = _find_checkout(str(payload.get("cwd") or ""), deadline)
     rel_path = Path(os.path.relpath(intent.path, checkout)).as_posix()
     if rel_path.startswith(".."):
         return None  # outside the checkout: not in its index
@@ -427,7 +467,7 @@ def _decide_name_search(intent: Search, payload: dict, session_id: str, deadline
     """Rule 3: a search of the whole checkout for a name enola knows in one place."""
     import _read_answers
 
-    checkout = _find_checkout(str(payload.get("cwd") or ""))
+    checkout = _find_checkout(str(payload.get("cwd") or ""), deadline)
     if intent.path != checkout:
         return None
     name = intent.literal_name
@@ -445,7 +485,7 @@ def _decide_name_search(intent: Search, payload: dict, session_id: str, deadline
         session_id,
         checkout,
         rule,
-        lambda ask: _read_answers.answer_name_search(ask, name, program),
+        lambda ask: _read_answers.answer_name_search(ask, name, program, checkout),
     )
 
 
@@ -455,7 +495,7 @@ def _decide_layout(intent: Layout, payload: dict, session_id: str, deadline: flo
 
     if _was_handled(payload, session_id, "layout"):
         return None
-    checkout = _find_checkout(str(payload.get("cwd") or ""))
+    checkout = _find_checkout(str(payload.get("cwd") or ""), deadline)
     if intent.path != checkout:
         return None
     command = _name_command(payload, ("ls", "find", "tree"), "the full listing")
@@ -480,7 +520,7 @@ def _decide_search(intent: Search, payload: dict, session_id: str, deadline: flo
     """A search: the code index's answer for a name it knows, else what memory holds."""
     if intent.literal_name and intent.whole_tree:
         if _was_handled(payload, session_id, "search:" + intent.literal_name):
-            return None  # answered once from the index: the repeated search goes through
+            return None  # the index was asked about this name before: the search goes through
         answered = _decide_name_search(intent, payload, session_id, deadline)
         if answered is not None:
             return answered

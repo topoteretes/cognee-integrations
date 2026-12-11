@@ -62,8 +62,13 @@ def _fit(lines: list, limit: int, what: str) -> list:
 # ---------------------------------------------------------------------------
 
 
-def _locate_uses(ask, used_by: tuple) -> list:
-    """``(file, line, name)`` for each use; line 0 for a file that uses the name as a whole."""
+def _locate_uses(ask, used_by: tuple, checkout: str) -> list:
+    """``(file, line, name)`` for each use.
+
+    Line 0 for a file that uses the name as a whole (enola names a test file so). The
+    file is ``""`` for a symbol ``locate`` did not place: its name looks like a path
+    (``app/queue.UploadQueue.drain``) but is not one.
+    """
     listed = list(used_by[:MAX_USES])
     located = {}
     if listed:
@@ -72,12 +77,13 @@ def _locate_uses(ask, used_by: tuple) -> list:
             located = _enola.parse_locations(answer.text)
     uses = []
     for name in listed:
-        file, line = located.get(name, (name if "/" in name or "." in name else "", 0))
+        is_file = name not in located and os.path.isfile(os.path.join(checkout, name))
+        file, line = located.get(name, (name if is_file else "", 0))
         uses.append((file, line, name))
     return uses
 
 
-def answer_name_search(ask, name: str, program: str):
+def answer_name_search(ask, name: str, program: str, checkout: str):
     """The definition of ``name`` and its uses, when enola knows it in exactly one place."""
     answer = ask("explore", {"focus": name})
     if not answer.available or answer.is_error:
@@ -86,9 +92,12 @@ def answer_name_search(ask, name: str, program: str):
     if len(definitions) != 1:
         return None  # unknown here, or defined in several places: a text search is the better tool
     definition = definitions[0]
-    uses = _locate_uses(ask, definition.used_by)
+    uses = _locate_uses(ask, definition.used_by, checkout)
     total = len(definition.used_by)
     files = {file for file, _line, _name in uses if file}
+    # The number of files is given only when every use listed has its place.
+    all_placed = total == len(uses) and all(file for file, _line, _name in uses)
+    in_files = ", in {}".format(_count(len(files), "file")) if all_placed else ""
     where = "{}:{}".format(definition.file, definition.line)
     lines = [
         _messages.header("code index: " + name),
@@ -96,8 +105,8 @@ def answer_name_search(ask, name: str, program: str):
     ]
     if total:
         lines.append(
-            "It is used in {}, in {}. Each line is where the code that uses it starts, "
-            "not the line of the call:".format(_count(total, "place"), _count(len(files), "file"))
+            "It is used in {}{}. Each line is where the code that uses it starts, "
+            "not the line of the call:".format(_count(total, "place"), in_files)
         )
         for file, line, used_by in uses:
             at = "{}:{}".format(file, line) if line else file or "(place not known)"
@@ -110,11 +119,11 @@ def answer_name_search(ask, name: str, program: str):
         "This comes from the code index and covers uses in code, not mentions in comments, "
         "strings or documents. If you need those, repeat the search and it goes through."
     )
-    summary = "defined in {}:{}, {} in {}".format(
+    summary = "defined in {}:{}, {}{}".format(
         os.path.basename(definition.file),
         definition.line,
         _count(total, "use"),
-        _count(len(files), "file"),
+        in_files.replace(", in", " in"),
     )
     line = _messages.line("answered {} {} from the code index: {}".format(program, name, summary))
     return IndexAnswer("\n".join(lines), line)

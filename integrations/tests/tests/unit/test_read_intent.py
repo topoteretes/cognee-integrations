@@ -64,6 +64,10 @@ SEARCHES = {
     "rg -e send_batch": ("send_batch", ".", "send_batch", True),
     "rg --regexp send_batch": ("send_batch", ".", "send_batch", True),
     "rg --regexp=send_batch -n": ("send_batch", ".", "send_batch", True),
+    # grep's --color takes no next word: "send_batch" is the pattern, "src" the folder.
+    "grep -rn --color send_batch src": ("send_batch", "src", "send_batch", False),
+    "grep -rn --color=never send_batch .": ("send_batch", ".", "send_batch", True),
+    "rg --color never send_batch": ("send_batch", ".", "send_batch", True),
     "grep -rnm5 send_batch .": ("send_batch", ".", "send_batch", True),
     # Without its case, a name is not the name the index knows.
     "rg -i send_batch": ("send_batch", ".", "", True),
@@ -130,6 +134,7 @@ def test_a_leading_cd_sets_the_folder_of_the_read(intent, cwd):
         "git status",
         "pytest -q",
         "ls -la",
+        "ls -Rd .",
         "echo cat queue.py",
         # more than one command, or output that goes elsewhere
         "cat queue.py && echo done",
@@ -178,6 +183,11 @@ def test_a_leading_cd_sets_the_folder_of_the_read(intent, cwd):
         "rg -o send_batch",
         "rg --files",
         "rg -e send -e receive",
+        # letters that mean something else in rg than in grep
+        "rg -r new_name old_name",  # --replace
+        "rg -E utf8 send_batch",  # --encoding
+        "rg -R send_batch",
+        "grep -rS send_batch .",
         "grep send_batch",
         # files whose content must not be handled
         "cat .env",
@@ -209,13 +219,21 @@ def test_the_read_tool_is_a_file_read_with_the_lines_it_asks_for(intent, cwd):
 
 def test_the_grep_and_glob_tools(intent, cwd):
     classify = intent.classify_read_intent
-    whole = classify("Grep", {"pattern": "send_batch"}, cwd)
-    assert whole == intent.Search("send_batch", cwd, "send_batch", True)
-    assert not classify("Grep", {"pattern": "send_batch", "glob": "*.py"}, cwd).whole_tree
-    assert not classify("Grep", {"pattern": "send_batch", "path": "src"}, cwd).whole_tree
-    assert classify("Grep", {"pattern": "send_batch", "-i": True}, cwd).literal_name == ""
-    for changed in ({"output_mode": "count"}, {"-A": 3}, {"multiline": True}):
-        assert classify("Grep", {"pattern": "send_batch", **changed}, cwd) is None
+    lines = {"pattern": "send_batch", "output_mode": "content"}
+    assert classify("Grep", lines, cwd) == intent.Search("send_batch", cwd, "send_batch", True)
+    assert not classify("Grep", {**lines, "glob": "*.py"}, cwd).whole_tree
+    assert not classify("Grep", {**lines, "path": "src"}, cwd).whole_tree
+    assert classify("Grep", {**lines, "-i": True}, cwd).literal_name == ""
+    # The tool's default lists the files that match, as grep -l does: another question,
+    # like a count, lines of context or a search across lines.
+    for other in (
+        {"pattern": "send_batch"},
+        {"pattern": "send_batch", "output_mode": "files_with_matches"},
+        {"pattern": "send_batch", "output_mode": "count"},
+        {**lines, "-A": 3},
+        {**lines, "multiline": True},
+    ):
+        assert classify("Grep", other, cwd) is None
 
     assert classify("Glob", {"pattern": "**/*"}, cwd) == intent.Layout(cwd)
     assert classify("Glob", {"pattern": "**/*.py"}, cwd) is None

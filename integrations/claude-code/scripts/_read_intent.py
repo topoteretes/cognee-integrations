@@ -73,41 +73,44 @@ _NOT_TEXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", "
 _EXPANDED = set("*?[]{}$")
 _HEAD_DEFAULT = 10
 
-# Search flags that leave the question unchanged. Any other flag, such as -c, -l, -v
-# or -A, changes what the search returns, and the call is not classified.
-_SEARCH_PLAIN = set("rRnHhIsEFPw")
-_SEARCH_PLAIN_LONG = {
-    "--recursive",
-    "--line-number",
-    "--with-filename",
-    "--no-filename",
-    "--no-heading",
-    "--heading",
-    "--hidden",
-    "--no-messages",
-    "--word-regexp",
-    "--fixed-strings",
-    "--extended-regexp",
-    "--no-ignore",
+# What a search flag does to the question, per program: the same letter can mean two
+# things (``-r`` is "recursive" in grep and "replace" in rg). A flag that is in neither
+# table, such as -c, -l, -v or -A, changes what the search returns or is not known
+# here, and the call is not classified.
+PLAIN = "plain"  # leaves the question unchanged
+VALUE = "value"  # takes a value, which only cuts or colours the output
+OPTIONAL = "optional"  # may carry a value after "=", never as the next word
+NARROWING = "narrowing"  # takes a value that narrows the search to some files
+ANY_CASE = "any case"  # matches without the case of the pattern
+PATTERN = "pattern"  # takes the pattern as its value
+RECURSIVE = "recursive"  # searches the folders it is given
+
+GREP_FLAGS = {
+    **dict.fromkeys(("n", "H", "h", "I", "s", "E", "F", "P", "w"), PLAIN),
+    **dict.fromkeys(("--line-number", "--with-filename", "--no-filename"), PLAIN),
+    **dict.fromkeys(("--no-messages", "--word-regexp", "--fixed-strings"), PLAIN),
+    **dict.fromkeys(("--extended-regexp", "--perl-regexp"), PLAIN),
+    **dict.fromkeys(("r", "R", "--recursive"), RECURSIVE),
+    **dict.fromkeys(("i", "--ignore-case"), ANY_CASE),
+    **dict.fromkeys(("e", "--regexp"), PATTERN),
+    **dict.fromkeys(("m", "--max-count"), VALUE),
+    **dict.fromkeys(("--color", "--colour"), OPTIONAL),
+    **dict.fromkeys(("--include", "--exclude", "--exclude-dir"), NARROWING),
 }
-#: Flags that match without the case of the pattern.
-_SEARCH_ANY_CASE = {"i", "S", "--ignore-case", "--smart-case"}
-#: Flags that narrow the search to some files; each takes a value.
-_SEARCH_NARROWING = {"g", "t", "T", "--glob", "--type", "--type-not", "--include", "--exclude"}
-_SEARCH_NARROWING |= {"--exclude-dir", "--iglob"}
-#: Flags that only cut the output or colour it; each takes a value.
-_SEARCH_VALUE = {"m", "--max-count", "--color", "--colour", "--max-depth", "--max-columns"}
-#: The flags that name the pattern; each takes a value.
-_SEARCH_PATTERN = {"e", "--regexp"}
-_SEARCH_RECURSIVE = {"r", "R", "--recursive"}
-_SEARCH_KNOWN = (
-    _SEARCH_PLAIN
-    | _SEARCH_PLAIN_LONG
-    | _SEARCH_ANY_CASE
-    | _SEARCH_NARROWING
-    | _SEARCH_VALUE
-    | _SEARCH_PATTERN
-)
+RG_FLAGS = {
+    **dict.fromkeys(("n", "N", "H", "I", "s", "F", "P", "w"), PLAIN),
+    **dict.fromkeys(("--line-number", "--with-filename", "--no-filename"), PLAIN),
+    **dict.fromkeys(("--no-heading", "--heading", "--hidden", "--no-messages"), PLAIN),
+    **dict.fromkeys(("--word-regexp", "--fixed-strings", "--no-ignore"), PLAIN),
+    **dict.fromkeys(("--case-sensitive",), PLAIN),
+    **dict.fromkeys(("i", "S", "--ignore-case", "--smart-case"), ANY_CASE),
+    **dict.fromkeys(("e", "--regexp"), PATTERN),
+    **dict.fromkeys(("m", "--max-count", "--max-columns", "--color", "--colour"), VALUE),
+    **dict.fromkeys(("g", "t", "T", "--glob", "--iglob", "--type", "--type-not"), NARROWING),
+    **dict.fromkeys(("--max-depth",), NARROWING),
+}
+SEARCH_FLAGS = {"grep": GREP_FLAGS, "egrep": GREP_FLAGS, "fgrep": GREP_FLAGS, "rg": RG_FLAGS}
+_TAKES_VALUE = (VALUE, NARROWING, PATTERN)
 
 
 def resolve_path(path: str, cwd: str) -> str:
@@ -169,7 +172,9 @@ def _from_read_tool(tool_input: dict, cwd: str):
 
 
 def _from_grep_tool(tool_input: dict, cwd: str):
-    if tool_input.get("output_mode") == "count" or tool_input.get("multiline"):
+    # Only a search for the matching lines, as with grep in Bash, where -l and -c are
+    # other questions. The tool's default mode lists files (``files_with_matches``).
+    if tool_input.get("output_mode") != "content" or tool_input.get("multiline"):
         return None
     if any(tool_input.get(key) for key in ("-A", "-B", "-C", "context")):
         return None
@@ -284,23 +289,20 @@ def _from_sed(words: list, cwd: str):
     return _file_read(words[2], cwd, first, last)
 
 
-def _takes_value(flag: str) -> bool:
-    return flag in _SEARCH_PATTERN or flag in _SEARCH_NARROWING or flag in _SEARCH_VALUE
-
-
-def _split_short_flags(letters: str) -> list:
+def _split_short_flags(letters: str, table: dict) -> list:
     """``rn`` is ``r`` and ``n``; in ``m5`` the letter that takes a value takes the rest."""
     for position, letter in enumerate(letters):
-        if _takes_value(letter):
+        if table.get(letter) in _TAKES_VALUE:
             before = [(flag, "") for flag in letters[:position]]
             return [*before, (letter, letters[position + 1 :])]
     return [(flag, "") for flag in letters]
 
 
-def _split_search_words(words: list):
+def _split_search_words(words: list, table: dict):
     """``(flags, others)`` of a search: each flag with its value, and the remaining words.
 
-    None when the last flag of a word needs a value and none follows.
+    ``table`` is the program's own (``GREP_FLAGS`` or ``RG_FLAGS``): it says which
+    flags take the next word as their value. None when such a flag is the last word.
     """
     flags, others, rest = [], [], list(words)
     while rest:
@@ -315,9 +317,9 @@ def _split_search_words(words: list):
             name, _, value = word.partition("=")
             group = [(name, value)]
         else:
-            group = _split_short_flags(word[1:])
+            group = _split_short_flags(word[1:], table)
         name, value = group[-1]
-        if _takes_value(name) and not value:
+        if table.get(name) in _TAKES_VALUE and not value:
             if not rest:
                 return None
             group[-1] = (name, rest.pop(0))
@@ -327,32 +329,32 @@ def _split_search_words(words: list):
 
 def _from_search(program: str, words: list, cwd: str):
     """``grep`` or ``rg``: the pattern, the paths, and whether a flag changes the question."""
-    split = _split_search_words(words)
+    table = SEARCH_FLAGS[program]
+    split = _split_search_words(words, table)
     if split is None:
         return None
     flags, paths = split
-    names = {name for name, _ in flags}
-    if not names <= _SEARCH_KNOWN:
+    meanings = [table.get(name) for name, _ in flags]
+    if None in meanings:
         return None  # a flag that changes what the search returns, or one not known here
-    patterns = [value for name, value in flags if name in _SEARCH_PATTERN]
+    patterns = [value for name, value in flags if table[name] == PATTERN]
     if not patterns and paths:
         patterns = [paths.pop(0)]
     if len(patterns) != 1:
         return None  # no pattern, or several: several patterns are several questions
-    recursive = program == "rg" or bool(names & _SEARCH_RECURSIVE)
+    recursive = program == "rg" or RECURSIVE in meanings
     if not recursive and not paths:
         return None  # grep without a file reads its input, which is not a file here
-    narrowed = (
-        not recursive or bool(names & _SEARCH_NARROWING) or not all(map(_is_plain_path, paths))
-    )
-    any_case = bool(names & _SEARCH_ANY_CASE)
-    return _search(patterns[0], paths, cwd, any_case=any_case, narrowed=narrowed)
+    narrowed = not recursive or NARROWING in meanings or not all(map(_is_plain_path, paths))
+    return _search(patterns[0], paths, cwd, any_case=ANY_CASE in meanings, narrowed=narrowed)
 
 
 def _from_ls(words: list, cwd: str):
     flags = "".join(word[1:] for word in words if word.startswith("-") and word[1:2] != "-")
     paths = [word for word in words if not word.startswith("-")]
-    if "R" not in flags or len(paths) > 1 or any(w.startswith("--") for w in words):
+    if "R" not in flags or "d" in flags or len(paths) > 1:
+        return None  # not recursive, or ``-d``: the folder itself, not what is in it
+    if any(word.startswith("--") for word in words):
         return None
     return _layout(paths, cwd)
 
@@ -423,7 +425,6 @@ _COMMANDS = {
     "find": _from_find,
     "git": _from_git,
 }
-_SEARCH_PROGRAMS = ("grep", "egrep", "fgrep", "rg")
 
 
 def _cut_by_pipes(intent, pipes: list):
@@ -465,7 +466,7 @@ def _from_bash(tool_input: dict, cwd: str):
     if not all(stages):
         return None
     program, arguments = stages[0][0], stages[0][1:]
-    if program in _SEARCH_PROGRAMS:
+    if program in SEARCH_FLAGS:
         intent = _from_search(program, arguments, cwd)
     elif program in _COMMANDS:
         intent = _COMMANDS[program](arguments, cwd)

@@ -139,6 +139,35 @@ def test_a_server_that_could_not_answer_is_left_alone_for_a_while(
 # --- reading enola's answers (recorded from enola 0.5.4) ----------------------------
 
 
+@pytest.fixture
+def answers(suite, isolated_modules):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the reads area is a Claude Code feature")
+    return isolated_modules(suite, "_read_answers")
+
+
+def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_path):
+    # When locate does not answer, a symbol's name still looks like a path
+    # (app/queue.UploadQueue.drain). It is not a file, and the number of files is not given.
+    enola = answers._enola
+
+    def ask(tool, arguments):
+        if tool == "locate":
+            return enola.EnolaAnswer()
+        found = recorded["explore:send_batch"]
+        return enola.EnolaAnswer(True, found["is_error"], found["text"])
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_queue.py").write_text("", encoding="utf-8")
+    answer = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
+    assert answer.line == (
+        "Cognee · answered grep send_batch from the code index: defined in queue.py:24, 5 uses"
+    )
+    assert "It is used in 5 places. Each line" in answer.text
+    assert "- (place not known) app/cli.main" in answer.text
+    assert "- tests/test_queue.py\n" in answer.text, "this one is a file of the checkout"
+
+
 @pytest.fixture(scope="module")
 def recorded():
     path = Path(__file__).resolve().parents[2] / "fixtures" / "enola_answers.json"
@@ -209,6 +238,23 @@ def test_the_overview_gives_modules_key_symbols_and_the_number_of_files(enola, r
     assert overview.modules == ("app",) and overview.files == 9
     assert len(overview.symbols) == 30
     assert overview.symbols[0] == enola.Symbol("app/cli.main", "function", 9, "app/cli.py")
+
+
+def test_one_malformed_entry_does_not_cost_the_others(enola):
+    text = json.dumps(
+        {
+            "names": [
+                "not an entry",
+                {"name": "app/cli.main", "match": "one", "symbols": [{"file": "app/cli.py"}]},
+                {
+                    "name": "app/worker.flush",
+                    "match": "one",
+                    "symbols": [{"file": "app/worker.py", "line": 13}],
+                },
+            ]
+        }
+    )
+    assert enola.parse_locations(text) == {"app/worker.flush": ("app/worker.py", 13)}
 
 
 @pytest.mark.parametrize("text", ["", "not what enola says", "{}", "## \n- Line: x"])

@@ -279,7 +279,9 @@ def parse_locations(text: str) -> dict:
         return {}
     found = {}
     for entry in names:
-        symbols = entry.get("symbols") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        symbols = entry.get("symbols")
         if entry.get("match") == "one" and symbols:
             try:
                 found[str(entry["name"])] = (str(symbols[0]["file"]), int(symbols[0]["line"]))

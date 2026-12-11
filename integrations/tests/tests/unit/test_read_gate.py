@@ -472,6 +472,9 @@ def indexed(repo, mock_server):
     answers["explore:uploader.py"] = answers["explore:app/uploader.py"]
     mock_server.set_enola_answers(answers)
     (repo / "uploader.py").write_text("x = 1\n" * 8000, encoding="utf-8")  # 48 KB
+    # The file enola names as a use of send_batch: a file is told from a symbol by being there.
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_queue.py").write_text("", encoding="utf-8")
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "first"]):
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
         subprocess.run(git, cwd=repo, check=True, capture_output=True)
@@ -568,6 +571,44 @@ def test_an_index_older_than_the_code_answers_nothing(session, indexed, repo, cl
     assert reasons.count("stale_index") == 3
     refreshes = [c for c in indexed.calls if c["path"] == "/api/v1/enola/refresh"]
     assert len(refreshes) == 3
+
+
+def test_a_deleted_file_does_not_switch_the_index_off(session, indexed, repo, claude, temp_home):
+    # git lists a file deleted and not committed as modified, and it cannot be dated:
+    # the folder it was in can. A deletion older than the index changes nothing.
+    session.service_url = indexed.url
+    (repo / "notes.py").unlink()
+    old = time.time() - 3600
+    os.utime(repo, (old, old))
+    assert _refused(_search(session, "grep -rn send_batch .", indexed.url))
+    assert _gate_events(claude, temp_home, "passed") == []
+    # A deletion after the index was built is a change like any other.
+    (repo / "queue.py").unlink()
+    os.utime(repo, (time.time() + 5, time.time() + 5))
+    assert _search(session, "ls -R", indexed.url) == {}
+    assert [d["reason"] for d in _gate_events(claude, temp_home, "passed")] == ["stale_index"]
+
+
+def test_a_name_enola_does_not_settle_is_asked_about_once(session, indexed):
+    # "run" is defined twice: enola's answer is a definite no, and stays one.
+    def explores() -> int:
+        return sum(
+            call["path"] == "/api/v1/enola/call" and call["json"]["tool"] == "explore"
+            for call in indexed.calls
+        )
+
+    for _ in range(3):
+        assert not _refused(_search(session, "rg run", indexed.url))
+    assert explores() == 1
+
+
+def test_git_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
+    # A slow `git ls-files` on a large checkout must not add its own seconds to the
+    # 2 s the hook has: out of time, the index counts as older and the call goes through.
+    gate = isolated_modules(claude, "_read_gate")
+    out_of_time = time.monotonic() - 1
+    assert gate._has_changed_since(str(repo), time.time() + 60, "", out_of_time)
+    assert gate._find_checkout(str(repo), out_of_time) == str(repo)
 
 
 def test_a_file_written_after_the_index_was_built_stops_its_answers(session, indexed, repo):
