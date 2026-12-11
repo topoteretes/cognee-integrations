@@ -8,6 +8,7 @@ before the next one.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from utils.hooklog import hook_events
@@ -341,3 +342,18 @@ def test_the_switch_also_turns_the_memory_off(session, mock_server):
     mock_server.set_recall_results(HITS)
     off = _search(session, "rg send_batch", mock_server.url, COGNEE_CODING_READS="false")
     assert off == {} and mock_server.calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in interpreter is a shell script")
+def test_a_search_is_looked_up_where_the_plugin_has_its_own_python(session, mock_server, temp_home):
+    # In local mode the plugin has a Python of its own, and a hook that loads the
+    # plugin's common module starts again under it. This hook has read its input by
+    # then, and a second start would find none: it must look memory up as it is.
+    started = temp_home / "started-again"
+    python = temp_home / ".cognee-plugin" / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f"#!/bin/sh\ntouch '{started}'\n", encoding="utf-8")
+    python.chmod(0o755)
+    mock_server.set_recall_results(HITS)
+    output = _search(session, "rg send_batch", mock_server.url, COGNEE_PLUGIN_IN_VENV="")
+    assert HEADER in str(output) and not started.exists()

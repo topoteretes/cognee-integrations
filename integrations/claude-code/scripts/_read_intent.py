@@ -97,6 +97,17 @@ _SEARCH_NARROWING = {"g", "t", "T", "--glob", "--type", "--type-not", "--include
 _SEARCH_NARROWING |= {"--exclude-dir", "--iglob"}
 #: Flags that only cut the output or colour it; each takes a value.
 _SEARCH_VALUE = {"m", "--max-count", "--color", "--colour", "--max-depth", "--max-columns"}
+#: The flags that name the pattern; each takes a value.
+_SEARCH_PATTERN = {"e", "--regexp"}
+_SEARCH_RECURSIVE = {"r", "R", "--recursive"}
+_SEARCH_KNOWN = (
+    _SEARCH_PLAIN
+    | _SEARCH_PLAIN_LONG
+    | _SEARCH_ANY_CASE
+    | _SEARCH_NARROWING
+    | _SEARCH_VALUE
+    | _SEARCH_PATTERN
+)
 
 
 def resolve_path(path: str, cwd: str) -> str:
@@ -196,31 +207,42 @@ def _split_command(command: str):
         return None
 
 
-def _line_count(words: list):
-    """The N of ``head``/``tail`` options (``-n N``, ``-nN``, ``-N``), and the other words.
+def _read_line_option(word: str, following: str):
+    """One ``head``/``tail`` word as ``(value, words used)``.
 
-    N is 0 when the options do not give a plain count, and None for an option that
-    is not about lines.
+    ``-n 40``, ``-n40``, ``--lines=40`` and ``-40`` all give ``"40"``. The value is None
+    for an option that is not about lines (``-c``, ``-f``), and no word is used when
+    ``word`` is not an option.
+    """
+    if word in ("-n", "--lines"):
+        return following, 2
+    if word.startswith("--lines="):
+        return word[len("--lines=") :], 1
+    if word.startswith("-n"):
+        return word[2:], 1
+    if word.startswith("-") and _COUNT.match(word[1:]):
+        return word[1:], 1
+    if word.startswith("-") and len(word) > 1:
+        return None, 1
+    return None, 0
+
+
+def _line_count(words: list):
+    """The N of ``head``/``tail`` options, and the other words.
+
+    N is 0 when the options do not give a plain count (``-n -5``), and None for an
+    option that is not about lines.
     """
     count, rest, index = _HEAD_DEFAULT, [], 0
     while index < len(words):
-        word = words[index]
-        index += 1
-        if word in ("-n", "--lines"):
-            value = words[index] if index < len(words) else ""
-            index += 1
-        elif word.startswith("--lines="):
-            value = word[len("--lines=") :]
-        elif word.startswith("-n"):
-            value = word[2:]
-        elif word.startswith("-") and len(word) > 1:
-            value = word[1:]
-            if not _COUNT.match(value):
-                return None, []
+        value, used = _read_line_option(words[index], "".join(words[index + 1 : index + 2]))
+        if not used:
+            rest.append(words[index])
+        elif value is None:
+            return None, []
         else:
-            rest.append(word)
-            continue
-        count = int(value) if _COUNT.match(value) else 0
+            count = int(value) if _COUNT.match(value) else 0
+        index += used or 1
     return count, rest
 
 
@@ -262,57 +284,69 @@ def _from_sed(words: list, cwd: str):
     return _file_read(words[2], cwd, first, last)
 
 
-def _from_search(program: str, words: list, cwd: str):
-    """``grep`` or ``rg``: the pattern, the paths, and whether a flag changes the question."""
-    patterns, plain, any_case, narrowed = [], [], False, False
-    recursive = program == "rg"
-    index = 0
-    while index < len(words):
-        word = words[index]
-        index += 1
+def _takes_value(flag: str) -> bool:
+    return flag in _SEARCH_PATTERN or flag in _SEARCH_NARROWING or flag in _SEARCH_VALUE
+
+
+def _split_short_flags(letters: str) -> list:
+    """``rn`` is ``r`` and ``n``; in ``m5`` the letter that takes a value takes the rest."""
+    for position, letter in enumerate(letters):
+        if _takes_value(letter):
+            before = [(flag, "") for flag in letters[:position]]
+            return [*before, (letter, letters[position + 1 :])]
+    return [(flag, "") for flag in letters]
+
+
+def _split_search_words(words: list):
+    """``(flags, others)`` of a search: each flag with its value, and the remaining words.
+
+    None when the last flag of a word needs a value and none follows.
+    """
+    flags, others, rest = [], [], list(words)
+    while rest:
+        word = rest.pop(0)
         if word == "--":
-            plain.extend(words[index:])
+            others += rest
             break
-        if not word.startswith("-") or word == "-":
-            plain.append(word)
+        if word == "-" or not word.startswith("-"):
+            others.append(word)
             continue
         if word.startswith("--"):
             name, _, value = word.partition("=")
-            flags = [name]
+            group = [(name, value)]
         else:
-            flags, value = list(word[1:]), ""
-        for position, flag in enumerate(flags):
-            takes_value = flag in _SEARCH_NARROWING or flag in _SEARCH_VALUE or flag == "e"
-            if takes_value and not value:
-                value = word[position + 2 :] if len(flag) == 1 else ""
-                if not value:
-                    if index >= len(words):
-                        return None
-                    value = words[index]
-                    index += 1
-            if flag in ("e", "--regexp"):
-                patterns.append(value)
-            elif flag in _SEARCH_NARROWING:
-                narrowed = True
-            elif flag in _SEARCH_ANY_CASE:
-                any_case = True
-            elif flag in ("r", "R", "--recursive"):
-                recursive = True
-            elif not (flag in _SEARCH_VALUE or flag in _SEARCH_PLAIN or flag in _SEARCH_PLAIN_LONG):
+            group = _split_short_flags(word[1:])
+        name, value = group[-1]
+        if _takes_value(name) and not value:
+            if not rest:
                 return None
-            if takes_value:
-                break
-    if not patterns:
-        if not plain:
-            return None
-        patterns.append(plain.pop(0))
+            group[-1] = (name, rest.pop(0))
+        flags += group
+    return flags, others
+
+
+def _from_search(program: str, words: list, cwd: str):
+    """``grep`` or ``rg``: the pattern, the paths, and whether a flag changes the question."""
+    split = _split_search_words(words)
+    if split is None:
+        return None
+    flags, paths = split
+    names = {name for name, _ in flags}
+    if not names <= _SEARCH_KNOWN:
+        return None  # a flag that changes what the search returns, or one not known here
+    patterns = [value for name, value in flags if name in _SEARCH_PATTERN]
+    if not patterns and paths:
+        patterns = [paths.pop(0)]
     if len(patterns) != 1:
-        return None  # several patterns are several questions
-    if not recursive and not plain:
+        return None  # no pattern, or several: several patterns are several questions
+    recursive = program == "rg" or bool(names & _SEARCH_RECURSIVE)
+    if not recursive and not paths:
         return None  # grep without a file reads its input, which is not a file here
-    if not recursive or not all(map(_is_plain_path, plain)):
-        narrowed = True
-    return _search(patterns[0], plain, cwd, any_case=any_case, narrowed=narrowed)
+    narrowed = (
+        not recursive or bool(names & _SEARCH_NARROWING) or not all(map(_is_plain_path, paths))
+    )
+    any_case = bool(names & _SEARCH_ANY_CASE)
+    return _search(patterns[0], paths, cwd, any_case=any_case, narrowed=narrowed)
 
 
 def _from_ls(words: list, cwd: str):

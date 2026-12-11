@@ -145,18 +145,12 @@ def _format_memory(query: str, results) -> str:
     return "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *hits])
 
 
-def _decide_memory(intent, payload: dict, session_id: str):
-    """Rule 5: what memory holds about a search text or a file, the first time it is asked."""
-    query = _memory_query(intent, str(payload.get("cwd") or ""))
-    if len(query) < MIN_MEMORY_QUERY:
-        return None
-    import _context_record as record
-
-    agent_id = str(payload.get("agent_id") or "")
-    context = record.context_name(agent_id)
-    key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
-    if record.was_target_handled(session_id, context, key):
-        return None
+def _ask_memory(query: str, payload: dict, session_id: str):
+    """``_server_wait``'s answer to a recall of ``query``, or None when memory is not asked."""
+    # ``_plugin_common`` starts the hook again under the plugin's own Python when it is
+    # loaded (local mode). This hook has read its input by now, and a second start
+    # would find none. The recall needs only the standard library, so it stays here.
+    os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
     import _server_wait
     from _plugin_common import (
         DEFINITIVE_FAILURE_STATES,
@@ -192,14 +186,49 @@ def _decide_memory(intent, payload: dict, session_id: str):
             timeout=_server_wait.wait_seconds(),
         )
 
-    answer = _server_wait.read_within_limit(
+    return _server_wait.read_within_limit(
         request,
         session_id=session_id,
         prompt_id=str(payload.get("prompt_id") or ""),
-        agent_id=agent_id,
+        agent_id=str(payload.get("agent_id") or ""),
         waited_for="Cognee memory",
         instead="this search went through unchanged",
     )
+
+
+def _admit_memory_line(query: str, hits: int, payload: dict, session_id: str) -> str:
+    """The user's line for memory added to a search, or ``""`` when the turn does not show it."""
+    import _messages
+    import _turn_lines
+
+    notes = "1 note" if hits == 1 else "{} notes".format(hits)
+    line = _messages.line(
+        "added {} from memory about {}".format(notes, _messages.shorten_quote(query))
+    )
+    return _turn_lines.admit_chat_line(
+        session_id,
+        str(payload.get("prompt_id") or ""),
+        "memory_added",
+        line,
+        agent_id=str(payload.get("agent_id") or ""),
+    )
+
+
+def _decide_memory(intent, payload: dict, session_id: str):
+    """Rule 5: what memory holds about a search text or a file, the first time it is asked."""
+    query = _memory_query(intent, str(payload.get("cwd") or ""))
+    if len(query) < MIN_MEMORY_QUERY:
+        return None
+    import _context_record as record
+
+    context = record.context_name(str(payload.get("agent_id") or ""))
+    key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
+    if record.was_target_handled(session_id, context, key):
+        return None
+    answer = _ask_memory(query, payload, session_id)
+    if answer is None:
+        return None
+    tool = str(payload.get("tool_name") or "")
     if answer.late:
         _log("passed", reason="late", tool=tool)
         return Addition(line=answer.line) if answer.line else None
@@ -209,18 +238,7 @@ def _decide_memory(intent, payload: dict, session_id: str):
     _log("passed", reason="memory", tool=tool, memory_hits=hits)
     if not added:
         return None
-    import _messages
-    import _turn_lines
-
-    line = _messages.line(
-        "added {} from memory about {}".format(
-            "1 note" if hits == 1 else "{} notes".format(hits), _messages.shorten_quote(query)
-        )
-    )
-    shown = _turn_lines.admit_chat_line(
-        session_id, str(payload.get("prompt_id") or ""), "memory_added", line, agent_id=agent_id
-    )
-    return Addition(context=added, line=shown)
+    return Addition(context=added, line=_admit_memory_line(query, hits, payload, session_id))
 
 
 def decide_read(payload: dict):

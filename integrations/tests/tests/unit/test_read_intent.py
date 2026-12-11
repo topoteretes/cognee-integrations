@@ -62,6 +62,9 @@ SEARCHES = {
     "rg send_batch": ("send_batch", ".", "send_batch", True),
     "rg -n -m5 send_batch": ("send_batch", ".", "send_batch", True),
     "rg -e send_batch": ("send_batch", ".", "send_batch", True),
+    "rg --regexp send_batch": ("send_batch", ".", "send_batch", True),
+    "rg --regexp=send_batch -n": ("send_batch", ".", "send_batch", True),
+    "grep -rnm5 send_batch .": ("send_batch", ".", "send_batch", True),
     # Without its case, a name is not the name the index knows.
     "rg -i send_batch": ("send_batch", ".", "", True),
     "rg -S send_batch": ("send_batch", ".", "", True),
