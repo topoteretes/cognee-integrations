@@ -1,10 +1,10 @@
-"""Check scripts: throwaway scripts Cognee's subagents run from ``.cognee/adhoc/``.
+"""Check scripts: throwaway scripts that test a change, run from ``.cognee/adhoc/``.
 
-The folder is kept out of git through ``info/exclude``. ``cognee-adhoc`` runs one
-script with a time limit, through a launcher at a fixed path: the plugin's own path
-changes with each version, and a permission rule names the exact command. Whether
-check scripts may run without a permission prompt is asked once per checkout, and
-the answer is remembered here.
+No part of the plugin writes one yet. The folder is kept out of git through
+``info/exclude``. ``cognee-adhoc`` runs one script with a time limit, through a
+launcher at a fixed path: the plugin's own path changes with each version, and a
+permission rule names the exact command. ``cognee-adhoc --allow`` adds the rules that
+let check scripts run without a permission prompt, and the answer is remembered here.
 """
 
 from __future__ import annotations
@@ -46,12 +46,20 @@ def git_root(cwd: str) -> str:
         return ""
 
 
-def is_tracked(root: str, script) -> bool:
-    """Whether git tracks ``script``: it came with the repository, so nobody here wrote it."""
+def is_tracked(root: str, script):
+    """Whether git tracks ``script``: it came with the repository, so nobody here wrote it.
+
+    None when ``root`` is in a git checkout and git cannot say (a damaged index, a
+    git that does not answer): the caller must not take that for "not tracked".
+    """
     try:
         return bool(_git(root, "ls-files", "--", str(script)))
     except (OSError, subprocess.SubprocessError):
-        return False  # not a git checkout: nothing came with a repository
+        pass
+    folder = Path(root).resolve()
+    if any((parent / ".git").exists() for parent in (folder, *folder.parents)):
+        return None
+    return False  # not a git checkout: nothing came with a repository
 
 
 def ensure_excluded(root: str, line: str = EXCLUDE_LINE) -> None:

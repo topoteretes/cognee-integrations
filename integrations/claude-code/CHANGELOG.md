@@ -43,11 +43,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `~/.cognee-plugin/claude-code/bin/cognee-adhoc`, which runs one script from that folder
   with a time limit (100 s by default, below the shell tool's 120 s), stops the script when
   it is stopped itself, and refuses a script that git tracks, since it
-  came with the repository. In the first session in a repository Claude asks
-  once whether check scripts may run without a permission prompt; a yes adds two allow
+  came with the repository, or when git cannot say. `cognee-adhoc --allow` adds two allow
   rules to the repository's `.claude/settings.local.json` (kept out of git when the plugin
-  creates it), a no is remembered. Nothing is
-  asked where nobody can answer. See "Check scripts" in the README.
+  creates it), so that check scripts run without a permission prompt. Nothing asks the
+  user about them yet: no part of the plugin writes a check script, and the question
+  comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier

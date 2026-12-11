@@ -3352,63 +3352,25 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
     return result
 
 
-_ADHOC_QUESTION = "Allow Cognee's check scripts to run without a prompt?"
+def _prepare_check_scripts(payload: dict | None = None) -> None:
+    """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``.
 
-
-def _apply_adhoc_offer(output: dict, payload: dict | None = None) -> dict:
-    """Coding memory: keep ``.cognee/adhoc/`` out of git, and ask once about its rules.
-
-    Check scripts are throwaway tests that Cognee's subagents run with
-    ``cognee-adhoc``. At every start the folder is excluded and the launcher is
-    pointed at this plugin version; the question is asked once per checkout, not
-    after a compaction, and never where nobody can answer.
+    A check script is a throwaway test run with ``cognee-adhoc``. At every start the
+    folder is excluded and the launcher is pointed at this plugin version. Nothing is
+    asked here: ``cognee-adhoc --allow`` adds the allow rules, and the question that
+    offers it comes with the first feature that writes a check script.
     """
-    import shlex
-
     import _adhoc
 
-    payload = payload or {}
-    cwd = str(payload.get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
-    entrypoint = str(os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
+    cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
     try:
         root = _adhoc.git_root(cwd)
         if not root:
-            return output
+            return
         _adhoc.ensure_excluded(root)
-        script = Path(__file__).resolve().parent / "cognee-adhoc.py"
-        command = shlex.quote(str(_adhoc.install_launcher(str(script))))
-        if _adhoc.decision(root) or payload.get("source") == "compact":
-            return output
-        if entrypoint in _HEADLESS_ENTRYPOINTS:
-            return output
+        _adhoc.install_launcher(str(Path(__file__).resolve().parent / "cognee-adhoc.py"))
     except Exception as exc:
-        hook_log("adhoc_offer_failed", {"error": str(exc)[:200]})
-        return output
-    settings = json.dumps(str(Path(root, ".claude", "settings.local.json")))
-    text = (
-        "Cognee check scripts: Cognee's subagents test changes with short throwaway "
-        f"scripts in .cognee/adhoc/ (kept out of git), run with `{command} <script>`. "
-        "Whether they may run without a permission prompt is the user's decision, so "
-        "ask them once: at the start of your reply to their first message, with "
-        "AskUserQuestion (single select), then carry on with what they asked. With no "
-        "AskUserQuestion tool, or nobody to answer, do not ask and do not mention it.\n"
-        f'Question: "{_ADHOC_QUESTION}" Say in it that this adds two allow rules to '
-        f"{settings}, so Claude and its subagents can write and run any script in "
-        ".cognee/adhoc/ without asking.\n"
-        "Options, and what each one means for you:\n"
-        f'- "Allow": run `{command} --allow`.\n'
-        f'- "Don\'t allow": run `{command} --decline`; check scripts then ask for '
-        "permission each time.\n"
-        "Both answers are remembered: do not ask twice."
-    )
-    hook_log("adhoc_offered", {"repo_root": root})
-    result = dict(output or {})
-    hso = dict(result.get("hookSpecificOutput") or {})
-    hso.setdefault("hookEventName", "SessionStart")
-    existing = str(hso.get("additionalContext") or "").strip()
-    hso["additionalContext"] = f"{existing}\n\n{text}" if existing else text
-    result["hookSpecificOutput"] = hso
-    return result
+        hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})
 
 
 def main():
@@ -3524,7 +3486,7 @@ def main():
     output = _apply_key_limit_warning(output)
     if coding:
         output = _coding_session_start(output, payload)
-        output = _apply_adhoc_offer(output, payload)
+        _prepare_check_scripts(payload)
     else:
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)

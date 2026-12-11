@@ -74,6 +74,24 @@ def test_a_script_that_came_with_the_repository_is_not_run(claude, run_hook, rep
     assert not (repo / "ran").exists()
 
 
+def test_a_script_is_not_run_when_git_cannot_say_whether_it_is_tracked(claude, run_hook, repo):
+    # With a damaged index git lists nothing. That is not "not tracked": the script
+    # may have come with the repository, which is the case the check is there for.
+    _script(repo, "shipped.py", "open('ran', 'w').close()\n")
+    subprocess.run(["git", "add", "-f", ".cognee/adhoc/shipped.py"], cwd=repo, check=True)
+    (repo / ".git" / "index").write_bytes(b"not an index")
+    result = run_hook(claude, "cognee-adhoc.py", "shipped.py", cwd=repo)
+    assert result.returncode == 2
+    assert "git could not say" in result.stderr
+    assert not (repo / "ran").exists()
+
+
+def test_a_folder_outside_git_still_runs_its_scripts(claude, run_hook, tmp_path):
+    folder = (tmp_path / "plain").resolve()
+    _script(folder, "probe.py", "import sys\nsys.exit(3)\n")
+    assert run_hook(claude, "cognee-adhoc.py", "probe.py", cwd=folder).returncode == 3
+
+
 def test_the_time_limit_stops_a_script(claude, run_hook, repo):
     _script(repo, "slow.py", "import time\ntime.sleep(30)\n")
     started = time.monotonic()
@@ -143,25 +161,17 @@ def test_allow_adds_the_two_rules_and_keeps_the_user_s_settings(claude, run_hook
     assert "settings.local.json" not in exclude
 
 
-def test_the_question_is_asked_once_and_never_where_nobody_can_answer(
-    claude, hook_module, monkeypatch, run_hook, repo, temp_home
+def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
+    claude, hook_module, monkeypatch, repo, temp_home
 ):
+    # No part of the plugin writes a check script yet, so nothing asks the user for the
+    # allow rules: the question comes with the first feature that writes one.
     start = hook_module(claude, "session-start.py")
     monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
-    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
-    payload = {"cwd": str(repo), "source": "startup"}
-
-    text = start._apply_adhoc_offer({}, payload)["hookSpecificOutput"]["additionalContext"]
+    assert start._prepare_check_scripts({"cwd": str(repo), "source": "startup"}) is None
     launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
-    assert start._ADHOC_QUESTION in text and f"{launcher} --allow" in text
     assert launcher.exists() and "cognee-adhoc.py" in launcher.read_text(encoding="utf-8")
     assert "/.cognee/adhoc/" in (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
-
-    assert start._apply_adhoc_offer({}, {**payload, "source": "compact"}) == {}
-    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-py")
-    assert start._apply_adhoc_offer({}, payload) == {}
-    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT")
-
-    assert run_hook(claude, "cognee-adhoc.py", "--decline", cwd=repo).returncode == 0
-    assert start._apply_adhoc_offer({}, payload) == {}
     assert not (repo / ".claude").exists()
+    source = (claude.scripts_dir / "session-start.py").read_text(encoding="utf-8")
+    assert "AskUserQuestion" not in source.split("def _prepare_check_scripts")[1].split("\ndef ")[0]
