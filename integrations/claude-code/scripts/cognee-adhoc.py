@@ -6,7 +6,8 @@ cognee-adhoc [--timeout SECONDS] <script> [args...]
     root: .py with the checkout's .venv Python when there is one, else this
     Python; .sh with bash. Stopped after SECONDS (COGNEE_ADHOC_TIMEOUT, default
     100); a stopped script exits 124. When this command is itself told to stop,
-    it stops the script first.
+    it stops the script first. A run a Claude Code session started is added to that
+    session's manifest (script, arguments, exit code, duration, turn), never its output.
 cognee-adhoc --allow | --decline
     The user's answer to the session-start question: add the allow rules to
     .claude/settings.local.json, or not. Either answer is remembered.
@@ -18,6 +19,8 @@ import os
 import signal
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import _adhoc
@@ -105,16 +108,28 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
         _adhoc.exclude_adhoc_from_git(root)
     except Exception:
         pass  # not a git checkout: nothing to exclude from
+    whose = _adhoc.take_announcement(root, script.name)
+    started, clock = datetime.now(timezone.utc).isoformat(timespec="seconds"), time.monotonic()
     process = subprocess.Popen(
         [*command, str(script), *args], cwd=root, start_new_session=os.name != "nt"
     )
     _stop_script_when_stopped(process)
     try:
-        return process.wait(timeout=timeout)
+        exit_code = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _stop(process)
         print(f"cognee-adhoc: {script.name} stopped after {timeout:g} s", file=sys.stderr)
-        return 124
+        exit_code = 124
+    # The session's manifest: which scripts ran in which turn, for whoever reruns them.
+    run_ = {
+        "script": script.relative_to(Path(root).resolve()).as_posix(),
+        "args": list(args),
+        "exit_code": exit_code,
+        "duration": round(time.monotonic() - clock, 3),
+        "started": started,
+    }
+    _adhoc.record_run(whose, run_)
+    return exit_code
 
 
 def apply_allow_answer(root: str, allow: bool) -> int:

@@ -137,3 +137,97 @@ def record_allow_decision(root: str, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     path.write_text(json.dumps({"root": root, "decision": value, "at": stamp}), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# The manifest of a session's runs (SDK-2026a)
+# ---------------------------------------------------------------------------
+
+#: How long after a hook announced a run ``cognee-adhoc`` takes it for its own.
+_ANNOUNCED_SECONDS = 120
+
+
+def manifest_path(session_id: str) -> Path:
+    """The session's record of its ``cognee-adhoc`` runs, one JSON object per line."""
+    from _injection_ledger import session_dir
+
+    return session_dir(session_id) / "adhoc-runs.jsonl"
+
+
+def _name_script_of_command(command: str) -> str:
+    """The script a Bash command runs with ``cognee-adhoc``, or "" when it runs none."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ""
+    for index, word in enumerate(words):
+        if os.path.basename(word) != launcher().name:
+            continue
+        rest = words[index + 1 :]
+        if rest[:1] == ["--timeout"]:
+            rest = rest[2:]
+        return os.path.basename(rest[0]) if rest and not rest[0].startswith("-") else ""
+    return ""
+
+
+def _find_announcement(root: str, script: str) -> Path:
+    digest = hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16]
+    name = "".join(c for c in script if c.isalnum() or c in "._-")
+    return _state_dir() / "adhoc" / "runs" / f"{digest}-{name}.json"
+
+
+def announce_run(payload: dict) -> None:
+    """PreToolUse ``Bash``: note whose run of a check script is about to start.
+
+    ``cognee-adhoc`` is started by a shell and cannot know the session, the turn or
+    the subagent that ran it. The hook before the command knows, and leaves them
+    where ``cognee-adhoc`` looks: by checkout and script name. Never raises.
+    """
+    try:
+        tool_input = payload.get("tool_input")
+        command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+        script = _name_script_of_command(command) if launcher().name in command else ""
+        session_id = str(payload.get("session_id") or "")
+        if not script or not session_id:
+            return
+        cwd = str(payload.get("cwd") or "")
+        whose = {
+            "session_id": session_id,
+            "prompt_id": str(payload.get("prompt_id") or ""),
+            "agent_id": str(payload.get("agent_id") or ""),
+            "at": datetime.now(timezone.utc).timestamp(),
+        }
+        path = _find_announcement(git_root(cwd) or cwd, script)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(whose), encoding="utf-8")
+    except Exception:
+        pass  # without the note the run is not in a manifest: it still runs
+
+
+def take_announcement(root: str, script: str) -> dict:
+    """Whose run this is, as a hook announced it a moment ago; {} when nobody did."""
+    path = _find_announcement(root, script)
+    try:
+        whose = json.loads(path.read_text(encoding="utf-8"))
+        path.unlink()
+        age = datetime.now(timezone.utc).timestamp() - float(whose["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return whose if 0 <= age <= _ANNOUNCED_SECONDS and whose.get("session_id") else {}
+
+
+def record_run(whose: dict, run: dict) -> None:
+    """Append one run to its session's manifest. The script's output is never kept."""
+    from _file_lock import file_lock
+
+    if not whose:
+        return  # run by hand, or with the plugin's hooks off: no session to record it in
+    try:
+        path = manifest_path(str(whose["session_id"]))
+        ids = {key: whose.get(key, "") for key in ("session_id", "prompt_id", "agent_id")}
+        with file_lock(path.with_name(path.name + ".lock"), timeout=2.0) as acquired:
+            if acquired:
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({**run, **ids}) + "\n")
+    except Exception:
+        pass  # the manifest is a record: it never costs a run its exit code

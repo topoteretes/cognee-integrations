@@ -176,3 +176,77 @@ def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
     assert not (repo / ".claude").exists()
     source = (claude.scripts_dir / "session-start.py").read_text(encoding="utf-8")
     assert "AskUserQuestion" not in source.split("def _prepare_check_scripts")[1].split("\ndef ")[0]
+
+
+# -- The manifest of a session's runs (SDK-2026a) ----------------------------------------------
+
+SESSION, PROMPT, AGENT = "session-adhoc-1", "prompt-0001", "ad83236d7eb2244bf"
+CODING = {"COGNEE_CODING_MEMORY": "true"}
+
+
+def _bash(claude, run_hook, repo, command: str, **more) -> None:
+    """The hook before a Bash command, as Claude Code runs it."""
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "tool_use_id": "toolu_0001",
+        **more,
+    }
+    result = run_hook(claude, "read-gate.py", stdin=payload, env=CODING, cwd=repo)
+    assert result.returncode == 0 and result.stdout.strip() == "", result.stderr
+
+
+def _manifest(claude, home) -> list:
+    path = state_dir(claude, home) / "sessions" / SESSION / "adhoc-runs.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_run_a_session_started_is_in_its_manifest_with_its_turn(
+    claude, run_hook, repo, temp_home
+):
+    _script(repo, "probe.py", "import sys\nprint('secret output')\nsys.exit(3)\n")
+    launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
+    _bash(claude, run_hook, repo, f"{launcher} --timeout 30 probe.py --fast", agent_id=AGENT)
+    result = run_hook(claude, "cognee-adhoc.py", "--timeout", "30", "probe.py", "--fast", cwd=repo)
+    assert result.returncode == 3
+    [run] = _manifest(claude, temp_home)
+    assert run["started"] and run["duration"] >= 0
+    assert {key: value for key, value in run.items() if key not in ("started", "duration")} == {
+        "script": ".cognee/adhoc/probe.py",
+        "args": ["--fast"],
+        "exit_code": 3,
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "agent_id": AGENT,
+    }
+    assert "secret output" not in json.dumps(run), "a script's output is never kept"
+    # The same script run again by hand, with no hook before it: its own run, in no manifest.
+    assert run_hook(claude, "cognee-adhoc.py", "probe.py", cwd=repo).returncode == 3
+    assert len(_manifest(claude, temp_home)) == 1
+
+
+def test_a_stopped_script_and_a_second_run_are_both_recorded(claude, run_hook, repo, temp_home):
+    _script(repo, "slow.py", "import time\ntime.sleep(30)\n")
+    _script(repo, "ok.sh", "exit 0\n")
+    _bash(claude, run_hook, repo, "cognee-adhoc --timeout 0.3 slow.py")
+    assert run_hook(claude, "cognee-adhoc.py", "--timeout", "0.3", "slow.py", cwd=repo).returncode
+    _bash(claude, run_hook, repo, "cd . && cognee-adhoc ok.sh")
+    assert run_hook(claude, "cognee-adhoc.py", "ok.sh", cwd=repo).returncode == 0
+    runs = _manifest(claude, temp_home)
+    assert [(run["script"], run["exit_code"]) for run in runs] == [
+        (".cognee/adhoc/slow.py", 124),
+        (".cognee/adhoc/ok.sh", 0),
+    ]
+
+
+def test_a_command_that_runs_no_check_script_announces_nothing(claude, run_hook, repo, temp_home):
+    for command in ("pytest -q", "echo cognee-adhoc", "cognee-adhoc --allow", "cat 'unclosed"):
+        _bash(claude, run_hook, repo, command)
+    announced = state_dir(claude, temp_home) / "adhoc" / "runs"
+    assert not announced.exists() or list(announced.iterdir()) == []
