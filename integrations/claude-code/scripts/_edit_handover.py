@@ -234,6 +234,37 @@ def write_request_after_own_change(payload: dict, path: str):
         return None
 
 
+def write_request_after_command(payload: dict) -> str:
+    """PostToolUse ``Bash``: the request for a check of the code other files use that
+    this turn's commands changed, or "". A command cannot be stopped before it runs,
+    so its change is Claude's own. Asked once per file per turn, and only for a change
+    that already has its verdict: most have none until the index catches up.
+    """
+    try:
+        import _hold
+
+        session_id, prompt_id = (
+            str(payload.get("session_id") or ""),
+            str(payload.get("prompt_id") or ""),
+        )
+        if name_handover_agent(payload.get("agent_type")) or not (session_id and prompt_id):
+            return ""
+        checkout = find_tracked_checkout(str(payload.get("cwd") or ""), session_id)
+        edits = _edit_record.read_turn_edits(session_id, prompt_id).get("edits") or []
+        shared = [e for e in edits if e.get("tool") == "Bash" and e.get("verdict") == "nontrivial"]
+        mine = [e for e in shared if _hold.hold(session_id, prompt_id, "check:" + str(e["path"]))]
+        if checkout is None or not mine:
+            return ""
+        changed = list(dict.fromkeys(name_file_in_checkout(checkout.root, e["path"]) for e in mine))
+        users = [user for e in mine for user in e.get("users") or [] if user not in changed]
+        unread = list_unread_callers(session_id, checkout.root, users)
+        item = "the change your last command made to {}".format(", ".join(changed))
+        return write_check_request(item, changed, unread)
+    except Exception as exc:
+        _log("failed", step="command", error=str(exc)[:200])
+        return ""
+
+
 def refuse_write_outside_adhoc(payload: dict):
     """PreToolUse of an edit tool inside the check subagent: a refusal for a write
     outside ``.cognee/adhoc/``, or None."""

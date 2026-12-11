@@ -52,14 +52,26 @@ def main() -> None:
             print(json.dumps(output))
         return
     import _edit_handover
+    import _edit_structure
 
+    # What the edits before this one did to the structure, now that the index has them.
+    finding = _edit_structure.collect_findings(payload)
     line = _edits.track_edit(payload)
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     path = str(tool_input.get("file_path") or "")
     # After a change Claude made itself to code other files use: ask for the check.
-    output = _edit_handover.write_request_after_own_change(payload, path) or {}
-    if line:
-        output["systemMessage"] = line  # Claude Code shows only this field
+    request = _edit_handover.write_request_after_own_change(payload, path) or {}
+    asked = (request.get("hookSpecificOutput") or {}).get("additionalContext", "")
+    context = "\n\n".join(text for text in (finding.context if finding else "", asked) if text)
+    lines = [text for text in (finding.line if finding else "", line) if text]
+    output = {}
+    if context:
+        output["hookSpecificOutput"] = {
+            "hookEventName": "PostToolUse",
+            "additionalContext": context,
+        }
+    if lines:
+        output["systemMessage"] = "\n".join(lines)  # Claude Code shows only this field
     if output:
         print(json.dumps(output))
 

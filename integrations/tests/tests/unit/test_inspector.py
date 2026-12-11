@@ -1641,6 +1641,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     coding_learning_run coding_learning_skipped
     returned rewritten
     turn_numbers
+    finding
     """.split()
 )
 
