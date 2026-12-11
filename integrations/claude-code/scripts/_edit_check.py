@@ -1,0 +1,198 @@
+"""Asking for a check of a change to shared code (SDK-2026b).
+
+After a change to code that other files use was made, the plugin tells Claude to
+start the check subagent, which tests the change. One request, asked at three
+moments, each by the hook that sees it:
+
+- the edit subagent returned (``build_check_request_after_edit_agent``);
+- Claude sent a stopped edit again and made the change itself
+  (``build_check_request_after_own_change``);
+- a command changed shared code, which could not be stopped
+  (``build_check_request_after_command``).
+
+The request names the files that changed and the **unread callers**: of the files
+that use the changed code, those no context of the session has opened, where a broken
+caller is least likely to have been noticed. Only the main conversation is asked: a
+subagent cannot start another one.
+
+The check subagent tests, it does not change the project. ``deny_write_outside_adhoc``
+refuses its edit tools outside ``.cognee/adhoc/``. That covers the edit tools only: a
+Bash command of its own can still write, so "never changes the project" is what its
+definition tells it, and this is the part of it a hook can hold.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import _edit_record
+from _edit_checkout import find_tracked_checkout, name_file_in_checkout
+from _edit_stop import (
+    CHECK_AGENT,
+    REPEATED,
+    build_check_hold_key,
+    build_hold_key,
+    find_handover_agent_name,
+)
+from _edit_verdict import NONTRIVIAL
+from _logfiles import append_event
+
+_HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
+#: How many unread callers a request names at most.
+MAX_UNREAD_CALLERS = 10
+_ITEM_CHARS = 600
+
+
+def _log(event: str, **detail) -> None:
+    append_event(_HOOK_LOG, "_edit_check", event, **detail)
+
+
+def list_unread_callers(session_id: str, root: str, users) -> list:
+    """Those of ``users`` no context of the session has opened, at most ``MAX_UNREAD_CALLERS``.
+
+    Opened means read, or edited: a file Claude has just rewritten is not one nobody
+    has looked at, even when it wrote it without reading it first. ``users`` are paths
+    relative to ``root``, in the order enola gave them; a file that no longer exists
+    is left out.
+    """
+    import _context_record
+
+    opened = set(_context_record.list_files_read_by_any_context(session_id))
+    opened |= {path for path, _content in _edit_record.list_recorded_contents(session_id)}
+    read = {os.path.realpath(path) for path in opened}
+    unread = []
+    for user in dict.fromkeys(str(each) for each in users):
+        path = os.path.realpath(os.path.join(root, user))
+        if path not in read and os.path.exists(path):
+            unread.append(user)
+    return unread[:MAX_UNREAD_CALLERS]
+
+
+def build_check_request_text(item: str, changed_files, unread_callers) -> str:
+    """What Claude is told when a change to shared code is finished: start the check.
+
+    ``item`` is what the change was for, in Claude's own words or the plugin's; the
+    files are relative to the checkout.
+    """
+    import _messages
+
+    lines = [
+        _messages.header("check this change before you go on"),
+        "The change for this item touched code other files use: {}".format(
+            item.strip() or "(no text)"
+        ),
+        "Start the `{}` subagent with the Agent tool. Give it:".format(CHECK_AGENT),
+        "- the item, word for word;",
+        "- the files that changed: {}.".format(", ".join(changed_files) or "(none recorded)"),
+    ]
+    if unread_callers:
+        lines.append(
+            "- these files, which use the changed code and which nobody has opened in "
+            "this session: {}.".format(", ".join(unread_callers))
+        )
+    lines.append("Wait for its answer, then fix each problem it proved or say why not.")
+    return "\n".join(lines)
+
+
+def _read_turn_of_main_conversation(payload: dict):
+    """``(session_id, prompt_id, edits of the turn)`` for a hook of the main
+    conversation, or None: only it can start the check subagent."""
+    session_id, prompt_id = (
+        str(payload.get("session_id") or ""),
+        str(payload.get("prompt_id") or ""),
+    )
+    if payload.get("agent_id") or not (session_id and prompt_id):
+        return None
+    edits = _edit_record.read_turn_edits(session_id, prompt_id).get("edits") or []
+    return session_id, prompt_id, edits
+
+
+def _build_check_request(payload: dict, session_id: str, edits: list, item: str) -> str:
+    """The request for a check of ``edits``, or "" when there is nothing to check.
+
+    ``item`` is what the change was for; a ``{}`` in it stands for the changed files.
+    """
+    checkout = find_tracked_checkout(str(payload.get("cwd") or ""), session_id)
+    if checkout is None or not edits:
+        return ""
+    names = [name_file_in_checkout(checkout.root, edit["path"]) for edit in edits]
+    changed = list(dict.fromkeys(names))
+    users = [user for edit in edits for user in edit.get("users") or [] if user not in changed]
+    unread = list_unread_callers(session_id, checkout.root, users)
+    return build_check_request_text(item.replace("{}", ", ".join(changed)), changed, unread)
+
+
+def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
+    """PostToolUse ``Agent``: the check of what the edit subagent that just returned
+    changed, or "" when it changed nothing."""
+    turn = _read_turn_of_main_conversation(payload)
+    if turn is None or not agent_id:
+        return ""
+    session_id, _prompt_id, edits = turn
+    agent_edits = [edit for edit in edits if edit.get("agent_id") == agent_id]
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    item = str(tool_input.get("prompt") or "")[:_ITEM_CHARS]
+    return _build_check_request(payload, session_id, agent_edits, item)
+
+
+def build_check_request_after_own_change(payload: dict, path: str) -> str:
+    """PostToolUse of an edit tool: the check of a change Claude made itself after the
+    edit was stopped, once per file per turn, or ""."""
+    import _hold
+
+    turn = _read_turn_of_main_conversation(payload)
+    if turn is None or not path:
+        return ""
+    session_id, prompt_id, edits = turn
+    if _hold.read_hold_outcome(session_id, prompt_id, build_hold_key(path)) != REPEATED:
+        return ""
+    if not _hold.hold(session_id, prompt_id, build_check_hold_key(path)):
+        return ""
+    own_edits = [edit for edit in edits if edit.get("path") == path]
+    return _build_check_request(payload, session_id, own_edits, "the change you just made to {}")
+
+
+def build_check_request_after_command(payload: dict) -> str:
+    """PostToolUse ``Bash``: the check of the code other files use that this turn's
+    commands changed, once per file per turn, or "". A command cannot be stopped
+    before it runs, so its change is Claude's own. Only a change that already has its
+    verdict is asked about: most have none until the index catches up.
+    """
+    import _hold
+
+    turn = _read_turn_of_main_conversation(payload)
+    if turn is None:
+        return ""
+    session_id, prompt_id, edits = turn
+    shared = [e for e in edits if e.get("tool") == "Bash" and e.get("verdict") == NONTRIVIAL]
+    asked_now = [
+        edit
+        for edit in shared
+        if not edit.get("agent_id")
+        and _hold.hold(session_id, prompt_id, build_check_hold_key(str(edit["path"])))
+    ]
+    item = "the change your last command made to {}"
+    return _build_check_request(payload, session_id, asked_now, item)
+
+
+def deny_write_outside_adhoc(payload: dict):
+    """PreToolUse of an edit tool inside the check subagent: the hook's output that
+    refuses a write outside ``.cognee/adhoc/``, or None."""
+    import _edits
+    from _read_intent import resolve_path
+
+    if find_handover_agent_name(payload.get("agent_type")) != CHECK_AGENT:
+        return None
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    named = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+    # Resolved first: a path that goes into the folder and out again is not in it.
+    if named and _edits.is_adhoc_path(resolve_path(named, str(payload.get("cwd") or ""))):
+        return None
+    reason = (
+        "Cognee · you check this change, you do not make it: write only check scripts "
+        "under .cognee/adhoc/. Report what has to change as a conclusion in your list."
+    )
+    _log("refused", agent=CHECK_AGENT, prompt_id=str(payload.get("prompt_id") or ""))
+    specific = {"permissionDecision": "deny", "permissionDecisionReason": reason}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", **specific}}

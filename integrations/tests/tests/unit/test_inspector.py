@@ -1546,69 +1546,68 @@ def test_failures_are_errors_and_routine_events_are_named_exactly(inspector):
 # them is a failure. Every other name in ``event_names.EVENT_NAMES`` is an error.
 REVIEWED_INFO_EVENTS = frozenset(
     """
-    agent_lifecycle_unsupported agent_register_result
-    agent_unregister_result agent_unregister_skipped_no_auth
-    agent_unregister_skipped_no_session_name already_running_for_parent
-    auto_improve_fired auto_improve_skipped_no_auth auto_improve_throttled
-    base_url_changed_mid_session bash_capture_decision boot_refused_server_present
-    bootstrap_complete bootstrap_owns_ready bootstrap_registered bootstrap_spawned
-    bootstrap_waiting_for_peer bridge_done bridge_skipped_no_auth bridge_target_switched
-    capture_spooled claude_context_cleared clear_context_skipped_stop_hook_active
+    agent_lifecycle_unsupported agent_register_result agent_unregister_result
+    agent_unregister_skipped_no_auth agent_unregister_skipped_no_session_name
+    already_running_for_parent auto_improve_fired auto_improve_skipped_no_auth
+    auto_improve_throttled base_url_changed_mid_session bash_capture_decision
+    boot_refused_server_present bootstrap_complete bootstrap_owns_ready
+    bootstrap_registered bootstrap_spawned bootstrap_waiting_for_peer bridge_done
+    bridge_skipped_no_auth bridge_target_switched capture_spooled classified
+    claude_context_cleared clear_context_skipped_stop_hook_active
     cloud_capture_delivered cloud_work_expired cloud_work_retry cloud_worker_idle_exit
-    code_autoindex code_index_offer_skipped code_index_offered code_lane_armed
-    code_reingest_skipped code_reingest_skipped_server code_reingest_submitted
-    code_reingest_unchanged coding_block_delivered coding_capture_no_session_key
-    coding_cooldown_improve coding_lessons_warmed coding_memory_server_unsupported
-    coding_server_mode_mismatch coding_state_locked coding_unit_captured
-    coding_unit_drained cognee_extras_missing_at_pin cognee_install_ready
-    cognee_install_skipped_at_pin cognify_poll_transient completion
-    conn_state_unverified connection_reprobe_no_heal connection_self_healed
-    context_cache_refresh_dropped context_lookup_empty context_lookup_hit
-    context_lookup_machine_prompt_skipped context_lookup_missing_session_key
-    context_lookup_session_key context_lookup_short_prompt credits_fetch_empty
-    credits_payment_cleared credits_payment_required credits_refresh_skipped_no_tenant
+    code_autoindex code_index_confirm_started code_index_offer_skipped
+    code_index_offered code_lane_armed code_reingest_skipped
+    code_reingest_skipped_server code_reingest_submitted code_reingest_unchanged
+    coding_block_delivered coding_capture_no_session_key coding_cooldown_improve
+    coding_lessons_warmed coding_memory_server_unsupported coding_server_mode_mismatch
+    coding_state_locked coding_unit_captured coding_unit_drained
+    cognee_extras_missing_at_pin cognee_install_ready cognee_install_skipped_at_pin
+    cognify_poll_transient completion conn_state_unverified connection_reprobe_no_heal
+    connection_self_healed context_cache_refresh_dropped context_lookup_empty
+    context_lookup_hit context_lookup_machine_prompt_skipped
+    context_lookup_missing_session_key context_lookup_session_key
+    context_lookup_short_prompt credits_fetch_empty credits_payment_cleared
+    credits_payment_required credits_refresh_skipped_no_tenant
     credits_tenant_not_in_overview credits_turn_refresh dataset_ensure_http_status
     dataset_ensured dataset_name_sanitized dataset_switched endpoint_mode_selected
     env_file_template_created exit_sync_deferred exit_target_switched
     exit_watcher_already_running exit_watcher_started exiting file_context_injected
     file_context_skipped final_sync_once_already_claimed final_sync_once_claimed
-    final_sync_once_no_token final_sync_once_pruned final_sync_once_released hook_run
-    host_python_too_old_for_venv https_context_no_ca_bundle idle_trigger
+    final_sync_once_no_token final_sync_once_pruned final_sync_once_released finding
+    held hook_run host_python_too_old_for_venv https_context_no_ca_bundle idle_trigger
     idle_watcher_restarted improve_fired improve_incomplete_drain improve_throttled
-    improve_unsupported launch_dataset_ids_skipped legacy_config_json_removed
+    improve_unsupported late launch_dataset_ids_skipped legacy_config_json_removed line
     llm_key_check_inconclusive llm_key_check_skipped llm_key_not_set llm_key_ok
     managed_endpoint_boot_refused memory_credit missing_payload_session_id mode_decision
     no_session_id observer_applied observer_refused observer_skipped parent_exited
-    pidfile_replaced plugin_agent_provisioned plugin_identity_reprovisioned
+    passed pidfile_replaced plugin_agent_provisioned plugin_identity_reprovisioned
     plugin_identity_reverted plugin_identity_skipped plugin_provision_retry_after_update
     plugin_provision_skipped precompact_anchor precompact_empty
     precompact_missing_session_key precompact_start precompact_sync_deferred probe
-    project_memory_prepared prompt_missing_session_key prompt_pending prompt_session_key
-    recall_breaker_open recall_budget_exceeded recall_budget_reduced
-    recall_context_trimmed recall_context_unparsed recall_graph_not_built
-    recall_guidance_absent recall_mode_notice_shown recall_mode_set
-    recall_skipped_not_ready retire runtime_state_connection_lookup_failed
-    runtime_state_users_me_failed server_bootstrap_lock_acquired
-    server_bootstrap_lock_released server_bootstrap_lock_stale_reaped
-    server_bootstrap_warning server_console_capture_unavailable session_bridge_done
-    session_resolved shared_memory_opted_out shared_memory_refreshed
-    shared_memory_resolved shared_memory_skipped shared_memory_wired signal
-    signal_received skip_self_cognee_bash slow_streak_escalated started state_sweep
+    project_memory_prepared project_tag_chosen prompt_missing_session_key prompt_pending
+    prompt_session_key read_without_lines recall_breaker_open recall_budget_exceeded
+    recall_budget_reduced recall_context_trimmed recall_context_unparsed
+    recall_graph_not_built recall_guidance_absent recall_mode_notice_shown
+    recall_mode_set recall_skipped_not_ready refused released retire returned rewritten
+    runtime_state_connection_lookup_failed runtime_state_users_me_failed
+    server_bootstrap_lock_acquired server_bootstrap_lock_released
+    server_bootstrap_lock_stale_reaped server_bootstrap_warning
+    server_console_capture_unavailable session_bridge_done session_resolved
+    shared_memory_opted_out shared_memory_refreshed shared_memory_resolved
+    shared_memory_skipped shared_memory_wired signal signal_received
+    skip_self_cognee_bash slow_streak_escalated started state_sweep
     statusline_configured statusline_evicted statusline_setup_skipped stop_sentinel_seen
     stop_stored stopped store_buffered_warming store_missing_session_key
-    store_session_key switch_aborted_handle_cleanup switch_old_handle_released
+    store_session_key summary switch_aborted_handle_cleanup switch_old_handle_released
     switch_sync_not_started switch_sync_queued switch_sync_result switch_sync_started
     switch_watcher_restarted sync_bridge_deferred_busy sync_bridge_done
     sync_deferred_to_shutdown_worker sync_detached_skipped_duplicate
     sync_missing_session_key sync_no_target_sessions sync_notice_shown sync_payload
     sync_retry_scheduled sync_session_key sync_skipped_no_auth sync_start
     sync_start_delayed sync_stopped_watcher telemetry_flushed trace_skipped_low_signal
-    trace_store_noresult trace_stored update_check warmup_drain_backoff
-    warmup_drain_budget_exceeded warmup_drain_skipped_locked warmup_drained
-    warmup_verify_unavailable
-    classified code_index_confirm_started held late line passed project_tag_chosen
-    released
-    read_without_lines refused stopped summary unavailable
+    trace_store_noresult trace_stored turn_numbers unavailable update_check
+    warmup_drain_backoff warmup_drain_budget_exceeded warmup_drain_skipped_locked
+    warmup_drained warmup_verify_unavailable
     """.split()
 )
 

@@ -118,16 +118,17 @@ def _clear_after_compaction(payload: dict) -> None:
 
 def _track_command_changes(payload: dict) -> None:
     """PostToolUse ``Bash``, with the edits area on: record the files the command changed
-    as edits of the turn (``_command_edits``), and show the line of a small one."""
+    as edits of the turn, and print what the edits area has for Claude and the user
+    (``_edit_after``)."""
     import _edit_area
 
     if not _edit_area.is_area_on():
         return
-    import _command_edits
+    import _edit_after
 
-    line = _command_edits.track_command_changes(payload)
-    if line:
-        print(json.dumps({"systemMessage": line}))  # Claude Code shows only this field
+    output = _edit_after.run_after_command(payload)
+    if output:
+        print(json.dumps(output))
 
 
 def main() -> None:

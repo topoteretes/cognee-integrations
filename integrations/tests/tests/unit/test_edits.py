@@ -126,12 +126,27 @@ class Session:
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout) if result.stdout.strip() else {}
 
+    def try_edit(self, path: Path, old: str, new: str, tool="Edit", prompt=PROMPT, **more):
+        """One edit as Claude Code runs it; ``(before, after)``: what the hook before
+        the tool answered, and the hook after it when the tool ran (else None)."""
+        self.calls += 1
+        tool_input = {"file_path": str(path), "old_string": old, "new_string": new}
+        if tool == "Write":
+            tool_input = {"file_path": str(path), "content": new}
+        before = self._hook("PreToolUse", tool, tool_input, prompt, **more)
+        if (before.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
+            return before, None  # Claude Code does not run a refused tool
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.replace(old, new) if old else new, encoding="utf-8")
+        return before, self._hook("PostToolUse", tool, tool_input, prompt, **more)
+
     def edit(self, path: Path, old: str, new: str, tool="Edit", prompt=PROMPT, **more) -> dict:
-        """One edit as Claude Code runs it: the hook before, the change, the hook after."""
+        """One edit that is expected to go through: the hook before, the change, the hook after."""
         self.calls += 1
         tool_input = {"file_path": str(path), "old_string": old, "new_string": new}
         before = self._hook("PreToolUse", tool, tool_input, prompt, **more)
-        assert before == {}, "an edit is never refused or changed here"
+        assert before == {}, "this edit was expected to go through"
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text.replace(old, new) if old else new, encoding="utf-8")
@@ -230,10 +245,11 @@ def test_an_edit_nothing_outside_its_file_uses_shows_the_small_edit_line_once(
     }
 
 
-def test_an_edit_to_code_other_files_use_is_recorded_with_them_and_goes_ahead(
+def test_with_the_stop_off_an_edit_to_code_other_files_use_is_only_recorded(
     session, claude, temp_home
 ):
     session.serve("two_symbols")
+    session.env["COGNEE_CODING_EDIT_STOP"] = "false"
     output = session.edit(session.queue, "    if not items:\n", "    if items is None:\n")
     assert output == {}, "nothing is shown, and nothing is stopped"
     [edit] = session.edits(temp_home)
@@ -295,7 +311,7 @@ def test_an_edit_the_index_is_behind_for_is_unknown_until_the_index_has_it(
     second = session.edits(temp_home)[1]
     assert (second["verdict"], second["reason"]) == ("unknown", "index_behind")
     assert len(session.asked()) == asked, "enola is not asked about lines it would misplace"
-    assert session.server.calls[-1]["path"] == REFRESH
+    assert REFRESH in [call["path"] for call in session.server.calls[-2:]]
     # At the end of the turn the index has caught up, and the review settles it
     # from the file's whole diff, on the new side.
     session.index(session.queue)
@@ -745,3 +761,413 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
     assert args[-2:] == ("--", "app")
     # A rename lists its new path; the check-script folder is never a change.
     assert sorted(files) == [root + "/app/a.py", root + "/app/new.py"]
+
+
+# -- Stopping an edit to shared code (SDK-2026b) -----------------------------------------------
+
+SHARED = ("    if not items:\n", "    if items is None or not items:\n")
+STOPPED = (
+    "Cognee · send_batch is used in 3 other files: stopped once, to hand the change to a subagent"
+)
+
+
+def _denied(output: dict) -> str:
+    specific = output.get("hookSpecificOutput") or {}
+    return (
+        specific.get("permissionDecisionReason", "")
+        if specific.get("permissionDecision") == "deny"
+        else ""
+    )
+
+
+def _holds(claude, home) -> list:
+    return [
+        (e, d.get("outcome", "")) for e, d in hook_events(claude, home) if e in ("held", "released")
+    ]
+
+
+def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
+    session, claude, temp_home
+):
+    session.serve("two_symbols")
+    before, after = session.try_edit(session.queue, *SHARED)
+    reason = _denied(before)
+    assert after is None and SHARED[1] not in session.queue.read_text(), "the edit was not made"
+    assert "used in 3 other files: app/cli.py, app/worker.py, tests/test_queue.py" in reason
+    # Handing the change over is the way; making it oneself is the exception, said last.
+    assert "goes to the `cognee-edit` subagent" in reason
+    assert reason.splitlines()[-1].startswith("Make the change yourself only when")
+    assert "the same edit sent again goes through" in reason
+    assert before["systemMessage"] == STOPPED
+    assert session.edits(temp_home) == [], "an edit that did not happen is not an edit of the turn"
+    refused = [d for e, d in hook_events(claude, temp_home) if e == "refused"]
+    assert [(d["path"], d["users"]) for d in refused] == [("app/queue.py", 3)]
+    # The same edit again: Claude makes the change itself. It goes through, and is logged.
+    before, after = session.try_edit(session.queue, *SHARED)
+    assert before == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], len(edit["users"])) == ("nontrivial", 3)
+    assert _holds(claude, temp_home)[:2] == [("held", ""), ("released", "repeated")]
+    # Claude made a change to shared code itself: it is asked to have it checked, and
+    # told which of the files that use the code nobody has opened. Once per file.
+    request = after["hookSpecificOutput"]["additionalContext"]
+    assert after["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert (
+        "`cognee-check` subagent" in request
+        and "the change you just made to app/queue.py" in request
+    )
+    assert (
+        "nobody has opened in this session" not in request
+    )  # none of them exists in this checkout
+    # Every later edit to that file in the turn goes through, and is not asked about again.
+    session.index(session.queue)
+    assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {})
+    session.index(session.queue)
+    assert _denied(session.try_edit(session.queue, DEBUG, INFO, prompt="prompt-0002")[0])
+
+
+def test_the_edit_subagents_change_is_the_handover_and_is_never_stopped(session, claude, temp_home):
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    agent = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    assert session.try_edit(session.queue, *SHARED, **agent) == ({}, {})
+    [edit] = session.edits(temp_home)
+    assert (edit["agent_id"], edit["verdict"]) == (AGENT, "nontrivial")
+    assert _holds(claude, temp_home) == [("held", ""), ("released", "handed")]
+    # The check subagent tests: a write of its own outside .cognee/adhoc/ is refused.
+    checker = {"agent_id": "ab33333333333333c", "agent_type": "cognee-memory:cognee-check"}
+    refused = _denied(session.try_edit(session.queue, DEBUG, INFO, **checker)[0])
+    assert refused.startswith("Cognee · you check this change, you do not make it")
+    script = session.root / ".cognee" / "adhoc" / "probe.py"
+    assert session.try_edit(script, "", "print(1)\n", tool="Write", **checker)[0] == {}
+
+
+def test_a_small_edit_is_asked_about_once_before_it_and_goes_through(session, temp_home):
+    session.serve("one_symbol")
+    before, after = session.try_edit(session.queue, INFO, DEBUG)
+    assert (before, after) == ({}, {"systemMessage": SMALL})
+    # The hook after the edit used the verdict of the hook before it: enola was asked once.
+    assert session.asked() == [("locate", ""), ("impact_analysis", "app/queue._send")]
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial"]
+
+
+@pytest.mark.parametrize("case", ["index_behind", "enola_gone", "old_text_not_there", "new_file"])
+def test_only_a_verdict_stops_an_edit(session, temp_home, case):
+    # Whenever the plugin cannot tell before the edit, the edit goes through as before.
+    session.serve("two_symbols")
+    path, old, new, tool = session.queue, *SHARED, "Edit"
+    if case == "index_behind":
+        session.server.set_enola_index({"app/queue.py": "0" * 64})
+    elif case == "enola_gone":
+        session.server.set_enola_answers(None)
+    elif case == "old_text_not_there":
+        old = "this text is not in the file"
+    else:
+        path, old, tool = session.root / "app" / "fresh.py", "", "Write"
+    before, _after = session.try_edit(path, old, new, tool=tool)
+    assert before == {}
+
+
+def test_the_text_after_an_edit_is_predicted_only_when_the_tool_would_make_it(
+    claude, isolated_modules
+):
+    predict = isolated_modules(claude, "_edit_stop").predict_text_after_edit
+    text = "a = 1\nb = 1\n"
+    assert predict("Edit", {"old_string": "a = 1", "new_string": "a = 2"}, text) == "a = 2\nb = 1\n"
+    assert predict("Write", {"content": "c = 3\n"}, text) == "c = 3\n"
+    both = {"old_string": " = 1", "new_string": " = 0"}
+    assert predict("Edit", both, text) is None, "two places and no replace_all: the tool refuses"
+    assert predict("Edit", {**both, "replace_all": True}, text) == "a = 0\nb = 0\n"
+    edits = [
+        {"old_string": "a = 1", "new_string": "a = 2"},
+        {"old_string": "b = 1", "new_string": "b = 3"},
+    ]
+    assert predict("MultiEdit", {"edits": edits}, text) == "a = 2\nb = 3\n"
+    for unknown in (
+        ("Edit", {"old_string": "z", "new_string": "y"}),
+        ("Edit", {"old_string": "", "new_string": "y"}),
+        ("MultiEdit", {"edits": []}),
+        ("NotebookEdit", {"new_source": "x"}),
+        ("Write", {}),
+    ):
+        assert predict(*unknown, text) is None, unknown
+
+
+def test_what_python_writes_by_itself_is_not_a_change_of_the_turn(session, temp_home):
+    # A test run leaves bytecode for every module it imported. Seen in a real session,
+    # in a repository that did not ignore it: seven edits of the turn, all noise.
+    session.server.set_enola_answers({})
+
+    def change():
+        cache = session.root / "app" / "__pycache__"
+        cache.mkdir()
+        (cache / "queue.cpython-314.pyc").write_bytes(b"\x00")
+        (session.root / "app" / "stray.pyc").write_bytes(b"\x00")
+        (session.root / "report.txt").write_text("done\n", encoding="utf-8")
+
+    session.bash("python3 check.py", change)
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["report.txt"]
+
+
+# -- What an edit did to the structure of the code (SDK-2026b) ---------------------------------
+
+CYCLE = "Cognee · the edit to queue.py added a dependency cycle: app → tools → app (sent to Claude)"
+
+
+def test_enolas_comparison_of_two_indexes_is_read_strictly(claude, isolated_modules, recorded):
+    structure = isolated_modules(claude, "_edit_structure")
+    assert structure.parse_regressions(recorded["diff_snapshot:none"]["text"]) == []
+    [cycle] = structure.parse_regressions(recorded["diff_snapshot:cycle"]["text"])
+    assert cycle.title == "Cyclic dependency detected (2 modules)"
+    assert cycle.description.startswith("The following modules form a dependency cycle: app -> ")
+    for other in ("", "No pinned baseline found.", "# Architecture diff\n\nnothing else"):
+        assert structure.parse_regressions(other) is None
+    # A count that does not match what follows is not believed.
+    short = recorded["diff_snapshot:cycle"]["text"].replace("introduced (1)", "introduced (2)")
+    assert structure.parse_regressions(short) is None
+
+
+def test_a_cycle_an_edit_added_is_given_to_claude_once_the_index_has_the_edit(
+    session, claude, temp_home, recorded
+):
+    readme = session.root / "README.md"
+    session.serve("one_symbol", diff_snapshot=recorded["diff_snapshot:cycle"])
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    # The index still holds the file from before the edit: nothing to compare yet.
+    assert session.edit(readme, "hello", "hello there") == {}
+    assert "diff_snapshot" not in [tool for tool, _target in session.asked()]
+    # The index has caught up. The next hook asks what the new index added.
+    session.index(session.queue)
+    output = session.edit(readme, "there", "again")
+    assert output["systemMessage"] == CYCLE
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert (
+        context.splitlines()[0]
+        == "## Cognee · this change added a problem to the structure of the code"
+    )
+    assert "Cyclic dependency detected (2 modules): The following modules form a" in context
+    assert context.splitlines()[-1] == "Fix it, or say in your answer why it stays."
+    asked = [c["json"] for c in session.server.calls if c["json"].get("tool") == "diff_snapshot"]
+    assert [call["arguments"] for call in asked] == [
+        {"baseline": "previous", "output_mode": "compact"}
+    ]
+    found = [d for event, d in hook_events(claude, temp_home) if event == "finding"]
+    assert [(d["files"], d["found"]) for d in found] == [(1, 1)]
+    # Said once: the same finding in a later comparison is not reported again.
+    session.edit(session.queue, DEBUG, INFO, prompt="prompt-0002")
+    session.index(session.queue)
+    assert session.edit(readme, "again", "once more", prompt="prompt-0002") == {}
+
+
+def test_an_edit_that_adds_nothing_to_the_structure_says_nothing(session, temp_home, recorded):
+    session.serve("one_symbol", diff_snapshot=recorded["diff_snapshot:none"])
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    # After a command, too: the hook after it compares before it looks at its own changes.
+    assert session.bash("make docs", lambda: (session.root / "notes.txt").write_text("x\n")) == {}
+    asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
+    assert asked.count("diff_snapshot") == 1
+    # Nothing is waited for any more: the next hook does not ask again.
+    session.bash("make more", lambda: (session.root / "more.txt").write_text("x\n"))
+    asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
+    assert asked.count("diff_snapshot") == 1
+
+
+def test_a_command_that_changed_shared_code_is_followed_by_the_request_for_a_check(
+    session, temp_home
+):
+    # It could not be stopped: nothing names a command's files before it runs.
+    session.serve("two_symbols", side="new")
+    change = lambda: session.replace(session.queue, *SHARED)  # noqa: E731
+    output = session.bash("sed -i s/x/y/ app/queue.py", change, indexed=[session.queue])
+    request = output["hookSpecificOutput"]["additionalContext"]
+    assert "`cognee-check` subagent" in request
+    assert "the change your last command made to app/queue.py" in request
+    [edit] = session.edits(temp_home)
+    assert (edit["tool"], edit["verdict"]) == ("Bash", "nontrivial")
+    # Once per file per turn.
+    assert session.bash("make docs", lambda: (session.root / "n.txt").write_text("x\n")) == {}
+
+
+# -- After the review of the second half -------------------------------------------------------
+
+
+def test_only_the_main_conversation_is_stopped(session, claude, temp_home):
+    # A subagent cannot start another one: told to hand the change over, it could not.
+    session.serve("two_symbols")
+    worker = {"agent_id": AGENT, "agent_type": "general-purpose"}
+    before, after = session.try_edit(session.queue, *SHARED, **worker)
+    assert (before, after) == ({}, {}), "not stopped, and not asked to start a check either"
+    [edit] = session.edits(temp_home)
+    assert (edit["agent_id"], edit["verdict"]) == (AGENT, "nontrivial")
+    assert _holds(claude, temp_home) == []
+
+
+def test_a_later_edit_by_claude_does_not_turn_a_handed_change_into_a_repeated_one(
+    session, claude, temp_home
+):
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    session.try_edit(session.queue, *SHARED, **editor)
+    # Claude fixes what the check found, in the same file: that is not a repeat, and
+    # it is not asked for a second check of "the change you just made".
+    session.index(session.queue)
+    assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {})
+    assert _holds(claude, temp_home) == [("held", ""), ("released", "handed")]
+    hold = importlib.import_module("_hold")
+    assert list(hold.list_holds_of_turn(SESSION, PROMPT).values()) == ["handed"]
+
+
+def test_the_check_after_a_repeated_edit_is_asked_for_a_path_written_another_way(
+    session, temp_home
+):
+    # Claude names the file through a folder and back: the stop, the record and the
+    # request must all mean the same file.
+    session.serve("two_symbols")
+    roundabout = session.root / "app" / ".." / "app" / "queue.py"
+    assert _denied(session.try_edit(roundabout, *SHARED)[0])
+    _before, after = session.try_edit(roundabout, *SHARED)
+    assert (
+        "the change you just made to app/queue.py"
+        in (after["hookSpecificOutput"]["additionalContext"])
+    )
+
+
+def test_the_record_comes_first_and_a_comparison_without_an_answer_is_not_asked_again(
+    session, claude, temp_home, recorded
+):
+    readme = session.root / "README.md"
+    session.serve("one_symbol")  # enola has no answer for diff_snapshot
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    assert session.edit(readme, "hello", "hello there") == {}
+    # The edit was recorded although the comparison gave nothing.
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["queue.py", "README.md"]
+    tools = [c["json"].get("tool") for c in session.server.calls if c["path"] == CALL]
+    assert tools.count("diff_snapshot") == 1
+    # With a slow or silent enola, later hooks would each wait for it again: not asked twice.
+    session.edit(readme, "there", "again")
+    tools = [c["json"].get("tool") for c in session.server.calls if c["path"] == CALL]
+    assert tools.count("diff_snapshot") == 1
+    failed = [d for event, d in hook_events(claude, temp_home) if event == "failed"]
+    assert [d["step"] for d in failed] == ["compare"]
+
+
+def test_a_file_is_waited_for_a_limited_time_and_among_a_limited_number(
+    claude, isolated_modules, temp_home
+):
+    structure = isolated_modules(claude, "_edit_structure")
+    many = {f"/work/app/m{n:03d}.py": "hash" for n in range(structure.MAX_WAITED_FILES + 5)}
+    structure.wait_for_index_of_changed_code(SESSION, "/work", many)
+    root, waited = structure.read_waited_files(SESSION)
+    assert root == "/work" and len(waited) == structure.MAX_WAITED_FILES
+    # A file the index never gets to hold is forgotten after a while.
+    path = state_dir(claude, temp_home) / "sessions" / SESSION / "structure.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["waiting"] = {
+        p: [h, at - structure.WAIT_SECONDS - 1] for p, (h, at) in state["waiting"].items()
+    }
+    path.write_text(json.dumps(state), encoding="utf-8")
+    assert structure.read_waited_files(SESSION) is None
+    assert structure.read_waited_files("no-such-session") is None
+
+
+# -- After the second review of the second half ------------------------------------------------
+
+OTHER = ("    sent = 0\n", "    sent = 0  # none yet\n")
+
+
+def test_a_repeat_is_the_same_edit_and_another_edit_of_the_message_is_not_one(
+    session, claude, temp_home
+):
+    # Claude sends two edits to the file in one message. The second arrives before
+    # Claude has read the refusal of the first: it is not a decision to repeat.
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    assert _denied(session.try_edit(session.queue, *OTHER)[0]), "stopped as well"
+    assert session.edits(temp_home) == [] and _holds(claude, temp_home) == [("held", "")]
+    # An edit of that message that touches nothing shared goes through, and settles nothing.
+    session.serve("one_symbol")
+    assert session.try_edit(session.queue, INFO, DEBUG)[0] == {}
+    assert _holds(claude, temp_home) == [("held", "")]
+    # The first stopped edit sent again is not the one stopped last: stopped again.
+    session.index(session.queue)
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    # Sent once more, it is the same edit: Claude makes the change itself.
+    before, _after = session.try_edit(session.queue, *SHARED)
+    assert before == {}
+    assert _holds(claude, temp_home)[:2] == [("held", ""), ("released", "repeated")]
+
+
+def test_a_verdict_that_could_not_be_made_before_the_edit_is_asked_again_after_it(
+    session, temp_home, recorded
+):
+    # Before the edit enola could not say who uses the symbol. That is not kept: the
+    # hook after the edit asks again, of an enola that may have warmed up.
+    silent = {"impact_analysis:app/queue._send": {"is_error": True, "text": "?"}}
+    session.serve("one_symbol", **silent)
+    session.calls += 1
+    tool_input = {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG}
+    assert session._hook("PreToolUse", "Edit", tool_input, PROMPT) == {}
+    session.replace(session.queue, INFO, DEBUG)
+    session.serve("one_symbol")
+    assert session._hook("PostToolUse", "Edit", tool_input, PROMPT) == {"systemMessage": SMALL}
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial"]
+
+
+def test_the_sessions_late_line_is_shown_by_the_hook_before_an_edit(session, temp_home):
+    # With no time for enola, the first question of the session is late, and the one
+    # line that says so is not lost because it happened before an edit.
+    session.serve("one_symbol")
+    session.env["COGNEE_HOOK_SERVER_WAIT"] = "0.001"
+    session.calls += 1
+    tool_input = {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG}
+    before = session._hook("PreToolUse", "Edit", tool_input, PROMPT)
+    assert before["systemMessage"].startswith("Cognee · the code index did not answer in")
+    assert before["systemMessage"].endswith("this edit was not checked")
+    assert "hookSpecificOutput" not in before, "the edit is not stopped"
+
+
+def test_a_comparison_is_not_asked_and_not_forgotten_with_too_little_time_left(
+    claude, isolated_modules, mock_server, monkeypatch, recorded
+):
+    import time as clock
+
+    structure = isolated_modules(claude, "_edit_structure")
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    mock_server.set_enola_answers({"diff_snapshot": recorded["diff_snapshot:cycle"]})
+    mock_server.set_enola_index({"app/queue.py": "hash"})
+    payload = {"session_id": SESSION, "prompt_id": PROMPT}
+    structure.wait_for_index_of_changed_code(SESSION, "/work", {"/work/app/queue.py": "hash"})
+    waited = structure.read_waited_files(SESSION)
+    # The hook's own record took its time: the comparison waits for a later hook.
+    assert structure.collect_structure_finding(payload, waited, clock.monotonic() + 0.3) is None
+    assert mock_server.calls == [] and structure.read_waited_files(SESSION) == waited
+    finding = structure.collect_structure_finding(payload, waited, clock.monotonic() + 4)
+    assert "added a dependency cycle: app → tools → app" in finding.line
+    assert structure.read_waited_files(SESSION) is None
+
+
+def test_a_cycle_between_modules_with_dotted_names_is_named_whole(claude, isolated_modules):
+    structure = isolated_modules(claude, "_edit_structure")
+    sentence = (
+        "The following modules form a dependency cycle: cognee.api -> cognee.tools -> "
+        "cognee.api. This can cause initialization issues."
+    )
+    regression = structure.Regression("Cyclic dependency detected (2 modules)", sentence)
+    assert structure._describe_regression(regression) == (
+        "added a dependency cycle: cognee.api → cognee.tools → cognee.api"
+    )
+
+
+def test_the_check_subagent_cannot_leave_its_folder_through_it(session, temp_home):
+    session.serve("one_symbol")
+    checker = {"agent_id": "ab33333333333333c", "agent_type": "cognee-memory:cognee-check"}
+    through = session.root / ".cognee" / "adhoc" / ".." / ".." / "app" / "queue.py"
+    assert _denied(session.try_edit(through, INFO, DEBUG, **checker)[0])
+    # The names the hook script tells the two subagents by are the ones the code uses.
+    stop = importlib.import_module("_edit_stop")
+    script = importlib.import_module("edit-handover")
+    assert set(script._AGENTS) == {stop.EDIT_AGENT, stop.CHECK_AGENT}

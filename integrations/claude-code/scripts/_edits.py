@@ -132,6 +132,14 @@ def is_adhoc_path(path: str) -> bool:
     return _ADHOC in Path(path).as_posix() + "/"
 
 
+def is_generated_path(path: str) -> bool:
+    """Whether ``path`` is a file Python writes by itself when a script runs: its
+    bytecode. A repository that does not ignore it would list one for every module
+    a test run imported."""
+    file = Path(path)
+    return "__pycache__" in file.parts or file.suffix.lower() in (".pyc", ".pyo")
+
+
 def name_kind_of_file(path: str) -> str:
     extension = Path(path).suffix.lower()
     if extension in ENOLA_READ_EXTENSIONS:
@@ -181,7 +189,7 @@ def delete_stale_kept_files(folder: Path) -> None:
         pass
 
 
-def _find_counted_edit_path(payload: dict) -> str:
+def find_counted_edit_path(payload: dict) -> str:
     """The absolute path of the file an edit tool call names, or "" when it is not counted."""
     from _read_intent import resolve_path
 
@@ -207,13 +215,16 @@ def _read_text_to_keep(path: str, content: bytes):
         return None
 
 
-def save_file_before_edit(payload: dict) -> None:
-    """PreToolUse of an edit tool: keep the file's hash and text as they are now."""
+def save_file_before_edit(payload: dict):
+    """PreToolUse of an edit tool: keep the file's hash and text as they are now.
+
+    Returns what was kept, or None when the call is not one that is tracked.
+    """
     try:
-        path = _find_counted_edit_path(payload)
+        path = find_counted_edit_path(payload)
         session_id = str(payload.get("session_id") or "")
         if not path or not session_id or not _edit_area.is_area_on():
-            return
+            return None
         content = read_file_bytes(path)
         kept = {"path": path, "existed": content is not None, "before_hash": None, "before": None}
         if content is not None:
@@ -222,8 +233,36 @@ def save_file_before_edit(payload: dict) -> None:
         kept_path = build_kept_path(session_id, str(payload.get("tool_use_id") or ""))
         delete_stale_kept_files(kept_path.parent)
         atomic_json(kept_path, kept)
+        return kept
     except Exception as exc:
         log_edit_failure("before", exc)
+        return None
+
+
+def save_verdict_made_before_edit(
+    session_id: str, call_id: str, kept: dict, verdict: Verdict, after_text: str
+) -> None:
+    """Leave the verdict the hook before an edit made with the kept file.
+
+    The kept file has three states: the file as it was (``save_file_before_edit``);
+    the same with ``known``, the verdict and the hash the file will have if the edit
+    does what its input says; and gone, once the hook after the edit took it. That
+    hook uses ``known`` only when the file ended with that hash, so that enola is
+    asked once per edit and never believed about another change.
+    """
+    known = {
+        "verdict": verdict.verdict,
+        "reason": verdict.reason,
+        "users": list(verdict.users),
+        "symbols": list(verdict.symbols),
+        "after_hash": hash_content(after_text.encode("utf-8")),
+    }
+    atomic_json(build_kept_path(session_id, call_id), {**kept, "known": known})
+
+
+def delete_kept_file(session_id: str, call_id: str) -> None:
+    """Remove what was kept for a call that will not run."""
+    build_kept_path(session_id, call_id).unlink(missing_ok=True)
 
 
 def _take_file_kept_before_edit(session_id: str, call_id: str, path: str):
@@ -242,7 +281,7 @@ def _take_file_kept_before_edit(session_id: str, call_id: str, path: str):
 # ---------------------------------------------------------------------------
 
 
-def _build_diff(rel_path: str, before: str, after: str) -> str:
+def build_diff(rel_path: str, before: str, after: str) -> str:
     """The change as a unified diff, with the file named as enola names it."""
     old = "a/" + rel_path if before else "/dev/null"
     new = "b/" + rel_path if after else "/dev/null"
@@ -272,12 +311,17 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
     if before is None:
         return build_unknown("not_kept" if kept is None else "no_diff")
     try:
-        diff = _build_diff(name_file_in_checkout(root, call.path), before, after.decode("utf-8"))
+        diff = build_diff(name_file_in_checkout(root, call.path), before, after.decode("utf-8"))
     except UnicodeDecodeError:
         return build_unknown("no_diff")
+    after_hash = hash_content(after)
+    known = kept.get("known")
+    if known and known.get("after_hash") == after_hash:
+        # The hook before the edit asked already, and the file ended as it predicted.
+        users, symbols = tuple(known["users"]), tuple(known["symbols"])
+        return Classified(Verdict(known["verdict"], known["reason"], users, symbols), diff)
     deadline = _server_wait.start_deadline()
     state = _enola.index_state(root, [call.path], _server_wait.seconds_left(deadline))
-    after_hash = hash_content(after)
     side = verdicts.find_side_index_holds(state, call.path, kept["before_hash"], after_hash)
     if not side:
         return Classified(verdicts.explain_missing_side(state), diff)
@@ -339,6 +383,12 @@ def _log_verdict(verdict: Verdict, rel_path: str, tool: str, **detail) -> None:
     )
 
 
+def log_refused_edit(rel_path: str, call: EditCall, verdict: Verdict) -> None:
+    """One ``refused`` event: an edit to code other files use was stopped once."""
+    ids = {"agent_id": call.agent_id, "prompt_id": call.prompt_id}
+    _log("refused", path=rel_path, tool=call.tool, users=len(verdict.users), **ids)
+
+
 def _admit_small_edit_line(call: EditCall, rel_path: str, symbols) -> str:
     """The line of a small edit as the turn shows it now, or "" when it only counts it."""
     import _messages
@@ -375,6 +425,15 @@ def record_changes(changes: list, root: str, started: float) -> str:
         _log_verdict(verdict, rel_path, call.tool, took_ms=took_ms, **ids)
         line = _admit_small_edit_line(call, rel_path, verdict.symbols) if line_is_due else ""
         lines.append(line or change.classified.late_line)
+    # The structure before and after these changes is compared once the index has them.
+    import _edit_structure
+
+    code = {
+        change.call.path: change.after_hash
+        for change in changes
+        if change.after_hash and name_kind_of_file(change.call.path) == READ_CODE
+    }
+    _edit_structure.wait_for_index_of_changed_code(first.session_id, root, code)
     return next((line for line in lines if line), "")
 
 
@@ -392,7 +451,7 @@ def request_new_index(root: str) -> None:
 def track_edit(payload: dict) -> str:
     """PostToolUse of an edit tool: record the change and its verdict; the line to show, or ""."""
     try:
-        path = _find_counted_edit_path(payload)
+        path = find_counted_edit_path(payload)
         call = build_edit_call(payload, path)
         if not (path and call.session_id and call.prompt_id and _edit_area.is_area_on()):
             return ""
@@ -430,7 +489,7 @@ def _build_diff_from_git(root: str, rel_path: str, seconds: float) -> str:
     if diff.strip():
         return diff
     content = read_file_bytes(os.path.join(root, rel_path))  # a file git does not track yet
-    return _build_diff(rel_path, "", content.decode("utf-8")) if content else ""
+    return build_diff(rel_path, "", content.decode("utf-8")) if content else ""
 
 
 def classify_file_against_git_diff(call: EditCall, root: str, deadline: float | None = None):

@@ -139,6 +139,19 @@ def test_the_edits_area_runs_before_and_after_every_edit_tool(suite, manifest):
         assert "statusMessage" not in hook
 
 
+def test_the_handover_hook_runs_around_every_agent_call(suite, manifest):
+    """Claude Code only (SDK-2026b): ``edit-handover.py`` keeps the edit and the check
+    subagent in the foreground and acts on their return. Synchronous: only such a
+    hook can rewrite a call or hand Claude context after it."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the handover is a Claude Code feature")
+    for event in ("PreToolUse", "PostToolUse"):
+        [group] = _groups_running(manifest, event, "edit-handover.py")
+        assert group["matcher"] == "Agent|Task"
+        [hook] = group["hooks"]
+        assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
+
+
 def test_every_python_hook_falls_back_to_python(suite, manifest):
     """Every `python3 x.py` must carry a `|| python x.py` fallback.
 

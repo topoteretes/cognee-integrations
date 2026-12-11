@@ -57,6 +57,11 @@ LINE_KINDS = {
     "map_sent": (INFO, "overview or file map sent", "overviews or file maps sent"),
     "memory_added": (INFO, "search given memory", "searches given memory"),
     "change_handed": (INFO, "change handed to a subagent", "changes handed to a subagent"),
+    "edit_stopped": (INFO, "edit to shared code stopped", "edits to shared code stopped"),
+    # The result of a check of a handed change is information, with a place among the
+    # turn's four lines. ``check_approved`` below is the routine kind SDK-2022
+    # declared, and its tests count it among the six routine ones: left as it is.
+    "change_checked": (INFO, "change checked", "changes checked"),
     "review_passed": (INFO, "review passed", "reviews passed"),
     "small_edit": (ROUTINE, "small edit", "small edits"),
     "check_approved": (ROUTINE, "check approved", "checks approved"),
