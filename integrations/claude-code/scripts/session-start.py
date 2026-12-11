@@ -881,6 +881,12 @@ def _ensure_local_server_running(
         # pick the user the plugin logs in as; a non-default user must already exist.
         server_env.setdefault("DEFAULT_USER_EMAIL", _LOCAL_DEFAULT_USER_EMAIL)
         server_env.setdefault("DEFAULT_USER_PASSWORD", _LOCAL_DEFAULT_USER_PASSWORD)
+        # Coding memory sends the checkout's path with every lessons request and
+        # improve, so the server can judge and stamp lessons against the code. A
+        # server refuses a path from an API request unless this is set (cognee
+        # #6639); it binds localhost only. setdefault: an operator's value wins.
+        if coding_memory_enabled():
+            server_env.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
         # The server's console output must not inherit this worker's stdio
         # (bootstrap.log — that is how it reached gigabytes: every line the
         # server printed for as long as it ran), but it must not vanish either:
