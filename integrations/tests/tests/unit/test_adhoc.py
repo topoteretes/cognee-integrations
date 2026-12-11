@@ -153,7 +153,8 @@ def test_allow_adds_the_two_rules_and_keeps_the_user_s_settings(claude, run_hook
     assert data["permissions"]["allow"] == [
         "Bash(npm test *)",
         f"Bash({launcher} *)",
-        f"Edit(/{repo}/.cognee/adhoc/**)",
+        # Forward slashes on every system: that is how a permission rule names a path.
+        f"Edit(/{repo.as_posix()}/.cognee/adhoc/**)",
     ]
     assert data["env"] == {}
     # The file was the user's before: whether git lists it stays their decision.
