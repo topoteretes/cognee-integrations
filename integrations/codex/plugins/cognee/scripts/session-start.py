@@ -27,6 +27,7 @@ from pathlib import Path
 
 # Add scripts dir to path for config import
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 from _logfiles import console_capture_tail as _console_capture_tail
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _logfiles import start_console_capture as _start_console_capture
@@ -272,8 +273,8 @@ def _refuse_fallback_venv() -> None:
     log when detached, the terminal when not), and the marker the next
     SessionStart turns into a systemMessage via ``_apply_host_python_warning``.
     """
-    message = (
-        "Cognee Memory: cannot start the local Cognee server. Cognee requires Python 3.10 or "
+    message = _messages.line(
+        "cannot start the local Cognee server. Cognee requires Python 3.10 or "
         "newer (up to 3.14), and no such interpreter is installed on this machine: the hook "
         "runs under {}, none of {} on PATH qualifies, and the plugin does not download "
         "interpreters. Install Python 3.10+ (python.org, Homebrew, or `uv python install "
@@ -1515,9 +1516,9 @@ def _spawn_idle_watcher(
             start_new_session=True,
             close_fds=True,
         )
-        print("cognee-plugin: idle watcher started", file=sys.stderr)
+        print(_messages.line("idle watcher started"), file=sys.stderr)
     except Exception as e:
-        print(f"cognee-plugin: idle watcher launch failed ({e})", file=sys.stderr)
+        print(_messages.line(f"idle watcher launch failed ({e})"), file=sys.stderr)
 
 
 def _find_codex_parent_pid() -> int:
@@ -1850,7 +1851,7 @@ async def _run_heavy(
     try:
         await ensure_cognee_ready(config)
     except Exception as e:
-        print(f"cognee-plugin: init warning ({e})", file=sys.stderr)
+        print(_messages.line(f"init warning ({e})"), file=sys.stderr)
         if is_cloud_mode(config):
             status = _status_from_error(e)
             _conn_state = _classify_conn_status(status) if status else "unreachable"
@@ -1880,7 +1881,7 @@ async def _run_heavy(
         except Exception as exc:
             message = str(exc)[:300]
             hook_log("agent_lifecycle_error", {"error": message})
-            print(f"cognee-plugin: agent lifecycle failed ({message})", file=sys.stderr)
+            print(_messages.line(f"agent lifecycle failed ({message})"), file=sys.stderr)
             # Classify for the status line. Preserve an earlier health-derived
             # state; otherwise a reachable server rejecting registration is almost
             # always auth, while a positively-absent one is a connection failure.
@@ -1926,7 +1927,7 @@ async def _run_heavy(
                 dataset,
             )
     except Exception as e:
-        print(f"cognee-plugin: dataset warning ({e})", file=sys.stderr)
+        print(_messages.line(f"dataset warning ({e})"), file=sys.stderr)
         if is_cloud_mode(config):
             status = _status_from_error(e)
             # An authed 401/403 here is a definitive auth failure — let it win.
@@ -2137,7 +2138,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     if not session_key:
         hook_log("missing_payload_session_id", {"cwd": cwd})
         print(
-            "cognee-plugin: missing payload session_id; refusing to register",
+            _messages.line("missing payload session_id; refusing to register"),
             file=sys.stderr,
         )
         return {
@@ -2238,15 +2239,18 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         # Managed deployment is down: fail loudly, never fork a fallback brain.
         hook_log("managed_endpoint_down", {"base_url": target_url})
         print(
-            f"cognee-plugin: managed endpoint {target_url} unreachable — memory OFFLINE",
+            _messages.line(f"managed endpoint {target_url} unreachable; memory is offline"),
             file=sys.stderr,
         )
         # The status line and the recall gate read the shared marker, not this
         # output: without this they would keep the previous session's verdict.
         write_connection_state("unreachable", target_url)
         offline_message = (
-            "## ⚠ Cognee Memory OFFLINE\n"
-            f"The managed Cognee endpoint {target_url} is unreachable. "
+            _messages.line(
+                "memory is offline",
+                f"the managed Cognee endpoint {target_url} is unreachable",
+            )
+            + "\n"
             "COGNEE_MANAGED_ENDPOINT is set, so no local fallback server was "
             "started — memory recall and capture are disabled for this session.\n"
             "Start the deployment, then start a new session (or /clear)."
@@ -2325,8 +2329,10 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
 
     mode = "cloud" if config.get("base_url") else "local"
     print(
-        f"cognee-plugin: session ready (mode={mode}, "
-        f"session={session_id}, dataset={dataset}, user={user_id[:8]}...)",
+        _messages.line(
+            f"session ready (mode={mode}, "
+            f"session={session_id}, dataset={dataset}, user={user_id[:8]}...)"
+        ),
         file=sys.stderr,
     )
 
@@ -2369,9 +2375,10 @@ def _update_nudge_suffix() -> str:
         mark_update_notified(latest)
     except Exception:
         pass
-    return (
-        f"\n\nCognee update available {installed} → {latest} — run "
-        "`codex plugin marketplace upgrade cognee` to update."
+    return "\n\n" + _messages.line(
+        "update available",
+        f"{installed} → {latest}",
+        reason="run `codex plugin marketplace upgrade cognee`",
     )
 
 
@@ -2502,7 +2509,7 @@ def _apply_sync_notice(output: dict, payload: dict | None = None) -> dict:
 #: Said once per machine and dataset (SDK-1393): recall is auto by default, so
 #: a configured dataset no longer restricts it.
 RECALL_MODE_NOTICE = (
-    "Cognee: recall now searches every dataset you can read, not only `{dataset}` "
+    "Cognee · recall now searches every dataset you can read, not only `{dataset}` "
     "(saves still go there). To keep recall on `{dataset}`, set "
     "`COGNEE_PLUGIN_RECALL_MODE=pinned`, or ask to pin recall for this session. To "
     "search one dataset once, name it in your request."
@@ -2644,7 +2651,7 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
         with quiet_hook_output("session-start"):
             support = _coding_memory.check_server_support(refresh=True, timeout=3.0)
         if support.get("ok") is False:
-            notice = "Cognee coding memory is off: " + str(support.get("reason") or "")
+            notice = _messages.problem("coding memory is off", str(support.get("reason") or ""))
             top = str(result.get("systemMessage") or "").strip()
             result["systemMessage"] = f"{top}\n{notice}".strip()
         elif payload.get("source") == "compact" and key:

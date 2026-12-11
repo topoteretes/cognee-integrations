@@ -3,7 +3,7 @@
 A shared local server keeps the distillation mode it booted with; a session that
 joins it learns that mode from the server pidfile and says so when it differs
 from its own setting (it never restarts the shared server). In coding mode,
-SessionStart keeps what other parts put in the model's context (an OFFLINE
+SessionStart keeps what other parts put in the model's context (an offline
 instruction, the sync notice) and appends the lessons block after a compaction.
 """
 
@@ -292,7 +292,7 @@ def _fake_start(session_start, monkeypatch, output: dict) -> None:
 
 
 def test_coding_mode_keeps_the_offline_instruction(
-    session_start, cm, closed_port_url, monkeypatch, capsys
+    suite, session_start, cm, closed_port_url, monkeypatch, capsys
 ):
     monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
     monkeypatch.setenv("COGNEE_MANAGED_ENDPOINT", "true")
@@ -303,7 +303,8 @@ def test_coding_mode_keeps_the_offline_instruction(
     result = _run_main(
         session_start, monkeypatch, capsys, {"session_id": "s1", "source": "startup"}
     )
-    assert "Cognee Memory OFFLINE" in result["systemMessage"]
+    if suite.name != "claude-code":  # Claude Code shows it in the status line only
+        assert "Cognee · memory is offline" in result["systemMessage"]
     assert "OFFLINE" in result["hookSpecificOutput"]["additionalContext"]
 
 

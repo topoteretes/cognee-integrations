@@ -10,7 +10,7 @@ So the prompt hook now:
   * sends the graph-scope request WITHOUT the session id, so no history comes
     back, and cuts the question template away (``_recall_text``), injecting
     only the retrieved context, shrunk (own-session passages dropped, passages
-    capped, empty entity bullets pruned) under ``=== Cognee memory ===``;
+    capped, empty entity bullets pruned) under the memory heading;
   * sends a second, parallel ``session_context`` request WITH the session id
     for the server-rendered guidance block, injected under
     ``=== Active agent guidance ===``;
@@ -79,11 +79,11 @@ def _context(run) -> str:
     return run.output["hookSpecificOutput"]["additionalContext"]
 
 
-def test_only_the_retrieved_context_lands_under_the_memory_heading(lookup, monkeypatch):
+def test_only_the_retrieved_context_lands_under_the_memory_heading(suite, lookup, monkeypatch):
     run = drive_recall(lookup, monkeypatch, prompt=PROMPT, recall={"graph": [ITEM_160]})
 
     context = _context(run)
-    assert "=== Cognee memory" in context
+    assert suite.memory_heading in context
     assert "[cognee-memory]\n## Relevant" in context, context
     # The question template and its answering instructions never reach the agent.
     assert "The question is:" not in context
@@ -109,13 +109,13 @@ def test_the_sessions_own_passages_and_empty_bullets_are_dropped(lookup, monkeyp
     assert trimmed["chars_out"] < trimmed["chars_in"]
 
 
-def test_a_pre_160_item_with_bare_content_still_renders(lookup, monkeypatch):
+def test_a_pre_160_item_with_bare_content_still_renders(suite, lookup, monkeypatch):
     """An older server puts the retrieval context in ``content`` and has no
     ``text``; the hook must keep reading it."""
     run = drive_recall(lookup, monkeypatch, recall={"graph": [ITEM_LEGACY]})
 
     context = _context(run)
-    assert "=== Cognee memory" in context
+    assert suite.memory_heading in context
     assert "[cognee-memory]\nbare context" in context
     assert run.detail("context_lookup_hit")["counts"]["graph_context"] == 1
     assert not run.fired("recall_context_trimmed") and not run.fired("recall_context_unparsed")
@@ -152,7 +152,7 @@ def test_a_plain_prompt_makes_two_requests_and_only_guidance_carries_the_session
     assert guidance["search_type"] is None
 
 
-def test_the_guidance_block_is_injected_under_its_own_heading(lookup, monkeypatch):
+def test_the_guidance_block_is_injected_under_its_own_heading(suite, lookup, monkeypatch):
     run = drive_recall(
         lookup,
         monkeypatch,
@@ -163,7 +163,7 @@ def test_the_guidance_block_is_injected_under_its_own_heading(lookup, monkeypatc
     context = _context(run)
     assert "=== Active agent guidance ===" in context
     assert f"[agent-guidance]\n{GUIDANCE_BLOCK}" in context
-    assert context.index("=== Cognee memory") < context.index("=== Active agent guidance ===")
+    assert context.index(suite.memory_heading) < context.index("=== Active agent guidance ===")
     counts = run.detail("context_lookup_hit")["counts"]
     assert counts["graph_context"] == 1 and counts["session_context"] == 1
 

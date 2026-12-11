@@ -237,7 +237,7 @@ At startup (`SessionStart`):
 
 A forced-local switch also scrubs `COGNEE_BASE_URL`/`COGNEE_API_KEY` from the process environment, so the per-prompt recall/remember calls and every spawned worker resolve the same local endpoint — not just `SessionStart`. A forced-cloud switch with no URL configured never boots the local server; the connection attempt fails visibly instead (status + doctor).
 
-**Self-hosted deployments on loopback:** when the configured URL is a loopback address (`127.0.0.1`, `localhost`) and the server is down at session start, the plugin normally boots its embedded local server on that port. If the URL actually belongs to an externally managed deployment (docker compose stack, systemd service), set `COGNEE_MANAGED_ENDPOINT=true`: an outage then makes `SessionStart` report **Cognee Memory OFFLINE** loudly instead of silently booting an unrelated fallback instance over the deployment's port.
+**Self-hosted deployments on loopback:** when the configured URL is a loopback address (`127.0.0.1`, `localhost`) and the server is down at session start, the plugin normally boots its embedded local server on that port. If the URL actually belongs to an externally managed deployment (docker compose stack, systemd service), set `COGNEE_MANAGED_ENDPOINT=true`: an outage then makes `SessionStart` report in chat that the managed endpoint is unreachable and memory is offline, instead of silently booting an unrelated fallback instance over the deployment's port.
 
 At hook runtime:
 - hooks resolve the endpoint from env, with localhost as the default
@@ -471,7 +471,7 @@ session start. A session without lessons gets no block.
 
 **Server.** Coding mode needs a cognee server with PR #6568. On an older one (no event-time
 fields in `/openapi.json`), memory is off: nothing is captured or injected, and session start
-says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository root) when it is not
+says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository, by its git remote) when it is not
 already set: a plugin setting, applied in every hook, that tags the plugin's own writes on any
 server. When the plugin starts the local server it also sets `DISTILLATION_MODE=coding` and
 `AUTO_FEEDBACK=false`, each only when not already set; a local server shared with other plugins
@@ -820,8 +820,8 @@ When a newer version is published, the plugin surfaces it automatically:
 - **In-context status:** a short `⬆ Cognee update available <installed>→<latest>`
   segment appears in Cognee's status line (which Codex injects into the model's
   context) and disappears once you update.
-- **SessionStart:** a one-time note per new version — *"Cognee update available
-  1.0.3 → 1.1.0 — run `codex plugin marketplace upgrade cognee`."*
+- **SessionStart:** a one-time note per new version — *"Cognee · update available
+  · 1.0.3 → 1.1.0 (run `codex plugin marketplace upgrade cognee`)"*
 
 A background check in the idle watcher runs **at most once per day** and fetches a
 single public file — the plugin manifest on `main`, via `raw.githubusercontent.com`
@@ -1004,7 +1004,21 @@ Prompt recall enforces an elapsed-time deadline as well as socket timeouts.
 ### Project tags and companion sessions
 
 `COGNEE_PROJECT_NODE_SET=auto` tags captured QA and traces with a readable project
-name plus a hash of the canonical path; a fixed value provides an explicit tag.
+name plus a hash of the repository's git remote, so every worktree and clone of a
+repository is one project and shares its lessons. The remote is `origin`, or the only
+remote when there is exactly one; `COGNEE_PROJECT_REMOTE` names another. A repository
+with no such remote is named by the path of its checkout, also for a session opened in
+a subfolder, which used to be named by the subfolder. A fixed value provides an explicit tag.
+
+Three things follow from naming a project by its remote:
+
+- **Earlier lessons stay with their folder.** What a checkout stored under its path
+  before is still read there, by the lessons and by graph recall, but another worktree
+  does not get it. Worktrees share what is stored from now on.
+- **The remote is taken as it is written.** A clone through an ssh host alias
+  (`git@github-work:acme/app.git`) is a different project from a clone through
+  `github.com`.
+- **A renamed or moved repository starts a new project,** because its remote changed.
 The setting is pinned for the session, including buffered writes and detached
 improve workers. The backend must expose `node_set` on typed QA/trace entries and
 preserve it through improve. Older backends leave capture queued with an explicit
@@ -1027,6 +1041,7 @@ name works where capture tagging is not available yet.
 
 | Env var | Default | Effect |
 |---|---|---|
+| `COGNEE_PROJECT_REMOTE` | unset | The git remote `COGNEE_PROJECT_NODE_SET=auto` names a project by, e.g. `upstream` for a fork that should share lessons with the repository it came from. Unset: `origin`, or the only remote when there is exactly one. A remote named here that does not exist gives the checkout's path. |
 | `COGNEE_RECALL_PROJECT_NODE_SET` | unset | Names the project for **recall only**, without tagging capture. `COGNEE_PROJECT_NODE_SET` wins when both are set; `auto`, `off` and blank are ignored. |
 | `COGNEE_RECALL_SHARED_NODE_SETS` | `global,user_context` | Comma-separated node sets every project may read. `user_context` keeps what `cognee-remember` saved about you (preferences, facts) recallable in every project. |
 | `COGNEE_RECALL_PROJECT_SCOPE` | `true` | Set `false` to keep project tagging on capture but leave recall unfiltered. |

@@ -69,7 +69,12 @@ def test_a_local_session_is_told_to_ask(start, repo):
     text = _context(out)
     # The path is shown as a quoted value, not as part of the sentence.
     shown = json.dumps(str(repo), ensure_ascii=False)
-    assert f"not indexed on this Cognee server yet: {shown} (1 source file)" in text
+    assert (
+        f"not indexed on this Cognee server yet: {shown} "
+        "(1 source file, less than a minute to index)" in text
+    )
+    # The question itself says what indexing costs (SDK-2022).
+    assert "Say in it what indexing costs (1 source file, less than a minute to index)" in text
     assert "ask them once" in text and "AskUserQuestion" in text
     assert "Index this repository in Cognee's code graph?" in text
     assert "the code stays on this machine" in text
@@ -180,7 +185,7 @@ def test_a_size_past_the_count_limit_is_more_than_it(start, repo):
     offer = {"repo_root": str(repo), "server": "local", "source_files": ">10000"}
     text = start._code_index_offer_text(offer, LOCAL)
     shown = json.dumps(str(repo), ensure_ascii=False)
-    assert f"{shown} (more than 10000 source files)" in text
+    assert f"{shown} (more than 10000 source files, more than 16 minutes to index)" in text
 
 
 def test_a_server_that_shares_the_filesystem_is_described_as_such(start, repo, monkeypatch):
@@ -201,7 +206,8 @@ def test_the_question_leads_the_context(start, repo):
         {**STARTUP, "cwd": str(repo)},
     )
     text = _context(out)
-    assert text.startswith("Cognee code graph:") and text.endswith("\n\nDIGEST")
+    assert text.startswith("## Cognee · code index\nThis session opened in a code repository")
+    assert text.endswith("\n\nDIGEST")
 
 
 def test_a_path_with_a_space_stays_one_argument(start, tmp_path):
@@ -343,3 +349,25 @@ def test_a_failure_costs_the_question_not_the_startup(start, repo, monkeypatch):
     out = start._apply_code_index_offer({"a": 1}, {**STARTUP, "cwd": str(repo)})
     assert out == {"a": 1}
     assert start.events == [("code_index_offer_failed", {"error": "git unreadable"})]
+
+
+@pytest.mark.parametrize(
+    ("source_files", "duration"),
+    [
+        (1, "less than a minute"),
+        (200, "less than a minute"),
+        (500, "about a minute"),
+        (700, "about a minute"),
+        (1240, "about 2 minutes"),
+        (6000, "about 10 minutes"),
+        (">10000", "more than 16 minutes"),  # 16.7 at the cap: a floor, not rounded up
+        (None, ""),
+    ],
+)
+def test_the_question_gives_a_rough_duration_from_the_size(
+    suite, isolated_modules, source_files, duration
+):
+    if not suite.asks_before_code_index:
+        pytest.skip("this host indexes a new repository without asking")
+    cg = isolated_modules(suite, "_code_graph")
+    assert cg.rough_index_duration(source_files) == duration

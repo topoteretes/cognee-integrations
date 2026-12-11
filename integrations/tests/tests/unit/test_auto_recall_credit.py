@@ -15,7 +15,7 @@ Contract, for every hook-family suite:
     while the recalled item still reaches the context;
   * pinned (COGNEE_PLUGIN_RECALL_MODE=pinned): the graph request names the
     active dataset's ids; a configured COGNEE_PLUGIN_DATASET alone stays auto;
-  * the memory header (``Cognee memory: …``) never names a dataset;
+  * the memory header (``Cognee · …``) never names a dataset;
   * claude-code and codex mark each item with the dataset the server names
     (none here, so its origin) and ask for a credit naming the dataset, with no
     ``[mN]`` tag; Antigravity marks nothing;
@@ -104,7 +104,8 @@ def test_what_the_hook_sends_and_injects_follows_the_recall_mode(
     assert FACT in context
 
     # The memory header (the Codex-derived cores put a status line above it).
-    header = next(line for line in context.splitlines() if line.startswith("Cognee memory:"))
+    prefix = "Cognee · " if suite.has_message_module else "Cognee memory: "
+    header = next(line for line in context.splitlines() if line.startswith(prefix))
     assert DATASET not in header and "dataset" not in header.lower(), header
 
     if suite.name == "antigravity":
@@ -116,7 +117,7 @@ def test_what_the_hook_sends_and_injects_follows_the_recall_mode(
     if suite.name == "claude-code":
         # Items are marked with where they came from, not numbered (SDK-1393),
         # and the braille mark stands in for the brain under the answer.
-        assert "> Cognee memory: <what you remembered>, from the <dataset> dataset" in context
+        assert "> Cognee · <what you remembered>, from the <dataset> dataset" in context
         assert "[m1" not in context and "\U0001f9e0" not in context
         return
     if suite.name == "codex":

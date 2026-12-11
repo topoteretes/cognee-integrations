@@ -24,6 +24,11 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `config:users_me_lookup_failed` | `config.users_me_lookup_failed` |
 | `context-record:failed` | `context_record.failed` |
 | `context-record:read_without_lines` | `context_record.read_without_lines` |
+| `_turn_lines:line` | `turn.line` |
+| `_turn_lines:summary` | `turn.summary` |
+| `_turn_lines:failed` | `turn.failed` |
+| `turn-summary:failed` | `turn.summary_failed` |
+| `_server_wait:late` | `server.late` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -85,7 +90,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_autoindex_error` | `code.autoindex_error` |
 | `hook:code_index_offer_failed` | `code.index_offer_failed` |
 | `hook:code_index_offer_skipped` | `code.index_offer_skipped` |
+| `hook:code_index_confirm_failed` | `code.index_confirm_failed` |
+| `hook:code_index_confirm_started` | `code.index_confirm_started` |
 | `hook:code_index_offered` | `code.index_offered` |
+| `hook:code_index_status_failed` | `code.index_status_failed` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
@@ -221,6 +229,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:precompact_sync_defer_failed` | `precompact.sync_defer_failed` |
 | `hook:precompact_sync_deferred` | `precompact.sync_deferred` |
 | `hook:project_memory_prepared` | `project.memory_prepared` |
+| `hook:project_tag_chosen` | `project.tag_chosen` |
 | `hook:project_memory_retry_mark_failed` | `project.memory_retry_mark_failed` |
 | `hook:prompt_missing_session_key` | `prompt.missing_session_key` |
 | `hook:prompt_pending` | `prompt.pending` |
@@ -480,3 +489,25 @@ its timeout leaves no record.
 `context_record.read_without_lines`: a `Read` of a text file came back without
 `startLine` and `numLines`, so the record holds the file without its lines. `fields`
 names the fields the host sent instead (never their content).
+
+## Turn lines
+
+`turn.line`: one record per `Cognee ·` line a hook wanted to show in chat during a turn,
+written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
+
+- `kind` and `group`: the line's type and its group (`problem`, `info` or `routine`).
+- `decision`: `shown`; `repeated` (its type was already shown this turn, so it is only
+  counted); `held` (the turn's budget was used up); `waiting` (sent from inside a
+  subagent, where the user does not see it, so it waits for the end of the turn).
+  A waiting line is recorded again with `released: true` and its final decision when the
+  turn ends.
+- `line`: the full line; `prompt_id`: the turn; `agent_id`: the subagent, when there is one.
+
+`server.late`: a hook waited for the server longer than its limit (`_server_wait.py`:
+2 s, or `COGNEE_HOOK_SERVER_WAIT`) and went on without the answer. Its `detail`: `what`
+did not answer, `waited_s`, `limit_s`, `prompt_id`, and `first` (the session's first late
+answer, the only one shown in chat).
+
+`turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
+line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
+be read or written (the line was shown anyway), or the Stop hook failed.

@@ -161,6 +161,15 @@ def _reexec_xfail(profile: str):
     return []
 
 
+def _imports_plugin_common(suite, script: str) -> bool:
+    """Whether a hook script imports ``_plugin_common`` when it starts, and so re-execs."""
+    source = (suite.scripts_dir / script).read_text(encoding="utf-8")
+    return any(
+        line.startswith(("import _plugin_common", "from _plugin_common import"))
+        for line in source.splitlines()
+    )
+
+
 @pytest.mark.parametrize(
     "profile",
     [
@@ -180,11 +189,15 @@ def test_hooks_re_exec_into_the_plugin_venv(host, local_server, tmp_path, profil
     records = sorted((venv / "reexec").glob("*.json"))
     assert records, "no hook re-execed into the plugin venv"
     starts = [json.loads(record.read_text(encoding="utf-8")) for record in records]
-    # Every hook imports _plugin_common, so every hook the host launched
-    # re-execs, and through the runner. Detached children the hooks start
-    # themselves (the exit watcher, Codex's deferred SessionEnd sync) run
-    # under the venv interpreter too, without it, and are not counted.
+    # A hook that imports _plugin_common re-execs, and through the runner. A hook
+    # that needs only the standard library (the Stop hook that ends a turn's lines)
+    # does not import it, and stays under the interpreter the host launched.
+    # Detached children the hooks start themselves (the exit watcher, Codex's
+    # deferred SessionEnd sync) run under the venv interpreter too, without the
+    # runner, and are not counted.
+    expected = [r.script for r in session.runs if _imports_plugin_common(host, r.script)]
+    assert expected, "no hook of the session imports _plugin_common"
     through_runner = [argv[1:] for argv in starts if Path(argv[0]).name == hl.RUNNER]
-    assert len(through_runner) >= len(session.runs), (len(session.runs), starts)
+    assert len(through_runner) >= len(expected), (len(expected), starts)
     reexeced = {Path(argv[0]).name for argv in through_runner if argv}
-    assert {r.script for r in session.runs} <= reexeced, (reexeced, starts)
+    assert set(expected) <= reexeced, (reexeced, starts)

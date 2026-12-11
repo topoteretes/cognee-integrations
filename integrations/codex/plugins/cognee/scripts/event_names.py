@@ -192,6 +192,7 @@ EVENT_NAMES = {
     "hook:precompact_sync_defer_failed": "precompact.sync_defer_failed",
     "hook:precompact_sync_deferred": "precompact.sync_deferred",
     "hook:project_memory_prepared": "project.memory_prepared",
+    "hook:project_tag_chosen": "project.tag_chosen",
     "hook:project_memory_retry_mark_failed": "project.memory_retry_mark_failed",
     "hook:prompt_missing_session_key": "prompt.missing_session_key",
     "hook:prompt_pending": "prompt.pending",

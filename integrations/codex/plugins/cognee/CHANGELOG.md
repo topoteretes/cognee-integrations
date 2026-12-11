@@ -13,6 +13,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
+  (the default in coding mode) every worktree and clone of a repository gets one tag, from
+  its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
+  share one set of lessons; each checkout keeps its own code index. Lessons and graph
+  recall also read the tag a checkout had by its path, so nothing stored before is lost:
+  earlier lessons stay with the folder that stored them, and worktrees share what is
+  stored from now on. A session resumed from before reads its lessons and its graph
+  recall with the same tags. Without a usable remote the tag is the one of the
+  checkout's path, also for a session opened in a subfolder. Session start logs which
+  tag it chose and from what (`project.tag_chosen`). `_project_identity.py` gives the project (key, name, tag,
+  tags to read) and the checkout for the hooks to come.
 - **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
   `hook_run` line per run: the hook, when it started (to the millisecond) and how long
   it took, how it ended, the line shown and the text added for the model (cut at
@@ -24,6 +35,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and its warm-up while the rest of coding memory keeps running.
 
 ### Changed
+- **One voice for the plugin's lines (SDK-2022).** The lines the plugin shows (system
+  messages, stderr lines, spinner texts, the memory header) and the headers of the text it
+  adds for Codex come from `_messages.py` and read `Cognee · <what happened> (<reason>)`,
+  e.g. `Cognee · 3 memory hits · 1/1 turns had hits this session`. What each line says
+  is unchanged.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none. `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin

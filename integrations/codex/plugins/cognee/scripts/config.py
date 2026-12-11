@@ -36,6 +36,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+import _messages
 from _env_file import load_env_file
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
@@ -393,7 +394,7 @@ async def ensure_cognee_ready(config: dict) -> None:
     status, text = _cloud_http_request(f"{url.rstrip('/')}/health", timeout=10.0)
     if status >= 400:
         raise RuntimeError(f"backend health check failed ({status}: {text[:200]})")
-    print(f"cognee-plugin: connected to {url}", file=sys.stderr)
+    print(_messages.line(f"connected to {url}"), file=sys.stderr)
 
 
 def _get_git_branch(cwd: str) -> str:

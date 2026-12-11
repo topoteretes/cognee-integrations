@@ -13,6 +13,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
+  (the default in coding mode) every worktree and clone of a repository gets one tag, from
+  its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
+  share one set of lessons; each checkout keeps its own code index. Lessons and graph
+  recall also read the tag a checkout had by its path, so nothing stored before is lost:
+  earlier lessons stay with the folder that stored them, and worktrees share what is
+  stored from now on. A session resumed from before reads its lessons and its graph
+  recall with the same tags. Without a usable remote the tag is the one of the
+  checkout's path, also for a session opened in a subfolder. Session start logs which
+  tag it chose and from what (`project.tag_chosen`). `_project_identity.py` gives the project (key, name, tag,
+  tags to read) and the checkout for the hooks to come.
 - **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
   `hook_run` line per run: the hook and its tool, session and subagent, when it started
   (to the millisecond) and how long it held Claude Code (counted from the first start, a
@@ -24,6 +35,36 @@ project adheres to [Semantic Versioning](https://semver.org/).
   input, it stays in the local log, and `hook.log` is readable only by its owner,
   also when an earlier version created it. The Codex and Cursor runners do the same.
   Fields in `EVENTS.md` ("Hook runs").
+- **A limit on how long a hook waits for the server (SDK-2022).** `_server_wait.py`
+  gives the hooks one way to ask the server during a turn: it waits at most 2 s
+  (`COGNEE_HOOK_SERVER_WAIT`), and a late answer is dropped so the prompt or the tool
+  call goes through unchanged; the session's first late answer is one chat line, later
+  ones are logged as `server.late`. It is the base for the coding-memory hooks to come;
+  no existing hook uses it yet.
+- **The indexing question says what indexing costs (SDK-2022).** Besides the number of
+  source files it already gave, the question about indexing a new repository gives a
+  rough duration ("about 2 minutes"), estimated from the file count; past the count's
+  limit of 10,000 files it gives a floor ("more than 16 minutes").
+  `COGNEE_CODE_AUTOINDEX` is unchanged.
+- **Lasting states in the status row, not in chat (SDK-2022).** The row (and the
+  status line below the prompt where the row is not drawn) says whether the
+  repository has a code index on this server: `code index on`, `not indexed`,
+  `code index off`, `indexing repository` or `index refreshing`. A repository the
+  user said never to index reads `code index off`, and a run the server never
+  reports on stops being asked about once the row stops showing it. A managed endpoint
+  that is down shows as `✕ (unreachable)` there and no longer as a chat line at
+  session start; Claude is still told. The row reads `● cognee · <dataset> · …`, and
+  the hooks module's notices read `Cognee · …`.
+- **At most four Cognee lines per turn, plus a summary (SDK-2022).** `_turn_lines.py`
+  limits the lines a turn shows in chat: problems always show and do not count;
+  lines about information Cognee gave Claude may use four places, routine lines two;
+  each kind shows once per turn. A new synchronous Stop hook, `turn-summary.py`, shows
+  the lines held for the end of the turn and, when a line was held back, one summary
+  line (`Cognee · this turn: …`). Every line is logged as `turn.line`. The turn is the
+  `prompt_id` Claude Code gives each hook; without one every line shows as before.
+  It is the base for the reads, edits and lessons hooks: today only the prompt hook's
+  notices pass through it, as problems, so no session reaches the limit yet, and no
+  hook sends a line from inside a subagent yet.
 - **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
   `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
   on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
@@ -50,6 +91,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **One voice for the plugin's lines (SDK-2022).** The lines the plugin shows (system
+  messages, stderr lines, spinner texts, the replies of the `search` and `remember`
+  tools, the answers of `/cognee-tour` and `/cognee-dataset`) and the headers of the
+  text it adds for Claude come from `_messages.py` and read `Cognee · <what happened>
+  (<reason>)`, e.g. `Cognee · connected · mode: local · dataset: agent_sessions ·
+  session: …`. Two things change with the wording. The blocks of text added for Claude
+  are now headed `## Cognee · memory` and `## Cognee · memory: <kind>`, where they were
+  delimited by `=== Cognee memory ===`. And Claude is asked to credit memory with `> Cognee · …`; answers with the older
+  `> Cognee memory: …` still count and are still drawn under the answer. The `>` is
+  part of the new credit line: an answer that ends with another `Cognee · …` line is
+  not counted as crediting memory. A dataset switch that failed is marked with `✕`
+  in its notice, as before.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "No telemetry, no analytics". `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin

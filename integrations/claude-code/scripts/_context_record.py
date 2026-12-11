@@ -50,7 +50,9 @@ def _update(session_id: str, context: str, change) -> None:
         atomic_json(path, data)
 
 
-def note_read(session_id: str, context: str, path: str, first: int = 0, last: int = 0) -> None:
+def record_lines_read(
+    session_id: str, context: str, path: str, first: int = 0, last: int = 0
+) -> None:
     """Record lines ``first``..``last`` of ``path``; without line numbers, the file only."""
 
     def change(data: dict) -> None:
@@ -73,7 +75,7 @@ def reads(session_id: str, context: str) -> dict:
     return _load(_path(session_id, context)).get("reads") or {}
 
 
-def note_lessons(session_id: str, context: str, lesson_ids) -> None:
+def record_lessons_received(session_id: str, context: str, lesson_ids) -> None:
     """Record that ``context`` received these lessons."""
 
     def change(data: dict) -> None:
@@ -90,6 +92,6 @@ def lessons(session_id: str, context: str) -> list:
     return list(_load(_path(session_id, context)).get("lessons") or [])
 
 
-def reset(session_id: str, context: str = MAIN) -> None:
+def clear_record(session_id: str, context: str = MAIN) -> None:
     """Forget what ``context`` has read and received (after a compaction)."""
     _path(session_id, context).unlink(missing_ok=True)

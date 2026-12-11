@@ -15,7 +15,7 @@ const SNAPSHOT = {
   mode: 'local',
   credits: '',
   update: '',
-  text: 'cognee: agent_sessions · local',
+  text: 'cognee · agent_sessions · local',
 }
 
 const SWITCH_LIST = {
@@ -215,7 +215,7 @@ test('the search tool runs the search script and hands the model the hits as tex
   expect(shown.isError).toBe(false)
   // No recall mode listed: an unknown mode does not claim the active dataset,
   // since the server may have routed the search.
-  expect(shown.text).toContain('2 results from memory.')
+  expect(shown.text).toContain('Cognee · found 2 results in memory')
   // Trimmed the way the prompt hook trims, by the plugin's own script, with the query.
   expect(shown.text).toContain('Project tempo replicates with raft. [trimmed]')
   const trim = argvOf(calls, 'recall-trim.py')
@@ -237,7 +237,7 @@ test('the search tool reads another dataset by id and the code graph by scope', 
   calls.length = 0
   const ran = await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'process_payment', scope: 'code' })
   expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['process_payment', '10', '--code'])
-  expect(resultText(ran).text).toContain('from the code graph')
+  expect(resultText(ran).text).toContain('in the code graph')
 })
 
 test('a restricted recall refuses another dataset the person did not pick, as an error result', async ($, on) => {
@@ -287,7 +287,7 @@ test('the remember tool maps the category to its node set and reports the write'
   ])
   const shown = resultText(ran)
   expect(shown.isError).toBe(false)
-  expect(shown.text).toContain('Stored in agent_sessions')
+  expect(shown.text).toContain('Cognee · stored in agent_sessions')
   expect(shown.text).toContain('recall will find it')
 })
 
@@ -300,7 +300,7 @@ test('the remember tool reports the dataset the wrapper wrote to, not a stale ba
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__remember`, content: 'note' }))
-  expect(shown.text).toContain('Stored in demo')
+  expect(shown.text).toContain('Cognee · stored in demo')
 })
 
 test('the remember tool stores a file under its real name', async ($, on) => {
@@ -446,7 +446,7 @@ test('/cognee-dataset <name> switches from the prompt', async ($, on) => {
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
-  expect(answer.text).toBe('Cognee: switched to demo.')
+  expect(answer.text).toBe('Cognee · switched to demo')
   expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual(['demo', '--json', '--session-key', SESSION])
   expect(toasts.some(t => t.includes('switched to demo'))).toBe(true)
   // The status row is re-read after a switch.
@@ -478,8 +478,8 @@ test('a switch the script refuses is reported, not hidden', async ($, on) => {
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
-  expect(answer.text).toBe('Cognee: Selected dataset is not writable.')
-  expect(toasts.some(t => t.includes('✕ Selected dataset is not writable'))).toBe(true)
+  expect(answer.text).toBe('Cognee · Selected dataset is not writable')
+  expect(toasts.some(t => t.includes('✕ Cognee · Selected dataset is not writable'))).toBe(true)
 })
 
 test('on the desktop band the dataset name is a picker that switches on pick', async ($, on) => {
@@ -599,7 +599,7 @@ for (const [initial, closed, autoEntry] of [
     await $.ui.select({ plugin: PLUGIN, key: 'dataset', value: 'agent_sessions' })
     expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual(['pin', '--json', '--session-key', SESSION])
     // The toast is the script's own message.
-    expect(toasts).toContain('MSG pinned.')
+    expect(toasts).toContain('Cognee · MSG pinned')
     await ui.unmount()
 
     ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
@@ -609,7 +609,7 @@ for (const [initial, closed, autoEntry] of [
     calls.length = 0
     await $.ui.select({ plugin: PLUGIN, key: 'dataset', value: 'auto (best-matching dataset)' })
     expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual(['auto', '--json', '--session-key', SESSION])
-    expect(toasts).toContain('MSG auto again.')
+    expect(toasts).toContain('Cognee · MSG auto again')
     await ui.unmount()
   })
 }
@@ -663,7 +663,7 @@ for (const [action, reason, recall, message] of [
     await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
     const answer = await $.command.run({ command: 'cognee-dataset', args: action })
-    expect(answer.text).toBe(`Cognee: ${message}`)
+    expect(answer.text).toBe(`Cognee · ${message.replace(/\.$/u, '')}`)
     expect(argsAfter(switchArgv(calls)!, 'switch-dataset.py')).toEqual([action, '--json', '--session-key', SESSION])
   })
 }
@@ -682,11 +682,11 @@ test('the search tool names the active dataset only when recall is restricted', 
 
   // Auto recall: the server may have read another dataset.
   let shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from memory.')
+  expect(shown.text).toContain('Cognee · found 2 results in memory')
 
   await $.command.run({ command: 'cognee-dataset', args: 'agent_sessions' })
   shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from the active dataset.')
+  expect(shown.text).toContain('Cognee · found 2 results in the active dataset')
 })
 
 for (const [listed, said] of [
@@ -795,7 +795,7 @@ test('an auto that leaves recall restricted keeps the search tool on the active 
   await $.command.run({ command: 'cognee-dataset', args: 'auto' })
   // The mode follows the answer, not the action: still restricted.
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from the active dataset.')
+  expect(shown.text).toContain('Cognee · found 2 results in the active dataset')
 })
 test('a switch made outside the picker relists, so the row shows the new dataset', async ($, on) => {
   const calls: Call[] = []
@@ -838,10 +838,10 @@ test('a switch answered with an error leaves the recall mode as it was', async (
   await $.command.run({ command: 'cognee-dataset', args: '' })
 
   const answer = await $.command.run({ command: 'cognee-dataset', args: 'demo' })
-  expect(answer.text).toBe('Cognee: Selected dataset is not writable.')
+  expect(answer.text).toBe('Cognee · Selected dataset is not writable')
   // Still restricted: an error carries no mode, and an unknown one would read "memory".
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft' }))
-  expect(shown.text).toContain('2 results from the active dataset.')
+  expect(shown.text).toContain('Cognee · found 2 results in the active dataset')
 })
 
 test('"auto" is reserved: a dataset so named is not offered, and the namer refuses it', async ($, on) => {
@@ -867,13 +867,14 @@ test('"auto" is reserved: a dataset so named is not offered, and the namer refus
   calls.length = 0
   await $.ui.input({ plugin: PLUGIN, key: 'newDataset', text: ' AUTO ' })
   expect(argvOf(calls, 'switch-dataset.py')).toBeUndefined()
-  expect(toasts.some(t => t.includes('"auto" is reserved'))).toBe(true)
+  // A name that was refused is marked, like every notice of something that did not happen.
+  expect(toasts.some(t => t.startsWith('✕ Cognee · "auto" is reserved'))).toBe(true)
   // The field stays open for another name.
   expect(await ui.find({ type: 'Input', key: 'newDataset' })).toBeDefined()
   // "pin" is the script's pin action: as a new name it would pin, not create.
   await $.ui.input({ plugin: PLUGIN, key: 'newDataset', text: 'Pin' })
   expect(argvOf(calls, 'switch-dataset.py')).toBeUndefined()
-  expect(toasts.some(t => t.includes('"pin" restricts recall'))).toBe(true)
+  expect(toasts.some(t => t.startsWith('✕ Cognee · "pin" restricts recall'))).toBe(true)
   expect(await ui.find({ type: 'Input', key: 'newDataset' })).toBeDefined()
   await ui.unmount()
 })
@@ -950,7 +951,7 @@ test('a name the switch script refuses is reported and the picker is back', asyn
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
   await $.ui.select({ plugin: PLUGIN, key: 'dataset', value: '+ new dataset…' })
   await $.ui.input({ plugin: PLUGIN, key: 'newDataset', text: 'my notes' })
-  expect(toasts.some(t => t.includes("✕ invalid dataset name 'my notes'") && t.includes("try 'my_notes'"))).toBe(true)
+  expect(toasts.some(t => t.includes("✕ Cognee · invalid dataset name 'my notes'") && t.includes("try 'my_notes'"))).toBe(true)
   expect(await ui.find({ type: 'Select', key: 'dataset' })).toBeDefined()
   await ui.unmount()
 })
@@ -981,7 +982,7 @@ test('the first session on a machine gets the tour under the row, once', async (
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Text', text: /The dataset name ↑ is a picker/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'tourNext' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
 
   await $.ui.press({ plugin: PLUGIN, key: 'tourNext' })
   expect(await ui.find({ type: 'Text', text: /means memory is connected/ })).toBeDefined()
@@ -1020,7 +1021,7 @@ test('a machine that has seen this tour gets no hints', async ($, on) => {
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Button', key: 'tourNext' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1185,7 +1186,7 @@ test('a remember call cut off by its timeout is reported as outcome unknown, nev
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__remember`, content: 'keep this' }))
   expect(shown.isError).toBe(true)
   expect(shown.text).toContain('may have landed')
-  expect(shown.text).toContain('Do not resubmit')
+  expect(shown.text).toContain('do not resubmit')
   expect(shown.text).not.toContain('nothing was stored')
 })
 
@@ -1275,6 +1276,38 @@ test('credits read green on the row, red once exhausted', async ($, on) => {
   await ui.unmount()
 })
 
+test('the row says whether the code index is on, and drops it when the row is too narrow', async ($, on) => {
+  const calls: Call[] = []
+  let index = 'not indexed'
+  wire(on, calls, {
+    'cognee_statusline_render.py': () => ok(JSON.stringify({ ...SNAPSHOT, code_index: index })),
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+
+  let ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: / · not indexed$/ })).toBeDefined()
+  await ui.unmount()
+
+  index = 'code index on'
+  await $.prompt.submit({ text: 'another prompt refreshes the snapshot' })
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: / · code index on$/ })).toBeDefined()
+  await ui.unmount()
+
+  // Too narrow for everything: the index goes, the wordmark and the mode stay.
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND, props: { ...BAND.props, bodyColumns: 30 } })
+  expect(await ui.find({ type: 'Text', text: /code index/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
+  await ui.unmount()
+
+  index = ''
+  await $.prompt.submit({ text: 'outside a repository' })
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /code index|not indexed/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('out of credits, the row links to billing where the text line prints the URL', async ($, on) => {
   const calls: Call[] = []
   wire(on, calls, {
@@ -1324,7 +1357,7 @@ test('in a terminal the band is the whole status row, the dataset name a picker'
 
   let ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   // The first draw starts the listing (which lands before the mount settles).
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   await ui.unmount()
   expect(argvOf(calls, 'switch-dataset.py')).toContain('--list')
 
@@ -1385,7 +1418,7 @@ test('the picker is there before the datasets are listed, offering only a loadin
   await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   const picker = (await ui.find({ type: 'Select', key: 'dataset' })) as any
   expect(picker).toBeDefined()
   expect(picker.props.value).toBe('agent_sessions')
@@ -1586,7 +1619,7 @@ test('a narrow band drops the balance, then the activity, and never splits a seg
   // 45 cells: the balance goes too; the badge, the dataset and the mode stay.
   ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND, props: { ...BAND.props, bodyColumns: 45 } })
   expect(await ui.find({ type: 'Text', text: /credits/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^cognee / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
   expect(await ui.find({ type: 'Select', key: 'dataset' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /local/ })).toBeDefined()
   await ui.unmount()

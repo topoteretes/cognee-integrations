@@ -219,9 +219,9 @@ def _report(script: str, summary: str, detail: str, stdout: _WriteTracker) -> in
     log_dir = _log_dir()
     log_path = _append_crash_log(log_dir, script, detail)
     name = os.path.basename(script)
-    message = "Cognee memory: hook {} failed ({}). Details: {}".format(name, summary, log_path)
+    message = "Cognee · hook {} failed ({}); details in {}".format(name, summary, log_path)
     try:
-        sys.stderr.write("cognee-plugin: {}\n".format(message))
+        sys.stderr.write(message + "\n")
     except Exception:
         pass
     if not stdout.written and _should_report(log_dir, "{}|{}".format(name, summary)):
@@ -236,7 +236,7 @@ def _report(script: str, summary: str, detail: str, stdout: _WriteTracker) -> in
 # --- the run record ------------------------------------------------------------
 
 
-def _started_at() -> tuple:
+def _read_or_set_start_mark() -> tuple:
     """(start time of this hook process, whether an earlier image recorded it)."""
     now = time.time()
     pid, _, stamp = os.environ.get(STARTED_ENV, "").partition(":")
@@ -265,7 +265,7 @@ def _exit_status(code) -> int:
     return 1  # sys.exit("message") prints the message and exits 1
 
 
-def _capped(detail: dict, field: str, value: str, cap: int) -> None:
+def _store_capped_text(detail: dict, field: str, value: str, cap: int) -> None:
     if len(value) > cap:
         detail.setdefault("truncated", []).append(field)
         value = value[:cap]
@@ -293,7 +293,7 @@ def _model_text(detail: dict, field: str, value: str) -> None:
     if clean is None:
         detail.setdefault("withheld", []).append(field)
         return
-    _capped(detail, field, clean, _RUN_TEXT_CAP)
+    _store_capped_text(detail, field, clean, _RUN_TEXT_CAP)
 
 
 def _payload_fields(text: str) -> dict:
@@ -341,7 +341,7 @@ def _output_fields(text: str, hook: str) -> dict:
             detail["added_chars"] = len(text)
             _model_text(detail, "added_for_claude", text)
         else:
-            _capped(detail, "stdout", text, _RUN_LINE_CAP)
+            _store_capped_text(detail, "stdout", text, _RUN_LINE_CAP)
         return detail
     specific = document.get("hookSpecificOutput")
     specific = specific if isinstance(specific, dict) else {}
@@ -349,7 +349,7 @@ def _output_fields(text: str, hook: str) -> dict:
     # only inside hookSpecificOutput; a field in the other place reaches nobody.
     shown = document.get("systemMessage")
     if isinstance(shown, str) and shown:
-        _capped(detail, "shown", shown, _RUN_LINE_CAP)
+        _store_capped_text(detail, "shown", shown, _RUN_LINE_CAP)
     added = specific.get("additionalContext")
     if isinstance(added, str) and added:
         detail["added_chars"] = len(added)
@@ -398,7 +398,7 @@ def _append_run_record(record: dict) -> None:
         os.close(fd)
 
 
-def _log_run(script, args, started, reexec, stdin, stdout, run) -> None:
+def _log_run(script, args, started, reexec, stdin, stdout, outcome) -> None:
     """Record one hook run in hook.log. Never raises: a log must not fail a hook."""
     try:
         detail = {"script": os.path.basename(script)}
@@ -409,7 +409,7 @@ def _log_run(script, args, started, reexec, stdin, stdout, run) -> None:
         detail["duration_ms"] = max(0, int(round((time.time() - started) * 1000)))
         if reexec:
             detail["reexec"] = True
-        detail.update(run)
+        detail.update(outcome)
         detail.update(_output_fields(stdout.text(), detail.get("hook", "")))
         record = {
             "ts": _utc_ms(time.time()),
@@ -430,7 +430,7 @@ def _log_run(script, args, started, reexec, stdin, stdout, run) -> None:
 
 
 def main(argv: list) -> int:
-    started, reexec = _started_at()
+    started, reexec = _read_or_set_start_mark()
     owner = os.getpid()
     _force_utf8_stdio()
     stdout = _WriteTracker(sys.stdout)
@@ -443,21 +443,21 @@ def main(argv: list) -> int:
         sys.stderr.write("usage: hook_runner.py <hook-script.py> [args...]\n")
         return 0
     script = os.path.abspath(argv[1])
-    run = {"outcome": "ok"}
+    outcome = {"outcome": "ok"}
     try:
-        return _run(script, argv[2:], stdout, run)
+        return _run(script, argv[2:], stdout, outcome)
     finally:
         # Only the process that started the hook records it, never a forked child.
         if os.getpid() == owner:
-            _log_run(script, argv[2:], started, reexec, stdin, stdout, run)
+            _log_run(script, argv[2:], started, reexec, stdin, stdout, outcome)
 
 
-def _run(script: str, args: list, stdout: _WriteTracker, run: dict) -> int:
+def _run(script: str, args: list, stdout: _WriteTracker, outcome: dict) -> int:
     if sys.version_info < _MIN_PYTHON:
         summary = "Python {}.{} is too old; the hooks need {}.{} or newer".format(
             sys.version_info[0], sys.version_info[1], *_MIN_PYTHON
         )
-        run.update(outcome="crash", error=summary)
+        outcome.update(outcome="crash", error=summary)
         return _report(script, summary, summary + ": " + sys.executable, stdout)
 
     os.environ[RUNNER_ENV] = os.path.abspath(__file__)
@@ -468,11 +468,11 @@ def _run(script: str, args: list, stdout: _WriteTracker, run: dict) -> int:
     try:
         runpy.run_path(script, run_name="__main__")
     except SystemExit as exc:
-        run.update(outcome="exit", exit_code=_exit_status(exc.code))
+        outcome.update(outcome="exit", exit_code=_exit_status(exc.code))
         raise  # the script chose its exit status
     except Exception as exc:
         summary = "{}: {}".format(type(exc).__name__, str(exc)[:200])
-        run.update(outcome="crash", error=summary)
+        outcome.update(outcome="crash", error=summary)
         return _report(script, summary, traceback.format_exc(), stdout)
     return 0
 

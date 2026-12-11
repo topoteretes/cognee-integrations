@@ -32,7 +32,9 @@ from _logfiles import log_stamp
 
 # Add scripts dir to path for helper imports
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 import _plugin_common
+import _turn_lines
 from _cloud_worker import enabled as cloud_enabled
 from _evidence import append_receipt, evidence_items, render_item
 from _injection_budget import fit_sections, injection_limit
@@ -345,7 +347,7 @@ def _injection_sections(
 
     for source, title, priority in (
         ("code", "=== Code graph facts ===", 50),
-        ("graph_context", "=== Cognee memory ===", 40),
+        ("graph_context", _messages.header("memory"), 40),
         ("session_context", "=== Active agent guidance ===", 30),
         ("session", "=== Prior session turns ===", 20),
         ("trace", "=== Prior agent trace ===", 10),
@@ -377,7 +379,7 @@ def _injection_sections(
                         ("passages", "## Relevant passages", 40),
                     ):
                         if parts.get(kind):
-                            label_ = f"=== Cognee memory: {kind} ===\n[cognee-memory]"
+                            label_ = _messages.header(f"memory: {kind}") + "\n[cognee-memory]"
                             if heading:
                                 label_ += "\n" + heading
                             if kind != "passages":
@@ -409,8 +411,8 @@ def _injection_sections(
                             add(
                                 source,
                                 "transcripts",
-                                "=== Cognee memory: transcripts ===\n[cognee-memory]\n"
-                                "## Passages from other sessions",
+                                _messages.header("memory: transcripts")
+                                + "\n[cognee-memory]\n## Passages from other sessions",
                                 rank - 1,
                                 [p for p, transcript in passages if transcript],
                                 result_id,
@@ -458,6 +460,73 @@ def _recall_output(context: str, notice: str = "") -> dict:
     )
 
 
+#: How often a prompt asks the server about a run the status line shows as running.
+_CODE_INDEX_CONFIRM_SECONDS = 30.0
+
+
+def _spawn_index_confirm_if_due(payload: dict) -> None:
+    """Have the server asked how a running index run ended (SDK-2022).
+
+    The status line reads the index state from local files only, and that state
+    learns how a run ended from the server. While a run of this session's checkout
+    is pending, a prompt has ``_code_graph.py confirm`` ask once, at most every
+    ``_CODE_INDEX_CONFIRM_SECONDS``, from a detached process: the prompt never waits.
+    It stops asking once the status line stops showing the run.
+    """
+    session_id = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
+    if not session_id:
+        return
+    try:
+        import subprocess
+
+        from _code_graph import _PENDING_SHOWN_SECONDS, _pending_run, find_indexed_repo
+        from _injection_ledger import atomic_json, session_dir
+
+        path = session_dir(session_id) / "code-index.json"
+        if not path.is_file():
+            return
+        note = json.loads(path.read_text(encoding="utf-8"))
+        root, server = str(note.get("root") or ""), str(note.get("server") or "")
+        pending = _pending_run(find_indexed_repo(root, server)) if root else {}
+        if not pending:
+            return
+        if time.time() - float(pending.get("since") or 0) >= _PENDING_SHOWN_SECONDS:
+            return  # the line stopped showing this run: a server that forgot it never answers
+        if time.time() - float(note.get("confirm_at") or 0) < _CODE_INDEX_CONFIRM_SECONDS:
+            return
+        atomic_json(path, {**note, "confirm_at": time.time()})
+        env = os.environ.copy()
+        env["COGNEE_API_KEY"] = _plugin_common._api_key_with_source(server)[0]
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_code_graph.py")
+        subprocess.Popen(
+            [sys.executable, script, server, "", "confirm", root],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        hook_log("code_index_confirm_started", {"root": root})
+    except Exception as exc:
+        hook_log("code_index_confirm_failed", {"error": str(exc)[:200]})
+
+
+def log_notice_lines_as_turn_lines(output: dict | None, payload: dict) -> dict | None:
+    """Record the lines this hook shows with the turn (``_turn_lines``).
+
+    The only lines it shows are the session's notices (``with_base_url_notice``): each
+    is a problem, always shown, so the output is unchanged.
+    """
+    shown = str((output or {}).get("systemMessage") or "")
+    session_id = str(payload.get("session_id") or "")
+    prompt_id = str(payload.get("prompt_id") or "")
+    for line in shown.splitlines():
+        if line.strip():
+            _turn_lines.admit_chat_line(session_id, prompt_id, "problem", line)
+    return output
+
+
 def _report_hint(prompt: str) -> str:
     if os.environ.get("COGNEE_REPORT_HINT", "true").strip().lower() in {"0", "false", "no", "off"}:
         return ""
@@ -479,7 +548,9 @@ def _bounded_notice(header: str, notice: str) -> str:
     if len(json.dumps(_recall_output(header, notice))) + 1 <= injection_limit():
         return notice
     hook_log("hook_notice_failed", {"source": "injection_budget", "error": notice})
-    return "Cognee: configuration notice omitted to fit context; inspect hook.log for details."
+    return _messages.line(
+        "configuration notice omitted to fit context; inspect hook.log for details."
+    )
 
 
 def _outage_output(state: str, notice: str = "") -> dict:
@@ -1080,8 +1151,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     # Build a one-line visibility header so the user (via the assistant's
     # context) can tell that memory fired on this turn — both what it
     # recalled right now and what the previous turn persisted.
-    header = (
-        "Cognee memory: recall "
+    header = _messages.line(
+        "recall "
         f"{counts['graph_context']} memory"
         + (f" / {counts['code']} code" if code_lane else "")
         + "; "
@@ -1404,6 +1475,7 @@ def main():
         payload = json.loads(payload_raw)
     except json.JSONDecodeError:
         return
+    _spawn_index_confirm_if_due(payload)
 
     from _recall_prompt import recall_user_prompt
 
@@ -1428,7 +1500,7 @@ def main():
         return
 
     if coding_memory_enabled():
-        output = _coding_prompt(payload)
+        output = log_notice_lines_as_turn_lines(_coding_prompt(payload), payload)
         if output:
             print(json.dumps(output))
         return
@@ -1462,8 +1534,9 @@ def main():
         hook_log("context_lookup_exception", {"error": str(exc)[:200]})
         phase_end("recalling", count=0, ok=False)
     if output is None and notice:
-        header = "Cognee memory: recall unavailable"
+        header = _messages.line("recall unavailable")
         output = _recall_output(header, _bounded_notice(header, notice))
+    output = log_notice_lines_as_turn_lines(output, payload)
     if output:
         print(json.dumps(output))
 

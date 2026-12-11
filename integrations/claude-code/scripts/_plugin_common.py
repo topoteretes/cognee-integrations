@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import _messages
 import _proc
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
@@ -1643,7 +1644,7 @@ def notify(msg: str) -> None:
     line to ``~/.cognee-plugin/activity.log`` so saves that happen
     in async hooks are ``tail -f``-visible.
     """
-    line = f"cognee-plugin: {msg}"
+    line = _messages.line(msg)
     print(line, file=sys.stderr)
     if _verbose_enabled():
         try:
@@ -1960,13 +1961,13 @@ def outage_header(state: str, saves: dict, backlog: dict | None, joiner: str) ->
     are the whole story here, so this names the outage and reports them and nothing
     else. ``joiner`` is the host's segment separator (``"; "`` or ``" · "``)::
 
-        Cognee memory: recall skipped (server unreachable); saved last turn 1 prompt
+        Cognee · recall skipped (server unreachable); saved last turn 1 prompt
         / 0 trace / 0 answer; buffered last turn 6 trace / 1 answer (not saved yet);
         7 awaiting replay, oldest 20d
     """
     parts = [f"recall skipped ({describe_connection_failure(state)})", saves_segment(saves)]
     parts.extend(buffered_saves_segments(saves, backlog))
-    return "Cognee memory: " + joiner.join(parts)
+    return _messages.line(joiner.join(parts))
 
 
 def _pending_keys(session_id: str, turn_id: str = "") -> tuple[str, str]:
@@ -3508,8 +3509,8 @@ def coding_server_note(port: int, coding: bool) -> str:
     if not isinstance(stamp, bool):
         if not coding:
             return ""
-        return (
-            "Cognee coding memory: a Cognee server was already running and it is unknown "
+        return _messages.line(
+            "coding memory: a Cognee server was already running and it is unknown "
             "whether it runs coding mode (it was started by another integration or an "
             "older plugin version), so it may not make coding lessons until it restarts. "
             + _CODING_RESTART_ADVICE.format(mode="coding mode")
@@ -3521,15 +3522,15 @@ def coding_server_note(port: int, coding: bool) -> str:
         "progress is cut short, and other open sessions have no memory until they restart)."
     )
     if coding:
-        return (
-            f"Cognee coding memory: the running Cognee server (pid {pid}) was started "
+        return _messages.line(
+            f"coding memory: the running Cognee server (pid {pid}) was started "
             "without coding mode, so it won't make coding lessons until it restarts. "
             + _CODING_RESTART_ADVICE.format(mode="coding mode")
             + " "
             + kill_now
         )
-    return (
-        f"Cognee Memory: the running Cognee server (pid {pid}) was started in coding "
+    return _messages.line(
+        f"the running Cognee server (pid {pid}) was started in coding "
         "memory mode, so it runs coding distillation without per-call feedback, and this "
         "session's normal distillation and feedback won't apply until it restarts. "
         + _CODING_RESTART_ADVICE.format(mode="normal mode")
@@ -3549,8 +3550,8 @@ def coding_unowned_server_note(
     restart, or the plugin connects to the same server again.
     """
     where = f"the Cognee server at {url}" if url and (remote or managed) else "this Cognee server"
-    note = (
-        f"Cognee coding memory: {where} wasn't started by the plugin, so it's unknown "
+    note = _messages.line(
+        f"coding memory: {where} wasn't started by the plugin, so it's unknown "
         "whether it runs coding mode, and it may not make coding lessons. " + _CODING_UNOWNED_ADVICE
     )
     settings = [
@@ -4042,8 +4043,8 @@ def base_url_change_notice(host_key: str = "") -> str:
     hook_log("base_url_changed_mid_session", {"launch": launch_url, "now": current_url})
     rec["base_url_notice"] = current_url
     _write_map_record(host_key, rec)
-    return (
-        f"Cognee: COGNEE_BASE_URL changed since this session started ({launch_url} -> "
+    return _messages.line(
+        f"COGNEE_BASE_URL changed since this session started ({launch_url} -> "
         f"{current_url}). This session is registered on {launch_url}; start a new "
         "session for the change to take effect."
     )
@@ -4062,7 +4063,7 @@ def capture_policy_notice() -> str:
     error = capture_pattern_error()
     if not error:
         return ""
-    return f"Cognee: automatic capture is off until this is fixed: {error}"
+    return _messages.line(f"automatic capture is off until this is fixed: {error}")
 
 
 def with_base_url_notice(
@@ -4821,8 +4822,8 @@ def key_limit_message() -> str:
     if not marker:
         return ""
     base_url = str(marker.get("base_url") or "") or "the Cognee server"
-    return (
-        f"Cognee: this machine is using your personal API key, not its own "
+    return _messages.line(
+        f"this machine is using your personal API key, not its own "
         f"{PLUGIN_LABEL} key. {base_url} refused a new key because your "
         f"{PLUGIN_LABEL} agent already holds the maximum number (one per machine, "
         "all in use). Memory still works, but what this machine stores is attributed "
@@ -5123,7 +5124,20 @@ def recall_via_http(
     # plus the shared sets (default "global,user_context"), OR-joined, so other
     # projects' documents and sessions stop filling the graph lane. Session and
     # trace scopes are keyed by session already and stay unfiltered.
-    node_name = recall_node_sets(target.get("node_set") or [])
+    project = [str(t) for t in target.get("node_set") or []]
+    # Since SDK-2022 a project is named by its git remote; what the checkout
+    # stored by its path before is read too (OR-joined). ``resolve_read_node_sets`` is
+    # one rule for it, shared with the lessons: a session from before SDK-2022
+    # has none pinned, and reads with the tags of its folder.
+    if project:
+        try:
+            from _project_memory import resolve_read_node_sets
+
+            for tags in resolve_read_node_sets(target, os.getcwd()):
+                project += [str(t) for t in tags if str(t) not in project]
+        except Exception:
+            pass
+    node_name = recall_node_sets(project)
     if node_name and "graph" in scope:
         payload["node_name"] = node_name
         payload["node_name_filter_operator"] = "OR"

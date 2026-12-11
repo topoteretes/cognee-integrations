@@ -95,8 +95,8 @@ def test_nothing_is_recorded_without_coding_memory_or_for_other_tools(claude, ru
 
 def test_lessons_are_kept_per_context_in_the_order_given(claude, isolated_modules):
     record = isolated_modules(claude, "_context_record")
-    record.note_lessons(SESSION, record.MAIN, ["lesson-1", "lesson-2"])
-    record.note_lessons(SESSION, record.MAIN, ["lesson-2", "lesson-3"])
+    record.record_lessons_received(SESSION, record.MAIN, ["lesson-1", "lesson-2"])
+    record.record_lessons_received(SESSION, record.MAIN, ["lesson-2", "lesson-3"])
     assert record.lessons(SESSION, record.MAIN) == ["lesson-1", "lesson-2", "lesson-3"]
     assert record.lessons(SESSION, record.context_name(AGENT)) == []
 

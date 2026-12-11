@@ -847,6 +847,38 @@ def _activity_segment(session_id: str, style: str = "") -> str:
     return f" · {style}{shown['text']}{_RESET}" if style else f" · {shown['text']}"
 
 
+#: The status line's words for ``_code_graph.read_code_index_status``.
+_CODE_INDEX_LABELS = {
+    "on": "code index on",
+    "off": "code index off",
+    "not_indexed": "not indexed",
+    "indexing": "indexing repository",
+    "refreshing": "index refreshing",
+}
+
+
+def _code_index(session_id: str) -> str:
+    """Whether this session's checkout has a code index: a lasting state (SDK-2022).
+
+    SessionStart notes the checkout (``sessions/<id>/code-index.json``); whether it
+    is indexed, or being indexed, is read from the local index state each time, so
+    an index built during the session shows. No git, no network; "" outside a
+    repository with code.
+    """
+    if not _path_safe(session_id) or session_id in {".", ".."}:
+        return ""
+    base = _read_json(_SESSIONS_DIR / session_id / "code-index.json")
+    if not base.get("root"):
+        return ""
+    try:
+        from _code_graph import read_code_index_status
+
+        status = read_code_index_status(base)
+    except Exception:
+        status = str(base.get("status") or "")
+    return _CODE_INDEX_LABELS.get(status, "")
+
+
 def _icon() -> str:
     """An optional brain in front of the name (``COGNEE_STATUSLINE_ICON=brain``).
 
@@ -1206,8 +1238,12 @@ def _tetris_line(session_id: str, *, now: float | None = None) -> str:
         lead = f"{_DIM}○{_RESET} "
     dataset = _clean_label(_dataset_label(session_id, _recall_auto(session_id)))
     badge = f"{lead}{purple}\033[1mcognee{_RESET}"
-    brand = f"{badge} {dataset} · {purple}\033[1m{_active_mode()}{_RESET}"
+    brand = f"{badge} · {dataset} · {purple}\033[1m{_active_mode()}{_RESET}"
     core = health + brand
+    # Whether the code index is on: a lasting state, so it lives here, not in
+    # chat (SDK-2022). Dropped before the activity when the line runs short.
+    index = _code_index(session_id)
+    index = f" · {index}" if index else ""
     # No counters: the activity segment says what the last recall did. (The
     # classic line keeps its own.)
     credits, update = _credits_segment(), _update_segment()
@@ -1220,6 +1256,8 @@ def _tetris_line(session_id: str, *, now: float | None = None) -> str:
     # Keep the badge at every width: compact the spacing before dropping the
     # activity.
     candidates = [
+        core + index + activity + credits + update,
+        (core + index).replace(" · ", "·") + activity + credits + update,
         core + activity + credits + update,
         core.replace(" · ", "·") + activity + credits + update,
     ]
@@ -1284,8 +1322,9 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
     update = _plain(_update_segment()).strip(" ·")
     dataset = _active_dataset(session_id)
     mode = _active_mode()
-    line = f"cognee: {dataset} · {mode}"
-    for segment in (credits, activity.get("text", ""), update):
+    code_index = _code_index(session_id)
+    line = f"cognee · {dataset} · {mode}"
+    for segment in (code_index, credits, activity.get("text", ""), update):
         if segment:
             line += f" · {segment}"
     return {
@@ -1297,6 +1336,7 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
         # "auto (<dataset>)" from its first draw, before the server's listing.
         "recall": "auto" if _recall_auto(session_id) else "pinned",
         "mode": mode,
+        "code_index": code_index,
         "credits": credits,
         "credits_exhausted": credits_exhausted,
         "billing_url": billing_url,

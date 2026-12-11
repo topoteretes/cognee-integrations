@@ -24,35 +24,52 @@ def _log(event: str, **detail) -> None:
     append_event(_HOOK_LOG, "context-record", event, **detail)
 
 
-def handle(payload: dict) -> None:
+def _context(payload: dict) -> str:
     import _context_record as record
 
-    session_id = str(payload.get("session_id") or "")
-    event = payload.get("hook_event_name")
-    context = record.context_name(str(payload.get("agent_id") or ""))
-    if session_id and event == "PostToolUse" and payload.get("tool_name") == "Read":
-        path = str((payload.get("tool_input") or {}).get("file_path") or "")
-        response = payload.get("tool_response")
-        info = response.get("file") if isinstance(response, dict) else None
-        try:
-            first, count = int(info["startLine"]), int(info["numLines"])
-        except (TypeError, KeyError, ValueError):
-            first, count = 0, 0  # a read without line numbers: the file only
-            if isinstance(response, dict) and response.get("type", "text") == "text":
-                # A text read always had them: the host may have renamed the fields.
-                fields = sorted(map(str, info))[:10] if isinstance(info, dict) else []
-                _log("read_without_lines", fields=fields)
-        if path:
-            record.note_read(session_id, context, path, first, first + count - 1)
-    elif session_id and event == "SessionStart" and payload.get("source") in ("clear", "compact"):
-        record.reset(session_id, context)
+    return record.context_name(str(payload.get("agent_id") or ""))
+
+
+def _record_read(payload: dict) -> None:
+    """PostToolUse ``Read``: add the lines the tool returned to the context's record."""
+    import _context_record as record
+
+    path = str((payload.get("tool_input") or {}).get("file_path") or "")
+    response = payload.get("tool_response")
+    info = response.get("file") if isinstance(response, dict) else None
+    try:
+        first, count = int(info["startLine"]), int(info["numLines"])
+    except (TypeError, KeyError, ValueError):
+        first, count = 0, 0  # a read without line numbers: the file only
+        if isinstance(response, dict) and response.get("type", "text") == "text":
+            # A text read always had them: the host may have renamed the fields.
+            fields = sorted(map(str, info))[:10] if isinstance(info, dict) else []
+            _log("read_without_lines", fields=fields)
+    if path:
+        record.record_lines_read(
+            str(payload["session_id"]), _context(payload), path, first, first + count - 1
+        )
+
+
+def _clear_after_compaction(payload: dict) -> None:
+    """SessionStart ``clear``/``compact``: empty the record of the context the event names."""
+    import _context_record as record
+
+    record.clear_record(str(payload["session_id"]), _context(payload))
 
 
 def main() -> None:
     if not coding_memory_enabled():
         return
     try:
-        handle(json.loads(sys.stdin.read() or "{}"))
+        payload = json.loads(sys.stdin.read() or "{}")
+        event = payload.get("hook_event_name")
+        if not payload.get("session_id"):
+            return
+        if event == "PostToolUse" and payload.get("tool_name") == "Read":
+            _record_read(payload)
+        elif event == "SessionStart" and payload.get("source") in ("clear", "compact"):
+            _clear_after_compaction(payload)
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
 
