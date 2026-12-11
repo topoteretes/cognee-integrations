@@ -267,14 +267,30 @@ def parse_snapshot_time(text: str) -> float:
     return float(calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ")))
 
 
+def _find_log_of_moves(checkout: str) -> str:
+    """git's log of the checkout's moves (a commit, a branch switch, a pull): ``logs/HEAD``.
+
+    Found without starting git, which on some machines takes a good part of the
+    hook's limit: in ``.git``, or for a worktree in the folder its ``.git`` file names.
+    """
+    git_dir = os.path.join(checkout, ".git")
+    if os.path.isfile(git_dir):
+        with open(git_dir, encoding="utf-8") as pointer:
+            named = pointer.read().strip()
+        if not named.startswith("gitdir:"):
+            raise OSError("not a git checkout")
+        git_dir = os.path.join(checkout, named[len("gitdir:") :].strip())
+    return os.path.join(git_dir, "logs", "HEAD")
+
+
 def _list_changed_files(checkout: str, seconds: float) -> list:
     """What may differ from an index of ``checkout``: files git sees as changed, deleted
-    or new, and git's own log of the checkout's moves (a commit, a branch switch, a pull)."""
+    or new, and git's own log of the checkout's moves."""
     listed = run_git(
         checkout, seconds, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
     ).split("\0")
-    moves = run_git(checkout, seconds, "rev-parse", "--git-path", "logs/HEAD").strip()
-    return [os.path.join(checkout, name) for name in (*listed, moves) if name]
+    changed = [os.path.join(checkout, name) for name in listed if name]
+    return [*changed, _find_log_of_moves(checkout)]
 
 
 def _read_change_time(path: str) -> int:

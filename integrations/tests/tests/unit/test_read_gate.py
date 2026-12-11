@@ -111,7 +111,8 @@ def _gate_events(suite, home, name: str) -> list[dict]:
 
 @pytest.fixture
 def session(claude, run_hook, repo, closed_port_url):
-    hooks = Session(claude, run_hook, repo, CODING)
+    # A limit a loaded machine can keep: the tests of a late answer set their own.
+    hooks = Session(claude, run_hook, repo, {**CODING, "COGNEE_HOOK_SERVER_WAIT": "20"})
     # Without a server of its own a test's hooks would reach the default local one,
     # which on a developer's machine can be a real Cognee server.
     hooks.service_url = closed_port_url
@@ -218,9 +219,10 @@ def test_the_hook_does_nothing_inside_the_observers_claude(
     # that server something from inside it would wait on itself, so every hook that
     # reaches the server leaves at once there.
     session.read("queue.py")
-    session.env = {**CODING, "COGNEE_OBSERVER_CHILD": "1"}
+    usual = session.env
+    session.env = {**usual, "COGNEE_OBSERVER_CHILD": "1"}
     assert session.bash("cat queue.py") == {}
-    session.env = CODING
+    session.env = usual
     assert _refused(session.bash("cat queue.py"))
     # The name is spelled out in the hook, which does not load the common module.
     common = isolated_modules(claude, "_plugin_common")
@@ -286,7 +288,11 @@ def _search(session, command: str, service_url: str, agent: str = "", **env) -> 
     if agent:
         payload["agent_id"] = agent
     result = session.run_hook(
-        session.suite, "read-gate.py", stdin=payload, service_url=service_url, env={**CODING, **env}
+        session.suite,
+        "read-gate.py",
+        stdin=payload,
+        service_url=service_url,
+        env={**session.env, **env},
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout) if result.stdout.strip() else {}
