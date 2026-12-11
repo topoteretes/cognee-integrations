@@ -1608,7 +1608,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     warmup_verify_unavailable
     classified code_index_confirm_started held late line passed project_tag_chosen
     released
-    read_without_lines refused summary unavailable
+    read_without_lines refused stopped summary unavailable
     """.split()
 )
 

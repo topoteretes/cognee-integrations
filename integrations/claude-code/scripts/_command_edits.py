@@ -13,6 +13,10 @@ is not compared: git is not started for it. A command gives no diff of its own, 
 its change is classified only when the index already holds the file as it is now, from
 the file's whole ``git diff``; otherwise it is unknown (``index_behind``) and the end
 of the turn settles it. Files that git ignores are not seen.
+
+Whatever else writes in the checkout while the command runs is taken for the
+command's: the user's editor during a long test run, a server that writes files. Only
+an edit that a hook of the edit tools recorded meanwhile is told apart.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import json
 import os
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import _edits
 from _injection_ledger import atomic_json
@@ -28,6 +33,9 @@ from _injection_ledger import atomic_json
 #: git has this long to list the checkout's changed files, before and after a command.
 _GIT_SECONDS = 2.0
 _ADHOC = ".cognee/adhoc/"
+#: A command that changed more code files than this is recorded without asking enola
+#: about any: every one is unknown, and the end of the turn settles them.
+MAX_FILES_ASKED = 50
 
 
 def _find_checkout_of_command(payload: dict) -> str:
@@ -98,49 +106,92 @@ def _take_kept_checkout(payload: dict):
     return kept if isinstance(kept, dict) and isinstance(kept.get("files"), dict) else None
 
 
-def _classify_changed_code(
-    call: dict, checkout: str, rel_path: str, after_hash
-) -> _edits.Classified:
-    """The verdict for a code file a command changed: asked only of an index that has it."""
-    import _enola
+class ChangedFile(NamedTuple):
+    """One file that differs after a command. ``content_hash`` is None for a removed
+    file; ``restored`` says the command put it back as the last commit has it."""
 
-    state = _enola.index_state(checkout, [call["path"]])
-    if _edits.choose_side(state, call["path"], None, after_hash) != "new":
-        verdict = _edits.explain_no_side(state)
-    else:
-        verdict = _edits.classify_file_from_diff(
-            call["session_id"], call["prompt_id"], checkout, rel_path
-        )
-    _enola.request_enola_refresh(checkout)  # so that later questions see this change
-    return _edits.Classified(verdict)
-
-
-def _track_changed_file(payload: dict, checkout: str, rel_path: str) -> str:
-    """Record one file a command changed, with its verdict; the line to show, or ""."""
-    import _edit_verdict as verdicts
-
-    started = time.monotonic()
-    call = _edits.build_edit_call(payload, str(Path(checkout) / rel_path))
-    content = _edits.read_file(call["path"])
-    after_hash = None if content is None else _edits.hash_content(content)
-
-    def classify_code() -> _edits.Classified:
-        if content is None:  # the command removed it: who used it cannot be asked any more
-            return _edits.Classified(verdicts.Verdict(verdicts.UNKNOWN, "deleted"))
-        return _classify_changed_code(call, checkout, rel_path, after_hash)
-
-    classified = _edits.classify_by_kind_of_file(call["path"], classify_code)
-    return _edits.record_change(call, checkout, classified, (None, after_hash), started)
+    name: str  # relative to the checkout, as git lists it
+    path: str
+    content_hash: object
+    restored: bool
 
 
 def _list_differences(checkout: str, before: dict) -> list:
-    """The files that differ from ``before``: changed, new, or removed by the command."""
+    """``(name, restored)`` of the files that differ from ``before``."""
     after = _list_changed_files(checkout)
-    changed = [name for name, stamp in after.items() if before.get(name, "absent") != stamp]
-    # A new file the command removed again is no longer listed. One that is no longer
-    # listed and still there was committed or restored: not a change of this command.
-    unlisted = [name for name, stamp in before.items() if name not in after and stamp]
-    return changed + [n for n in unlisted if not os.path.exists(os.path.join(checkout, n))]
+    changed = [(name, False) for name, stamp in after.items() if before.get(name, "") != stamp]
+    for name, stamp in before.items():
+        if name in after or not stamp:
+            continue
+        # Listed before, and not any more. Gone: a new file the command removed again.
+        # There with another stamp: put back as the last commit has it (`git checkout
+        # -- file`, `git stash`), which is a change to it. There unchanged: committed.
+        now = _read_stamp(os.path.join(checkout, name))
+        if now != stamp:
+            changed.append((name, now is not None))
+    return changed
+
+
+def _describe_changed_files(session_id: str, checkout: str, before: dict) -> list:
+    """The files the command changed, without those an edit hook recorded meanwhile.
+
+    A subagent that edits while the command runs has its own hooks: its edit is in
+    the record already, with the content the file has now, and is not this command's.
+    """
+    recorded, files = _edits.list_recorded_contents(session_id), []
+    for name, restored in _list_differences(checkout, before):
+        path = str(Path(checkout) / name)
+        content = _edits.read_file(path)
+        content_hash = None if content is None else _edits.hash_content(content)
+        if (path, content_hash) not in recorded:
+            files.append(ChangedFile(name, path, content_hash, restored))
+    return files
+
+
+def _classify_changed_code(file: ChangedFile, call: dict, checkout: str, state, deadline):
+    """The verdict for a code file a command changed: asked only of an index that has it."""
+    import _edit_verdict as verdicts
+
+    if file.content_hash is None:  # removed: who used it cannot be asked any more
+        return _edits.Classified(verdicts.Verdict(verdicts.UNKNOWN, "deleted"))
+    if file.restored:  # nothing differs from the last commit, so there is no diff to place
+        return _edits.Classified(verdicts.Verdict(verdicts.UNKNOWN, "restored"))
+    if state is None:
+        return _edits.Classified(verdicts.Verdict(verdicts.UNKNOWN, "too_many_files"))
+    if _edits.choose_side(state, file.path, None, file.content_hash) != "new":
+        return _edits.Classified(_edits.explain_no_side(state))
+    verdict = _edits.classify_file_from_diff(
+        call["session_id"], call["prompt_id"], checkout, file.name, deadline
+    )
+    return _edits.Classified(verdict)
+
+
+def _track_changed_files(payload: dict, checkout: str, files: list) -> str:
+    """Record the files a command changed, each with its verdict; the line to show, or "".
+
+    The server is asked once for all of them which content its index holds, and for a
+    new index once: a formatter can change a hundred files in one command.
+    """
+    import _enola
+    import _server_wait
+
+    started, deadline = time.monotonic(), _server_wait.start_deadline()
+    code = [f.path for f in files if Path(f.path).suffix.lower() in _edits.CODE_EXTENSIONS]
+    asked = [path for path in code if os.path.exists(path)]
+    state = None
+    if asked and len(asked) <= MAX_FILES_ASKED:
+        state = _enola.index_state(checkout, asked, _server_wait.seconds_left(deadline))
+    changes = []
+    for file in files:
+        call = _edits.build_edit_call(payload, file.path)
+        classified = _edits.classify_by_kind_of_file(
+            file.path,
+            lambda f=file, c=call: _classify_changed_code(f, c, checkout, state, deadline),
+        )
+        changes.append((call, classified, (None, file.content_hash)))
+    if code:
+        _enola.request_enola_refresh(checkout)  # so that later questions see these changes
+    return _edits.record_changes(changes, checkout, started)
 
 
 def track_command_changes(payload: dict) -> str:
@@ -149,10 +200,9 @@ def track_command_changes(payload: dict) -> str:
         kept = _take_kept_checkout(payload)
         if kept is None or not payload.get("prompt_id") or not _edits.is_area_on():
             return ""
-        checkout = str(kept.get("checkout") or "")
-        changed = _list_differences(checkout, kept["files"])
-        lines = [_track_changed_file(payload, checkout, name) for name in changed]
-        return next((line for line in lines if line), "")
+        checkout, session_id = str(kept.get("checkout") or ""), str(payload["session_id"])
+        files = _describe_changed_files(session_id, checkout, kept["files"])
+        return _track_changed_files(payload, checkout, files)
     except Exception as exc:
         _edits.log_failure("after_command", exc)
         return ""

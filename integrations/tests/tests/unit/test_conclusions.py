@@ -87,3 +87,5 @@ def test_the_example_the_subagents_are_given_is_a_valid_list(conclusions, suite)
     assert [each["verdict"] for each in parsed["conclusions"]] == ["problem", "unchecked"]
     for verdict in conclusions.VERDICTS:
         assert f"`{verdict}`" in text
+    # What every subagent shares, and nothing a subagent that edits could not keep.
+    assert "only place you write" not in text

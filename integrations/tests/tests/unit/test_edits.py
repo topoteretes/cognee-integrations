@@ -142,6 +142,8 @@ class Session:
         for every command. ``change`` is what the command does to the checkout;
         ``indexed`` are files the code index holds as the command leaves them."""
         self.calls += 1
+        # The command's own id: an edit made while it runs has another.
+        more = {"tool_use_id": f"toolu_{self.calls:04d}", **more}
         tool_input = {"command": command}
         before = self._hook("PreToolUse", "Bash", tool_input, PROMPT, "read-gate.py", **more)
         assert "permissionDecision" not in json.dumps(before)
@@ -479,3 +481,118 @@ def test_the_indexed_checkout_is_looked_up_once_per_folder_and_remembered(
         graph.save_repo_state({**state, "spec_kind": "url"})
     session.bash("make more", lambda: (session.root / "b.txt").write_text("b\n"))
     assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["a.txt", "b.txt"]
+
+
+# -- After the review of the pull request ------------------------------------------------------
+
+STATUS = "/api/v1/enola/refresh/status"
+
+
+def test_an_unknown_first_edit_does_not_spend_the_files_line(session, temp_home):
+    session.serve("one_symbol")
+    session.server.set_enola_index({"app/queue.py": "0" * 64})  # behind: unknown, no line
+    assert session.edit(session.queue, "return len(batch)", "return len(batch) or 0") == {}
+    session.index(session.queue)
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["unknown", "trivial"]
+
+
+def test_an_edit_whose_before_was_not_kept_is_recorded_as_unknown(session, claude, temp_home):
+    # The hook before the tool failed, or its note was too old: no record would read
+    # as "no edit", which says less than unknown.
+    session.serve("one_symbol")
+    session.replace(session.queue, INFO, DEBUG)
+    tool_input = {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG}
+    assert session._hook("PostToolUse", "Edit", tool_input, PROMPT) == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"], edit["before_hash"]) == ("unknown", "not_kept", None)
+    assert session.asked() == []
+
+
+def test_a_command_that_changes_many_files_asks_the_server_once(session, temp_home, monkeypatch):
+    session.server.set_enola_answers({})
+    files = [session.root / "app" / f"m{n}.py" for n in range(4)]
+
+    def change():
+        for path in files:
+            path.write_text("def f():\n    return 1\n", encoding="utf-8")
+
+    session.bash("ruff format .", change)
+    paths = [call["path"] for call in session.server.calls]
+    assert (paths.count(STATUS), paths.count(REFRESH)) == (1, 1)
+    asked = next(call["json"] for call in session.server.calls if call["path"] == STATUS)
+    assert asked["files"] == [f"app/m{n}.py" for n in range(4)]
+    edits = session.edits(temp_home)
+    assert [(Path(e["path"]).name, e["reason"]) for e in edits] == [
+        (f"m{n}.py", "index_behind") for n in range(4)
+    ]
+
+
+def test_more_code_files_than_are_asked_about_are_recorded_without_a_question(
+    session, claude, temp_home
+):
+    session.server.set_enola_answers({})
+    limit = importlib.import_module("_command_edits").MAX_FILES_ASKED
+
+    def change():
+        for n in range(limit + 1):
+            (session.root / "app" / f"g{n:03d}.py").write_text("x = 1\n", encoding="utf-8")
+
+    session.bash("python codemod.py", change)
+    edits = session.edits(temp_home)
+    assert len(edits) == limit + 1
+    assert {(e["verdict"], e["reason"]) for e in edits} == {("unknown", "too_many_files")}
+    assert STATUS not in [call["path"] for call in session.server.calls]
+
+
+def test_an_edit_made_while_a_command_ran_is_not_the_commands(session, temp_home):
+    # A subagent edits with its own hooks while the main conversation's test run goes on.
+    session.serve("one_symbol")
+
+    def change():
+        session.edit(session.queue, INFO, DEBUG, agent_id=AGENT, agent_type="general-purpose")
+        (session.root / "report.txt").write_text("done\n", encoding="utf-8")
+
+    session.bash("pytest -q", change)
+    edits = session.edits(temp_home)
+    assert [(Path(e["path"]).name, e["tool"], e["agent_id"]) for e in edits] == [
+        ("queue.py", "Edit", AGENT),
+        ("report.txt", "Bash", ""),
+    ]
+
+
+def test_a_command_that_puts_a_file_back_changed_it(session, temp_home):
+    session.server.set_enola_answers({})
+    session.replace(session.queue, INFO, DEBUG)  # changed before the command
+    restore = lambda: git(session.root, "checkout", "--", "app/queue.py")  # noqa: E731
+    session.bash("git checkout -- app/queue.py", restore)
+    [edit] = session.edits(temp_home)
+    assert (Path(edit["path"]).name, edit["verdict"], edit["reason"]) == (
+        "queue.py",
+        "unknown",
+        "restored",
+    )
+
+
+def test_the_verdicts_at_the_end_of_a_turn_share_one_time_limit(
+    session, claude, temp_home, monkeypatch
+):
+    session.serve("one_symbol", side="new")
+    session.server.set_enola_index({"app/queue.py": "0" * 64})
+    session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
+    other = session.root / "app" / "other.py"
+    session.bash("touch app/other.py", lambda: other.write_text("def g():\n    return 2\n"))
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    paths = [str(session.queue), str(other)]
+    # No time at all: nothing is asked, both stay unknown, and the log says so.
+    del session.server.calls[:]
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths, seconds=0)
+    assert session.server.calls == []
+    assert [each["reason"] for each in session.edits(temp_home)] == ["index_behind"] * 2
+    stopped = [detail for event, detail in hook_events(claude, temp_home) if event == "stopped"]
+    assert [(each["classified"], each["left"]) for each in stopped] == [(0, 2)]
+    # With time, as the review calls it: both get a verdict.
+    session.index(session.queue, other)
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
+    assert "unknown" not in [each["verdict"] for each in session.edits(temp_home)]

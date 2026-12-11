@@ -62,6 +62,11 @@ _ADHOC = ".cognee/adhoc/"
 _MAX_KEPT_BYTES = 1024 * 1024
 _TURNS_KEPT = 8
 _PENDING_SECONDS = 3600
+#: An edit the hook before the tool kept nothing of (it failed, or the note was too old).
+#: The edit is recorded all the same, as unknown: no record would read as "no edit".
+NOT_KEPT = {"existed": True, "before_hash": None, "before": None, "not_kept": True}
+#: How long ``classify_from_diff`` has for all its files, unless its caller says.
+FROM_DIFF_SECONDS = 8.0
 _CHECKOUT_SECONDS = 300
 
 
@@ -198,18 +203,34 @@ def list_session_files(session_id: str) -> list:
     return list(dict.fromkeys(str(path) for path in files))
 
 
-def _record_edit(session_id: str, prompt_id: str, edit: dict) -> bool:
-    """Add ``edit`` to its turn; True when the file's line may be shown now (once per turn)."""
+def list_recorded_contents(session_id: str) -> set:
+    """``(path, hash of its content after the edit)`` of every edit the session recorded."""
+    try:
+        turns = _load_record(_find_record_path(session_id))["turns"].values()
+    except (OSError, ValueError):
+        return set()
+    edits = [edit for turn in turns for edit in turn.get("edits") or []]
+    return {(str(edit.get("path")), edit.get("after_hash")) for edit in edits}
 
-    def change(record: dict) -> bool:
-        turn = _find_or_start_turn(record, prompt_id)
-        turn["edits"].append(edit)
-        if edit["path"] not in turn["changed_files"]:
-            turn["changed_files"].append(edit["path"])
-        if edit["path"] in turn["lined"]:
-            return False
-        turn["lined"].append(edit["path"])
-        return True
+
+def _record_edits(session_id: str, prompt_id: str, edits: list, small: list) -> list:
+    """Add ``edits`` to their turn in one write.
+
+    ``small`` says for each whether it is a small edit, which shows a line. Returns
+    for each whether that line is due now: once per file per turn, counted only when
+    an edit of the file is small, so that an unknown first edit does not spend it.
+    """
+
+    def change(record: dict) -> list:
+        turn, due = _find_or_start_turn(record, prompt_id), []
+        for edit, is_small in zip(edits, small):
+            turn["edits"].append(edit)
+            if edit["path"] not in turn["changed_files"]:
+                turn["changed_files"].append(edit["path"])
+            due.append(is_small and edit["path"] not in turn["lined"])
+            if due[-1]:
+                turn["lined"].append(edit["path"])
+        return due
 
     return _change_record(session_id, change)
 
@@ -339,6 +360,8 @@ def _classify_code_edit(
     import _enola
     import _server_wait
 
+    if kept.get("not_kept"):
+        return Classified(verdicts.Verdict(verdicts.UNKNOWN, "not_kept"))
     deadline = _server_wait.start_deadline()
     try:
         diff = _build_diff(rel_path, kept["before"], after.decode("utf-8"))
@@ -402,17 +425,10 @@ def classify_by_kind_of_file(path: str, classify_code) -> Classified:
     return Classified(verdicts.Verdict(verdicts.TRIVIAL, "not_code"))
 
 
-def record_change(call: dict, checkout: str, classified: Classified, hashes, started) -> str:
-    """Record one file's change with its verdict and log it; the line to show, or "".
-
-    ``hashes`` are the file's content hashes before and after the change, and
-    ``started`` when the hook began on it (``time.monotonic``).
-    """
-    import _edit_verdict as verdicts
-
+def _describe_edit(call: dict, classified: Classified, hashes) -> dict:
+    """One edit as the record keeps it: never its content."""
     verdict = classified.verdict
-    rel_path = Path(os.path.relpath(call["path"], checkout)).as_posix()
-    edit = {
+    return {
         "path": call["path"],
         "tool": call["tool"],
         "agent_id": call["agent_id"],
@@ -423,19 +439,35 @@ def record_change(call: dict, checkout: str, classified: Classified, hashes, sta
         "users": list(verdict.users),
         "reason": verdict.reason,
     }
-    first_for_file = _record_edit(call["session_id"], call["prompt_id"], edit)
-    _log_verdict(
-        verdict,
-        rel_path,
-        call["tool"],
-        agent_id=call["agent_id"],
-        prompt_id=call["prompt_id"],
-        took_ms=round((time.monotonic() - started) * 1000),
-    )
-    if verdict.verdict == verdicts.TRIVIAL and verdict.symbols and first_for_file:
-        line = _write_small_edit_line(rel_path, verdict.symbols)
-        return _admit_line(call, "small_edit", line) or classified.late_line
-    return classified.late_line
+
+
+def record_changes(changes: list, checkout: str, started: float) -> str:
+    """Record the changes of one hook with their verdicts and log them; the line to show, or "".
+
+    ``changes`` holds, per file, the call, its ``Classified`` and the file's content
+    hashes before and after; all are of one session and turn, and are written at once.
+    ``started`` is when the hook began (``time.monotonic``).
+    """
+    import _edit_verdict as verdicts
+
+    if not changes:
+        return ""
+    edits = [_describe_edit(*change) for change in changes]
+    verdicts_ = [classified.verdict for _call, classified, _hashes in changes]
+    small = [bool(v.verdict == verdicts.TRIVIAL and v.symbols) for v in verdicts_]
+    first = changes[0][0]
+    due = _record_edits(first["session_id"], first["prompt_id"], edits, small)
+    took_ms, lines = round((time.monotonic() - started) * 1000), []
+    for (call, classified, _hashes), line_is_due in zip(changes, due):
+        rel_path = Path(os.path.relpath(call["path"], checkout)).as_posix()
+        ids = {"agent_id": call["agent_id"], "prompt_id": call["prompt_id"]}
+        _log_verdict(classified.verdict, rel_path, call["tool"], took_ms=took_ms, **ids)
+        line = ""
+        if line_is_due:
+            written = _write_small_edit_line(rel_path, classified.verdict.symbols)
+            line = _admit_line(call, "small_edit", written)
+        lines.append(line or classified.late_line)
+    return next((line for line in lines if line), "")
 
 
 def _track_change(call: dict, checkout: str, kept: dict, after: bytes) -> str:
@@ -452,7 +484,7 @@ def _track_change(call: dict, checkout: str, kept: dict, after: bytes) -> str:
 
     classified = classify_by_kind_of_file(call["path"], classify_code)
     hashes = (kept["before_hash"], hash_content(after))
-    return record_change(call, checkout, classified, hashes, started)
+    return record_changes([(call, classified, hashes)], checkout, started)
 
 
 def track_edit(payload: dict) -> str:
@@ -462,10 +494,10 @@ def track_edit(payload: dict) -> str:
         call = build_edit_call(payload, path)
         if not path or not call["session_id"] or not call["prompt_id"] or not is_area_on():
             return ""
-        kept = _take_kept_file(call["session_id"], call["tool_use_id"], path)
+        kept = _take_kept_file(call["session_id"], call["tool_use_id"], path) or NOT_KEPT
         after = read_file(path)
-        if kept is None or after is None or kept["before_hash"] == hash_content(after):
-            return ""  # nothing was kept before it, or nothing changed
+        if after is None or kept["before_hash"] == hash_content(after):
+            return ""  # the file is gone, or nothing changed
         if not kept["existed"]:
             kept["before"] = ""  # a new file: every line is added
         checkout = find_indexed_checkout(str(payload.get("cwd") or ""), call["session_id"])
@@ -493,13 +525,16 @@ def _build_diff_from_git(checkout: str, rel_path: str, seconds: float) -> str:
     return _build_diff(rel_path, "", content.decode("utf-8")) if content else ""
 
 
-def classify_file_from_diff(session_id: str, prompt_id: str, checkout: str, rel_path: str):
-    """The verdict for a file from all that differs in it since the last commit, on the new side."""
+def classify_file_from_diff(
+    session_id: str, prompt_id: str, checkout: str, rel_path: str, deadline: float | None = None
+):
+    """The verdict for a file from all that differs in it since the last commit, on the
+    new side, asked until ``deadline`` (by default the limit of one hook)."""
     import _edit_verdict as verdicts
     import _enola
     import _server_wait
 
-    deadline = _server_wait.start_deadline()
+    deadline = _server_wait.start_deadline() if deadline is None else deadline
     try:
         diff = _build_diff_from_git(checkout, rel_path, _server_wait.seconds_left(deadline))
     except (OSError, UnicodeDecodeError):
@@ -534,19 +569,40 @@ def _apply_verdicts(session_id: str, prompt_id: str, found: dict) -> None:
     _change_record(session_id, change)
 
 
-def classify_from_diff(session_id: str, prompt_id: str, checkout: str, paths) -> None:
+def classify_from_diff(
+    session_id: str, prompt_id: str, checkout: str, paths, seconds: float | None = None
+) -> None:
     """Give the turn's unknown edits of ``paths`` a verdict, from each file's whole diff.
 
     For the caller that has seen the index hold these files as they are now (the
     review, at the end of the turn). A symbol such an edit deleted is not seen: the
     index no longer has it.
+
+    All the files together have ``seconds`` (``FROM_DIFF_SECONDS`` by default), and
+    each at most the limit of one hook. The caller runs inside a hook with a limit of
+    its own: files there was no time for stay unknown, and are logged as ``stopped``.
     """
+    import _server_wait
+
     try:
+        paths = list(dict.fromkeys(str(each) for each in paths))
+        end = time.monotonic() + (FROM_DIFF_SECONDS if seconds is None else max(seconds, 0.0))
         found = {}
-        for path in dict.fromkeys(str(each) for each in paths):
+        for path in paths:
+            if _server_wait.seconds_left(end) <= 0:
+                _log(
+                    "stopped",
+                    prompt_id=prompt_id,
+                    classified=len(found),
+                    left=len(paths) - len(found),
+                )
+                break
             full = path if os.path.isabs(path) else os.path.join(checkout, path)
             rel_path = Path(os.path.relpath(full, checkout)).as_posix()
-            found[path] = classify_file_from_diff(session_id, prompt_id, checkout, rel_path)
+            deadline = min(_server_wait.start_deadline(), end)
+            found[path] = classify_file_from_diff(
+                session_id, prompt_id, checkout, rel_path, deadline
+            )
             _log_verdict(found[path], rel_path, "diff", prompt_id=prompt_id)
         _apply_verdicts(session_id, prompt_id, found)
     except Exception as exc:

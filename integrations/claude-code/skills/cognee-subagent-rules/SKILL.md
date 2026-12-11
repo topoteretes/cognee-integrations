@@ -23,7 +23,7 @@ retry stops at three". Before you state one, run a command that shows it: a test
 project, or a check script of your own.
 
 - Write a check script under `.cognee/adhoc/` and run it with `cognee-adhoc <script>`.
-  That folder is the only place you write files, and it stays out of git.
+  That folder stays out of git, and each run is recorded with the turn.
 - Ask the code index with `cognee-enola <tool> [json-arguments]`, for example
   `cognee-enola impact_analysis '{"target": "app/queue.send_batch", "max_depth": 1}'`.
   When its last line says the index may not include the latest edits, read the files

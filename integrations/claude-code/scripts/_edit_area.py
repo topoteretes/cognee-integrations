@@ -13,8 +13,11 @@ import os
 _ON, _OFF = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 
 
+def is_coding_memory_on() -> bool:
+    return os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower() in _ON
+
+
 def is_area_on() -> bool:
     """True with coding memory on, unless ``COGNEE_CODING_EDITS`` switches the area off."""
-    memory = os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower()
     area = os.environ.get("COGNEE_CODING_EDITS", "").strip().lower()
-    return memory in _ON and area not in _OFF
+    return is_coding_memory_on() and area not in _OFF
