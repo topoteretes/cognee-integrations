@@ -1964,9 +1964,19 @@ def project_read_scopes(dataset: str, session_id: str, cwd: str) -> list:
     """
     scopes = [project_scope(dataset, session_id, cwd)]
     try:
-        from _project_memory import resolve_read_node_sets, route
+        from _project_memory import route
 
-        pinned = resolve_read_node_sets(route(dataset, session_id), cwd)
+        state = route(dataset, session_id)
+    except Exception:
+        # Setup still pending, another user, or an error in the state: nothing is
+        # pinned to go by, and the scopes are worked out from ``cwd`` as for a
+        # session without a pin. Giving up here would drop the path scope, and with
+        # it the lessons this folder stored before SDK-2022.
+        state = {}
+    try:
+        from _project_memory import resolve_read_node_sets
+
+        pinned = resolve_read_node_sets(state, cwd)
     except Exception:
         pinned = []
     for scope in pinned:

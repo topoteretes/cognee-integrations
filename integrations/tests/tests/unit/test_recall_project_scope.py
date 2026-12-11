@@ -240,3 +240,51 @@ def test_a_session_from_before_the_remote_tag_reads_lessons_and_recall_alike(
     assert pm.resolve_read_node_sets(pm.route("primary", "s"), str(repo)) == [[new], [old]]
     pinned = {"read_node_sets": [["project-pinned"]]}
     assert pm.resolve_read_node_sets(pinned, str(repo)) == [["project-pinned"]]
+
+
+@pytest.mark.parametrize("broken", ["pending", "another_user", "error"])
+def test_lessons_from_before_are_read_when_the_session_state_cannot_be_used(
+    suite, isolated_modules, monkeypatch, tmp_path, broken
+):
+    """``route`` raises while setup is pending, for another user, or on a stored error.
+
+    The lessons a folder stored before SDK-2022 carry its path tag. That tag has to
+    stay among the scopes read, or those lessons are silently no longer found.
+    """
+    if suite.name not in ("claude-code", "codex"):
+        pytest.skip(f"{suite.name}: a project is named by its folder")
+    repo = tmp_path / "app"
+    repo.mkdir()
+    for args in (["init", "-q"], ["remote", "add", "origin", "git@github.com:Acme/App.git"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    monkeypatch.chdir(repo)
+    pm = isolated_modules(suite, "_project_memory")
+    common = isolated_modules(suite, "_plugin_common")
+    coding = isolated_modules(suite, "_coding_memory")
+    monkeypatch.setattr(common, "resolved_http_endpoint_auth", lambda: ("https://tenant", "key"))
+    monkeypatch.setattr(common, "_PLUGIN_DIR", tmp_path)
+    monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", "auto")
+    monkeypatch.setattr(
+        common,
+        "_json_http_request",
+        lambda path, payload=None, **kwargs: OPENAPI if path == "/openapi.json" else [],
+    )
+    pm.begin("primary", "s", str(repo))
+    pm.prepare("primary", "s")
+    old = pm._project_identity.path_tag(str(repo.resolve()))
+    new = pm.project_tag(str(repo), "auto")
+    assert coding.project_read_scopes("primary", "s", str(repo)) == [[new], [old]]
+
+    path = pm._path("primary", "s")
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state.update(
+        {
+            "pending": {"pending": True},
+            "another_user": {"identity": "someone-else"},
+            "error": {"error": "project memory setup failed"},
+        }[broken]
+    )
+    path.write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        pm.route("primary", "s")
+    assert coding.project_read_scopes("primary", "s", str(repo)) == [[new], [old]]
