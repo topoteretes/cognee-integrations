@@ -77,3 +77,13 @@ def test_anything_that_is_not_exactly_the_list_is_no_list(conclusions, answer):
 def test_a_later_block_that_is_invalid_does_not_fall_back_to_an_earlier_one(conclusions):
     answer = _block({"conclusions": [PROBLEM]}) + "\n" + _block("{broken")
     assert conclusions.parse(answer) is None
+
+
+def test_the_example_the_subagents_are_given_is_a_valid_list(conclusions, suite):
+    # The skill that tells a subagent the format, and the reader of that format.
+    skill = suite.scripts_dir.parent / "skills" / "cognee-subagent-rules" / "SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    parsed = conclusions.parse(text[text.index("```cognee-conclusions") :])
+    assert [each["verdict"] for each in parsed["conclusions"]] == ["problem", "unchecked"]
+    for verdict in conclusions.VERDICTS:
+        assert f"`{verdict}`" in text
