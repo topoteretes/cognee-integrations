@@ -125,10 +125,14 @@ def _track_command_changes(payload: dict) -> None:
         return
     import _command_edits
     import _edit_structure
+    import _server_wait
 
-    # What the edits before this command did to the structure, now that the index has them.
-    finding = _edit_structure.collect_findings(payload)
+    deadline = _server_wait.start_deadline()
+    waited = _edit_structure.read_waited_files(str(payload.get("session_id") or ""))
+    # The record first. Then, with the time that is left, what the edits before this
+    # command did to the structure, now that the index has them.
     line = _command_edits.track_command_changes(payload)
+    finding = _edit_structure.collect_findings(payload, waited, deadline)
     import _edit_handover
 
     # A command changed code other files use: it could not be stopped, so ask for the check.

@@ -1124,6 +1124,8 @@ subagent makes the change with the files that use the code in view, and tests it
   happened: `handed` or `repeated` (`hold.released`).
 - **Only a verdict stops an edit.** When the plugin cannot tell before the edit (the
   code index is behind, enola is late, the file is new), the edit goes through.
+- **Only the main conversation is stopped.** A subagent cannot start another one, so it
+  could not hand the change over. Its edits are recorded with their verdict.
 - **A change a Bash command makes cannot be stopped:** nothing names its files before
   it runs. It is recorded after it, and when it changed code other files use, Claude
   is asked to have it checked.

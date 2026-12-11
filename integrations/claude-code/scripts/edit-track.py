@@ -53,13 +53,16 @@ def main() -> None:
         return
     import _edit_handover
     import _edit_structure
+    import _server_wait
 
-    # What the edits before this one did to the structure, now that the index has them.
-    finding = _edit_structure.collect_findings(payload)
+    deadline = _server_wait.start_deadline()
+    waited = _edit_structure.read_waited_files(str(payload.get("session_id") or ""))
+    # The record first. Then, with the time that is left, what the edits before this
+    # one did to the structure, now that the index has them.
     line = _edits.track_edit(payload)
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    path = str(tool_input.get("file_path") or "")
+    finding = _edit_structure.collect_findings(payload, waited, deadline)
     # After a change Claude made itself to code other files use: ask for the check.
+    path = _edits.find_counted_edit_path(payload)
     request = _edit_handover.write_request_after_own_change(payload, path) or {}
     asked = (request.get("hookSpecificOutput") or {}).get("additionalContext", "")
     context = "\n\n".join(text for text in (finding.context if finding else "", asked) if text)

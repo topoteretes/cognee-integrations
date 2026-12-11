@@ -6,9 +6,10 @@ dependency cycle, a call across a layer. enola sees it when it compares two inde
 
 - ``note_changed_code`` runs when an edit to code is recorded: that file, as it is
   now, is waited for.
-- ``collect_findings`` runs at the next hooks of the session. Once the index holds a
-  waited file, enola is asked what the new index added. A finding is given to Claude
-  with that hook's output, and shown to the user as a problem, once.
+- ``collect_findings`` runs at the next hooks of the session, after each has recorded
+  its own change and with the time it has left. Once the index holds a waited file,
+  enola is asked what the new index added. A finding is given to Claude with that
+  hook's output, and shown to the user as a problem, once.
 
 The comparison is against the index just before the newest one, so it shows what the
 latest edits added and nothing older. When several edits land in one new index they
@@ -22,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -31,6 +33,9 @@ from _logfiles import append_event
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _REPORTED_KEPT = 50
+#: How long, and for how many files, the index is waited for.
+WAIT_SECONDS = 600
+MAX_WAITED_FILES = 50
 _TITLE = re.compile(r"^### \d+\. (?P<title>.+)$")
 _COUNT = re.compile(r"^## Regressions introduced \((\d+)\)$", re.MULTILINE)
 _CYCLE = re.compile(r"form a dependency cycle: (?P<cycle>[^.]+)\.")
@@ -98,25 +103,48 @@ def note_changed_code(session_id: str, root: str, changed: dict) -> None:
     if not (session_id and changed):
         return
     try:
+        now = time.time()
 
         def change(state: dict) -> None:
             state["root"] = root
-            state["waiting"].update(changed)
+            state["waiting"].update({path: [content, now] for path, content in changed.items()})
+            # A file the index never gets to hold (a folder enola skips, a file changed
+            # again by something that is not recorded) is not waited for without end.
+            fresh = {p: w for p, w in state["waiting"].items() if now - w[1] <= WAIT_SECONDS}
+            newest = sorted(fresh, key=lambda path: fresh[path][1])[-MAX_WAITED_FILES:]
+            state["waiting"] = {path: fresh[path] for path in newest}
 
         _change_state(session_id, change)
     except Exception as exc:
         _log("failed", step="note", error=str(exc)[:200])
 
 
-def _find_files_index_caught_up_with(root: str, waiting: dict) -> list:
+def read_waited_files(session_id: str):
+    """``(root, {path: hash})`` of the files waited for now, or None when there are none.
+
+    Read by a hook before it records its own change: what is compared is the edits
+    before this one, as the index is about to hold them. Costs no question.
+    """
+    try:
+        if not session_id or not _find_state_path(session_id).exists():
+            return None
+        state = json.loads(_find_state_path(session_id).read_text(encoding="utf-8"))
+        now, waiting = time.time(), state.get("waiting") or {}
+        waited = {p: w[0] for p, w in waiting.items() if now - w[1] <= WAIT_SECONDS}
+        return (str(state.get("root") or ""), waited) if state.get("root") and waited else None
+    except Exception:
+        return None
+
+
+def _find_files_index_caught_up_with(root: str, waited: dict, seconds: float) -> list:
     """Those of the waited files the index now holds as they were when they were noted."""
     import _enola
 
-    state = _enola.index_state(root, list(waiting))
-    return [path for path, content in waiting.items() if state["hashes"].get(path) == content]
+    state = _enola.index_state(root, list(waited), seconds)
+    return [path for path, content in waited.items() if state["hashes"].get(path) == content]
 
 
-def _ask_what_newest_index_added(root: str, payload: dict):
+def _ask_what_newest_index_added(root: str, payload: dict, seconds: float):
     """The regressions of the newest index against the one before it; None for no answer."""
     import _enola
 
@@ -128,6 +156,7 @@ def _ask_what_newest_index_added(root: str, payload: dict):
         prompt_id=str(payload.get("prompt_id") or ""),
         agent_id=str(payload.get("agent_id") or ""),
         instead="the structure of this change was not compared",
+        seconds=seconds,
     )
     if not answer.available or answer.is_error:
         return None
@@ -147,9 +176,9 @@ def _write_finding(payload: dict, files: list, regressions: list) -> Finding:
     import _turn_lines
 
     names = sorted({os.path.basename(path) for path in files})
-    edit = (
-        "the edit to " + names[0] if len(names) == 1 else "the edits to {} files".format(len(names))
-    )
+    edit = "the edit to " + names[0]
+    if len(names) > 1:
+        edit = "the edits to {} files".format(len(names))
     more = "" if len(regressions) == 1 else " and {} more".format(len(regressions) - 1)
     line = _messages.line(
         "{} {}{}".format(edit, _describe_regression(regressions[0]), more), reason="sent to Claude"
@@ -173,54 +202,56 @@ def _write_finding(payload: dict, files: list, regressions: list) -> Finding:
     return Finding(context, shown)
 
 
-def _take_new_regressions(session_id: str, files: list, regressions: list) -> list:
-    """Stop waiting for ``files``, and keep of ``regressions`` those not reported before."""
+def _stop_waiting(session_id: str, compared: dict, regressions: list) -> list:
+    """Stop waiting for the ``compared`` files, and keep of ``regressions`` those not
+    reported before. A file noted again since, with other content, is still waited for."""
 
     def change(state: dict) -> list:
-        for path in files:
-            state["waiting"].pop(path, None)
+        for path, content in compared.items():
+            if (state["waiting"].get(path) or [None])[0] == content:
+                state["waiting"].pop(path)
         known = set(state["reported"])
         new = [r for r in regressions if "{}: {}".format(*r) not in known]
-        state["reported"] = [*state["reported"], *("{}: {}".format(*r) for r in new)][
-            -_REPORTED_KEPT:
-        ]
+        said = ["{}: {}".format(*r) for r in new]
+        state["reported"] = [*state["reported"], *said][-_REPORTED_KEPT:]
         return new
 
     return _change_state(session_id, change)
 
 
-def collect_findings(payload: dict):
+def collect_findings(payload: dict, waited, deadline: float):
     """A ``Finding`` for what the newest index added to the structure, or None.
 
-    For any hook of a session with the edits area on. Asks nothing while no edit to
-    code is waited for, or while the index does not hold one yet. Never raises.
+    For a hook that has already recorded its own change. ``waited`` is what
+    ``read_waited_files`` gave before that record, and ``deadline`` what is left of
+    the hook's one limit for the server: the comparison is extra work, and never
+    takes the time of the record. Asks nothing while the index does not hold a waited
+    file. A comparison enola did not answer is not asked again: with a slow enola,
+    every later hook of the session would wait for it. Never raises.
     """
     try:
+        import _server_wait
+
         session_id = str(payload.get("session_id") or "")
-        if not session_id or not _find_state_path(session_id).exists():
+        left = _server_wait.seconds_left(deadline)
+        if not (session_id and waited and left > 0):
             return None
-        state = _change_state(
-            session_id, lambda s: {"root": s.get("root"), "waiting": dict(s["waiting"])}
-        )
-        root, waiting = str(state["root"] or ""), state["waiting"]
-        if not root or not waiting:
+        root, files = waited
+        held = _find_files_index_caught_up_with(root, files, left)
+        if not held:
             return None
-        files = _find_files_index_caught_up_with(root, waiting)
-        if not files:
-            return None
-        regressions = _ask_what_newest_index_added(root, payload)
+        compared = {path: files[path] for path in held}
+        left = _server_wait.seconds_left(deadline)
+        regressions = _ask_what_newest_index_added(root, payload, left) if left > 0 else None
+        new = _stop_waiting(session_id, compared, regressions or [])
         if regressions is None:
-            return None  # no answer: the files stay waited for, and the next hook asks again
-        new = _take_new_regressions(session_id, files, regressions)
+            _log("failed", step="compare", error="no answer in time: not asked again")
+            return None
         if not new:
             return None
-        _log(
-            "finding",
-            prompt_id=str(payload.get("prompt_id") or ""),
-            files=len(files),
-            found=len(new),
-        )
-        return _write_finding(payload, files, new)
+        prompt_id = str(payload.get("prompt_id") or "")
+        _log("finding", prompt_id=prompt_id, files=len(held), found=len(new))
+        return _write_finding(payload, held, new)
     except Exception as exc:
         _log("failed", step="collect", error=str(exc)[:200])
         return None

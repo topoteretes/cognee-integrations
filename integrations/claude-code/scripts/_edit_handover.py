@@ -211,10 +211,8 @@ def write_request_after_own_change(payload: dict, path: str):
             str(payload.get("session_id") or ""),
             str(payload.get("prompt_id") or ""),
         )
-        if name_handover_agent(payload.get("agent_type")) or not (
-            path and session_id and prompt_id
-        ):
-            return None
+        if payload.get("agent_id") or not (path and session_id and prompt_id):
+            return None  # only the main conversation can start the check subagent
         if _hold.read_outcome(session_id, prompt_id, build_hold_key(path)) != "repeated":
             return None
         if not _hold.hold(session_id, prompt_id, "check:" + path):
@@ -247,8 +245,8 @@ def write_request_after_command(payload: dict) -> str:
             str(payload.get("session_id") or ""),
             str(payload.get("prompt_id") or ""),
         )
-        if name_handover_agent(payload.get("agent_type")) or not (session_id and prompt_id):
-            return ""
+        if payload.get("agent_id") or not (session_id and prompt_id):
+            return ""  # only the main conversation can start the check subagent
         checkout = find_tracked_checkout(str(payload.get("cwd") or ""), session_id)
         edits = _edit_record.read_turn_edits(session_id, prompt_id).get("edits") or []
         shared = [e for e in edits if e.get("tool") == "Bash" and e.get("verdict") == "nontrivial"]

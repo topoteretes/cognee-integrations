@@ -311,7 +311,7 @@ def test_an_edit_the_index_is_behind_for_is_unknown_until_the_index_has_it(
     second = session.edits(temp_home)[1]
     assert (second["verdict"], second["reason"]) == ("unknown", "index_behind")
     assert len(session.asked()) == asked, "enola is not asked about lines it would misplace"
-    assert session.server.calls[-1]["path"] == REFRESH
+    assert REFRESH in [call["path"] for call in session.server.calls[-2:]]
     # At the end of the turn the index has caught up, and the review settles it
     # from the file's whole diff, on the new side.
     session.index(session.queue)
@@ -987,3 +987,87 @@ def test_a_command_that_changed_shared_code_is_followed_by_the_request_for_a_che
     assert (edit["tool"], edit["verdict"]) == ("Bash", "nontrivial")
     # Once per file per turn.
     assert session.bash("make docs", lambda: (session.root / "n.txt").write_text("x\n")) == {}
+
+
+# -- After the review of the second half -------------------------------------------------------
+
+
+def test_only_the_main_conversation_is_stopped(session, claude, temp_home):
+    # A subagent cannot start another one: told to hand the change over, it could not.
+    session.serve("two_symbols")
+    worker = {"agent_id": AGENT, "agent_type": "general-purpose"}
+    before, after = session.try_edit(session.queue, *SHARED, **worker)
+    assert (before, after) == ({}, {}), "not stopped, and not asked to start a check either"
+    [edit] = session.edits(temp_home)
+    assert (edit["agent_id"], edit["verdict"]) == (AGENT, "nontrivial")
+    assert _holds(claude, temp_home) == []
+
+
+def test_a_later_edit_by_claude_does_not_turn_a_handed_change_into_a_repeated_one(
+    session, claude, temp_home
+):
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    session.try_edit(session.queue, *SHARED, **editor)
+    # Claude fixes what the check found, in the same file: that is not a repeat, and
+    # it is not asked for a second check of "the change you just made".
+    session.index(session.queue)
+    assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {})
+    assert _holds(claude, temp_home) == [("held", ""), ("released", "handed")]
+    hold = importlib.import_module("_hold")
+    assert list(hold.list_turn_holds(SESSION, PROMPT).values()) == ["handed"]
+
+
+def test_the_check_after_a_repeated_edit_is_asked_for_a_path_written_another_way(
+    session, temp_home
+):
+    # Claude names the file through a folder and back: the stop, the record and the
+    # request must all mean the same file.
+    session.serve("two_symbols")
+    roundabout = session.root / "app" / ".." / "app" / "queue.py"
+    assert _denied(session.try_edit(roundabout, *SHARED)[0])
+    _before, after = session.try_edit(roundabout, *SHARED)
+    assert (
+        "the change you just made to app/queue.py"
+        in (after["hookSpecificOutput"]["additionalContext"])
+    )
+
+
+def test_the_record_comes_first_and_a_comparison_without_an_answer_is_not_asked_again(
+    session, claude, temp_home, recorded
+):
+    readme = session.root / "README.md"
+    session.serve("one_symbol")  # enola has no answer for diff_snapshot
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    assert session.edit(readme, "hello", "hello there") == {}
+    # The edit was recorded although the comparison gave nothing.
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["queue.py", "README.md"]
+    tools = [c["json"].get("tool") for c in session.server.calls if c["path"] == CALL]
+    assert tools.count("diff_snapshot") == 1
+    # With a slow or silent enola, later hooks would each wait for it again: not asked twice.
+    session.edit(readme, "there", "again")
+    tools = [c["json"].get("tool") for c in session.server.calls if c["path"] == CALL]
+    assert tools.count("diff_snapshot") == 1
+    failed = [d for event, d in hook_events(claude, temp_home) if event == "failed"]
+    assert [d["step"] for d in failed] == ["compare"]
+
+
+def test_a_file_is_waited_for_a_limited_time_and_among_a_limited_number(
+    claude, isolated_modules, temp_home
+):
+    structure = isolated_modules(claude, "_edit_structure")
+    many = {f"/work/app/m{n:03d}.py": "hash" for n in range(structure.MAX_WAITED_FILES + 5)}
+    structure.note_changed_code(SESSION, "/work", many)
+    root, waited = structure.read_waited_files(SESSION)
+    assert root == "/work" and len(waited) == structure.MAX_WAITED_FILES
+    # A file the index never gets to hold is forgotten after a while.
+    path = state_dir(claude, temp_home) / "sessions" / SESSION / "structure.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["waiting"] = {
+        p: [h, at - structure.WAIT_SECONDS - 1] for p, (h, at) in state["waiting"].items()
+    }
+    path.write_text(json.dumps(state), encoding="utf-8")
+    assert structure.read_waited_files(SESSION) is None
+    assert structure.read_waited_files("no-such-session") is None

@@ -11,9 +11,11 @@ Only a verdict of "non-trivial" stops an edit. When the index does not hold the 
 as it is, when enola is late, when the change cannot be told from the tool's input,
 the edit goes through as it does today, and the hook after it records it.
 
-An edit made by the edit subagent is never stopped: it is the handover. A change a
-Bash command makes cannot be stopped at all, since nothing names its files before it
-runs. ``COGNEE_CODING_EDIT_STOP=false`` keeps the record and the verdicts, and stops
+Only the main conversation is stopped. An edit made by the edit subagent is the
+handover, and any other subagent could not hand a change over: it cannot start a
+subagent itself. Their edits are recorded with their verdict. A change a Bash command
+makes cannot be stopped at all, since nothing names its files before it runs.
+``COGNEE_CODING_EDIT_STOP=false`` keeps the record and the verdicts, and stops
 nothing.
 """
 
@@ -158,19 +160,26 @@ def _find_edit_to_decide(payload: dict, kept):
 
 
 def _log_how_hold_ended(call, payload: dict) -> bool:
-    """Log a handed or repeated change; True when this edit must go through for it."""
+    """Log a handed or repeated change; True when this edit goes through without a verdict.
+
+    An edit by a subagent always does. Only the main conversation is stopped: a
+    subagent cannot start another one, so it could not hand the change over. The
+    first edit of a stopped file says how the stop ended, and a later one does not
+    change that: Claude fixing what the check found is not Claude repeating the edit.
+    """
     import _hold
 
     key = build_hold_key(call.path)
-    if EDIT_AGENT in str(payload.get("agent_type") or ""):
-        if _hold.held(call.session_id, call.prompt_id, key):
+    stopped = _hold.held(call.session_id, call.prompt_id, key)
+    undecided = stopped and not _hold.read_outcome(call.session_id, call.prompt_id, key)
+    if call.agent_id:
+        if undecided and EDIT_AGENT in str(payload.get("agent_type") or ""):
             _hold.release(call.session_id, call.prompt_id, key, "handed")
         return True
-    if _hold.held(call.session_id, call.prompt_id, key):
+    if undecided:
         # Claude sent the stopped edit again: it makes the change itself.
         _hold.release(call.session_id, call.prompt_id, key, "repeated")
-        return True
-    return False
+    return stopped
 
 
 def decide_edit(payload: dict, kept):
