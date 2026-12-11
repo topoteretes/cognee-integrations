@@ -55,6 +55,20 @@ def wait_seconds() -> float:
     return value if math.isfinite(value) and 0 < value <= _MAX_SECONDS else DEFAULT_SECONDS
 
 
+def load_plugin_common():
+    """The plugin's common module, for a hook that has already read its input.
+
+    Loading ``_plugin_common`` starts a hook again under the plugin's own Python
+    when there is one (local mode). A hook that has read its input by then would
+    find none at its second start, so this says it stays where it is. What such a
+    hook then asks the server needs only the standard library.
+    """
+    os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
+    import _plugin_common
+
+    return _plugin_common
+
+
 def _log(event: str, **detail) -> None:
     append_event(_HOOK_LOG, "_server_wait", event, **detail)
 
@@ -84,6 +98,7 @@ def read_within_limit(
     waited_for: str,
     instead: str,
     seconds: float | None = None,
+    limit_named: float | None = None,
 ) -> Answer:
     """Run ``request`` (a read) and wait for it at most ``wait_seconds()``.
 
@@ -92,6 +107,9 @@ def read_within_limit(
     through unchanged``. ``agent_id`` is the subagent the hook runs in, if any. An
     error ``request`` raises is the caller's, also a ``TimeoutError`` of its own (a
     socket that timed out): only this function's limit makes an answer late.
+
+    A hook that asks several questions shares one limit among them: it passes what is
+    left as ``seconds`` and the whole limit as ``limit_named``, which the line gives.
     """
     limit = wait_seconds() if seconds is None else seconds
     started = time.monotonic()
@@ -122,6 +140,7 @@ def read_within_limit(
     )
     if not first:
         return Answer(late=True)
-    line = _messages.line(f"{waited_for} did not answer in {limit:g} s; {instead}")
+    named = limit if limit_named is None else limit_named
+    line = _messages.line(f"{waited_for} did not answer in {named:g} s; {instead}")
     shown = _turn_lines.admit_chat_line(session_id, prompt_id, "problem", line, agent_id=agent_id)
     return Answer(late=True, line=shown)

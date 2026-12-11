@@ -55,6 +55,8 @@ ISOLATED_MODULES = (
     "_context_record",
     "_read_intent",
     "_read_gate",
+    "_enola",
+    "_read_answers",
     "_turn_lines",
     "_server_wait",
     "_adhoc",
