@@ -4,9 +4,9 @@ Every change Claude makes to a file with an edit tool is recorded with the turn 
 belongs to, from the main conversation and from every subagent except Cognee's own
 reviewers. Each gets a verdict (``_edit_verdict``): ``trivial`` when the file is not
 code or no other file uses what changed, ``nontrivial`` when one does, ``unknown``
-when that could not be told. Nothing is stopped. A trivial edit to code shows one
-line per file per turn; the record is what the review at the end of the turn reads
-(SDK-2028).
+when that could not be told, as for code in a language enola does not read. Nothing
+is stopped. A trivial edit to code shows one line per file per turn; the record is
+what the review at the end of the turn reads (SDK-2028).
 
 - ``save_file_before_edit`` runs before the tool: it keeps the file as it is.
 - ``track_edit`` runs after it: it compares, records, classifies and gives the line.
@@ -40,10 +40,21 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 #: The reason of an edit the index had neither side of; the review waits for these.
 INDEX_BEHIND = "index_behind"
-#: Files enola may hold symbols of. Anything else is not code: trivial, and not asked about.
+#: Code that enola 0.5.4 finds symbols in: checked with one small file per extension.
 CODE_EXTENSIONS = frozenset(
-    ".c .cc .cpp .cs .go .h .hpp .java .js .jsx .kt .mjs .php .py .rb .rs .scala .swift .ts".split()
-) | {".tsx"}
+    """
+    .c .cc .cpp .cs .cxx .dart .fs .go .h .hh .hpp .hxx .java .js .jsx .kt .mjs .php
+    .proto .py .rb .rs .scala .svelte .swift .tf .ts .tsx .vb .vue
+    """.split()
+)
+#: Code that enola 0.5.4 finds no symbol in. An edit to it is unknown, and not asked
+#: about: calling it trivial would say that nothing uses it, which nobody checked.
+UNREAD_CODE_EXTENSIONS = frozenset(
+    """
+    .bash .cjs .clj .cts .erl .ex .exs .groovy .hs .ipynb .jl .kts .lua .m .ml .mm
+    .mts .pl .pyi .pyx .r .sh .sql .zig
+    """.split()
+)
 #: Agents whose writes are not edits of the turn: Cognee's reviewers test, they do not change.
 _REVIEWER = "cognee-review-"
 _ADHOC = ".cognee/adhoc/"
@@ -342,11 +353,15 @@ def _track_change(call: dict, checkout: str, kept: dict, after: bytes) -> str:
 
     started = time.monotonic()
     rel_path = Path(os.path.relpath(call["path"], checkout)).as_posix()
-    is_code = Path(call["path"]).suffix.lower() in CODE_EXTENSIONS
-    classified = Classified(verdicts.Verdict(verdicts.TRIVIAL, "not_code"))
+    extension = Path(call["path"]).suffix.lower()
+    is_code = extension in CODE_EXTENSIONS
     if is_code:
         classified = _classify_code_edit(call, checkout, rel_path, kept, after)
         _enola.request_enola_refresh(checkout)  # so that later questions see this edit
+    elif extension in UNREAD_CODE_EXTENSIONS:
+        classified = Classified(verdicts.Verdict(verdicts.UNKNOWN, "not_indexed"))
+    else:  # not code: anything else, such as a README or a configuration file
+        classified = Classified(verdicts.Verdict(verdicts.TRIVIAL, "not_code"))
     verdict, late_line = classified.verdict, classified.late_line
     edit = {
         "path": call["path"],

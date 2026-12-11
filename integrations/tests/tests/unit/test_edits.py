@@ -237,6 +237,24 @@ def test_a_file_that_is_not_code_is_trivial_and_enola_is_not_asked(session, clau
     assert session.server.calls == []
 
 
+def test_code_in_a_language_enola_does_not_read_is_unknown_and_not_asked_about(
+    session, claude, temp_home
+):
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    assert session.edit(script, "", "deploy() {\n  echo ok\n}\n", tool="Write") == {}
+    [edit] = session.edits(temp_home)
+    # Not trivial: nobody checked whether something uses it.
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "not_indexed")
+    assert session.server.calls == []
+    edits = importlib.import_module("_edits")
+    assert not edits.CODE_EXTENSIONS & edits.UNREAD_CODE_EXTENSIONS
+    assert {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".vue"} <= edits.CODE_EXTENSIONS
+    assert not {".md", ".json", ".yaml", ".toml"} & (
+        edits.CODE_EXTENSIONS | edits.UNREAD_CODE_EXTENSIONS
+    )
+
+
 def test_an_edit_the_index_is_behind_for_is_unknown_until_the_index_has_it(
     session, claude, temp_home, monkeypatch
 ):
@@ -320,3 +338,22 @@ def test_the_hook_does_nothing_inside_the_servers_own_claude_process(session, te
     assert session.edits(temp_home) == [] and session.server.calls == []
     hook = importlib.import_module("edit-track")
     assert hook.OBSERVER_CHILD_ENV == importlib.import_module("_plugin_common").OBSERVER_CHILD_ENV
+
+
+@pytest.mark.parametrize("memory", ["", "true", "1", "ON", " yes ", "false", "0", "maybe"])
+@pytest.mark.parametrize("area", [None, "", "false", "0", "OFF", " no ", "true", "maybe"])
+def test_the_script_and_the_module_agree_on_when_the_area_is_on(
+    claude, isolated_modules, monkeypatch, memory, area
+):
+    # The script decides from the environment alone, before it loads the plugin:
+    # a session without coding memory pays for the start of the process only.
+    edits = isolated_modules(claude, "_edits")
+    hook = importlib.import_module("edit-track")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", memory)
+    monkeypatch.delenv("COGNEE_CODING_EDITS", raising=False)
+    if area is not None:
+        monkeypatch.setenv("COGNEE_CODING_EDITS", area)
+    assert hook.is_area_on() == edits.is_area_on()
+    memory_on = memory.strip().lower() in ("true", "1", "on", "yes")
+    switched_off = (area or "").strip().lower() in ("false", "0", "off", "no")
+    assert hook.is_area_on() == (memory_on and not switched_off)
