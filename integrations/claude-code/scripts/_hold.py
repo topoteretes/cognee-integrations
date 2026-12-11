@@ -101,6 +101,15 @@ def release(session_id: str, prompt_id: str, key: str, outcome: str) -> None:
     append_event(_HOOK_LOG, "_hold", "released", key=key, prompt_id=prompt_id, outcome=outcome)
 
 
+def read_outcome(session_id: str, prompt_id: str, key: str) -> str:
+    """How the turn's hold of ``key`` ended, as ``release`` recorded it; "" for none yet."""
+    try:
+        holds = _load_holds(_find_hold_path(session_id))["holds"]
+        return str((holds.get(_build_hold_name(prompt_id, key)) or {}).get("outcome") or "")
+    except Exception:
+        return ""
+
+
 def held(session_id: str, prompt_id: str, key: str) -> bool:
     """Whether this turn has held ``key``, released or not."""
     try:

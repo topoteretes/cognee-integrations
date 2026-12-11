@@ -37,18 +37,31 @@ def main() -> None:
     import _edits
 
     if payload.get("hook_event_name") == "PreToolUse":
-        kept = _edits.save_file_before_edit(payload)
+        import _edit_handover
         import _edit_stop
 
-        refusal = _edit_stop.decide_edit(payload, kept)
-        if refusal:
-            from _read_gate import build_hook_output
+        output = _edit_handover.refuse_write_outside_adhoc(payload)
+        if not output:
+            kept = _edits.save_file_before_edit(payload)
+            refusal = _edit_stop.decide_edit(payload, kept)
+            if refusal:
+                from _read_gate import build_hook_output
 
-            print(json.dumps(build_hook_output(refusal)))
+                output = build_hook_output(refusal)
+        if output:
+            print(json.dumps(output))
         return
+    import _edit_handover
+
     line = _edits.track_edit(payload)
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    path = str(tool_input.get("file_path") or "")
+    # After a change Claude made itself to code other files use: ask for the check.
+    output = _edit_handover.write_request_after_own_change(payload, path) or {}
     if line:
-        print(json.dumps({"systemMessage": line}))  # Claude Code shows only this field
+        output["systemMessage"] = line  # Claude Code shows only this field
+    if output:
+        print(json.dumps(output))
 
 
 if __name__ == "__main__":
