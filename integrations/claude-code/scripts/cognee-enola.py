@@ -10,9 +10,9 @@ cognee-enola <tool> [json-arguments]
 
 For Cognee's subagents, which have Bash and no enola tools of their own. When a
 Claude Code session runs it right after editing, the index may not have the edits
-yet: the command asks for a new index and waits for it, up to 20 s
-(COGNEE_ENOLA_INDEX_WAIT), before it asks. If the index still does not have them, it
-answers anyway and says so in its last line.
+yet: the command asks for a new index and waits until it holds the files that turn
+changed, up to 20 s (COGNEE_ENOLA_INDEX_WAIT), before it asks. If the index still does
+not have them, it answers anyway and says so on stderr.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import time
 
 import _adhoc
 import _enola
+import _run_notes
 
 DEFAULT_INDEX_WAIT_SECONDS = 20.0
 #: How long one answer of enola may take here: the first for a checkout loads it.
@@ -39,28 +40,25 @@ def _read_seconds(name: str, default: float) -> float:
     return value if 0 <= value <= 600 else default
 
 
-def _list_files_out_of_index(checkout: str, files: list):
-    """The session's files the index does not hold as they are on disk, and its state."""
+def _find_files_behind_index(checkout: str, files: list):
+    """Those of ``files`` the index does not hold as they are on disk, and its state."""
     import _edits
 
     state = _enola.index_state(checkout, files)
     behind = []
     for path in files:
-        content = _edits.read_file(path)
+        content = _edits.read_file_bytes(path)
         on_disk = None if content is None else _edits.hash_content(content)
         if state["hashes"].get(path) != on_disk:
             behind.append(path)
     return behind, state
 
 
-def wait_for_index(checkout: str, session_id: str, limit: float) -> bool:
-    """Wait until the index holds the files this session edited; False when it does not."""
-    import _edits
-
-    files = [path for path in _edits.list_session_files(session_id) if path.startswith(checkout)]
+def wait_for_index(checkout: str, files: list, limit: float) -> bool:
+    """Wait until the index holds ``files`` as they are on disk; False when it does not."""
     started = time.monotonic()
     while files:
-        behind, state = _list_files_out_of_index(checkout, files)
+        behind, state = _find_files_behind_index(checkout, files)
         if not behind:
             return True
         if state.get("last_error") or time.monotonic() - started >= limit:
@@ -69,6 +67,26 @@ def wait_for_index(checkout: str, session_id: str, limit: float) -> bool:
             _enola.request_enola_refresh(checkout)
         time.sleep(0.5)
     return True
+
+
+def _list_files_of_this_turn(checkout: str) -> list:
+    """The files of the checkout that the turn running this command changed.
+
+    From the note the hook before the Bash command left. Without one the command was
+    run by hand, and there is no session whose edits the index would have to hold.
+    """
+    import _edit_record
+    from _edit_checkout import is_under
+
+    whose = _run_notes.take_run_note(
+        _adhoc.git_root(os.getcwd()) or os.getcwd(), _adhoc.ENOLA_COMMAND
+    )
+    if not whose:
+        return []
+    files = _edit_record.list_turn_files(
+        str(whose["session_id"]), str(whose.get("prompt_id") or "")
+    )
+    return [path for path in files if is_under(checkout, path)]
 
 
 def main(argv: list) -> int:
@@ -80,16 +98,16 @@ def main(argv: list) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     checkout = _enola.find_checkout(os.getcwd())
-    whose = _adhoc.take_announcement(checkout, _adhoc.ENOLA_COMMAND)
     limit = _read_seconds("COGNEE_ENOLA_INDEX_WAIT", DEFAULT_INDEX_WAIT_SECONDS)
-    current = not whose or wait_for_index(checkout, str(whose["session_id"]), limit)
-    answer, reason = _enola.ask_enola_from_a_command(checkout, argv[0], arguments, ANSWER_SECONDS)
+    index_is_current = wait_for_index(checkout, _list_files_of_this_turn(checkout), limit)
+    answer, reason = _enola.ask_enola_for_command_line(checkout, argv[0], arguments, ANSWER_SECONDS)
     if not answer.available:
         print(f"cognee-enola: the code index cannot be asked: {reason}", file=sys.stderr)
         return 3
     print(answer.text)
-    if not current:
-        print(MAY_BE_OLDER)
+    if not index_is_current:
+        # On stderr: the answer on stdout stays what enola gave, which may be JSON.
+        print(MAY_BE_OLDER, file=sys.stderr)
     return 1 if answer.is_error else 0
 
 

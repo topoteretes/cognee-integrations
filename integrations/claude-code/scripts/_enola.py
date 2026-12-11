@@ -169,7 +169,7 @@ def ask_enola(
     return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or ""))
 
 
-def ask_enola_from_a_command(checkout: str, tool: str, arguments: dict, seconds: float):
+def ask_enola_for_command_line(checkout: str, tool: str, arguments: dict, seconds: float):
     """One enola ``tool`` call for a command line, which may wait longer than a hook.
 
     ``(EnolaAnswer, reason)``: the reason says why enola is not available. No late

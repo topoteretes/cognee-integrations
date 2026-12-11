@@ -276,10 +276,10 @@ def test_code_in_a_language_enola_does_not_read_is_unknown_and_not_asked_about(
     assert (edit["verdict"], edit["reason"]) == ("unknown", "not_indexed")
     assert session.server.calls == []
     edits = importlib.import_module("_edits")
-    assert not edits.CODE_EXTENSIONS & edits.UNREAD_CODE_EXTENSIONS
-    assert {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".vue"} <= edits.CODE_EXTENSIONS
+    assert not edits.ENOLA_READ_EXTENSIONS & edits.ENOLA_UNREAD_EXTENSIONS
+    assert {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".vue"} <= edits.ENOLA_READ_EXTENSIONS
     assert not {".md", ".json", ".yaml", ".toml"} & (
-        edits.CODE_EXTENSIONS | edits.UNREAD_CODE_EXTENSIONS
+        edits.ENOLA_READ_EXTENSIONS | edits.ENOLA_UNREAD_EXTENSIONS
     )
 
 
@@ -382,7 +382,8 @@ def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
     if area is not None:
         monkeypatch.setenv("COGNEE_CODING_EDITS", area)
     settings = config.coding_memory_enabled() and config.coding_area_enabled("edits")
-    assert light.is_area_on() == settings == importlib.import_module("_edits").is_area_on()
+    assert light.is_area_on() == settings
+    assert light.is_coding_memory_on() == config.coding_memory_enabled()
 
 
 # -- Files a Bash command changed --------------------------------------------------------------
@@ -596,3 +597,151 @@ def test_the_verdicts_at_the_end_of_a_turn_share_one_time_limit(
     session.index(session.queue, other)
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
     assert "unknown" not in [each["verdict"] for each in session.edits(temp_home)]
+
+
+# -- After the second review -------------------------------------------------------------------
+
+
+@pytest.fixture
+def subfolder(session, claude, isolated_modules):
+    """The same session with only ``app/`` indexed, not the whole repository."""
+    graph = isolated_modules(claude, "_code_graph")
+    for state in graph.load_repo_states():
+        graph.save_repo_state({**state, "spec_kind": "url"})  # the whole checkout: no more
+    scope = session.root / "app"
+    graph.save_repo_state(
+        {
+            "repo_root": str(scope),
+            "spec": str(scope),
+            "spec_kind": "path",
+            "server": graph.server_identity(session.server.url),
+        }
+    )
+    session.cwd = scope
+    return session
+
+
+def test_an_indexed_subfolder_records_its_own_files_under_their_real_paths(
+    subfolder, temp_home, recorded
+):
+    session = subfolder
+    session.serve("one_symbol")
+    readme, new = session.root / "README.md", session.root / "app" / "new.py"
+
+    def change():
+        new.write_text("def f():\n    return 1\n", encoding="utf-8")
+        session.replace(readme, "hello", "hello there")  # outside the indexed folder
+
+    session.bash("make build", change)
+    [edit] = session.edits(temp_home)
+    assert (edit["path"], edit["reason"]) == (str(new), "index_behind")
+    # enola is asked about the git checkout, with paths from its root: the same index
+    # the reads area and cognee-enola ask.
+    asked = next(c["json"] for c in session.server.calls if c["path"] == STATUS)
+    assert asked == {"checkout": str(session.root), "files": ["app/new.py"]}
+    # An edit tool, too: the file under the folder counts, the one outside does not.
+    assert session.edit(readme, "there", "again") == {}
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["new.py", "queue.py"]
+    locate = next(c["json"] for c in session.server.calls if c["json"].get("tool") == "locate")
+    assert locate["checkout"] == str(session.root)
+    assert locate["arguments"]["diff"] == recorded["diff:one_symbol"]
+
+
+def test_an_edit_whose_text_could_not_be_kept_is_recorded_as_unknown(session, temp_home):
+    session.server.set_enola_answers({})
+    big = session.root / "app" / "big.py"
+    big.write_text("x = 1\n" * 200_000, encoding="utf-8")  # above 1 MB: not kept
+    binary = session.root / "app" / "data.py"
+    binary.write_bytes(b"\xff\xfe not text")
+    assert session.edit(big, "x = 1\n", "x = 2\n") == {}
+    binary_input = {"file_path": str(binary)}
+    session.calls += 1
+    session._hook("PreToolUse", "Write", binary_input, PROMPT)
+    binary.write_bytes(b"\xff\xfe other")
+    session._hook("PostToolUse", "Write", binary_input, PROMPT)
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found == {"big.py": ("unknown", "no_diff"), "data.py": ("unknown", "no_diff")}
+
+
+def test_an_edit_is_recorded_before_the_new_index_is_asked_for(session, temp_home):
+    # The request for a new index is the last thing the hook does: a server that
+    # fails it, or takes all the time the hook has left, does not cost the record.
+    session.serve("one_symbol")
+    session.server.force_response("POST", REFRESH, 500, {"detail": "boom"})
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial"]
+    paths = [call["path"] for call in session.server.calls]
+    assert paths[-1] == REFRESH and paths.count(REFRESH) == 1
+
+
+def test_the_second_small_edit_of_a_turn_is_counted_and_not_shown(
+    session, claude, run_hook, temp_home
+):
+    # "small edit" is a routine line: a turn shows the first, and counts the others in
+    # its summary. Two edits of one file are one small edit.
+    session.serve("one_symbol")
+    other = session.root / "app" / "other.py"
+    other.write_text("def g():\n    return 2\n", encoding="utf-8")
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    session.index(session.queue, other)
+    assert session.edit(session.queue, DEBUG, INFO) == {}
+    session.serve(
+        "one_symbol",
+        **{"impact_analysis:app/queue._send": session.recorded["impact:app/queue._backoff"]},
+    )
+    assert session.edit(other, "return 2", "return 3") == {}
+    lines = [d for event, d in hook_events(claude, temp_home) if event == "line"]
+    assert [(d["kind"], d["decision"]) for d in lines] == [
+        ("small_edit", "shown"),
+        ("small_edit", "repeated"),
+    ]
+
+
+def test_a_folder_without_an_index_is_asked_about_again_after_seconds(
+    claude, isolated_modules, tmp_path
+):
+    checkout = isolated_modules(claude, "_edit_checkout")
+    import time as clock
+
+    path, now = tmp_path / "edits-checkout.json", clock.time()
+    remembered = {
+        "/indexed": ["/indexed", "/indexed", now - 200],
+        "/indexed-long-ago": ["/indexed", "/indexed", now - 400],
+        "/none": ["", "", now - 5],
+        "/none-a-while-ago": ["", "", now - 11],
+    }
+    path.write_text(json.dumps(remembered), encoding="utf-8")
+    read = checkout._read_remembered_checkout
+    assert read(path, "/indexed") == (True, checkout.TrackedCheckout("/indexed", "/indexed"))
+    assert read(path, "/indexed-long-ago") == (False, None)
+    # "Not indexed" is believed for seconds only: a folder indexed during a session
+    # has its edits recorded at once.
+    assert read(path, "/none") == (True, None)
+    assert read(path, "/none-a-while-ago") == (False, None)
+    assert read(path, "/never-asked") == (False, None)
+    assert checkout.is_under("/work/app", "/work/app/a.py")
+    assert not checkout.is_under("/work/app", "/work/app-old/a.py")
+
+
+def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
+    claude, isolated_modules, monkeypatch, tmp_path
+):
+    # It runs around every command: it must not hold the lock of git's index while
+    # the command's own `git add` or `git commit` wants it.
+    commands = isolated_modules(claude, "_command_edits")
+    enola, asked = importlib.import_module("_enola"), []
+
+    def run_git(folder, seconds, *args):
+        asked.append((folder, args))
+        return " M app/a.py\0R  app/new.py\0app/old.py\0?? app/.cognee/adhoc/x.py\0"
+
+    monkeypatch.setattr(enola, "run_git", run_git)
+    root = str(tmp_path)
+    tracked = importlib.import_module("_edit_checkout").TrackedCheckout(root + "/app", root)
+    files = commands._list_changed_files_with_stamps(tracked)
+    [(folder, args)] = asked
+    assert folder == root and args[:2] == ("--no-optional-locks", "status")
+    assert args[-2:] == ("--", "app")
+    # A rename lists its new path; the check-script folder is never a change.
+    assert sorted(files) == [root + "/app/a.py", root + "/app/new.py"]

@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import _adhoc
+import _run_notes
 
 #: Below the 120 s after which Claude Code's Bash tool stops a command, so that the
 #: limit a user meets is this one, which stops the script and says so.
@@ -108,28 +109,40 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
         _adhoc.exclude_adhoc_from_git(root)
     except Exception:
         pass  # not a git checkout: nothing to exclude from
-    whose = _adhoc.take_announcement(root, script.name)
+    whose = _run_notes.take_run_note(root, script.name)
     started, clock = datetime.now(timezone.utc).isoformat(timespec="seconds"), time.monotonic()
     process = subprocess.Popen(
         [*command, str(script), *args], cwd=root, start_new_session=os.name != "nt"
     )
     _stop_script_when_stopped(process)
+    exit_code = None
     try:
-        exit_code = process.wait(timeout=timeout)
+        exit_code = _wait_for_script(process, script.name, timeout)
+        return exit_code
+    finally:
+        # The session's manifest: which scripts ran in which turn, for whoever reruns
+        # them. Here, so that a run this command was told to stop is recorded too: the
+        # signal's handler leaves through ``sys.exit``, with the exit code it chose.
+        if exit_code is None:
+            exit_code = getattr(sys.exc_info()[1], "code", None)
+        run_ = {
+            "script": script.relative_to(Path(root).resolve()).as_posix(),
+            "args": list(args),
+            "exit_code": exit_code,
+            "duration": round(time.monotonic() - clock, 3),
+            "started": started,
+        }
+        _adhoc.record_run(whose, run_)
+
+
+def _wait_for_script(process: subprocess.Popen, name: str, timeout: float) -> int:
+    """The script's exit code; 124 when it was stopped at the time limit."""
+    try:
+        return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _stop(process)
-        print(f"cognee-adhoc: {script.name} stopped after {timeout:g} s", file=sys.stderr)
-        exit_code = 124
-    # The session's manifest: which scripts ran in which turn, for whoever reruns them.
-    run_ = {
-        "script": script.relative_to(Path(root).resolve()).as_posix(),
-        "args": list(args),
-        "exit_code": exit_code,
-        "duration": round(time.monotonic() - clock, 3),
-        "started": started,
-    }
-    _adhoc.record_run(whose, run_)
-    return exit_code
+        print(f"cognee-adhoc: {name} stopped after {timeout:g} s", file=sys.stderr)
+        return 124
 
 
 def apply_allow_answer(root: str, allow: bool) -> int:

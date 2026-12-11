@@ -25,11 +25,11 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _HOLDS_KEPT = 64
 
 
-def _path(session_id: str) -> Path:
+def _find_hold_path(session_id: str) -> Path:
     return session_dir(session_id) / "hold.json"
 
 
-def _load(path: Path) -> dict:
+def _load_holds(path: Path) -> dict:
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -39,17 +39,17 @@ def _load(path: Path) -> dict:
     return record
 
 
-def _name(prompt_id: str, key: str) -> str:
+def _build_hold_name(prompt_id: str, key: str) -> str:
     return "{}:{}".format(prompt_id, key)
 
 
-def _change(session_id: str, change):
+def _change_holds(session_id: str, change):
     """Run ``change(record)`` on the session's record under its lock, and save."""
-    path = _path(session_id)
+    path = _find_hold_path(session_id)
     with file_lock(path.with_name(path.name + ".lock"), timeout=0.5) as acquired:
         if not acquired:
             raise OSError("hold record is busy")
-        record = _load(path)
+        record = _load_holds(path)
         result = change(record)
         atomic_json(path, record)
     return result
@@ -59,7 +59,7 @@ def hold(session_id: str, prompt_id: str, key: str) -> bool:
     """True the first time this turn asks to hold ``key``, and never again."""
 
     def change(record: dict) -> bool:
-        name = _name(prompt_id, key)
+        name = _build_hold_name(prompt_id, key)
         if name in record["holds"]:
             return False
         record["holds"][name] = {"outcome": None}
@@ -71,7 +71,7 @@ def hold(session_id: str, prompt_id: str, key: str) -> bool:
         return True
 
     try:
-        first = bool(session_id and prompt_id and key) and _change(session_id, change)
+        first = bool(session_id and prompt_id and key) and _change_holds(session_id, change)
     except Exception as exc:
         append_event(_HOOK_LOG, "_hold", "failed", key=key, error=str(exc)[:200])
         return False
@@ -88,14 +88,14 @@ def release(session_id: str, prompt_id: str, key: str, outcome: str) -> None:
     """
 
     def change(record: dict) -> None:
-        name = _name(prompt_id, key)
+        name = _build_hold_name(prompt_id, key)
         if name not in record["holds"]:
             record["order"] = [*(record.get("order") or []), name][-_HOLDS_KEPT:]
         record["holds"][name] = {"outcome": outcome}
 
     try:
         if session_id and prompt_id and key:
-            _change(session_id, change)
+            _change_holds(session_id, change)
     except Exception as exc:
         append_event(_HOOK_LOG, "_hold", "failed", key=key, error=str(exc)[:200])
     append_event(_HOOK_LOG, "_hold", "released", key=key, prompt_id=prompt_id, outcome=outcome)
@@ -104,6 +104,6 @@ def release(session_id: str, prompt_id: str, key: str, outcome: str) -> None:
 def held(session_id: str, prompt_id: str, key: str) -> bool:
     """Whether this turn has held ``key``, released or not."""
     try:
-        return _name(prompt_id, key) in _load(_path(session_id))["holds"]
+        return _build_hold_name(prompt_id, key) in _load_holds(_find_hold_path(session_id))["holds"]
     except Exception:
         return False

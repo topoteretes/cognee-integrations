@@ -623,14 +623,17 @@ unknown verdict its `reason`: `index_behind` (the code index holds neither the f
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 `enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
 file, or does not read its language), `outside_symbols` (the change is outside every function and class),
-`too_many_symbols`, `no_diff`, `not_kept` (the hook before the edit kept nothing of the
+`too_many_symbols`, `no_diff` (the file's text was not kept: too large, not text, or a
+sensitive path), `failed` (the verdict itself failed, with an `edit.failed` beside it),
+`not_kept` (the hook before the edit kept nothing of the
 file), and for a file a command changed `deleted` (removed), `restored` (put back as
 the last commit has it) or `too_many_files` (the command changed more code files than
 are asked about). A trivial verdict for a file that is not code has the
 reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
-`edit.stopped`: the verdicts made at the end of a turn ran out of their time, with how
-many files were `classified` and how many are `left` unknown.
+`edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
+how many were `classified` and how many are `left` unknown: the code index did not
+hold them as they are now, or the time was over.
 
 `hold.held`: the plugin stopped Claude once in this turn (`_hold.py`), with `key` (what
 was held: `review` is the end of the turn) and `prompt_id`. It happens at most once per

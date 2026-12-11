@@ -111,6 +111,7 @@ def test_a_script_is_stopped_when_the_command_is_stopped(claude, repo, temp_home
         "import os, time\nopen('pid', 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
     )
     env = {**os.environ, "HOME": str(temp_home), "USERPROFILE": str(temp_home)}
+    _leave_note(claude, repo, temp_home, "cognee-adhoc slow.py")
     command = subprocess.Popen(
         [sys.executable, str(claude.scripts_dir / "cognee-adhoc.py"), "slow.py"], cwd=repo, env=env
     )
@@ -122,6 +123,9 @@ def test_a_script_is_stopped_when_the_command_is_stopped(claude, repo, temp_home
         script_pid = int((repo / "pid").read_text())
         command.send_signal(signal.SIGTERM)
         assert command.wait(timeout=15) == 128 + signal.SIGTERM
+        # A run that was told to stop is in the session's manifest too (SDK-2026a).
+        [run] = _manifest(claude, temp_home)
+        assert (run["script"], run["exit_code"]) == (".cognee/adhoc/slow.py", 128 + signal.SIGTERM)
         with pytest.raises(ProcessLookupError):
             for _ in range(100):  # gone, once the system has reaped it
                 os.kill(script_pid, 0)
@@ -129,6 +133,22 @@ def test_a_script_is_stopped_when_the_command_is_stopped(claude, repo, temp_home
     finally:
         if command.poll() is None:
             command.kill()
+
+
+def _leave_note(claude, repo, home, command: str) -> None:
+    """What the hook before a Bash command leaves, written through the plugin's own module."""
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    payload = {"session_id": SESSION, "prompt_id": PROMPT, "cwd": str(repo)}
+    payload["tool_input"] = {"command": command}
+    code = "import json, sys, _run_notes; _run_notes.leave_run_notes(json.load(sys.stdin))"
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=claude.scripts_dir,
+        env=env,
+        input=json.dumps(payload),
+        text=True,
+        check=True,
+    )
 
 
 def test_the_default_limit_is_below_the_shell_tool_s(claude, hook_module):
@@ -284,3 +304,26 @@ def test_the_manifest_does_not_depend_on_the_edits_area(claude, run_hook, repo, 
     _bash(claude, run_hook, repo, "cognee-adhoc ok.sh", env={"COGNEE_CODING_MEMORY": "false"})
     assert run_hook(claude, "cognee-adhoc.py", "ok.sh", cwd=repo).returncode == 0
     assert len(_manifest(claude, temp_home)) == 1
+
+
+def test_every_run_a_command_starts_gets_a_note_and_parallel_runs_each_take_one(
+    claude, run_hook, repo, temp_home
+):
+    _script(repo, "a.py", "")
+    _script(repo, "b.py", "")
+    # One command that runs two scripts: both are in the manifest.
+    _bash(claude, run_hook, repo, "cognee-adhoc a.py && cognee-adhoc --timeout 5 b.py")
+    for name in ("a.py", "b.py"):
+        assert run_hook(claude, "cognee-adhoc.py", name, cwd=repo).returncode == 0
+    # Two reviewers run the same script at the same time: two notes, one for each run.
+    for agent in ("ab11111111111111a", "ab22222222222222b"):
+        _bash(claude, run_hook, repo, "cognee-adhoc a.py", agent_id=agent)
+    for _ in range(3):  # the third run has no note: by hand
+        assert run_hook(claude, "cognee-adhoc.py", "a.py", cwd=repo).returncode == 0
+    runs = _manifest(claude, temp_home)
+    assert [(run["script"], run["agent_id"]) for run in runs] == [
+        (".cognee/adhoc/a.py", ""),
+        (".cognee/adhoc/b.py", ""),
+        (".cognee/adhoc/a.py", "ab11111111111111a"),
+        (".cognee/adhoc/a.py", "ab22222222222222b"),
+    ]

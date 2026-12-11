@@ -57,15 +57,15 @@ def _prepare_for_command(payload: dict) -> None:
     if "cognee-" in command:
         # Whose run of a check script, or of cognee-enola, this is: for the manifest
         # the reviewers read, whether or not the edits area is on.
-        import _adhoc
+        import _run_notes
 
-        _adhoc.announce_run(payload)
+        _run_notes.leave_run_notes(payload)
     if _edit_area.is_area_on():
         # The checkout's changed files, so that the hook after the command can tell
         # which files it changed (``_command_edits``).
         import _command_edits
 
-        _command_edits.save_checkout_before_command(payload)
+        _command_edits.save_changed_files_before_command(payload)
 
 
 if __name__ == "__main__":
