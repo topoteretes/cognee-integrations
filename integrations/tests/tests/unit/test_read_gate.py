@@ -14,7 +14,7 @@ from utils.hooklog import hook_events
 
 SESSION, PROMPT, AGENT = "session-reads-1", "prompt-1", "ad83236d7eb2244bf"
 CODING = {"COGNEE_CODING_MEMORY": "true"}
-LINE = "Cognee · skipped a repeated read of queue.py (unchanged since this context read it)"
+LINE = "Cognee · skipped a repeated read of queue.py (unchanged since you read it)"
 
 
 @pytest.fixture
@@ -245,7 +245,8 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
 ):
     mock_server.set_recall_results(HITS)
     output = _search(session, "grep -rn send_batch .", mock_server.url)
-    assert not _refused(output) and "systemMessage" not in output
+    assert not _refused(output)
+    assert output["systemMessage"] == 'Cognee · added 2 notes from memory about "send_batch"'
     assert output["hookSpecificOutput"]["additionalContext"] == (
         f"{HEADER}\n"
         "- send_batch retries three times. See the incident of March.\n"
@@ -320,7 +321,9 @@ def test_a_late_answer_adds_nothing_and_is_asked_again_next_time(
     )
     assert gate.build_hook_output(late) == {"systemMessage": late.line}
     # Nothing was marked as given, so the next search asks again and gets its memory.
-    assert gate.decide_read(payload).context.startswith(HEADER)
+    given = gate.decide_read(payload)
+    assert given.context.startswith(HEADER)
+    assert given.line == 'Cognee · added 2 notes from memory about "send_batch"'
 
 
 def test_a_server_that_cannot_be_reached_costs_the_search_nothing(

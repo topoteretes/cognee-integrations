@@ -16,7 +16,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **A search gets what memory holds about its text (SDK-2025).** A text search (`grep`,
   `rg`, the `Grep` tool), `git log -- <file>` and `git blame <file>` go through as they
   are, and the first time a context asks about a text or a file, Claude also gets up to
-  three things memory holds about it. Memory has 2 seconds (`COGNEE_HOOK_SERVER_WAIT`);
+  three things memory holds about it; the user sees `Cognee · added 2 notes from memory
+  about "send_batch"`. Memory has 2 seconds (`COGNEE_HOOK_SERVER_WAIT`);
   a late answer adds nothing. With and without coding memory;
   `COGNEE_CODING_READS=false` turns it off.
 - **A line from a subagent in the background is shown (SDK-2025).** A Cognee line sent
@@ -31,8 +32,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   for `Read` and for a Bash command that reads one file (`cat`, `head`, `sed -n`). A
   second read of a whole unchanged file of 4 KB or more, or of lines the context
   already read, is refused with a note that repeating it goes through, and the user
-  sees `Cognee · skipped a repeated read of <file> (unchanged since this context read
-  it)`. After that the file is read freely until it changes. This runs with and
+  sees `Cognee · skipped a repeated read of <file> (unchanged since you read it)`. After that the file is read freely until it changes. This runs with and
   without coding memory; `COGNEE_CODING_READS=false` turns it off. Two synchronous
   hooks are new on every Bash command: `read-gate.py` before it and `context-record.py`
   after it. A command that is not a read goes through untouched.

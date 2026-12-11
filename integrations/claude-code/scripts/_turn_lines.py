@@ -55,6 +55,7 @@ LINE_KINDS = {
         "searches answered from the code index",
     ),
     "map_sent": (INFO, "overview or file map sent", "overviews or file maps sent"),
+    "memory_added": (INFO, "search given memory", "searches given memory"),
     "change_handed": (INFO, "change handed to a subagent", "changes handed to a subagent"),
     "review_passed": (INFO, "review passed", "reviews passed"),
     "small_edit": (ROUTINE, "small edit", "small edits"),

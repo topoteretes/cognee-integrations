@@ -1003,14 +1003,15 @@ file (`cat`, `head`, `sed -n`). A command that does more than one read, such as
 A refusal happens once. Claude is told which lines it already read and that repeating
 the read goes through; after that, every read of the file goes through until the file
 changes. The user sees one line, `Cognee · skipped a repeated read of queue.py
-(unchanged since this context read it)`. A refusal inside a subagent is logged, and
+(unchanged since you read it)`. A refusal inside a subagent is logged, and
 its line is shown the next time the main conversation ends a turn. Any failure lets the
 read through.
 
 **Memory on a search.** A text search (`grep`, `rg`, the `Grep` tool), `git log -- <file>`
 and `git blame <file>` go through as they are. The first time a context asks about a
 text or a file, Claude also gets up to three things memory holds about it, under
-`## Cognee · memory about "<text>"`. Memory has 2 seconds to answer
+`## Cognee · memory about "<text>"`, and the user sees one line,
+`Cognee · added 2 notes from memory about "send_batch"`. Memory has 2 seconds to answer
 (`COGNEE_HOOK_SERVER_WAIT`); a late answer adds nothing, and the first one in a session
 shows one line. Nothing is added, and nothing is shown, when memory holds nothing. A
 search that only counts or lists files (`-c`, `-l`), or that is one step of a longer

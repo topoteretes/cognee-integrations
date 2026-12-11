@@ -7,8 +7,9 @@ about the call, or None when the call goes through untouched:
   changed since: a whole file of ``MIN_REPEAT_BYTES`` or more, or a range of lines
   inside the lines already read;
 - an ``Addition`` for a text search, ``git log`` or ``git blame``: the call goes
-  through, and Claude also gets what memory holds about that text or file. The
-  server has ``_server_wait``'s 2 s for it; a late answer adds nothing.
+  through, and Claude also gets what memory holds about that text or file, with one
+  line for the user. The server has ``_server_wait``'s 2 s for it; a late answer adds
+  nothing.
 
 Each happens once per context: the same read sent again goes through, and so does
 every later one while the file stays as it is (``_claim_refusal``); memory about a
@@ -104,7 +105,7 @@ def _decide_file_read(intent: FileRead, payload: dict, session_id: str):
     _log("refused", rule="repeat", tool=tool, target=intent.path, lines=repeated)
     line = _messages.line(
         "skipped a repeated read of " + os.path.basename(intent.path),
-        reason="unchanged since this context read it",
+        reason="unchanged since you read it",
     )
     shown = _turn_lines.admit_chat_line(
         session_id, str(payload.get("prompt_id") or ""), "read_skipped", line, agent_id=agent_id
@@ -204,8 +205,22 @@ def _decide_memory(intent, payload: dict, session_id: str):
         return Addition(line=answer.line) if answer.line else None
     record.record_handled_target(session_id, context, key)
     added = _format_memory(query, answer.value)
-    _log("passed", reason="memory", tool=tool, memory_hits=added.count("\n- ") if added else 0)
-    return Addition(context=added) if added else None
+    hits = added.count("\n- ") if added else 0
+    _log("passed", reason="memory", tool=tool, memory_hits=hits)
+    if not added:
+        return None
+    import _messages
+    import _turn_lines
+
+    line = _messages.line(
+        "added {} from memory about {}".format(
+            "1 note" if hits == 1 else "{} notes".format(hits), _messages.shorten_quote(query)
+        )
+    )
+    shown = _turn_lines.admit_chat_line(
+        session_id, str(payload.get("prompt_id") or ""), "memory_added", line, agent_id=agent_id
+    )
+    return Addition(context=added, line=shown)
 
 
 def decide_read(payload: dict):
