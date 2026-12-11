@@ -70,7 +70,8 @@ def test_a_symbol_another_file_uses_is_nontrivial_with_those_files(verdicts, moc
     assert verdict.verdict == "nontrivial" and verdict.reason == ""
     # send_batch has users in three other files; app/queue.py itself does not count.
     assert verdict.users == ("app/cli.py", "app/worker.py", "tests/test_queue.py")
-    assert verdict.symbols == ("app/queue.send_batch", "app/queue._send")
+    # Named are the symbols other files use: _send changed too, and only this file uses it.
+    assert verdict.symbols == ("app/queue.send_batch",)
 
 
 def test_the_index_after_the_edit_is_asked_with_the_new_side(verdicts, mock_server, recorded):

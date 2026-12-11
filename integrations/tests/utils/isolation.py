@@ -63,6 +63,7 @@ ISOLATED_MODULES = (
     "_edits",
     "_edit_area",
     "_command_edits",
+    "_edit_stop",
     "_edit_record",
     "_edit_checkout",
     "_run_notes",
