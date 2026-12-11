@@ -27,8 +27,12 @@ def _state_dir() -> Path:
     return Path.home() / ".cognee-plugin" / "claude-code"
 
 
-def launcher() -> Path:
-    return _state_dir() / "bin" / "cognee-adhoc"
+#: The plugin's commands that have a launcher at a fixed path.
+ADHOC_COMMAND, ENOLA_COMMAND = "cognee-adhoc", "cognee-enola"
+
+
+def launcher(command: str = ADHOC_COMMAND) -> Path:
+    return _state_dir() / "bin" / command
 
 
 def _git(root: str, *args: str) -> str:
@@ -73,12 +77,12 @@ def exclude_adhoc_from_git(root: str, line: str = EXCLUDE_LINE) -> None:
         stream.write(("\n" if text and not text.endswith("\n") else "") + line + "\n")
 
 
-def install_launcher(script: str) -> Path:
-    """Point the fixed launcher at this plugin's ``cognee-adhoc.py``; rewrite only on change."""
-    path = launcher()
+def install_launcher(script: str, command: str = ADHOC_COMMAND) -> Path:
+    """Point the fixed launcher of ``command`` at this plugin's script; rewrite only on change."""
+    path = launcher(command)
     body = (
         "#!/bin/sh\n"
-        "# Written by the Cognee plugin at session start: runs this version's cognee-adhoc.\n"
+        f"# Written by the Cognee plugin at session start: runs this version's {command}.\n"
         f"S={shlex.quote(script)}\n"
         'command -v python3 >/dev/null 2>&1 && exec python3 "$S" "$@"\n'
         'exec python "$S" "$@"\n'
@@ -91,9 +95,13 @@ def install_launcher(script: str) -> Path:
 
 
 def allow_rules(root: str) -> list:
-    """Run the launcher, and write files under the checkout's ``.cognee/adhoc/``."""
+    """Run the two launchers, and write files under the checkout's ``.cognee/adhoc/``."""
     folder = Path(root, ADHOC).as_posix()
-    return [f"Bash({launcher()} *)", f"Edit(/{folder}/**)"]  # "//" = absolute path
+    return [
+        f"Bash({launcher()} *)",
+        f"Edit(/{folder}/**)",  # "//" = absolute path
+        f"Bash({launcher(ENOLA_COMMAND)} *)",
+    ]
 
 
 def add_allow_rules(root: str) -> Path:
@@ -154,14 +162,17 @@ def manifest_path(session_id: str) -> Path:
     return session_dir(session_id) / "adhoc-runs.jsonl"
 
 
-def _name_script_of_command(command: str) -> str:
-    """The script a Bash command runs with ``cognee-adhoc``, or "" when it runs none."""
+def _name_announced_run(command: str) -> str:
+    """What a Bash command runs that wants to know its session: the check script
+    ``cognee-adhoc`` runs, or ``cognee-enola`` itself; "" when it runs neither."""
     try:
         words = shlex.split(command)
     except ValueError:
         return ""
     for index, word in enumerate(words):
-        if os.path.basename(word) != launcher().name:
+        if os.path.basename(word) == ENOLA_COMMAND:
+            return ENOLA_COMMAND
+        if os.path.basename(word) != ADHOC_COMMAND:
             continue
         rest = words[index + 1 :]
         if rest[:1] == ["--timeout"]:
@@ -177,16 +188,18 @@ def _find_announcement(root: str, script: str) -> Path:
 
 
 def announce_run(payload: dict) -> None:
-    """PreToolUse ``Bash``: note whose run of a check script is about to start.
+    """PreToolUse ``Bash``: note whose run of a check script, or of ``cognee-enola``,
+    is about to start.
 
-    ``cognee-adhoc`` is started by a shell and cannot know the session, the turn or
-    the subagent that ran it. The hook before the command knows, and leaves them
-    where ``cognee-adhoc`` looks: by checkout and script name. Never raises.
+    Both are started by a shell and cannot know the session, the turn or the
+    subagent that ran them. The hook before the command knows, and leaves them where
+    the command looks: by checkout and by script name (``cognee-enola`` by its own).
+    Never raises.
     """
     try:
         tool_input = payload.get("tool_input")
         command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
-        script = _name_script_of_command(command) if launcher().name in command else ""
+        script = _name_announced_run(command) if "cognee-" in command else ""
         session_id = str(payload.get("session_id") or "")
         if not script or not session_id:
             return

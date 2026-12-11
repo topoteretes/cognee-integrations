@@ -160,6 +160,26 @@ def ask_enola(
     return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or ""))
 
 
+def ask_enola_from_a_command(checkout: str, tool: str, arguments: dict, seconds: float):
+    """One enola ``tool`` call for a command line, which may wait longer than a hook.
+
+    ``(EnolaAnswer, reason)``: the reason says why enola is not available. No late
+    line and no pause: a person or a subagent reads the answer of this one call.
+    """
+    common = _server_wait.load_plugin_common_without_reexec()
+    if not _does_server_read_this_disk(common):
+        return EnolaAnswer(), "this server does not read the checkout from this disk"
+    request = {"checkout": checkout, "tool": tool, "arguments": arguments}
+    try:
+        body = common._json_http_request(CALL_PATH, request, timeout=seconds)
+    except Exception as exc:
+        return EnolaAnswer(), str(exc)[:200] or "the server did not answer"
+    if not (isinstance(body, dict) and body.get("available")):
+        reason = str(body.get("reason") or "") if isinstance(body, dict) else ""
+        return EnolaAnswer(), reason[:200] or "the code index is not available"
+    return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or "")), ""
+
+
 class EnolaQuestions:
     """The questions one hook asks about one checkout, under one time limit.
 
