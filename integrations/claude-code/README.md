@@ -596,8 +596,9 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
-| `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
-| `PostToolUse` | async trace write; in [coding memory](#coding-memory-opt-in), `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
+| `PreToolUse` (`Read`) | [repeated reads](#repeated-reads): a read of unchanged content this context already read is refused once. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
+| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [repeated reads](#repeated-reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a read (Claude Code waits for it); every other command goes through untouched |
+| `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read`, and each Bash command that reads one file, returned (Claude Code waits for it) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
@@ -732,7 +733,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, one lesson block per session |
-| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops the lesson block and its warm-up at session start; the other three are the switches for the reads, edits and review features as they arrive. `READS=false` does not stop the record of what each context has read, because the lessons and edits areas use it too |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops the lesson block and its warm-up at session start; the other two are the switches for the edits and review features as they arrive. `READS=false` turns off the [repeated reads](#repeated-reads) area, which is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 
@@ -966,7 +967,7 @@ Imports: base64, cognee.modules.observability.observers, cognee.root_dir, ...
 (Cognee file context — from the code graph; for callers or impact use `cognee-search.sh "<symbol>" --code`.)
 ```
 
-It is purely additive (never blocks or alters the read), deterministic (a
+The context is additive (it never alters the read), deterministic (a
 `query_facts` lookup filtered to the file — no LLM, no embedding call), and cheap: one
 request against the repo's own dataset, typically ~100 ms warm, bounded by a budget.
 Each file is served **once per session** (per `COGNEE_FILE_CONTEXT_TTL`) — the model
@@ -982,6 +983,31 @@ logged as `file_context_skipped` with its reason.
 | `COGNEE_FILE_CONTEXT_BUDGET` | `3.0` | Seconds for the whole hook; a lane that cannot finish inside it is dropped. |
 | `COGNEE_FILE_CONTEXT_TTL` | `1800` | Seconds before the same file is served again in the same session. |
 | `COGNEE_FILE_CONTEXT_MAX_SYMBOLS` | `40` | Cap on listed symbols (the rest is summarised as a count). |
+
+### Repeated reads
+
+Reading the same text twice puts it in the context twice. The plugin keeps a record
+of what each context has read: the main conversation, and each subagent apart. A
+compaction or `/clear` empties the record of the context it happens in. The record
+holds paths, line numbers, and the size and change time of each file, never content.
+
+A read is refused when it repeats unchanged content of its own context:
+
+- a whole file of 4 KB or more that the context read whole, or
+- a range of lines inside the lines the context already read.
+
+It makes no difference how the file is read: `Read`, or a Bash command that reads one
+file (`cat`, `head`, `sed -n`). A command that does more than one read, such as
+`cat a.py && ls` or `cat a.py | wc -l`, is never refused.
+
+A refusal happens once. Claude is told which lines it already read and that repeating
+the read goes through; after that, every read of the file goes through until the file
+changes. The user sees one line, `Cognee · skipped a repeated read of queue.py
+(unchanged since this context read it)`. A refusal inside a subagent is logged, and
+its line waits for the end of the turn. Any failure lets the read through.
+
+`COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
+memory. Each refusal is logged as `read.refused` (see `EVENTS.md`).
 
 ## Forget (delete) behavior
 

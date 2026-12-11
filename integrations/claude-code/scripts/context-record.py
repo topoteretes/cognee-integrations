@@ -7,8 +7,9 @@ lines the tool returned, for the main conversation or the subagent named by
 ``head``, ``sed -n``), as ``_read_intent`` classifies it. Every path is stored in one
 form, so a ``cat`` and a ``Read`` of one file are two reads of it. SessionStart
 ``clear``/``compact``: empty the record of the context the event names, the main
-conversation's unless it carries an ``agent_id``. Coding memory only; silent, and a
-failure only reaches hook.log.
+conversation's unless it carries an ``agent_id``. It runs for every session: the reads
+area uses the record with and without coding memory. Only when both are off is there
+nothing to keep it for. Silent, and a failure only reaches hook.log.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import sys
 from pathlib import Path
 
 from _logfiles import append_event
-from config import coding_memory_enabled
+from config import coding_area_enabled, coding_memory_enabled
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
@@ -113,7 +114,7 @@ def _clear_after_compaction(payload: dict) -> None:
 
 
 def main() -> None:
-    if not coding_memory_enabled():
+    if not (coding_memory_enabled() or coding_area_enabled("reads")):
         return
     try:
         payload = json.loads(sys.stdin.read() or "{}")

@@ -112,14 +112,22 @@ def stamps(session_id: str, context: str) -> dict:
     return _load(_path(session_id, context)).get("stamps") or {}
 
 
-def record_handled_target(session_id: str, context: str, key: str) -> None:
-    """Record that a read hook answered ``key`` (``search:send_batch``) in ``context``."""
+def record_handled_target(session_id: str, context: str, key: str) -> bool:
+    """Record that a read hook answered ``key`` (``search:send_batch``) in ``context``.
+
+    True when this call is the first to record it, so of two hooks that run at the
+    same time only one answers.
+    """
+    first = []
 
     def change(data: dict) -> None:
-        now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-        data.setdefault("handled", {}).setdefault(key, now)
+        handled = data.setdefault("handled", {})
+        if key not in handled:
+            handled[key] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            first.append(key)
 
     _update(session_id, context, change)
+    return bool(first)
 
 
 def was_target_handled(session_id: str, context: str, key: str) -> bool:

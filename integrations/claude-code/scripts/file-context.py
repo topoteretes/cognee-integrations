@@ -7,8 +7,10 @@ imports) and, optionally, what the knowledge graph remembers about it. The
 model sees the map before the territory: it can jump to the right line
 instead of scrolling, and it knows which other files the read one leans on.
 
-Purely additive: never blocks or modifies the read (no ``permissionDecision``),
-never raises, and prints nothing when there is nothing to say. Bounded by
+The context is additive: it never modifies the read, never raises, and prints
+nothing when there is nothing to say. Before it, the reads area (``_read_gate``,
+SDK-2025) decides whether the read runs at all: a read it refuses gets no context,
+and the refusal is the hook's whole output. Bounded by
 ``COGNEE_FILE_CONTEXT_BUDGET`` (seconds) so a slow server cannot stall the
 read; a Read the model does dozens of times per turn cannot afford more.
 
@@ -46,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
 import _messages
+import _read_gate
 from _injection_budget import fit_sections, injection_limit
 from _plugin_common import (  # noqa: E402
     DEFINITIVE_FAILURE_STATES,
@@ -599,9 +602,6 @@ def run(payload: dict) -> str:
 def main() -> None:
     if is_observer_child():
         return
-    if coding_memory_enabled():
-        # Coding memory (SDK-1336): no context is added during the work.
-        return
     payload_raw = sys.stdin.read()
     if not payload_raw.strip():
         return
@@ -613,6 +613,14 @@ def main() -> None:
     if not isinstance(payload, dict):
         return
     if str(payload.get("tool_name") or "Read") != "Read":
+        return
+    with quiet_hook_output("file-context"):
+        refusal = _read_gate.decide_read({**payload, "tool_name": "Read"})
+    if refusal:
+        print(json.dumps(_read_gate.build_refusal_output(refusal)))
+        return
+    if coding_memory_enabled():
+        # Coding memory (SDK-1336): no context is added during the work.
         return
     context = ""
     try:

@@ -86,11 +86,24 @@ def test_a_text_read_without_line_numbers_is_recorded_and_logged(claude, run_hoo
     assert events == [{"fields": ["content", "firstLine"]}]
 
 
-def test_nothing_is_recorded_without_coding_memory_or_for_other_tools(claude, run_hook, temp_home):
-    run_hook(claude, "context-record.py", stdin=_read("/repo/queue.py", 1, 40))
+def test_nothing_is_recorded_for_other_tools_or_when_nothing_uses_the_record(
+    claude, run_hook, temp_home
+):
     grep = {**_read("/repo/queue.py", 1, 40), "tool_name": "Grep"}
     run_hook(claude, "context-record.py", stdin=grep, env=CODING)
+    # Without coding memory only the reads area uses the record.
+    off = {"COGNEE_CODING_READS": "false"}
+    run_hook(claude, "context-record.py", stdin=_read("/repo/queue.py", 1, 40), env=off)
     assert not (state_dir(claude, temp_home) / "sessions" / SESSION).exists()
+
+
+def test_reads_are_recorded_without_coding_memory(claude, run_hook, temp_home):
+    run_hook(claude, "context-record.py", stdin=_read("/repo/queue.py", 1, 40))
+    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [[1, 40]]}
+    # In coding memory the lessons and edits areas use it too, so the switch leaves it on.
+    both = {**CODING, "COGNEE_CODING_READS": "false"}
+    run_hook(claude, "context-record.py", stdin=_read("/repo/queue.py", 41, 10), env=both)
+    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [[1, 50]]}
 
 
 def test_lessons_are_kept_per_context_in_the_order_given(claude, isolated_modules):

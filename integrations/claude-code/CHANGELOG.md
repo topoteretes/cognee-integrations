@@ -13,6 +13,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A repeated read of unchanged content is refused once (SDK-2025).** The plugin now
+  records what each context has read (the main conversation and each subagent apart),
+  for `Read` and for a Bash command that reads one file (`cat`, `head`, `sed -n`). A
+  second read of a whole unchanged file of 4 KB or more, or of lines the context
+  already read, is refused with a note that repeating it goes through, and the user
+  sees `Cognee · skipped a repeated read of <file> (unchanged since this context read
+  it)`. After that the file is read freely until it changes. This runs with and
+  without coding memory; `COGNEE_CODING_READS=false` turns it off. Two synchronous
+  hooks are new on every Bash command: `read-gate.py` before it and `context-record.py`
+  after it. A command that is not a read goes through untouched.
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they

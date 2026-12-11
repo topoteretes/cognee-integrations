@@ -29,6 +29,9 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_turn_lines:failed` | `turn.failed` |
 | `turn-summary:failed` | `turn.summary_failed` |
 | `_server_wait:late` | `server.late` |
+| `_read_gate:refused` | `read.refused` |
+| `_read_gate:passed` | `read.passed` |
+| `_read_gate:failed` | `read.failed` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -511,3 +514,18 @@ answer, the only one shown in chat).
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
 be read or written (the line was shown anyway), or the Stop hook failed.
+
+## Reads
+
+Written by `_read_gate.py`, which runs before `Read` (inside `file-context.py`) and
+before `Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is logged for a call that is
+not a read.
+
+`read.refused`: a read was refused once. Its `detail`: `rule` (`repeat`: unchanged
+content the context already read), `tool`, `target` (the file's path) and `lines` (`the
+whole file`, or `lines 10 to 20`).
+
+`read.passed`: a read that a rule matched went through. Its `detail`: `reason`
+(`handled_before`: it was refused once already for this content), `tool` and `target`.
+
+`read.failed`: the decision failed and the read went through, with `error`.
