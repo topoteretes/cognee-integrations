@@ -50,8 +50,10 @@ def _keep_checkout_before_command(payload: dict) -> None:
 
     if payload.get("tool_name") != "Bash" or not _edit_area.is_area_on():
         return
+    import _adhoc
     import _command_edits
 
+    _adhoc.announce_run(payload)  # so that a check script's run is recorded with its turn
     _command_edits.save_checkout_before_command(payload)
 
 
