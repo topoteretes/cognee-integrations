@@ -65,9 +65,23 @@ class EnolaAnswer(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def _find_pause_marker(checkout: str) -> Path:
-    """The file whose change time says when ``checkout``'s server last could not answer."""
-    return _PAUSES / hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
+#: The pause of one route only: a server can have enola and not this route yet.
+_STATUS_ROUTE = "refresh_status"
+
+
+def _find_pause_marker(checkout: str, route: str = "") -> Path:
+    """The file whose change time says when ``checkout``'s server last could not answer:
+    any enola question, or with ``route`` the questions of that one route."""
+    name = hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
+    return _PAUSES / (name + "-" + route if route else name)
+
+
+def _pause(checkout: str, route: str = "") -> None:
+    try:
+        _PAUSES.mkdir(parents=True, exist_ok=True)
+        _find_pause_marker(checkout, route).touch()
+    except OSError:
+        pass  # without the marker the server is asked again: slower, not wrong
 
 
 def log_and_pause_unavailable(
@@ -80,13 +94,8 @@ def log_and_pause_unavailable(
     (``pause`` false) may only be starting, as at the start of a session.
     """
     append_event(_HOOK_LOG, "_enola", "unavailable", tool=tool, reason=reason, **detail)
-    if not pause:
-        return
-    try:
-        _PAUSES.mkdir(parents=True, exist_ok=True)
-        _find_pause_marker(checkout).touch()
-    except OSError:
-        pass  # without the marker the server is asked again: slower, not wrong
+    if pause:
+        _pause(checkout)
 
 
 def _log_request_error(checkout: str, tool: str, error: Exception) -> None:
@@ -94,9 +103,9 @@ def _log_request_error(checkout: str, tool: str, error: Exception) -> None:
     log_and_pause_unavailable(checkout, tool, "http_error", pause=answered, error=str(error)[:200])
 
 
-def was_unavailable_lately(checkout: str) -> bool:
+def was_unavailable_lately(checkout: str, route: str = "") -> bool:
     try:
-        paused_at = _find_pause_marker(checkout).stat().st_mtime
+        paused_at = _find_pause_marker(checkout, route).stat().st_mtime
     except OSError:
         return False
     return time.time() - paused_at < UNAVAILABLE_SECONDS
@@ -271,19 +280,26 @@ def index_state(checkout: str, files, seconds: float | None = None) -> dict:
     common = _server_wait.load_plugin_common_without_reexec()
     if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
         return _describe_unknown_index(files, "")
+    if was_unavailable_lately(checkout, _STATUS_ROUTE):
+        return _describe_unknown_index(files, "this server cannot say what its index holds")
     named = {each: _name_file_for_index(checkout, each) for each in files}
     request = {"checkout": checkout, "files": sorted(set(named.values()))}
     limit = _server_wait.wait_seconds() if seconds is None else max(seconds, 0.05)
     try:
         body = common._json_http_request(STATUS_PATH, request, timeout=limit)
     except Exception as exc:
-        _log_request_error(checkout, "refresh_status", exc)
-        return _describe_unknown_index(files, str(exc)[:200])
+        # A server with enola and without this route answers 404. Only this question
+        # is left alone then: the pause of every enola question would switch off the
+        # answers the reads area gets from the same server.
+        error = str(exc)[:200]
+        log_and_pause_unavailable(checkout, _STATUS_ROUTE, "http_error", pause=False, error=error)
+        if isinstance(exc, urllib.error.HTTPError):
+            _pause(checkout, _STATUS_ROUTE)
+        return _describe_unknown_index(files, error)
     if not (isinstance(body, dict) and body.get("available")):
+        # The server cannot serve this checkout at all: true of every enola question.
         reason = str(body.get("reason") or "")[:200] if isinstance(body, dict) else ""
-        log_and_pause_unavailable(
-            checkout, "refresh_status", "available_false", server_reason=reason
-        )
+        log_and_pause_unavailable(checkout, _STATUS_ROUTE, "available_false", server_reason=reason)
         return _describe_unknown_index(files, reason)
     held = body.get("hashes") if isinstance(body.get("hashes"), dict) else {}
     return {
