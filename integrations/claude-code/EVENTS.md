@@ -570,7 +570,7 @@ changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for a
 unknown verdict its `reason`: `index_behind` (the code index holds neither the file
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 `enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
-file), `outside_symbols` (the change is outside every function and class),
+file, or does not read its language), `outside_symbols` (the change is outside every function and class),
 `too_many_symbols`, `no_diff`. A trivial verdict for a file that is not code has the
 reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
