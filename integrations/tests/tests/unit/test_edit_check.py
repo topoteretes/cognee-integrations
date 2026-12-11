@@ -40,6 +40,12 @@ def test_the_callers_nobody_opened_are_those_no_context_has_read(check, root):
     _read(root, "tests/test_queue.py", "agent-" + AGENT)
     assert check.list_unread_callers(SESSION, str(root), users) == ["app/worker.py"]
     assert check.list_unread_callers("another-session", str(root), users) == users[:3]
+    # A file edited in the session was opened too, even if nothing read it first. Seen
+    # in a real session: Claude rewrote a test file, and it was listed as unopened.
+    record = importlib.import_module("_edit_record")
+    edit = {"path": str(root / "app" / "worker.py"), "after_hash": "h"}
+    record.add_edits(SESSION, "prompt-0001", [edit], [False])
+    assert check.list_unread_callers(SESSION, str(root), users) == []
 
 
 def test_at_most_ten_callers_are_named(check, root):
@@ -51,7 +57,7 @@ def test_at_most_ten_callers_are_named(check, root):
 
 
 def test_the_request_names_the_item_the_files_and_the_unread_callers(check):
-    request = check.write_check_request(
+    request = check.build_check_request_text(
         "make send_batch skip empty batches", ["app/queue.py"], ["app/worker.py"]
     )
     assert request.splitlines()[0] == "## Cognee · check this change before you go on"
@@ -59,7 +65,7 @@ def test_the_request_names_the_item_the_files_and_the_unread_callers(check):
     assert "`cognee-check` subagent" in request and "app/queue.py" in request
     assert "nobody has opened in this session: app/worker.py." in request
     # With every caller opened, the request does not speak of them.
-    assert "nobody has opened" not in check.write_check_request("item", ["app/queue.py"], [])
+    assert "nobody has opened" not in check.build_check_request_text("item", ["app/queue.py"], [])
 
 
 def test_the_two_subagents_are_defined_as_the_code_names_them(check, suite):

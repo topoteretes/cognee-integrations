@@ -239,6 +239,32 @@ def save_file_before_edit(payload: dict):
         return None
 
 
+def save_verdict_made_before_edit(
+    session_id: str, call_id: str, kept: dict, verdict: Verdict, after_text: str
+) -> None:
+    """Leave the verdict the hook before an edit made with the kept file.
+
+    The kept file has three states: the file as it was (``save_file_before_edit``);
+    the same with ``known``, the verdict and the hash the file will have if the edit
+    does what its input says; and gone, once the hook after the edit took it. That
+    hook uses ``known`` only when the file ended with that hash, so that enola is
+    asked once per edit and never believed about another change.
+    """
+    known = {
+        "verdict": verdict.verdict,
+        "reason": verdict.reason,
+        "users": list(verdict.users),
+        "symbols": list(verdict.symbols),
+        "after_hash": hash_content(after_text.encode("utf-8")),
+    }
+    atomic_json(build_kept_path(session_id, call_id), {**kept, "known": known})
+
+
+def delete_kept_file(session_id: str, call_id: str) -> None:
+    """Remove what was kept for a call that will not run."""
+    build_kept_path(session_id, call_id).unlink(missing_ok=True)
+
+
 def _take_file_kept_before_edit(session_id: str, call_id: str, path: str):
     """What ``save_file_before_edit`` kept for this call, removed; None when nothing fits."""
     kept_path = build_kept_path(session_id, call_id)
@@ -399,13 +425,7 @@ def record_changes(changes: list, root: str, started: float) -> str:
         _log_verdict(verdict, rel_path, call.tool, took_ms=took_ms, **ids)
         line = _admit_small_edit_line(call, rel_path, verdict.symbols) if line_is_due else ""
         lines.append(line or change.classified.late_line)
-    _wait_for_index_of_changed_code(first.session_id, root, changes)
-    return next((line for line in lines if line), "")
-
-
-def _wait_for_index_of_changed_code(session_id: str, root: str, changes: list) -> None:
-    """Note the code these changes left, so that the structure before and after them
-    is compared once the index has it (``_edit_structure``)."""
+    # The structure before and after these changes is compared once the index has them.
     import _edit_structure
 
     code = {
@@ -413,7 +433,8 @@ def _wait_for_index_of_changed_code(session_id: str, root: str, changes: list) -
         for change in changes
         if change.after_hash and name_kind_of_file(change.call.path) == READ_CODE
     }
-    _edit_structure.note_changed_code(session_id, root, code)
+    _edit_structure.wait_for_index_of_changed_code(first.session_id, root, code)
+    return next((line for line in lines if line), "")
 
 
 def request_new_index(root: str) -> None:
