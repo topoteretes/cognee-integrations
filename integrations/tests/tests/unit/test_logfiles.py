@@ -46,6 +46,25 @@ def test_cap_from_env_including_zero_and_garbage(lf, monkeypatch):
     assert lf.max_bytes(default=7) == 7
 
 
+# ── append_event ───────────────────────────────────────────────────────────
+
+
+def test_an_event_line_carries_its_stamp_pid_name_and_detail(lf, log):
+    assert lf.append_event(log, "hook", "context_lookup_hit", count=2, source="graph")
+    [line] = log.read_text(encoding="utf-8").splitlines()
+    entry = json.loads(line)
+    assert entry["event"] == "context_lookup_hit"
+    assert entry["event_name"] == "recall.lookup_hit"
+    assert entry["detail"] == {"count": 2, "source": "graph"}
+    assert isinstance(entry["pid"], int) and entry["ts"].endswith("+00:00")
+
+
+def test_append_event_never_raises(lf, tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory", encoding="utf-8")
+    assert lf.append_event(blocker / "child" / "x.log", "hook", "anything") is False
+
+
 # ── append_line ────────────────────────────────────────────────────────────
 
 

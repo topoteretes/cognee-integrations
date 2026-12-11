@@ -522,6 +522,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, one lesson block per session |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on. `LESSONS` stops the lesson block and its warm-up at session start; the other three are the switches for the reads, edits and review features as they arrive |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 

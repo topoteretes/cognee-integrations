@@ -1,6 +1,6 @@
 # Hook event names
 
-Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`. The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
+Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`, and stamps `ts` in UTC to the millisecond (`2026-12-09T10:43:15.482+00:00`, `_logfiles.log_stamp`). The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
 
 Names cover current hooks, configuration, transcript cleanup, and both watchers. Removed client-side bridge hooks are not reintroduced.
 
@@ -22,6 +22,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `config:dataset_name_sanitized` | `config.dataset_name_sanitized` |
 | `config:git_branch_lookup_failed` | `config.git_branch_lookup_failed` |
 | `config:users_me_lookup_failed` | `config.users_me_lookup_failed` |
+| `context-record:failed` | `context_record.failed` |
+| `context-record:read_without_lines` | `context_record.read_without_lines` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -43,6 +45,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:users_me_lookup_failed` | `config.users_me_lookup_failed` |
 | `hook:activity_log_write_failed` | `activity.log_write_failed` |
 | `hook:activity_touch_failed` | `activity.touch_failed` |
+| `hook:adhoc_setup_failed` | `adhoc.setup_failed` |
 | `hook:agent_lifecycle_error` | `agent.lifecycle_error` |
 | `hook:agent_lifecycle_unsupported` | `agent.lifecycle_unsupported` |
 | `hook:agent_register_failed` | `agent.register_failed` |
@@ -345,6 +348,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:watcher_sigterm_failed` | `watcher.sigterm_failed` |
 | `hook:watcher_stop_unlink_failed` | `watcher.stop_unlink_failed` |
 | `hook:watcher_stop_write_failed` | `watcher.stop_write_failed` |
+| `hook_runner:hook_run` | `runner.hook_run` |
 | `idle-watcher:activity_read_failed` | `idle_watcher.activity_read_failed` |
 | `idle-watcher:bridge_done` | `idle_watcher.bridge_done` |
 | `idle-watcher:bridge_error` | `idle_watcher.bridge_error` |
@@ -438,3 +442,41 @@ and allowlisted first token; neither event includes command text.
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
 
 `recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
+
+## Hook runs
+
+`runner.hook_run`: one record per hook run, written by `hook_runner.py` when the hook
+finishes, whatever its outcome. Its `detail`:
+
+- `script`, `args`: the hook script and its arguments (`--stop`).
+- `hook`, `tool`, `session`, `agent_id`, `agent_type`, `prompt_id` (the turn) and
+  `tool_use_id` (the tool call, which a hook before and after it share): from the
+  hook's stdin payload,
+  when the hook read it. Never the prompt or the tool input.
+- `started_at`: when the hook process first started, in UTC with milliseconds
+  (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, with
+  milliseconds like every line of `hook.log`; order runs by `started_at`.
+- `duration_ms`: from `started_at` to the end of the hook, including a re-exec into the
+  plugin venv (`reexec: true`), not the interpreter's own start-up.
+- `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
+- What the host received: `shown` (the top-level `systemMessage`, the only one the
+  user sees: one inside `hookSpecificOutput` is not shown and not recorded),
+  `added_for_claude` and `added_chars` (the `additionalContext` inside
+  `hookSpecificOutput`, where Claude Code reads it, or the plain stdout of a
+  SessionStart or UserPromptSubmit hook; `added_chars` is its length as the host
+  got it), `decision` and `reason` (a
+  `deny`, `ask` or `block` and the text that goes with it), `continue: false`, or
+  `silent: true` when the hook handed the host nothing. Output that is neither JSON nor
+  context is kept as `stdout`.
+- `added_for_claude` and `reason` are stored as every plugin log stores text
+  (`_capture_policy.sanitize`): `<private>` spans removed and secrets masked. They
+  can still quote memory, such as an earlier prompt. `withheld` lists the ones left
+  out because they could not be sanitized.
+- `truncated`: the fields cut at their cap (64 KiB for model text, 4 KiB for a line).
+
+The record stays in the local log and is never sent anywhere. A hook the host kills at
+its timeout leaves no record.
+
+`context_record.read_without_lines`: a `Read` of a text file came back without
+`startLine` and `numLines`, so the record holds the file without its lines. `fields`
+names the fields the host sent instead (never their content).

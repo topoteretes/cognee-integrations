@@ -12,6 +12,43 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
+  `hook_run` line per run: the hook and its tool, session and subagent, when it started
+  (to the millisecond) and how long it held Claude Code (counted from the first start, a
+  re-exec into the plugin venv included), how it ended, the line the user was shown or
+  that it stayed silent, and the text added for Claude (cut at 64 KiB, and the
+  record says so). That text is stored like the plugin's other logs store text, with
+  `<private>` spans removed and secrets masked, and it is left out when that cannot
+  be done. The record never copies the prompt or the tool input from the hook's
+  input, it stays in the local log, and `hook.log` is readable only by its owner,
+  also when an earlier version created it. The Codex and Cursor runners do the same.
+  Fields in `EVENTS.md` ("Hook runs").
+- **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
+  `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
+  on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
+  and its warm-up at session start while the rest of coding memory keeps running. The
+  other three switch the reads, edits and review features as they are added.
+- **A record of what each context has read (SDK-2022).** In coding mode, each `Read`
+  adds the file and the lines it returned to a record kept per context: the main
+  conversation and each subagent apart (`sessions/<id>/contexts/` in the state dir).
+  A compaction or `/clear` empties the main conversation's record; subagents keep
+  theirs. A text `Read` that comes back without line numbers is logged
+  (`context_record.read_without_lines`). The record also holds the lessons a context
+  received. It keeps paths, line
+  numbers and lesson ids, never content; the later reads, lessons and edits features
+  read it.
+- **Check scripts in `.cognee/adhoc/` and `cognee-adhoc` (SDK-2022).** In coding mode the
+  plugin keeps `.cognee/adhoc/` out of git (`.git/info/exclude`) and installs
+  `~/.cognee-plugin/claude-code/bin/cognee-adhoc`, which runs one script from that folder
+  with a time limit (100 s by default, below the shell tool's 120 s), stops the script when
+  it is stopped itself, and refuses a script that git tracks, since it
+  came with the repository, or when git cannot say. `cognee-adhoc --allow` adds two allow
+  rules to the repository's `.claude/settings.local.json` (kept out of git when the plugin
+  creates it), so that check scripts run without a permission prompt. Nothing asks the
+  user about them yet: no part of the plugin writes a check script, and the question
+  comes with the first feature that does. See "Check scripts" in the README.
+
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "No telemetry, no analytics". `Plugin Session Started` is sent when a session starts, resumes, is
@@ -30,6 +67,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `docs/changelogs/claude-code.md`. Nothing the plugin runs has changed.
 
 ### Fixed
+- **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in `hook.log`, the
+  activity, recall-audit and observer logs and the runner's crash log comes from one helper,
+  `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so hooks that run in the same
+  second keep their order on one timeline. The `hook_run` record also names its turn
+  (`prompt_id`) and its tool call (`tool_use_id`), and `context-record.py` logs its pid, so
+  every line can be tied to the run that wrote it.
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every
   prompt; the key is now left out when there is no session.

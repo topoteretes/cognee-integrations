@@ -38,6 +38,7 @@ from typing import Optional
 
 from _env_file import load_env_file
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from event_names import event_fields
 
 # Must run before the _ENV_MAP scan in load_config() and before any importer's
@@ -81,11 +82,9 @@ _DEFAULTS = {
 
 def _config_log(event: str, detail: dict | None = None) -> None:
     try:
-        from datetime import datetime, timezone
-
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "config"),
@@ -202,6 +201,22 @@ def coding_memory_enabled() -> bool:
         "yes",
         "on",
     )
+
+
+#: Areas of coding memory with an off switch of their own, ``COGNEE_CODING_<AREA>``.
+CODING_AREAS = ("lessons", "reads", "edits", "review")
+
+
+def coding_area_enabled(area: str) -> bool:
+    """False when ``COGNEE_CODING_<AREA>`` switches this area off; unset means on.
+
+    Only the area's own switch: whether coding memory runs at all is
+    ``coding_memory_enabled``, which callers check as before.
+    """
+    if area not in CODING_AREAS:
+        raise ValueError("unknown coding-memory area: {!r}".format(area))
+    value = str(os.environ.get("COGNEE_CODING_" + area.upper(), "")).strip().lower()
+    return value not in ("0", "false", "no", "off")
 
 
 def get_session_id(config: dict, cwd: Optional[str] = None) -> str:

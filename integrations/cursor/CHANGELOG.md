@@ -10,6 +10,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
+  `hook_run` line per run: the hook, when it started (to the millisecond) and how long
+  it took, how it ended, the line shown and the text added for the model (cut at
+  64 KiB), with `<private>` spans removed and secrets masked. Never the prompt or the tool input; it stays in the local log. Same runner
+  as Claude Code.
+
 ### Changed
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "Nothing is sent anywhere else". `Plugin Session Started` is sent when a session starts, resumes, is
@@ -24,6 +31,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in the plugin's logs
+  comes from one helper, `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so lines
+  written in the same second keep their order.
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every
   prompt; the key is now left out when there is no session.

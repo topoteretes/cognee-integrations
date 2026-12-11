@@ -54,12 +54,12 @@ import threading
 import time
 import urllib.request
 import uuid
-from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _observer  # noqa: E402
 from _logfiles import append_line as _append_log_line  # noqa: E402
+from _logfiles import log_stamp
 
 _LOG = _observer.LOG_FILE
 _EVENTS = _observer._STATE_DIR / "observer-events.log"
@@ -89,7 +89,7 @@ _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.S)
 
 def _log(event: str, **detail) -> None:
     line = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ts": log_stamp(),
         "pid": os.getpid(),
         "event": event,
         "event_name": "observer." + event,

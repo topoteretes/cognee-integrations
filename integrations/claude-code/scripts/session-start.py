@@ -3352,6 +3352,27 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
     return result
 
 
+def _prepare_check_scripts(payload: dict | None = None) -> None:
+    """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``.
+
+    A check script is a throwaway test run with ``cognee-adhoc``. At every start the
+    folder is excluded and the launcher is pointed at this plugin version. Nothing is
+    asked here: ``cognee-adhoc --allow`` adds the allow rules, and the question that
+    offers it comes with the first feature that writes a check script.
+    """
+    import _adhoc
+
+    cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
+    try:
+        root = _adhoc.git_root(cwd)
+        if not root:
+            return
+        _adhoc.ensure_excluded(root)
+        _adhoc.install_launcher(str(Path(__file__).resolve().parent / "cognee-adhoc.py"))
+    except Exception as exc:
+        hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})
+
+
 def main():
     if is_observer_child():
         return
@@ -3465,6 +3486,7 @@ def main():
     output = _apply_key_limit_warning(output)
     if coding:
         output = _coding_session_start(output, payload)
+        _prepare_check_scripts(payload)
     else:
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
