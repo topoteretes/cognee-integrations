@@ -574,6 +574,34 @@ def _lessons_of(detail) -> list[dict]:
     return [_lesson(data_id) for data_id in ids if isinstance(data_id, str)]
 
 
+REVIEWER_RETURNED = ("reviewer_returned", "review.reviewer_returned")
+
+
+def _review_of(names, detail) -> dict | None:
+    """A reviewer's run, from the event its return logs (``reviewer_returned``).
+
+    The problems it proved come first, in its own words; then how many
+    conclusions passed and how many it left unchecked. ``no_list`` says the
+    answer ended without a conclusion list that could be read.
+    """
+    if not isinstance(detail, dict) or not any(name in REVIEWER_RETURNED for name in names):
+        return None
+    problems = detail.get("problems")
+
+    def count(key: str) -> int:
+        value = detail.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    return {
+        "reviewer": str(detail.get("reviewer") or ""),
+        "problems": [str(text) for text in problems] if isinstance(problems, list) else [],
+        "passed": count("passed"),
+        "unchecked": count("unchecked"),
+        "no_list": detail.get("list") is False,
+        "late": detail.get("late") is True,
+    }
+
+
 class _Log:
     """One log and its rotated copy (``<name>.1``), read forward: all of it
     once, then only the lines appended since.
@@ -1331,6 +1359,13 @@ class _Index:
             else:
                 out["detail"] = detail
                 out["lessons"] = _lessons_of(detail)
+                review = _review_of(_event_names(event), detail)
+                if review is not None:
+                    # One row per reviewer run: its problems first, and how long it ran.
+                    out["review"] = review
+                    took = detail.get("took_s")
+                    if isinstance(took, (int, float)) and not isinstance(took, bool):
+                        out["took_ms"] = round(took * 1000)
         return _mask(out)
 
     def _plain(self, row: dict, f: dict) -> bool:
