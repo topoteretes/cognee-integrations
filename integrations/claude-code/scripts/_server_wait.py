@@ -24,7 +24,7 @@ from typing import Any, Callable, NamedTuple
 
 import _messages
 import _turn_lines
-from _deadlines import bounded_call
+from _deadlines import DeadlineExceeded, bounded_call
 from _injection_ledger import session_dir
 from _logfiles import append_event
 
@@ -55,13 +55,25 @@ def wait_seconds() -> float:
     return value if math.isfinite(value) and 0 < value <= _MAX_SECONDS else DEFAULT_SECONDS
 
 
-def load_plugin_common():
+def start_deadline() -> float:
+    """The moment a hook's limit for the server ends, on the monotonic clock."""
+    return time.monotonic() + wait_seconds()
+
+
+def seconds_left(deadline: float) -> float:
+    """What is left of a limit that ends at ``deadline``; 0 when it is over."""
+    return max(deadline - time.monotonic(), 0.0)
+
+
+def load_plugin_common_without_reexec():
     """The plugin's common module, for a hook that has already read its input.
 
     Loading ``_plugin_common`` starts a hook again under the plugin's own Python
     when there is one (local mode). A hook that has read its input by then would
-    find none at its second start, so this says it stays where it is. What such a
-    hook then asks the server needs only the standard library.
+    find none at its second start, so this switches that off for the process. What
+    such a hook then asks the server needs only the standard library. It lives here
+    because it cannot live in the module it loads, and every hook that needs it
+    reaches the server through this one.
     """
     os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
     import _plugin_common
@@ -98,7 +110,6 @@ def read_within_limit(
     waited_for: str,
     instead: str,
     seconds: float | None = None,
-    limit_named: float | None = None,
 ) -> Answer:
     """Run ``request`` (a read) and wait for it at most ``wait_seconds()``.
 
@@ -108,26 +119,15 @@ def read_within_limit(
     error ``request`` raises is the caller's, also a ``TimeoutError`` of its own (a
     socket that timed out): only this function's limit makes an answer late.
 
-    A hook that asks several questions shares one limit among them: it passes what is
-    left as ``seconds`` and the whole limit as ``limit_named``, which the line gives.
+    A hook that asks several questions shares one limit among them and passes what is
+    left as ``seconds``. The line names the whole limit either way.
     """
     limit = wait_seconds() if seconds is None else seconds
     started = time.monotonic()
-
-    def run():
-        try:
-            return True, request()
-        except Exception as exc:
-            return False, exc
-
     try:
-        answered, value = bounded_call(run, limit)
-    except TimeoutError:
-        answered = None  # the limit, and nothing else: ``run`` hands errors back
-    if answered is not None:
-        if not answered:
-            raise value
-        return Answer(value=value)
+        return Answer(value=bounded_call(request, limit))
+    except DeadlineExceeded:
+        pass
     first = _claim_first_late_line(session_id)
     _log(
         "late",
@@ -140,7 +140,6 @@ def read_within_limit(
     )
     if not first:
         return Answer(late=True)
-    named = limit if limit_named is None else limit_named
-    line = _messages.line(f"{waited_for} did not answer in {named:g} s; {instead}")
+    line = _messages.line(f"{waited_for} did not answer in {wait_seconds():g} s; {instead}")
     shown = _turn_lines.admit_chat_line(session_id, prompt_id, "problem", line, agent_id=agent_id)
     return Answer(late=True, line=shown)

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 
 import pytest
 from utils.hooklog import hook_events
 from utils.suites import state_dir
 
 SESSION, AGENT = "session-ctx-1", "ad83236d7eb2244bf"
+# Two files that need not exist, by the one form the record gives a path (on Windows a
+# drive letter and backslashes): absolute, with no ``..`` or symbolic link.
+QUEUE = os.path.realpath(os.path.join(tempfile.gettempdir(), "cognee-test-repo", "queue.py"))
+LOGO = os.path.realpath(os.path.join(tempfile.gettempdir(), "cognee-test-repo", "logo.png"))
 CODING = {"COGNEE_CODING_MEMORY": "true"}
 
 
@@ -43,24 +49,22 @@ def test_each_context_keeps_its_own_reads_and_a_compaction_empties_the_main_one(
         assert result.returncode == 0, result.stderr
 
     for first, count in ((1, 200), (201, 100), (400, 51)):  # touching ranges join
-        hook(_read("/repo/queue.py", first, count))
-    hook(_read("/repo/queue.py", 1, 40, agent=AGENT))
-    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [[1, 300], [400, 450]]}
-    assert _reads(claude, temp_home, f"agent-{AGENT}") == {"/repo/queue.py": [[1, 40]]}
+        hook(_read(QUEUE, first, count))
+    hook(_read(QUEUE, 1, 40, agent=AGENT))
+    assert _reads(claude, temp_home, "main") == {QUEUE: [[1, 300], [400, 450]]}
+    assert _reads(claude, temp_home, f"agent-{AGENT}") == {QUEUE: [[1, 40]]}
 
     start = {"hook_event_name": "SessionStart", "session_id": SESSION, "source": "startup"}
     hook(start)
     assert _reads(claude, temp_home, "main"), "a plain session start forgets nothing"
     hook({**start, "source": "compact"})
     assert _reads(claude, temp_home, "main") is None
-    assert _reads(claude, temp_home, f"agent-{AGENT}") == {"/repo/queue.py": [[1, 40]]}
+    assert _reads(claude, temp_home, f"agent-{AGENT}") == {QUEUE: [[1, 40]]}
 
 
 def test_a_compaction_inside_a_subagent_leaves_the_main_record(claude, run_hook, temp_home):
     for agent in ("", AGENT):
-        run_hook(
-            claude, "context-record.py", stdin=_read("/repo/queue.py", 1, 40, agent), env=CODING
-        )
+        run_hook(claude, "context-record.py", stdin=_read(QUEUE, 1, 40, agent), env=CODING)
     compact = {
         "hook_event_name": "SessionStart",
         "session_id": SESSION,
@@ -68,20 +72,20 @@ def test_a_compaction_inside_a_subagent_leaves_the_main_record(claude, run_hook,
         "agent_id": AGENT,
     }
     run_hook(claude, "context-record.py", stdin=compact, env=CODING)
-    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [[1, 40]]}
+    assert _reads(claude, temp_home, "main") == {QUEUE: [[1, 40]]}
     assert _reads(claude, temp_home, f"agent-{AGENT}") is None
 
 
 def test_a_text_read_without_line_numbers_is_recorded_and_logged(claude, run_hook, temp_home):
     # If the host renames the fields, the record loses its ranges: the log says so,
     # with the names of the fields it got and nothing of their content.
-    renamed = _read("/repo/queue.py", 1, 40)
+    renamed = _read(QUEUE, 1, 40)
     renamed["tool_response"] = {"type": "text", "file": {"firstLine": 1, "content": "SECRET"}}
-    image = _read("/repo/logo.png", 1, 40)
+    image = _read(LOGO, 1, 40)
     image["tool_response"] = {"type": "image", "file": {"base64": "AAAA"}}
     for payload in (renamed, image):
         run_hook(claude, "context-record.py", stdin=payload, env=CODING)
-    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [], "/repo/logo.png": []}
+    assert _reads(claude, temp_home, "main") == {QUEUE: [], LOGO: []}
     events = [d for event, d in hook_events(claude, temp_home) if event == "read_without_lines"]
     assert events == [{"fields": ["content", "firstLine"]}]
 
@@ -89,21 +93,21 @@ def test_a_text_read_without_line_numbers_is_recorded_and_logged(claude, run_hoo
 def test_nothing_is_recorded_for_other_tools_or_when_nothing_uses_the_record(
     claude, run_hook, temp_home
 ):
-    grep = {**_read("/repo/queue.py", 1, 40), "tool_name": "Grep"}
+    grep = {**_read(QUEUE, 1, 40), "tool_name": "Grep"}
     run_hook(claude, "context-record.py", stdin=grep, env=CODING)
     # Without coding memory only the reads area uses the record.
     off = {"COGNEE_CODING_READS": "false"}
-    run_hook(claude, "context-record.py", stdin=_read("/repo/queue.py", 1, 40), env=off)
+    run_hook(claude, "context-record.py", stdin=_read(QUEUE, 1, 40), env=off)
     assert not (state_dir(claude, temp_home) / "sessions" / SESSION).exists()
 
 
 def test_reads_are_recorded_without_coding_memory(claude, run_hook, temp_home):
-    run_hook(claude, "context-record.py", stdin=_read("/repo/queue.py", 1, 40))
-    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [[1, 40]]}
+    run_hook(claude, "context-record.py", stdin=_read(QUEUE, 1, 40))
+    assert _reads(claude, temp_home, "main") == {QUEUE: [[1, 40]]}
     # In coding memory the lessons and edits areas use it too, so the switch leaves it on.
     both = {**CODING, "COGNEE_CODING_READS": "false"}
-    run_hook(claude, "context-record.py", stdin=_read("/repo/queue.py", 41, 10), env=both)
-    assert _reads(claude, temp_home, "main") == {"/repo/queue.py": [[1, 50]]}
+    run_hook(claude, "context-record.py", stdin=_read(QUEUE, 41, 10), env=both)
+    assert _reads(claude, temp_home, "main") == {QUEUE: [[1, 50]]}
 
 
 def test_lessons_are_kept_per_context_in_the_order_given(claude, isolated_modules):
@@ -117,7 +121,7 @@ def test_lessons_are_kept_per_context_in_the_order_given(claude, isolated_module
 def test_a_failure_is_logged_with_the_pid_of_its_hook_run(claude, run_hook, temp_home):
     # An unsafe session id cannot name a record: the hook logs the failure, and the
     # pid ties that line to the hook_run record of the same process (SDK-2024).
-    payload = {**_read("/repo/queue.py", 1, 10), "session_id": ".."}
+    payload = {**_read(QUEUE, 1, 10), "session_id": ".."}
     result = run_hook(claude, "context-record.py", stdin=payload, env=CODING)
     assert result.returncode == 0, result.stderr
     lines = (state_dir(claude, temp_home) / "hook.log").read_text(encoding="utf-8").splitlines()
@@ -150,7 +154,8 @@ def repo(tmp_path):
     """A folder with ``src/queue.py`` of 40 lines, by its real path."""
     root = tmp_path.resolve()
     (root / "src").mkdir()
-    (root / "src" / "queue.py").write_text("line\n" * 40, encoding="utf-8")
+    # Bytes, so that the file has the same 200 of them on Windows.
+    (root / "src" / "queue.py").write_bytes(b"line\n" * 40)
     return root
 
 
@@ -265,7 +270,7 @@ def test_a_target_is_handled_once_per_context_until_the_record_is_cleared(claude
     assert not record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
     record.record_handled_target(SESSION, record.MAIN, "search:send_batch")
     assert record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
-    assert not record.was_target_handled(SESSION, record.MAIN, "layout")
+    assert not record.was_target_handled(SESSION, record.MAIN, "overview")
     assert not record.was_target_handled(SESSION, agent, "search:send_batch")
     record.clear_record(SESSION, record.MAIN)
     assert not record.was_target_handled(SESSION, record.MAIN, "search:send_batch")

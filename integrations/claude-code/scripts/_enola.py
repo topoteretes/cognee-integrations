@@ -2,7 +2,8 @@
 
 The local Cognee server keeps one enola process per checkout (cognee SDK-2021).
 ``ask_enola`` sends it one tool call through ``POST /api/v1/enola/call`` and waits at
-most ``_server_wait``'s 2 s. ``request_enola_refresh`` asks for a new index of a
+most ``_server_wait``'s 2 s. ``EnolaQuestions`` is a hook's several questions about
+one checkout under one limit. ``request_enola_refresh`` asks for a new index of a
 checkout, which the server builds in the background; a session asks at its start, so
 that the first question does not wait for the checkout to load, and a read hook asks
 when it finds the index older than the files.
@@ -12,16 +13,18 @@ does not accept local paths (``ACCEPT_LOCAL_FILE_PATH``), or when it predates th
 routes and answers 404. None of that is a failure: the caller gets ``available``
 false, logs nothing to chat, and lets its tool call through.
 
-The ``parse_*`` functions read enola's answers: markdown for ``explore``, JSON for
-``locate``. They are held to answers recorded from enola 0.5.4
-(``tests/fixtures/enola_answers.json``) and return nothing for a text they do not
-recognise, so a changed format costs an answer and never an error.
+enola answers from its earlier index while it builds a new one, and that index can
+date from an earlier session. ``is_index_older_than_files`` compares the index's own
+date with the files on disk, so that an answer about older code is never given.
 """
 
 from __future__ import annotations
 
-import json
+import calendar
+import hashlib
+import os
 import re
+import subprocess
 import time
 import urllib.error
 from pathlib import Path
@@ -29,9 +32,10 @@ from typing import NamedTuple
 
 import _server_wait
 from _logfiles import append_event
+from _read_intent import resolve_path
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
-_STATE = Path.home() / ".cognee-plugin" / "claude-code" / "enola.json"
+_PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 #: After a server could not answer for a checkout, it is not asked again for this long.
 UNAVAILABLE_SECONDS = 300
 CALL_PATH = "/api/v1/enola/call"
@@ -53,32 +57,17 @@ class EnolaAnswer(NamedTuple):
     line: str = ""
 
 
-def _read_state() -> dict:
-    try:
-        data = json.loads(_STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+# ---------------------------------------------------------------------------
+# The client
+# ---------------------------------------------------------------------------
 
 
-def _note(checkout: str, what: str) -> None:
-    """Keep the time of a refresh request, or of an answer the server could not give."""
-    from _injection_ledger import atomic_json
-
-    state = _read_state()
-    entry = state.get(checkout) if isinstance(state.get(checkout), dict) else {}
-    atomic_json(_STATE, {**state, checkout: {**entry, what: time.time()}})
+def _find_pause_marker(checkout: str) -> Path:
+    """The file whose change time says when ``checkout``'s server last could not answer."""
+    return _PAUSES / hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
 
 
-def _noted(checkout: str, what: str) -> float:
-    entry = _read_state().get(checkout)
-    try:
-        return float(entry.get(what) or 0) if isinstance(entry, dict) else 0.0
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _log_unavailable(
+def log_and_pause_unavailable(
     checkout: str, tool: str, reason: str, *, pause: bool = True, **detail
 ) -> None:
     """Log that the server could not answer, and do not ask it again for a while.
@@ -88,23 +77,33 @@ def _log_unavailable(
     (``pause`` false) may only be starting, as at the start of a session.
     """
     append_event(_HOOK_LOG, "_enola", "unavailable", tool=tool, reason=reason, **detail)
-    if pause:
-        _note(checkout, "unavailable")
+    if not pause:
+        return
+    try:
+        _PAUSES.mkdir(parents=True, exist_ok=True)
+        _find_pause_marker(checkout).touch()
+    except OSError:
+        pass  # without the marker the server is asked again: slower, not wrong
 
 
 def _log_request_error(checkout: str, tool: str, error: Exception) -> None:
     answered = isinstance(error, urllib.error.HTTPError)
-    _log_unavailable(checkout, tool, "http_error", pause=answered, error=str(error)[:200])
+    log_and_pause_unavailable(checkout, tool, "http_error", pause=answered, error=str(error)[:200])
 
 
-def _was_unavailable_lately(checkout: str) -> bool:
-    return time.time() - _noted(checkout, "unavailable") < UNAVAILABLE_SECONDS
+def was_unavailable_lately(checkout: str) -> bool:
+    try:
+        paused_at = _find_pause_marker(checkout).stat().st_mtime
+    except OSError:
+        return False
+    return time.time() - paused_at < UNAVAILABLE_SECONDS
 
 
-def _server_reads_this_disk(common) -> bool:
-    from _code_graph import service_is_local
-
-    return service_is_local(common._normalize_service_url(common._local_api_url()))
+def _does_server_read_this_disk(common) -> bool:
+    """Whether the server is one that can open the checkout: a local one, or one that
+    is declared to share these files (``COGNEE_CODE_SERVER_SHARES_FILES``)."""
+    shares = str(os.environ.get("COGNEE_CODE_SERVER_SHARES_FILES", "") or "").strip().lower()
+    return shares in ("1", "true", "yes", "on") or common.service_url_is_local()
 
 
 def ask_enola(
@@ -124,8 +123,8 @@ def ask_enola(
     "this search went through unchanged". ``seconds`` is what is left of the limit
     when a hook asks more than one question.
     """
-    common = _server_wait.load_plugin_common()
-    if not _server_reads_this_disk(common) or _was_unavailable_lately(checkout):
+    common = _server_wait.load_plugin_common_without_reexec()
+    if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
         return EnolaAnswer()  # a state, not an event: nothing is logged per call
 
     def request():
@@ -144,7 +143,6 @@ def ask_enola(
             waited_for="the code index",
             instead=instead,
             seconds=seconds,
-            limit_named=_server_wait.wait_seconds(),
         )
     except Exception as exc:  # a server without these routes (404), or one that is down
         _log_request_error(checkout, tool, exc)
@@ -154,9 +152,39 @@ def ask_enola(
     body = answer.value if isinstance(answer.value, dict) else {}
     if not body.get("available"):
         reason = str(body.get("reason") or "")[:200]
-        _log_unavailable(checkout, tool, "available_false", server_reason=reason)
+        log_and_pause_unavailable(checkout, tool, "available_false", server_reason=reason)
         return EnolaAnswer()
     return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or ""))
+
+
+class EnolaQuestions:
+    """The questions one hook asks about one checkout, under one time limit.
+
+    ``late_line`` is the session's first late line when one of the questions earned
+    it, and ``all_answered`` says whether enola answered every one: only then is
+    "enola has nothing for this" a fact about the code and not about the server.
+    """
+
+    def __init__(self, checkout: str, *, session_id, prompt_id, agent_id, instead, deadline):
+        self.checkout = checkout
+        self.deadline = deadline
+        self.late_line = ""
+        self.all_answered = True
+        self._who = {"session_id": session_id, "prompt_id": prompt_id, "agent_id": agent_id}
+        self._instead = instead
+
+    def ask(self, tool: str, arguments: dict) -> EnolaAnswer:
+        answer = ask_enola(
+            self.checkout,
+            tool,
+            arguments,
+            instead=self._instead,
+            seconds=_server_wait.seconds_left(self.deadline),
+            **self._who,
+        )
+        self.late_line = self.late_line or answer.line
+        self.all_answered = self.all_answered and answer.available
+        return answer
 
 
 def request_enola_refresh(checkout: str) -> bool:
@@ -166,8 +194,8 @@ def request_enola_refresh(checkout: str) -> bool:
     answers from the earlier index meanwhile. So a request says nothing about the age
     of an answer: ``parse_snapshot_time`` of a ``snapshot_receipt`` does.
     """
-    common = _server_wait.load_plugin_common()
-    if not _server_reads_this_disk(common) or _was_unavailable_lately(checkout):
+    common = _server_wait.load_plugin_common_without_reexec()
+    if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
         return False
     try:
         body = common._json_http_request(
@@ -178,128 +206,54 @@ def request_enola_refresh(checkout: str) -> bool:
         return False
     if not (isinstance(body, dict) and body.get("available")):
         reason = str((body or {}).get("reason") or "")[:200] if isinstance(body, dict) else ""
-        _log_unavailable(checkout, "refresh", "available_false", server_reason=reason)
+        log_and_pause_unavailable(checkout, "refresh", "available_false", server_reason=reason)
         return False
     return True
 
 
 # ---------------------------------------------------------------------------
-# Reading enola's answers
+# The checkout, and the age of its index
 # ---------------------------------------------------------------------------
 
-
-class Definition(NamedTuple):
-    """One place a name is defined, and the symbols or files that use it."""
-
-    name: str  # app/queue.send_batch
-    file: str
-    line: int
-    kind: str
-    used_by: tuple = ()
-
-
-class Symbol(NamedTuple):
-    """One symbol of a file or of the repository: its qualified name and where it starts."""
-
-    name: str
-    kind: str
-    line: int
-    file: str = ""
-
-
-class Overview(NamedTuple):
-    """``explore .``: the repository's modules, its key symbols, and how many files it has."""
-
-    modules: tuple = ()
-    symbols: tuple = ()
-    files: int = 0
-
-
-_BLOCK = re.compile(r"^## (?P<name>\S+)\s*$", re.MULTILINE)
-_FIELD = re.compile(r"^- (File|Line|Kind): (.+)$", re.MULTILINE)
-_USED_BY = re.compile(r"^- (?P<name>\S+) \(", re.MULTILINE)
-_FILE_SYMBOL = re.compile(
-    r"^- \*\*(?P<name>[^*]+)\*\* \(line (?P<line>\d+)\) \[(?P<kind>[^\]]+)\]", re.MULTILINE
-)
-_TABLE_ROW = re.compile(
-    r"^\| (?P<name>[^|]+?) \| (?P<kind>[^|]+?) \| (?P<file>[^|]+?) \| (?P<line>\d+) \|$",
-    re.MULTILINE,
-)
-
-
-def _section(text: str, heading: str) -> str:
-    """The text under a ``heading`` (``### Referenced By``), up to the next heading or rule."""
-    start = text.find(heading)
-    if start < 0:
-        return ""
-    body = text[start + len(heading) :]
-    end = re.search(r"^(#{1,3} |---\s*$)", body, re.MULTILINE)
-    return body[: end.start()] if end else body
-
-
-def short_name(qualified: str) -> str:
-    """``send_batch`` of ``app/queue.send_batch``; ``drain`` of ``app/queue.UploadQueue.drain``."""
-    return qualified.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
-
-
-def parse_definitions(text: str, name: str) -> list:
-    """The definitions of exactly ``name`` in the answer of ``explore`` for it.
-
-    enola also answers with names that only contain the text asked for (``_send`` and
-    ``send_batch`` for ``send``). Those are not this name, and are left out.
-    """
-    starts = list(_BLOCK.finditer(text))
-    found = []
-    for index, match in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        block = text[match.start() : end]
-        fields = dict(_FIELD.findall(block))
-        if short_name(match.group("name")) != name or not fields.get("Line", "").isdigit():
-            continue
-        used_by = tuple(
-            m.group("name") for m in _USED_BY.finditer(_section(block, "### Referenced By"))
-        )
-        found.append(
-            Definition(
-                match.group("name"),
-                fields.get("File", ""),
-                int(fields["Line"]),
-                fields.get("Kind", ""),
-                used_by,
-            )
-        )
-    return found
-
-
-def parse_locations(text: str) -> dict:
-    """``{name: (file, line)}`` from ``locate``, for each name it found exactly once."""
-    try:
-        names = json.loads(text).get("names") or []
-    except (ValueError, AttributeError):
-        return {}
-    found = {}
-    for entry in names:
-        if not isinstance(entry, dict):
-            continue
-        symbols = entry.get("symbols")
-        if entry.get("match") == "one" and symbols:
-            try:
-                found[str(entry["name"])] = (str(symbols[0]["file"]), int(symbols[0]["line"]))
-            except (KeyError, TypeError, ValueError):
-                continue
-    return found
-
-
-def parse_file_symbols(text: str) -> list:
-    """The symbols of one file, in the order of ``explore <file>``: classes, methods, functions."""
-    listed = _section(text, "## Symbols")
-    return [
-        Symbol(m.group("name"), m.group("kind"), int(m.group("line")))
-        for m in _FILE_SYMBOL.finditer(listed)
-    ]
-
-
+#: How long git has outside a hook's own limit (session start).
+_GIT_SECONDS = 2.0
 _GENERATED = re.compile(r"\*\*Generated:\*\* (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
+
+
+def run_git(folder: str, seconds: float, *args: str) -> str:
+    """git's output for ``args`` in ``folder``, within ``seconds``.
+
+    Raises OSError when git fails or does not answer in that time, so that "no
+    output" is never taken for "no change". The plugin's other git helpers either
+    turn a failure into an empty answer or live in modules too heavy for a hook that
+    runs before every search.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-C", folder, *args],
+            capture_output=True,
+            text=True,
+            timeout=max(seconds, 0.05),
+        )
+    except subprocess.SubprocessError as exc:
+        raise OSError(str(exc)[:200]) from exc
+    if done.returncode:
+        raise OSError(done.stderr.strip()[:200])
+    return done.stdout
+
+
+def find_checkout(cwd: str, seconds: float = _GIT_SECONDS) -> str:
+    """The checkout that contains ``cwd``, in the one form paths have in this area.
+
+    The folder itself outside git, or when git does not answer in time. Session
+    start and the read hooks both name the checkout to the server with this.
+    """
+    folder = cwd or os.getcwd()
+    try:
+        root = run_git(folder, seconds, "rev-parse", "--show-toplevel").strip()
+    except OSError:
+        root = ""
+    return resolve_path(root or folder, folder)
 
 
 def parse_snapshot_time(text: str) -> float:
@@ -307,24 +261,46 @@ def parse_snapshot_time(text: str) -> float:
 
     Read from the answer of ``snapshot_receipt``, which dates the index to the second.
     """
-    import calendar
-
     match = _GENERATED.search(text or "")
     if not match:
         return 0.0
     return float(calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ")))
 
 
-def parse_overview(text: str) -> Overview:
-    """Modules, key symbols and the number of files from ``explore .``."""
-    modules = tuple(
-        line[2:].strip()
-        for line in _section(text, "## Modules").splitlines()
-        if line.startswith("- ")
-    )
-    symbols = tuple(
-        Symbol(m.group("name"), m.group("kind"), int(m.group("line")), m.group("file"))
-        for m in _TABLE_ROW.finditer(_section(text, "## Key Symbols"))
-    )
-    files = re.search(r"^- Files: (\d+)$", text, re.MULTILINE)
-    return Overview(modules, symbols, int(files.group(1)) if files else 0)
+def _list_changed_files(checkout: str, seconds: float) -> list:
+    """What may differ from an index of ``checkout``: files git sees as changed, deleted
+    or new, and git's own log of the checkout's moves (a commit, a branch switch, a pull)."""
+    listed = run_git(
+        checkout, seconds, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
+    ).split("\0")
+    moves = run_git(checkout, seconds, "rev-parse", "--git-path", "logs/HEAD").strip()
+    return [os.path.join(checkout, name) for name in (*listed, moves) if name]
+
+
+def _read_change_time(path: str) -> int:
+    """When ``path`` last changed, to the second. For a file that is gone, when its
+    folder last changed: deleting a file changes the folder it was in."""
+    while not os.path.lexists(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return int(os.stat(path).st_mtime)
+
+
+def is_index_older_than_files(indexed_at: float, checkout: str, path: str, deadline: float) -> bool:
+    """Whether ``path``, or without it anything in ``checkout``, is newer than the index.
+
+    True also when that cannot be told (no index time, no git, git slower than what
+    is left until ``deadline``): an answer that may describe older code is not given
+    in place of a call.
+    """
+    if not indexed_at:
+        return True
+    try:
+        seconds = _server_wait.seconds_left(deadline)
+        paths = [path] if path else _list_changed_files(checkout, seconds)
+        # enola dates its index to the second: a change in that second counts as later.
+        return any(_read_change_time(each) >= int(indexed_at) for each in paths)
+    except (OSError, ValueError):
+        return True

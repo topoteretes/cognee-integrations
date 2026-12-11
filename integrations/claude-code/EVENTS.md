@@ -521,13 +521,20 @@ be read or written (the line was shown anyway), or the Stop hook failed.
 
 ## Reads
 
-Written by `_read_gate.py`, which runs before `Read` (inside `file-context.py`) and
-before `Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is logged for a call that is
-not a read.
+Written by `_read_gate.py` and `_read_memory.py`, which run before `Read` (inside
+`file-context.py`) and before `Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is
+logged for a call that is not a read.
 
-`read.refused`: a read was refused once. Its `detail`: `rule` (`repeat`: unchanged
-content the context already read), `tool`, `target` (the file's path) and `lines` (`the
-whole file`, or `lines 10 to 20`).
+`read.refused`: a read was refused once. Its `detail`: `tool`, `target` and `rule`:
+
+- `repeat`: unchanged content the context already read. `target` is the file's path, and
+  `lines` says which lines (`the whole file`, or `lines 10 to 20`);
+- `search`: a search of the whole checkout for a name, answered from the code index.
+  `target` is the name;
+- `overview`: a listing of every file, answered with the repository's overview. `target`
+  is the checkout;
+- `map`: a first full read of a large file, answered with the file's map. `target` is
+  the file's path.
 
 `read.passed`: a read that a rule matched went through. Its `detail`: `tool` and `reason`:
 
@@ -535,7 +542,10 @@ whole file`, or `lines 10 to 20`).
 - `memory`: a search, `git log` or `git blame` was looked up in memory, with
   `memory_hits`, the number of things added for Claude (0 when memory held nothing);
 - `late`: memory did not answer within the limit (see `server.late`);
-- `server_down`, `no_dataset`: memory was not asked.
+- `server_down`, `no_dataset`: memory was not asked;
+- `stale_index`: the code index is older than the code it would answer about (a file
+  changed, deleted or new, a commit, a branch switch), or its age could not be told. A
+  new index was asked for, and the call went through (with `target`).
 
 `read.failed`: the decision failed and the read went through, with `error`.
 

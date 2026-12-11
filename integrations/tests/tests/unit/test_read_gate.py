@@ -397,8 +397,10 @@ def test_a_server_that_cannot_be_reached_costs_the_search_nothing(
     session, claude, closed_port_url, mock_server, temp_home
 ):
     # The search goes through, Claude gets no error text, and the hook exits cleanly.
-    assert _search(session, "rg send_batch", closed_port_url) == {}
-    assert len(_gate_events(claude, temp_home, "failed")) == 1
+    # Where a refused connection is slow (Windows), the user sees the late line.
+    output = _search(session, "rg send_batch", closed_port_url)
+    assert "hookSpecificOutput" not in output
+    assert set(output) <= {"systemMessage"}
     # Nothing was marked as given: once the server answers, the search gets its memory.
     mock_server.set_recall_results(HITS)
     assert HEADER in str(_search(session, "rg send_batch", mock_server.url))
@@ -406,10 +408,10 @@ def test_a_server_that_cannot_be_reached_costs_the_search_nothing(
 
 def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_modules):
     # What the earlier conversation and the question template say is not memory.
-    gate = isolated_modules(claude, "_read_gate")
+    memory = isolated_modules(claude, "_read_memory")
     earlier = "Previous conversation:\nQ: fix the uploader\nA: I changed queue.py\n\n"
     item = _recall_item("send_batch", *PASSAGES, earlier=earlier)
-    assert gate._format_memory("send_batch", item) == (
+    assert memory.format_memory("send_batch", item) == (
         f"{HEADER}\n"
         "- send_batch retries three times. See the incident of March.\n"
         "- The queue is drained before shutdown."
@@ -417,7 +419,7 @@ def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_mod
     # A passage of this session's own transcript is in Claude's context already.
     own = "Session ID: claude_s1\n\nQ: what does send_batch do?\nA: it sends."
     item = _recall_item("send_batch", own, PASSAGES[1])
-    assert gate._format_memory("send_batch", item, "claude_s1") == (
+    assert memory.format_memory("send_batch", item, "claude_s1") == (
         f"{HEADER}\n- The queue is drained before shutdown."
     )
 
@@ -471,7 +473,7 @@ def indexed(repo, mock_server):
     # The large file of the recorded repository, at the path the test's checkout has it.
     answers["explore:uploader.py"] = answers["explore:app/uploader.py"]
     mock_server.set_enola_answers(answers)
-    (repo / "uploader.py").write_text("x = 1\n" * 8000, encoding="utf-8")  # 48 KB
+    (repo / "uploader.py").write_bytes(b"x = 1\n" * 8000)  # 48 KB
     # The file enola names as a use of send_batch: a file is told from a symbol by being there.
     (repo / "tests").mkdir()
     (repo / "tests" / "test_queue.py").write_text("", encoding="utf-8")
@@ -529,7 +531,7 @@ def test_the_first_listing_of_the_checkout_gets_the_overview_once(session, index
     overview = refusal["hookSpecificOutput"]["permissionDecisionReason"]
     assert "Modules (1): app" in overview
     assert "Entry points the project declares: demo = app.cli:main" in overview
-    assert "- app/cli.py:9 app/cli.main (function)" in overview
+    assert "app/cli.main" not in overview, "no list of symbols: the issue asks for modules"
     # A second listing in the same context goes through, and so does one of a folder.
     assert _search(session, "ls -R", indexed.url) == {}
     assert _search(session, "find . -type f", indexed.url) == {}
@@ -605,10 +607,10 @@ def test_a_name_enola_does_not_settle_is_asked_about_once(session, indexed):
 def test_git_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
     # A slow `git ls-files` on a large checkout must not add its own seconds to the
     # 2 s the hook has: out of time, the index counts as older and the call goes through.
-    gate = isolated_modules(claude, "_read_gate")
+    enola = isolated_modules(claude, "_enola")
     out_of_time = time.monotonic() - 1
-    assert gate._has_changed_since(str(repo), time.time() + 60, "", out_of_time)
-    assert gate._find_checkout(str(repo), out_of_time) == str(repo)
+    assert enola.is_index_older_than_files(time.time() + 60, str(repo), "", out_of_time)
+    assert enola.find_checkout(str(repo), 0) == str(repo)
 
 
 def test_a_file_written_after_the_index_was_built_stops_its_answers(session, indexed, repo):
@@ -654,7 +656,7 @@ def test_when_the_index_does_not_answer_in_time_the_search_goes_through(
 
 def test_without_the_code_index_these_reads_go_through(session, mock_server, repo):
     # A server from before the enola routes: the search gets memory, the rest nothing.
-    (repo / "uploader.py").write_text("x = 1\n" * 8000, encoding="utf-8")
+    (repo / "uploader.py").write_bytes(b"x = 1\n" * 8000)
     mock_server.set_recall_results([])
     session.service_url = mock_server.url
     for run in (

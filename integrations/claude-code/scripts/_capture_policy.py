@@ -121,6 +121,11 @@ def _sensitive_path(value) -> bool:
     )
 
 
+def is_sensitive_path(path: str) -> bool:
+    """Whether ``path`` is one whose content the plugin never handles (``.env``, keys)."""
+    return _sensitive_path(path)
+
+
 # Shell control characters that end a word for the secret-file check:
 # ``cat .env|grep``, ``cat<.env``, ``$(cat .env)``, ``a;cat .env``.
 _SHELL_SPLIT = re.compile(r"[;|&()<>`]")

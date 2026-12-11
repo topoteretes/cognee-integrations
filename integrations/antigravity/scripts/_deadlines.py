@@ -11,6 +11,11 @@ from typing import TypeVar
 T = TypeVar("T")
 
 
+class DeadlineExceeded(TimeoutError):
+    """``bounded_call`` gave up waiting. A ``TimeoutError`` the call itself raises
+    (a socket that timed out) is not this one, so a caller can tell the two apart."""
+
+
 def bounded_call(call: Callable[[], T], timeout: float) -> T:
     """Wait at most timeout seconds; a late daemon result is discarded.
 
@@ -18,7 +23,7 @@ def bounded_call(call: Callable[[], T], timeout: float) -> T:
     timed-out mutation could still commit after its caller has moved on.
     """
     if not math.isfinite(timeout) or timeout <= 0:
-        raise TimeoutError("read deadline exhausted")
+        raise DeadlineExceeded("read deadline exhausted")
     result: queue.Queue = queue.Queue(maxsize=1)
 
     def run():
@@ -31,7 +36,7 @@ def bounded_call(call: Callable[[], T], timeout: float) -> T:
     try:
         ok, value = result.get(timeout=timeout)
     except queue.Empty as exc:
-        raise TimeoutError("read deadline exhausted") from exc
+        raise DeadlineExceeded("read deadline exhausted") from exc
     if not ok:
         raise value
     return value

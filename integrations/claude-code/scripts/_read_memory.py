@@ -1,0 +1,148 @@
+"""What memory holds about a search text or a file (SDK-2025).
+
+A text search, ``git log`` and ``git blame`` go through as they are. The first time a
+context asks about a text or a file, ``add_memory`` gives Claude up to ``MEMORY_HITS``
+passages memory holds about it, and the user one line. The recall has what is left of
+the hook's 2 s (``_server_wait``): a late answer adds nothing and is asked again next
+time. Nothing is added, and nothing is shown, when memory holds nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+from _read_gate import Addition, ReadCall, log_read_event
+from _read_intent import Search
+
+#: A shorter search text says too little to recall anything by.
+MIN_MEMORY_QUERY = 3
+#: How much memory one search or history lookup adds: passages, and characters of each.
+MEMORY_HITS = 3
+MEMORY_HIT_CHARS = 400
+
+
+def choose_memory_query(intent, cwd: str) -> str:
+    """What to ask memory about: the search text, or the file's path under ``cwd``."""
+    if isinstance(intent, Search):
+        return intent.pattern.strip()
+    if not intent.path:
+        return ""
+    try:
+        return Path(os.path.relpath(intent.path, cwd or os.getcwd())).as_posix()
+    except ValueError:  # another drive on Windows
+        return Path(intent.path).name
+
+
+def format_memory(query: str, results, session: str = "") -> str:
+    """The passages a recall found about ``query``, under one header; ``""`` when none.
+
+    Since cognee 1.6.0 a recall item is the whole prompt the server's own LLM would
+    get: the question template around the retrieved context. Only the passages of
+    that context are memory about the query (``_coding_memory.recalled_passages``, as
+    the lessons read them). A passage of this session's own transcript is left out:
+    Claude has it in its context already.
+    """
+    import _messages
+    from _coding_memory import recalled_passages
+    from _recall_text import passage_session_id
+
+    hits = []
+    for passage in recalled_passages(results, query):
+        if session and passage_session_id(passage) == session:
+            continue
+        hits.append("- " + " ".join(passage.split())[:MEMORY_HIT_CHARS])
+        if len(hits) == MEMORY_HITS:
+            break
+    if not hits:
+        return ""
+    return "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *hits])
+
+
+def _ask_memory(query: str, call: ReadCall):
+    """``(_server_wait's answer to a recall of query, this session's Cognee id)``, or None.
+
+    None when memory is not asked: the server is known to be down, or no dataset.
+    """
+    import _server_wait
+
+    common = _server_wait.load_plugin_common_without_reexec()
+    state = str(common.read_connection_state().get("state") or "")
+    if state in common.DEFINITIVE_FAILURE_STATES:
+        log_read_event("passed", reason="server_down", tool=call.tool)
+        return None
+    if call.session_id:
+        common.set_session_key(call.session_id)
+    resolved = common.load_resolved(call.session_id, identity=False)
+    dataset = str(resolved.get("dataset") or "")
+    if not dataset:
+        log_read_event("passed", reason="no_dataset", tool=call.tool)
+        return None
+
+    def request():
+        # Without the session id: with it the server puts the session's last ten
+        # questions and answers in front of what it found (see session-context-lookup).
+        return common.recall_via_http(
+            query,
+            session_id="",
+            top_k=MEMORY_HITS,
+            scope=["graph"],
+            search_type="HYBRID_COMPLETION",
+            dataset=dataset,
+            dataset_ids=list(resolved.get("dataset_ids") or []),
+            timeout=max(_server_wait.seconds_left(call.deadline), 0.05),
+        )
+
+    answer = _server_wait.read_within_limit(
+        request,
+        session_id=call.session_id,
+        prompt_id=call.prompt_id,
+        agent_id=call.agent_id,
+        waited_for="Cognee memory",
+        instead="this search went through unchanged",
+        seconds=_server_wait.seconds_left(call.deadline),
+    )
+    return answer, str(resolved.get("session_id") or "")
+
+
+def _admit_memory_line(query: str, hits: int, call: ReadCall) -> str:
+    """The user's line for memory added to a search, or ``""`` when the turn does not show it."""
+    import _messages
+    import _turn_lines
+
+    notes = "1 note" if hits == 1 else "{} notes".format(hits)
+    line = _messages.line(
+        "added {} from memory about {}".format(notes, _messages.shorten_quote(query))
+    )
+    return _turn_lines.admit_chat_line(
+        call.session_id, call.prompt_id, "memory_added", line, agent_id=call.agent_id
+    )
+
+
+def add_memory(intent, call: ReadCall):
+    """An ``Addition`` with what memory holds about a search or a file, the first time
+    this context asks; None when there is nothing to add."""
+    import _context_record as record
+
+    query = choose_memory_query(intent, call.cwd)
+    if len(query) < MIN_MEMORY_QUERY:
+        return None
+    key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
+    if record.was_target_handled(call.session_id, call.context, key):
+        return None
+    asked = _ask_memory(query, call)
+    if asked is None:
+        return None
+    answer, cognee_session = asked
+    if answer.late:
+        log_read_event("passed", reason="late", tool=call.tool)
+        return Addition(line=answer.line) if answer.line else None
+    if not record.record_handled_target(call.session_id, call.context, key):
+        return None  # another hook of this context got the same answer a moment ago
+    added = format_memory(query, answer.value, cognee_session)
+    hits = added.count("\n- ") if added else 0
+    log_read_event("passed", reason="memory", tool=call.tool, memory_hits=hits)
+    if not added:
+        return None
+    return Addition(context=added, line=_admit_memory_line(query, hits, call))

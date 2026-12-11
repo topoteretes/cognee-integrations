@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 
 from _file_lock import file_lock
@@ -88,6 +87,8 @@ def record_lines_read(
             same = all(before.get(key) == stamp[key] for key in ("size", "mtime_ns"))
             if not same:
                 ranges = []
+            # A file read whole stays "read whole" while it is unchanged, also after a
+            # later read of a part of it.
             stamps[path] = {**stamp, "whole": whole or (same and bool(before.get("whole")))}
         if 0 < first <= last:
             ranges = ranges + [[first, last]]
@@ -121,9 +122,9 @@ def record_handled_target(session_id: str, context: str, key: str) -> bool:
     first = []
 
     def change(data: dict) -> None:
-        handled = data.setdefault("handled", {})
+        handled = list(data.get("handled") or [])
         if key not in handled:
-            handled[key] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            data["handled"] = [*handled, key]
             first.append(key)
 
     _update(session_id, context, change)
@@ -132,7 +133,42 @@ def record_handled_target(session_id: str, context: str, key: str) -> bool:
 
 def was_target_handled(session_id: str, context: str, key: str) -> bool:
     """Whether a read hook already answered ``key`` in ``context``."""
-    return key in (_load(_path(session_id, context)).get("handled") or {})
+    return key in (_load(_path(session_id, context)).get("handled") or [])
+
+
+def describe_repeated_lines(
+    session_id: str,
+    context: str,
+    path: str,
+    *,
+    whole: bool,
+    first: int,
+    last: int,
+    min_whole_bytes: int,
+):
+    """``(which lines a read of path repeats, the file's stamp now)``.
+
+    The description is ``"the whole file"`` for a read of the whole of a file that
+    ``context`` read whole and that has ``min_whole_bytes`` or more, ``"lines 10 to
+    20"`` for a range inside the lines it read, and ``""`` for a read that repeats
+    nothing: the file was never read here, or has changed since. The stamp is None
+    for a file that cannot be read.
+    """
+    stamp = read_file_stamp(path)
+    if stamp is None:
+        return "", None
+    data = _load(_path(session_id, context))
+    stored = (data.get("stamps") or {}).get(path) or {}
+    if any(stored.get(key) != stamp[key] for key in ("size", "mtime_ns")):
+        return "", stamp
+    if whole:
+        repeats = stored.get("whole") and stamp["size"] >= min_whole_bytes
+        return ("the whole file" if repeats else ""), stamp
+    if 0 < first <= last:
+        ranges = (data.get("reads") or {}).get(path) or []
+        if any(start <= first and last <= end for start, end in ranges):
+            return "lines {} to {}".format(first, last), stamp
+    return "", stamp
 
 
 def record_lessons_received(session_id: str, context: str, lesson_ids) -> None:

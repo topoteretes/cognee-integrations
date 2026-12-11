@@ -91,7 +91,9 @@ SEARCHES = {
 def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
     pattern, path, name, whole_tree = SEARCHES[command]
     where = "" if path is None else os.path.normpath(os.path.join(cwd, path))
-    assert _bash(intent, command, cwd) == intent.Search(pattern, where, name, whole_tree)
+    # The search also carries its program, for the line the user sees.
+    program = command.split()[0]
+    assert _bash(intent, command, cwd) == intent.Search(pattern, where, name, whole_tree, program)
 
 
 @pytest.mark.parametrize(
@@ -108,16 +110,17 @@ def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
     ],
 )
 def test_a_bash_line_that_lists_every_file_is_a_layout(intent, cwd, command, path):
-    expected = intent.Layout(os.path.normpath(os.path.join(cwd, path)))
+    program = "ls -R" if command.startswith("ls") else command.split()[0]
+    expected = intent.Layout(os.path.normpath(os.path.join(cwd, path)), program)
     assert _bash(intent, command, cwd) == expected
 
 
 def test_git_log_and_blame_are_history(intent, cwd):
     queue = os.path.join(cwd, "queue.py")
-    assert _bash(intent, "git log --oneline -5 -- queue.py", cwd) == intent.History("log", queue)
-    assert _bash(intent, "git blame -L 10,20 queue.py", cwd) == intent.History("blame", queue)
+    assert _bash(intent, "git log --oneline -5 -- queue.py", cwd) == intent.GitHistory("log", queue)
+    assert _bash(intent, "git blame -L 10,20 queue.py", cwd) == intent.GitHistory("blame", queue)
     # Without ``--`` the word can be a branch, so no path is claimed.
-    assert _bash(intent, "git log main", cwd) == intent.History("log", "")
+    assert _bash(intent, "git log main", cwd) == intent.GitHistory("log", "")
 
 
 def test_a_leading_cd_sets_the_folder_of_the_read(intent, cwd):
@@ -220,7 +223,8 @@ def test_the_read_tool_is_a_file_read_with_the_lines_it_asks_for(intent, cwd):
 def test_the_grep_and_glob_tools(intent, cwd):
     classify = intent.classify_read_intent
     lines = {"pattern": "send_batch", "output_mode": "content"}
-    assert classify("Grep", lines, cwd) == intent.Search("send_batch", cwd, "send_batch", True)
+    found = intent.Search("send_batch", cwd, "send_batch", True, "grep")
+    assert classify("Grep", lines, cwd) == found
     assert not classify("Grep", {**lines, "glob": "*.py"}, cwd).whole_tree
     assert not classify("Grep", {**lines, "path": "src"}, cwd).whole_tree
     assert classify("Grep", {**lines, "-i": True}, cwd).literal_name == ""
@@ -235,7 +239,7 @@ def test_the_grep_and_glob_tools(intent, cwd):
     ):
         assert classify("Grep", other, cwd) is None
 
-    assert classify("Glob", {"pattern": "**/*"}, cwd) == intent.Layout(cwd)
+    assert classify("Glob", {"pattern": "**/*"}, cwd) == intent.Layout(cwd, "Glob")
     assert classify("Glob", {"pattern": "**/*.py"}, cwd) is None
 
 

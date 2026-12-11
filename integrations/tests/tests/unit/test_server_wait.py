@@ -43,6 +43,15 @@ def test_an_answer_in_time_is_handed_back(sw):
     assert answer == sw.Answer(value={"hits": 2}, late=False, line="")
 
 
+def test_the_late_line_names_the_whole_limit_not_what_was_left_of_it(sw, monkeypatch):
+    # A hook that asks two questions gives the second what is left of its limit.
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.5")
+    late = sw.read_within_limit(_slow(), session_id=SESSION, prompt_id=PROMPT, seconds=0.05, **LATE)
+    assert late.line == (
+        "Cognee · the code index did not answer in 0.5 s; this read went through unchanged"
+    )
+
+
 def test_the_first_late_answer_of_a_session_is_a_line_and_later_ones_only_logged(
     suite, sw, temp_home
 ):
@@ -51,7 +60,7 @@ def test_the_first_late_answer_of_a_session_is_a_line_and_later_ones_only_logged
     )
     assert first.late and first.value is None
     assert first.line == (
-        "Cognee · the code index did not answer in 0.05 s; this read went through unchanged"
+        "Cognee · the code index did not answer in 2 s; this read went through unchanged"
     )
     second = sw.read_within_limit(
         _slow(), session_id=SESSION, prompt_id=PROMPT, seconds=0.05, **LATE
@@ -80,7 +89,7 @@ def test_a_late_answer_inside_a_subagent_waits_for_the_main_conversation(
     [late] = [detail for event, detail in hook_events(suite, temp_home) if event == "late"]
     assert late["first"] and late["agent_id"] == agent
     assert sw._turn_lines.close_turn_and_collect_lines(SESSION, "prompt-0002") == [
-        "Cognee · the code index did not answer in 0.05 s; this read went through unchanged"
+        "Cognee · the code index did not answer in 2 s; this read went through unchanged"
     ]
 
 

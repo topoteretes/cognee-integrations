@@ -104,7 +104,7 @@ def _change(session_id: str, change):
     return result
 
 
-def _turn(record: dict, prompt_id: str, *, start: bool = True):
+def _find_or_start_turn(record: dict, prompt_id: str, *, start: bool = True):
     """This turn's counts in ``record``; a turn it does not know is started, or None."""
     turn = record["turns"].get(prompt_id)
     if turn is None and start:
@@ -166,7 +166,7 @@ def admit_chat_line(
             item = {"kind": kind, "line": line[:_LINE_CAP], "count": count, "quote": quote}
             record["waiting"] = [*(record.get("waiting") or []), item][-_WAITING_KEPT:]
             return "waiting"
-        return _count_and_decide(_turn(record, prompt_id), kind, count, quote)
+        return _count_and_decide(_find_or_start_turn(record, prompt_id), kind, count, quote)
 
     decision = "shown"
     if session_id and prompt_id:
@@ -212,7 +212,7 @@ def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
 
     def close(record: dict):
         waiting = [item for item in record.get("waiting") or [] if isinstance(item, dict)]
-        state = _turn(record, prompt_id, start=bool(waiting))
+        state = _find_or_start_turn(record, prompt_id, start=bool(waiting))
         if state is None or (state.get("closed") and not waiting):
             return None
         ended_before = bool(state.get("closed"))

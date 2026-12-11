@@ -57,6 +57,7 @@ ISOLATED_MODULES = (
     "_read_gate",
     "_enola",
     "_read_answers",
+    "_read_memory",
     "_turn_lines",
     "_server_wait",
     "_adhoc",

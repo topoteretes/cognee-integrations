@@ -3402,12 +3402,9 @@ def _request_code_index_refresh(payload: dict | None) -> None:
         if not coding_area_enabled("reads"):
             return
         import _enola
-        from _project_identity import identify_project_and_checkout
 
         cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
-        _enola.request_enola_refresh(
-            os.path.realpath(identify_project_and_checkout(cwd)["checkout"])
-        )
+        _enola.request_enola_refresh(_enola.find_checkout(cwd))
     except Exception as exc:
         hook_log("code_index_refresh_failed", {"error": str(exc)[:200]})
 

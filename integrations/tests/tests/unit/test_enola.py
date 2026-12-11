@@ -149,7 +149,7 @@ def answers(suite, isolated_modules):
 def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_path):
     # When locate does not answer, a symbol's name still looks like a path
     # (app/queue.UploadQueue.drain). It is not a file, and the number of files is not given.
-    enola = answers._enola
+    enola = importlib.import_module("_enola")
 
     def ask(tool, arguments):
         if tool == "locate":
@@ -163,9 +163,9 @@ def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_p
     assert answer.line == (
         "Cognee · answered grep send_batch from the code index: defined in queue.py:24, 5 uses"
     )
-    assert "It is used in 5 places. Each line" in answer.text
-    assert "- (place not known) app/cli.main" in answer.text
-    assert "- tests/test_queue.py\n" in answer.text, "this one is a file of the checkout"
+    assert "It is used in 5 places. Each line" in answer.reason
+    assert "- (place not known) app/cli.main" in answer.reason
+    assert "- tests/test_queue.py\n" in answer.reason, "this one is a file of the checkout"
 
 
 @pytest.fixture(scope="module")
@@ -174,9 +174,9 @@ def recorded():
     return {key: value for key, value in json.loads(path.read_text(encoding="utf-8")).items()}
 
 
-def test_a_name_defined_once_gives_its_definition_and_who_uses_it(enola, recorded):
-    [found] = enola.parse_definitions(recorded["explore:send_batch"]["text"], "send_batch")
-    assert found == enola.Definition(
+def test_a_name_defined_once_gives_its_definition_and_who_uses_it(answers, recorded):
+    [found] = answers.parse_definitions(recorded["explore:send_batch"]["text"], "send_batch")
+    assert found == answers.Definition(
         name="app/queue.send_batch",
         file="app/queue.py",
         line=24,
@@ -191,23 +191,23 @@ def test_a_name_defined_once_gives_its_definition_and_who_uses_it(enola, recorde
     )
 
 
-def test_a_name_defined_twice_is_two_definitions(enola, recorded):
-    found = enola.parse_definitions(recorded["explore:run"]["text"], "run")
+def test_a_name_defined_twice_is_two_definitions(answers, recorded):
+    found = answers.parse_definitions(recorded["explore:run"]["text"], "run")
     assert [(d.file, d.line) for d in found] == [("app/queue.py", 39), ("app/worker.py", 17)]
     assert found[0].used_by == ()
 
 
-def test_names_that_only_contain_the_text_are_not_the_name(enola, recorded):
+def test_names_that_only_contain_the_text_are_not_the_name(answers, recorded):
     # enola answers "send" with _send and send_batch. Neither is a symbol named send.
-    assert enola.parse_definitions(recorded["explore:send"]["text"], "send") == []
-    [exact] = enola.parse_definitions(recorded["explore:send"]["text"], "send_batch")
+    assert answers.parse_definitions(recorded["explore:send"]["text"], "send") == []
+    [exact] = answers.parse_definitions(recorded["explore:send"]["text"], "send_batch")
     assert exact.line == 24
     unknown = recorded["explore:no_such_name_anywhere"]
-    assert unknown["is_error"] and enola.parse_definitions(unknown["text"], "no_such_name") == []
+    assert unknown["is_error"] and answers.parse_definitions(unknown["text"], "no_such_name") == []
 
 
-def test_locate_gives_file_and_line_for_the_symbols_it_finds_once(enola, recorded):
-    found = enola.parse_locations(recorded["locate:referencers_of_send_batch"]["text"])
+def test_locate_gives_file_and_line_for_the_symbols_it_finds_once(answers, recorded):
+    found = answers.parse_locations(recorded["locate:referencers_of_send_batch"]["text"])
     assert found == {
         "app/cli.main": ("app/cli.py", 9),
         "app/queue.UploadQueue": ("app/queue.py", 9),
@@ -216,8 +216,8 @@ def test_locate_gives_file_and_line_for_the_symbols_it_finds_once(enola, recorde
     }, "a file that uses the name is not a symbol: it has no line"
 
 
-def test_a_file_gives_its_symbols_with_their_lines(enola, recorded):
-    small = enola.parse_file_symbols(recorded["explore:app/queue.py"]["text"])
+def test_a_file_gives_its_symbols_with_their_lines(answers, recorded):
+    small = answers.parse_file_symbols(recorded["explore:app/queue.py"]["text"])
     assert [(s.name, s.kind, s.line) for s in small] == [
         ("app/queue.UploadQueue", "class", 9),
         ("app/queue.UploadQueue.__init__", "method", 12),
@@ -227,20 +227,19 @@ def test_a_file_gives_its_symbols_with_their_lines(enola, recorded):
         ("app/queue._send", "function", 34),
         ("app/queue.run", "function", 39),
     ]
-    large = enola.parse_file_symbols(recorded["explore:app/uploader.py"]["text"])
+    large = answers.parse_file_symbols(recorded["explore:app/uploader.py"]["text"])
     assert len(large) == 380
     assert sum(s.kind == "class" for s in large) == 40
-    assert large[-1] == enola.Symbol("app/uploader.step_259", "function", 2478)
+    assert large[-1] == answers.Symbol("app/uploader.step_259", "function", 2478)
 
 
-def test_the_overview_gives_modules_key_symbols_and_the_number_of_files(enola, recorded):
-    overview = enola.parse_overview(recorded["explore:."]["text"])
-    assert overview.modules == ("app",) and overview.files == 9
-    assert len(overview.symbols) == 30
-    assert overview.symbols[0] == enola.Symbol("app/cli.main", "function", 9, "app/cli.py")
+def test_the_overview_gives_the_modules_and_the_number_of_files(answers, recorded):
+    # Not enola's "key symbols": it lists the first thirty by name, whatever they are.
+    overview = answers.parse_overview(recorded["explore:."]["text"])
+    assert overview == answers.Overview(modules=("app",), files=9)
 
 
-def test_one_malformed_entry_does_not_cost_the_others(enola):
+def test_one_malformed_entry_does_not_cost_the_others(answers):
     text = json.dumps(
         {
             "names": [
@@ -254,12 +253,12 @@ def test_one_malformed_entry_does_not_cost_the_others(enola):
             ]
         }
     )
-    assert enola.parse_locations(text) == {"app/worker.flush": ("app/worker.py", 13)}
+    assert answers.parse_locations(text) == {"app/worker.flush": ("app/worker.py", 13)}
 
 
 @pytest.mark.parametrize("text", ["", "not what enola says", "{}", "## \n- Line: x"])
-def test_a_text_that_is_not_recognised_gives_nothing(enola, text):
-    assert enola.parse_definitions(text, "send_batch") == []
-    assert enola.parse_locations(text) == {}
-    assert enola.parse_file_symbols(text) == []
-    assert enola.parse_overview(text) == enola.Overview()
+def test_a_text_that_is_not_recognised_gives_nothing(answers, text):
+    assert answers.parse_definitions(text, "send_batch") == []
+    assert answers.parse_locations(text) == {}
+    assert answers.parse_file_symbols(text) == []
+    assert answers.parse_overview(text) == answers.Overview()
