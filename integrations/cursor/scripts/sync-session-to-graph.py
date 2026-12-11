@@ -218,7 +218,10 @@ def _load_resolved() -> tuple:
 
     if not session_key:
         hook_log("sync_missing_session_key")
-    data = load_resolved(session_key=session_key)
+    # HTTP improve authenticates with the key; local session/connection handles
+    # are sufficient for sync and unregister. Do not probe a missing connection
+    # on every background sync (CLO-1861).
+    data = load_resolved(session_key=session_key, identity=False)
     if data:
         service_url = env_service_url or str(data.get("base_url", "") or "").strip()
         if service_url:
