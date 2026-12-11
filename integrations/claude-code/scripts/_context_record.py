@@ -108,6 +108,15 @@ def reads(session_id: str, context: str) -> dict:
     return _load(_path(session_id, context)).get("reads") or {}
 
 
+def list_files_read_by_any_context(session_id: str) -> set:
+    """The paths the main conversation or any subagent of the session has read."""
+    try:
+        records = list((session_dir(session_id) / "contexts").glob("*.json"))
+    except (OSError, ValueError):
+        return set()
+    return {path for record in records for path in (_load(record).get("reads") or {})}
+
+
 def stamps(session_id: str, context: str) -> dict:
     """``{path: {"size", "mtime_ns", "whole"}}`` of the files ``context`` has read."""
     return _load(_path(session_id, context)).get("stamps") or {}

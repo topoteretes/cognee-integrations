@@ -1056,12 +1056,14 @@ memory. Each refusal is logged as `read.refused`, and each search that was looke
 
 With [coding memory](#coding-memory-opt-in) on, in a folder the local server has
 indexed (a whole checkout, or one subfolder of it), the plugin records every change
-Claude makes there in a turn and says whether it is trivial. It stops nothing. The record is what the review at the end of a turn reads.
+Claude makes there in a turn and says whether it is trivial. An edit to code that
+other files use is [stopped once](#an-edit-to-shared-code-is-stopped-once). The record
+is what the review at the end of a turn reads.
 
 | Claude changes | Verdict | The user sees |
 |---|---|---|
 | code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff` for the first of a turn; the others are counted in the turn's summary |
-| code that another file uses | non-trivial, with those files | nothing |
+| code that another file uses | non-trivial, with those files | `Cognee · send_batch is used in 3 other files: handing the change to a subagent`, when the edit is stopped |
 | a file that is not code (a README, a configuration file) | trivial | nothing |
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
 | anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
@@ -1106,7 +1108,26 @@ coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is l
 
 The verdict depends on a route of the server that says which content its index holds
 (`POST /api/v1/enola/refresh/status`). No cognee release has it yet: until one does,
-every edit to code is unknown.
+every edit to code is unknown, and no edit is stopped.
+
+#### An edit to shared code is stopped once
+
+Before an edit tool changes code that another file uses, the plugin refuses the call
+once. Nothing is lost: Claude is told which function is used in which files, and to
+hand the change to the `cognee-edit` subagent, one to-do item at a time. That
+subagent makes the change with the files that use the code in view, and tests it.
+
+- **Sending the same edit again goes through.** Claude then makes the change itself,
+  and later edits to that file in the turn are not stopped. The log says which
+  happened: `handed` or `repeated` (`hold.released`).
+- **Only a verdict stops an edit.** When the plugin cannot tell before the edit (the
+  code index is behind, enola is late, the file is new), the edit goes through.
+- **A change a Bash command makes cannot be stopped:** nothing names its files before
+  it runs. It is recorded after it, as before.
+- `COGNEE_CODING_EDIT_STOP=false` keeps the record and the verdicts, and stops nothing.
+
+A second subagent, `cognee-check`, tests a finished change. Its definition is here;
+the plugin does not ask for it yet.
 
 ## Forget (delete) behavior
 
