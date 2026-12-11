@@ -6,10 +6,17 @@ about the call, or None when the call goes through untouched:
 - a ``Refusal`` for a read of content this context has already read and that has not
   changed since: a whole file of ``MIN_REPEAT_BYTES`` or more, or a range of lines
   inside the lines already read;
-- an ``Addition`` for a text search, ``git log`` or ``git blame``: the call goes
-  through, and Claude also gets what memory holds about that text or file, with one
-  line for the user. The server has ``_server_wait``'s 2 s for it; a late answer adds
-  nothing.
+- a ``Refusal`` that carries the code index's answer in place of the call
+  (``_read_answers``): where a name is defined and used, for a search of the whole
+  checkout for it; the repository's overview, for a listing of every file; a file's
+  map, for a first full read of ``LARGE_FILE_BYTES`` or more. Only with the answer in
+  hand: when enola cannot say, the call goes through;
+- an ``Addition`` for any other text search, ``git log`` or ``git blame``: the call
+  goes through, and Claude also gets what memory holds about that text or file, with
+  one line for the user.
+
+The server has ``_server_wait``'s 2 s for everything one call asks it; a late answer
+adds nothing.
 
 Each happens once per context: the same read sent again goes through, and so does
 every later one while the file stays as it is (``_claim_refusal``); memory about a
@@ -23,13 +30,17 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shlex
+import time
 from pathlib import Path
 from typing import NamedTuple
 
-from _read_intent import FileRead, History, Search, classify_read_intent
+from _read_intent import FileRead, History, Layout, Search, classify_read_intent
 
 #: A repeated read of a whole file is refused from this size on.
 MIN_REPEAT_BYTES = 4 * 1024
+#: A first full read of a file is answered with its map from this size on.
+LARGE_FILE_BYTES = 32 * 1024
 #: A shorter search text says too little to recall anything by.
 MIN_MEMORY_QUERY = 3
 #: How much memory one search or history lookup adds: hits, and characters of each.
@@ -82,7 +93,8 @@ def _lines_read_before(intent: FileRead, stamp: dict, stored: dict, ranges: list
     return ""
 
 
-def _decide_file_read(intent: FileRead, payload: dict, session_id: str):
+def _decide_repeated_read(intent: FileRead, payload: dict, session_id: str):
+    """Rule 1: refuse once a read of unchanged content this context already read."""
     import _context_record as record
     import _messages
     import _turn_lines
@@ -145,37 +157,27 @@ def _format_memory(query: str, results) -> str:
     return "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *hits])
 
 
-def _ask_memory(query: str, payload: dict, session_id: str):
+def _ask_memory(query: str, payload: dict, session_id: str, deadline: float):
     """``_server_wait``'s answer to a recall of ``query``, or None when memory is not asked."""
-    # ``_plugin_common`` starts the hook again under the plugin's own Python when it is
-    # loaded (local mode). This hook has read its input by now, and a second start
-    # would find none. The recall needs only the standard library, so it stays here.
-    os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
     import _server_wait
-    from _plugin_common import (
-        DEFINITIVE_FAILURE_STATES,
-        load_resolved,
-        read_connection_state,
-        recall_via_http,
-        resolve_session_key_from_payload,
-        set_session_key,
-    )
 
+    common = _server_wait.load_plugin_common()
     tool = str(payload.get("tool_name") or "")
-    if str(read_connection_state().get("state") or "") in DEFINITIVE_FAILURE_STATES:
+    state = str(common.read_connection_state().get("state") or "")
+    if state in common.DEFINITIVE_FAILURE_STATES:
         _log("passed", reason="server_down", tool=tool)
         return None
-    session_key, _source = resolve_session_key_from_payload(payload)
+    session_key, _source = common.resolve_session_key_from_payload(payload)
     if session_key:
-        set_session_key(session_key)
-    resolved = load_resolved(session_key, identity=False)
+        common.set_session_key(session_key)
+    resolved = common.load_resolved(session_key, identity=False)
     dataset = str(resolved.get("dataset") or "")
     if not dataset:
         _log("passed", reason="no_dataset", tool=tool)
         return None
 
     def request():
-        return recall_via_http(
+        return common.recall_via_http(
             query,
             session_id=str(resolved.get("session_id") or ""),
             top_k=MEMORY_HITS,
@@ -183,7 +185,7 @@ def _ask_memory(query: str, payload: dict, session_id: str):
             search_type="HYBRID_COMPLETION",
             dataset=dataset,
             dataset_ids=list(resolved.get("dataset_ids") or []),
-            timeout=_server_wait.wait_seconds(),
+            timeout=max(_seconds_left(deadline), 0.05),
         )
 
     return _server_wait.read_within_limit(
@@ -193,6 +195,8 @@ def _ask_memory(query: str, payload: dict, session_id: str):
         agent_id=str(payload.get("agent_id") or ""),
         waited_for="Cognee memory",
         instead="this search went through unchanged",
+        seconds=_seconds_left(deadline),
+        limit_named=_server_wait.wait_seconds(),
     )
 
 
@@ -214,7 +218,7 @@ def _admit_memory_line(query: str, hits: int, payload: dict, session_id: str) ->
     )
 
 
-def _decide_memory(intent, payload: dict, session_id: str):
+def _decide_memory(intent, payload: dict, session_id: str, deadline: float):
     """Rule 5: what memory holds about a search text or a file, the first time it is asked."""
     query = _memory_query(intent, str(payload.get("cwd") or ""))
     if len(query) < MIN_MEMORY_QUERY:
@@ -225,7 +229,7 @@ def _decide_memory(intent, payload: dict, session_id: str):
     key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
     if record.was_target_handled(session_id, context, key):
         return None
-    answer = _ask_memory(query, payload, session_id)
+    answer = _ask_memory(query, payload, session_id, deadline)
     if answer is None:
         return None
     tool = str(payload.get("tool_name") or "")
@@ -239,6 +243,191 @@ def _decide_memory(intent, payload: dict, session_id: str):
     if not added:
         return None
     return Addition(context=added, line=_admit_memory_line(query, hits, payload, session_id))
+
+
+# ---------------------------------------------------------------------------
+# Answers from the code index, in place of the call (rules 2, 3 and 4)
+# ---------------------------------------------------------------------------
+
+
+def _seconds_left(deadline: float) -> float:
+    return max(deadline - time.monotonic(), 0.0)
+
+
+def _find_checkout(cwd: str) -> str:
+    """The checkout that contains ``cwd``, in the one form paths have here."""
+    from _project_identity import identify_project_and_checkout
+    from _read_intent import resolve_path
+
+    return resolve_path(identify_project_and_checkout(cwd or os.getcwd())["checkout"], cwd)
+
+
+def _name_command(payload: dict, programs: tuple, default: str) -> str:
+    """How the user's line names the call: the program of a Bash command, or ``default``."""
+    command = str((payload.get("tool_input") or {}).get("command") or "")
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    named = [word for word in words if word in programs]
+    if not named:
+        return default
+    return "ls -R" if named[0] == "ls" else named[0]
+
+
+def _refuse_with_index_answer(payload: dict, session_id: str, checkout: str, rule: dict, build):
+    """Refuse once with what ``build(ask)`` gets from the code index, or let the call through.
+
+    ``rule`` names the refusal: its ``key`` in the context's record, its ``name`` in the
+    log, the ``kind`` of its line and what happened ``instead`` when enola is late.
+    Returns a ``Refusal``; an ``Addition`` with the late line when enola did not
+    answer in time; None when the index has nothing to put in place of the call.
+    """
+    import _context_record as record
+    import _enola
+    import _turn_lines
+
+    agent_id = str(payload.get("agent_id") or "")
+    prompt_id = str(payload.get("prompt_id") or "")
+    late_lines = []
+
+    def ask(tool: str, arguments: dict):
+        answer = _enola.ask_enola(
+            checkout,
+            tool,
+            arguments,
+            session_id=session_id,
+            prompt_id=prompt_id,
+            agent_id=agent_id,
+            instead=rule["instead"],
+            seconds=_seconds_left(rule["deadline"]),
+        )
+        if answer.line:
+            late_lines.append(answer.line)
+        return answer
+
+    found = build(ask)
+    tool = str(payload.get("tool_name") or "")
+    if found is None:
+        return Addition(line=late_lines[0]) if late_lines else None
+    if not _claim_refusal(session_id, record.context_name(agent_id), rule["key"]):
+        return None
+    _log("refused", rule=rule["name"], tool=tool, target=rule["target"])
+    shown = _turn_lines.admit_chat_line(
+        session_id, prompt_id, rule["kind"], found.line, agent_id=agent_id
+    )
+    return Refusal(found.text, shown)
+
+
+def _was_handled(payload: dict, session_id: str, key: str) -> bool:
+    import _context_record as record
+
+    context = record.context_name(str(payload.get("agent_id") or ""))
+    return record.was_target_handled(session_id, context, key)
+
+
+def _decide_large_file(intent: FileRead, payload: dict, session_id: str, deadline: float):
+    """Rule 2: the first full read of a large file gets the file's map in its place."""
+    import _context_record as record
+    import _enola
+    import _read_answers
+
+    stamp = record.read_file_stamp(intent.path) if intent.whole else None
+    key = "map:" + intent.path
+    if stamp is None or stamp["size"] < LARGE_FILE_BYTES or _was_handled(payload, session_id, key):
+        return None
+    checkout = _find_checkout(str(payload.get("cwd") or ""))
+    rel_path = Path(os.path.relpath(intent.path, checkout)).as_posix()
+    if rel_path.startswith(".."):
+        return None  # outside the checkout: not in its index
+    tool = str(payload.get("tool_name") or "")
+    asked_at = _enola.read_last_refresh_request(checkout)
+    if not asked_at:
+        _enola.request_enola_refresh(checkout)  # the index is built for the next read
+    if stamp["mtime_ns"] / 1e9 > asked_at:
+        # The index may be older than the file: its line numbers could be wrong.
+        _log("passed", reason="stale_index", tool=tool, target=intent.path)
+        return None
+    rule = {
+        "key": key,
+        "name": "map",
+        "kind": "map_sent",
+        "target": intent.path,
+        "instead": "this read went through unchanged",
+        "deadline": deadline,
+    }
+    size = stamp["size"]
+    return _refuse_with_index_answer(
+        payload,
+        session_id,
+        checkout,
+        rule,
+        lambda ask: _read_answers.answer_large_file(ask, rel_path, size),
+    )
+
+
+def _decide_name_search(intent: Search, payload: dict, session_id: str, deadline: float):
+    """Rule 3: a search of the whole checkout for a name enola knows in one place."""
+    import _read_answers
+
+    checkout = _find_checkout(str(payload.get("cwd") or ""))
+    if intent.path != checkout:
+        return None
+    name = intent.literal_name
+    program = _name_command(payload, ("grep", "egrep", "fgrep", "rg"), "grep")
+    rule = {
+        "key": "search:" + name,
+        "name": "search",
+        "kind": "search_answered",
+        "target": name,
+        "instead": "this search went through unchanged",
+        "deadline": deadline,
+    }
+    return _refuse_with_index_answer(
+        payload,
+        session_id,
+        checkout,
+        rule,
+        lambda ask: _read_answers.answer_name_search(ask, name, program),
+    )
+
+
+def _decide_layout(intent: Layout, payload: dict, session_id: str, deadline: float):
+    """Rule 4: the first listing of the whole checkout in a context gets its overview."""
+    import _read_answers
+
+    if _was_handled(payload, session_id, "layout"):
+        return None
+    checkout = _find_checkout(str(payload.get("cwd") or ""))
+    if intent.path != checkout:
+        return None
+    command = _name_command(payload, ("ls", "find", "tree"), "the full listing")
+    rule = {
+        "key": "layout",
+        "name": "layout",
+        "kind": "map_sent",
+        "target": checkout,
+        "instead": "this listing went through unchanged",
+        "deadline": deadline,
+    }
+    return _refuse_with_index_answer(
+        payload,
+        session_id,
+        checkout,
+        rule,
+        lambda ask: _read_answers.answer_layout(ask, checkout, command),
+    )
+
+
+def _decide_search(intent: Search, payload: dict, session_id: str, deadline: float):
+    """A search: the code index's answer for a name it knows, else what memory holds."""
+    if intent.literal_name and intent.whole_tree:
+        if _was_handled(payload, session_id, "search:" + intent.literal_name):
+            return None  # answered once from the index: the repeated search goes through
+        answered = _decide_name_search(intent, payload, session_id, deadline)
+        if answered is not None:
+            return answered
+    return _decide_memory(intent, payload, session_id, deadline)
 
 
 def decide_read(payload: dict):
@@ -256,10 +445,18 @@ def decide_read(payload: dict):
 
         if not coding_area_enabled("reads"):
             return None
+        import _server_wait
+
+        deadline = time.monotonic() + _server_wait.wait_seconds()
         if isinstance(intent, FileRead):
-            return _decide_file_read(intent, payload, session_id)
-        if isinstance(intent, (Search, History)):
-            return _decide_memory(intent, payload, session_id)
+            repeated = _decide_repeated_read(intent, payload, session_id)
+            return repeated or _decide_large_file(intent, payload, session_id, deadline)
+        if isinstance(intent, Search):
+            return _decide_search(intent, payload, session_id, deadline)
+        if isinstance(intent, Layout):
+            return _decide_layout(intent, payload, session_id, deadline)
+        if isinstance(intent, History):
+            return _decide_memory(intent, payload, session_id, deadline)
         return None
     except Exception as exc:
         _log("failed", error=str(exc)[:200])

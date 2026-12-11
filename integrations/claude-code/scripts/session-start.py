@@ -3388,6 +3388,30 @@ def _record_code_index(payload: dict | None, coding: bool = False) -> None:
         hook_log("code_index_status_failed", {"error": str(exc)[:200]})
 
 
+def _request_code_index_refresh(payload: dict | None) -> None:
+    """Ask the server to load this checkout into enola, for the reads area (SDK-2025).
+
+    The server answers at once and builds the index in the background, so the first
+    question of a read hook does not wait for it. Nothing happens with Cognee Cloud,
+    with a server that has no such route, or while the local server is still starting:
+    the read hooks then let every call through.
+    """
+    try:
+        from config import coding_area_enabled
+
+        if not coding_area_enabled("reads"):
+            return
+        import _enola
+        from _project_identity import identify_project_and_checkout
+
+        cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
+        _enola.request_enola_refresh(
+            os.path.realpath(identify_project_and_checkout(cwd)["checkout"])
+        )
+    except Exception as exc:
+        hook_log("code_index_refresh_failed", {"error": str(exc)[:200]})
+
+
 def _prepare_check_scripts(payload: dict | None = None) -> None:
     """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``.
 
@@ -3527,6 +3551,7 @@ def main():
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
     _record_code_index(payload, coding)
+    _request_code_index_refresh(payload)
     output = _apply_telemetry_notice(output)
     print(json.dumps(output or {}))
     _send_session_started(payload)
