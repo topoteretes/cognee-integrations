@@ -56,12 +56,13 @@ UNREAD_CODE_EXTENSIONS = frozenset(
     """.split()
 )
 #: Agents whose writes are not edits of the turn: Cognee's reviewers test, they do not change.
-_REVIEWER = "cognee-review-"
+REVIEWER = "cognee-review-"
 _ADHOC = ".cognee/adhoc/"
 #: A file larger than this is not kept before an edit: its edit stays unknown.
 _MAX_KEPT_BYTES = 1024 * 1024
 _TURNS_KEPT = 8
 _PENDING_SECONDS = 3600
+_CHECKOUT_SECONDS = 300
 
 
 class Classified(NamedTuple):
@@ -74,6 +75,10 @@ class Classified(NamedTuple):
 
 def _log(event: str, **detail) -> None:
     append_event(_HOOK_LOG, "_edits", event, **detail)
+
+
+def log_failure(step: str, error: Exception) -> None:
+    _log("failed", step=step, error=str(error)[:200])
 
 
 def _log_verdict(verdict, rel_path: str, tool: str, **detail) -> None:
@@ -91,13 +96,12 @@ def _log_verdict(verdict, rel_path: str, tool: str, **detail) -> None:
 
 
 def is_area_on() -> bool:
-    from config import coding_area_enabled, coding_memory_enabled
+    import _edit_area
 
-    return coding_memory_enabled() and coding_area_enabled("edits")
+    return _edit_area.is_area_on()
 
 
-def find_indexed_checkout(cwd: str) -> str:
-    """The checkout that holds ``cwd`` when the server in use indexed it from this disk, else ""."""
+def _look_up_indexed_checkout(cwd: str) -> str:
     import _server_wait
     from _code_graph import find_indexed_repo
 
@@ -106,6 +110,29 @@ def find_indexed_checkout(cwd: str) -> str:
     if state.get("spec_kind") != "path":
         return ""  # a graph a remote server built from its own clone says nothing of this disk
     return str(state.get("repo_root") or "")
+
+
+def find_indexed_checkout(cwd: str, session_id: str = "") -> str:
+    """The checkout that holds ``cwd`` when the server in use indexed it from this disk, else "".
+
+    Looking it up loads the plugin's largest modules, which is too much before every
+    Bash command. With a ``session_id`` the answer for a folder is remembered in the
+    session for ``_CHECKOUT_SECONDS``: a checkout indexed during a session is seen
+    that much later.
+    """
+    if not session_id:
+        return _look_up_indexed_checkout(cwd)
+    path = session_dir(session_id) / "edits-checkout.json"
+    try:
+        known = json.loads(path.read_text(encoding="utf-8"))
+        found, at = known[cwd]
+        if isinstance(found, str) and time.time() - float(at) < _CHECKOUT_SECONDS:
+            return found
+    except (OSError, ValueError, KeyError, TypeError):
+        known = {}
+    found = _look_up_indexed_checkout(cwd)
+    atomic_json(path, {**(known if isinstance(known, dict) else {}), cwd: [found, time.time()]})
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -182,11 +209,11 @@ def _record_edit(session_id: str, prompt_id: str, edit: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _hash_content(content: bytes) -> str:
+def hash_content(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def _read_file(path: str):
+def read_file(path: str):
     """The file's bytes, or None when there is no such file."""
     try:
         with open(path, "rb") as stream:
@@ -195,12 +222,12 @@ def _read_file(path: str):
         return None
 
 
-def _find_pending_path(session_id: str, tool_use_id: str) -> Path:
+def find_pending_path(session_id: str, tool_use_id: str) -> Path:
     name = "".join(c for c in tool_use_id if c.isalnum() or c in "_-") or "edit"
     return session_dir(session_id) / "edits-pending" / (name + ".json")
 
 
-def _drop_old_pending(folder: Path) -> None:
+def drop_old_pending(folder: Path) -> None:
     """Remove what an edit that never ran left behind (a refused permission)."""
     try:
         for each in folder.iterdir():
@@ -218,7 +245,7 @@ def _name_edited_file(payload: dict) -> str:
     named = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
     if not named or str(payload.get("tool_name") or "") not in EDIT_TOOLS:
         return ""
-    if _REVIEWER in str(payload.get("agent_type") or ""):
+    if REVIEWER in str(payload.get("agent_type") or ""):
         return ""
     path = resolve_path(named, str(payload.get("cwd") or ""))
     return "" if _ADHOC in Path(path).as_posix() + "/" else path
@@ -233,17 +260,17 @@ def save_file_before_edit(payload: dict) -> None:
             return
         from _capture_policy import is_sensitive_path
 
-        content = _read_file(path)
+        content = read_file(path)
         kept = {"path": path, "existed": content is not None, "before_hash": None, "before": None}
         if content is not None:
-            kept["before_hash"] = _hash_content(content)
+            kept["before_hash"] = hash_content(content)
         if content is not None and len(content) <= _MAX_KEPT_BYTES and not is_sensitive_path(path):
             try:
                 kept["before"] = content.decode("utf-8")
             except UnicodeDecodeError:
                 pass  # not text: the edit is recorded, and stays unknown
-        pending = _find_pending_path(session_id, str(payload.get("tool_use_id") or ""))
-        _drop_old_pending(pending.parent)
+        pending = find_pending_path(session_id, str(payload.get("tool_use_id") or ""))
+        drop_old_pending(pending.parent)
         atomic_json(pending, kept)
     except Exception as exc:
         _log("failed", step="before", error=str(exc)[:200])
@@ -251,7 +278,7 @@ def save_file_before_edit(payload: dict) -> None:
 
 def _take_kept_file(session_id: str, tool_use_id: str, path: str):
     """What ``save_file_before_edit`` kept for this call, removed; None when nothing fits."""
-    pending = _find_pending_path(session_id, tool_use_id)
+    pending = find_pending_path(session_id, tool_use_id)
     try:
         kept = json.loads(pending.read_text(encoding="utf-8"))
         pending.unlink()
@@ -278,12 +305,20 @@ def _count_changed_lines(diff: str) -> int:
     return sum(1 for line in changes if line.startswith(("+", "-")))
 
 
-def _choose_side(state: dict, path: str, before_hash, after_hash) -> str:
+def choose_side(state: dict, path: str, before_hash, after_hash) -> str:
     """Which side of the edit the index holds: ``old``, ``new``, or "" for neither."""
     held = (state.get("hashes") or {}).get(path)
     if held and held == after_hash:
         return "new"
     return "old" if held and held == before_hash else ""
+
+
+def explain_no_side(state: dict):
+    """The verdict when the index holds neither side: it is behind, or cannot be asked."""
+    import _edit_verdict as verdicts
+
+    unavailable = state.get("last_error") and not any((state.get("hashes") or {}).values())
+    return verdicts.Verdict(verdicts.UNKNOWN, "enola_unavailable" if unavailable else INDEX_BEHIND)
 
 
 def _classify_code_edit(
@@ -300,11 +335,9 @@ def _classify_code_edit(
     except (TypeError, UnicodeDecodeError):
         return Classified(verdicts.Verdict(verdicts.UNKNOWN, "no_diff"))
     state = _enola.index_state(checkout, [call["path"]], _server_wait.seconds_left(deadline))
-    side = _choose_side(state, call["path"], kept["before_hash"], _hash_content(after))
+    side = choose_side(state, call["path"], kept["before_hash"], hash_content(after))
     if not side:
-        unavailable = state.get("last_error") and not any(state["hashes"].values())
-        reason = "enola_unavailable" if unavailable else INDEX_BEHIND
-        return Classified(verdicts.Verdict(verdicts.UNKNOWN, reason), diff)
+        return Classified(explain_no_side(state), diff)
     questions = _enola.EnolaQuestions(
         checkout,
         session_id=call["session_id"],
@@ -335,7 +368,7 @@ def _admit_line(call: dict, kind: str, line: str) -> str:
     )
 
 
-def _build_edit_call(payload: dict, path: str) -> dict:
+def build_edit_call(payload: dict, path: str) -> dict:
     return {
         "session_id": str(payload.get("session_id") or ""),
         "prompt_id": str(payload.get("prompt_id") or ""),
@@ -343,33 +376,39 @@ def _build_edit_call(payload: dict, path: str) -> dict:
         "tool": str(payload.get("tool_name") or ""),
         "tool_use_id": str(payload.get("tool_use_id") or ""),
         "path": path,
-    }
+    }  # for a file a Bash command changed, ``tool`` is "Bash"
 
 
-def _track_change(call: dict, checkout: str, kept: dict, after: bytes) -> str:
-    """Record one file's change with its verdict; the line to show, or ""."""
+def classify_by_kind_of_file(path: str, classify_code) -> Classified:
+    """The verdict for a change to ``path``: ``classify_code()`` for code enola reads."""
     import _edit_verdict as verdicts
-    import _enola
 
-    started = time.monotonic()
+    extension = Path(path).suffix.lower()
+    if extension in CODE_EXTENSIONS:
+        return classify_code()
+    if extension in UNREAD_CODE_EXTENSIONS:
+        return Classified(verdicts.Verdict(verdicts.UNKNOWN, "not_indexed"))
+    # Not code: anything else, such as a README or a configuration file.
+    return Classified(verdicts.Verdict(verdicts.TRIVIAL, "not_code"))
+
+
+def record_change(call: dict, checkout: str, classified: Classified, hashes, started) -> str:
+    """Record one file's change with its verdict and log it; the line to show, or "".
+
+    ``hashes`` are the file's content hashes before and after the change, and
+    ``started`` when the hook began on it (``time.monotonic``).
+    """
+    import _edit_verdict as verdicts
+
+    verdict = classified.verdict
     rel_path = Path(os.path.relpath(call["path"], checkout)).as_posix()
-    extension = Path(call["path"]).suffix.lower()
-    is_code = extension in CODE_EXTENSIONS
-    if is_code:
-        classified = _classify_code_edit(call, checkout, rel_path, kept, after)
-        _enola.request_enola_refresh(checkout)  # so that later questions see this edit
-    elif extension in UNREAD_CODE_EXTENSIONS:
-        classified = Classified(verdicts.Verdict(verdicts.UNKNOWN, "not_indexed"))
-    else:  # not code: anything else, such as a README or a configuration file
-        classified = Classified(verdicts.Verdict(verdicts.TRIVIAL, "not_code"))
-    verdict, late_line = classified.verdict, classified.late_line
     edit = {
         "path": call["path"],
         "tool": call["tool"],
         "agent_id": call["agent_id"],
         "lines": _count_changed_lines(classified.diff),
-        "before_hash": kept["before_hash"],
-        "after_hash": _hash_content(after),
+        "before_hash": hashes[0],
+        "after_hash": hashes[1],
         "verdict": verdict.verdict,
         "users": list(verdict.users),
         "reason": verdict.reason,
@@ -383,26 +422,43 @@ def _track_change(call: dict, checkout: str, kept: dict, after: bytes) -> str:
         prompt_id=call["prompt_id"],
         took_ms=round((time.monotonic() - started) * 1000),
     )
-    if is_code and verdict.verdict == verdicts.TRIVIAL and first_for_file:
+    if verdict.verdict == verdicts.TRIVIAL and verdict.symbols and first_for_file:
         line = _write_small_edit_line(rel_path, verdict.symbols)
-        return _admit_line(call, "small_edit", line) or late_line
-    return late_line
+        return _admit_line(call, "small_edit", line) or classified.late_line
+    return classified.late_line
+
+
+def _track_change(call: dict, checkout: str, kept: dict, after: bytes) -> str:
+    """Record one edit tool's change with its verdict; the line to show, or ""."""
+    import _enola
+
+    started = time.monotonic()
+    rel_path = Path(os.path.relpath(call["path"], checkout)).as_posix()
+
+    def classify_code() -> Classified:
+        classified = _classify_code_edit(call, checkout, rel_path, kept, after)
+        _enola.request_enola_refresh(checkout)  # so that later questions see this edit
+        return classified
+
+    classified = classify_by_kind_of_file(call["path"], classify_code)
+    hashes = (kept["before_hash"], hash_content(after))
+    return record_change(call, checkout, classified, hashes, started)
 
 
 def track_edit(payload: dict) -> str:
     """PostToolUse of an edit tool: record the change and its verdict; the line to show, or ""."""
     try:
         path = _name_edited_file(payload)
-        call = _build_edit_call(payload, path)
+        call = build_edit_call(payload, path)
         if not path or not call["session_id"] or not call["prompt_id"] or not is_area_on():
             return ""
         kept = _take_kept_file(call["session_id"], call["tool_use_id"], path)
-        after = _read_file(path)
-        if kept is None or after is None or kept["before_hash"] == _hash_content(after):
+        after = read_file(path)
+        if kept is None or after is None or kept["before_hash"] == hash_content(after):
             return ""  # nothing was kept before it, or nothing changed
         if not kept["existed"]:
             kept["before"] = ""  # a new file: every line is added
-        checkout = find_indexed_checkout(str(payload.get("cwd") or ""))
+        checkout = find_indexed_checkout(str(payload.get("cwd") or ""), call["session_id"])
         if not checkout or os.path.relpath(path, checkout).startswith(".."):
             return ""
         return _track_change(call, checkout, kept, after)
@@ -423,11 +479,12 @@ def _build_diff_from_git(checkout: str, rel_path: str, seconds: float) -> str:
     diff = _enola.run_git(checkout, seconds, "diff", "HEAD", "--", rel_path)
     if diff.strip():
         return diff
-    content = _read_file(os.path.join(checkout, rel_path))  # a file git does not track yet
+    content = read_file(os.path.join(checkout, rel_path))  # a file git does not track yet
     return _build_diff(rel_path, "", content.decode("utf-8")) if content else ""
 
 
-def _classify_file_from_diff(session_id: str, prompt_id: str, checkout: str, rel_path: str):
+def classify_file_from_diff(session_id: str, prompt_id: str, checkout: str, rel_path: str):
+    """The verdict for a file from all that differs in it since the last commit, on the new side."""
     import _edit_verdict as verdicts
     import _enola
     import _server_wait
@@ -479,7 +536,7 @@ def classify_from_diff(session_id: str, prompt_id: str, checkout: str, paths) ->
         for path in dict.fromkeys(str(each) for each in paths):
             full = path if os.path.isabs(path) else os.path.join(checkout, path)
             rel_path = Path(os.path.relpath(full, checkout)).as_posix()
-            found[path] = _classify_file_from_diff(session_id, prompt_id, checkout, rel_path)
+            found[path] = classify_file_from_diff(session_id, prompt_id, checkout, rel_path)
             _log_verdict(found[path], rel_path, "diff", prompt_id=prompt_id)
         _apply_verdicts(session_id, prompt_id, found)
     except Exception as exc:

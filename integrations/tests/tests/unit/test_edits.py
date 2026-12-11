@@ -109,7 +109,7 @@ class Session:
         held = {path.relative_to(self.root).as_posix(): _hash(path) for path in paths}
         self.server.set_enola_index(held)
 
-    def _hook(self, event: str, tool: str, tool_input: dict, prompt: str, **more) -> dict:
+    def _hook(self, event, tool, tool_input, prompt, script="edit-track.py", **more) -> dict:
         payload = {
             "hook_event_name": event,
             "session_id": SESSION,
@@ -121,7 +121,7 @@ class Session:
             **more,
         }
         result = self.run_hook(
-            self.suite, "edit-track.py", stdin=payload, env=self.env, service_url=self.server.url
+            self.suite, script, stdin=payload, env=self.env, service_url=self.server.url
         )
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout) if result.stdout.strip() else {}
@@ -136,6 +136,32 @@ class Session:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text.replace(old, new) if old else new, encoding="utf-8")
         return self._hook("PostToolUse", tool, tool_input, prompt, **more)
+
+    def bash(self, command: str, change=None, indexed=(), **more) -> dict:
+        """A Bash command as Claude Code runs it, between the two hooks that are there
+        for every command. ``change`` is what the command does to the checkout;
+        ``indexed`` are files the code index holds as the command leaves them."""
+        self.calls += 1
+        tool_input = {"command": command}
+        before = self._hook("PreToolUse", "Bash", tool_input, PROMPT, "read-gate.py", **more)
+        assert "permissionDecision" not in json.dumps(before)
+        if change:
+            change()
+        if indexed:
+            self.index(*indexed)
+        response = {"stdout": "", "stderr": "", "interrupted": False}
+        return self._hook(
+            "PostToolUse",
+            "Bash",
+            tool_input,
+            PROMPT,
+            "context-record.py",
+            tool_response=response,
+            **more,
+        )
+
+    def replace(self, path: Path, old: str, new: str) -> None:
+        path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
 
     def edits(self, home, prompt=PROMPT) -> list:
         path = state_dir(self.suite, home) / "sessions" / SESSION / "edits.json"
@@ -342,18 +368,114 @@ def test_the_hook_does_nothing_inside_the_servers_own_claude_process(session, te
 
 @pytest.mark.parametrize("memory", ["", "true", "1", "ON", " yes ", "false", "0", "maybe"])
 @pytest.mark.parametrize("area", [None, "", "false", "0", "OFF", " no ", "true", "maybe"])
-def test_the_script_and_the_module_agree_on_when_the_area_is_on(
+def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
     claude, isolated_modules, monkeypatch, memory, area
 ):
-    # The script decides from the environment alone, before it loads the plugin:
-    # a session without coding memory pays for the start of the process only.
-    edits = isolated_modules(claude, "_edits")
-    hook = importlib.import_module("edit-track")
+    # The hooks decide from the environment alone, before they load the plugin: a
+    # session without coding memory pays for the start of the process only.
+    light = isolated_modules(claude, "_edit_area")
+    config = importlib.import_module("config")
     monkeypatch.setenv("COGNEE_CODING_MEMORY", memory)
     monkeypatch.delenv("COGNEE_CODING_EDITS", raising=False)
     if area is not None:
         monkeypatch.setenv("COGNEE_CODING_EDITS", area)
-    assert hook.is_area_on() == edits.is_area_on()
-    memory_on = memory.strip().lower() in ("true", "1", "on", "yes")
-    switched_off = (area or "").strip().lower() in ("false", "0", "off", "no")
-    assert hook.is_area_on() == (memory_on and not switched_off)
+    settings = config.coding_memory_enabled() and config.coding_area_enabled("edits")
+    assert light.is_area_on() == settings == importlib.import_module("_edits").is_area_on()
+
+
+# -- Files a Bash command changed --------------------------------------------------------------
+
+SED = "sed -i s/info/debug/ app/queue.py"
+
+
+def test_a_file_a_command_changed_is_an_edit_of_the_turn(session, claude, temp_home):
+    session.serve("one_symbol", side="new")
+    output = session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
+    assert output == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["path"], edit["tool"]) == (str(session.queue), "Bash")
+    # The index still holds the file from before the command, and a command gives no
+    # diff of its own to place there: unknown, and a new index is asked for.
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert (edit["before_hash"], edit["after_hash"]) == (None, _hash(session.queue))
+    assert session.asked() == [] and session.server.calls[-1]["path"] == REFRESH
+    assert _classified(claude, temp_home)[0]["tool"] == "Bash"
+
+
+def test_a_command_is_classified_when_the_index_already_has_its_change(session, temp_home):
+    session.serve("one_symbol", side="new")
+    change = lambda: session.replace(session.queue, INFO, DEBUG)  # noqa: E731
+    assert session.bash(SED, change, indexed=[session.queue]) == {"systemMessage": SMALL}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("trivial", "")
+    locate = next(c["json"] for c in session.server.calls if c["json"].get("tool") == "locate")
+    assert locate["arguments"]["side"] == "new"
+    assert locate["arguments"]["diff"].startswith("diff --git a/app/queue.py b/app/queue.py")
+
+
+def test_only_what_the_command_itself_changed_is_recorded(session, temp_home):
+    session.server.set_enola_answers({})
+    readme, notes = session.root / "README.md", session.root / "notes.txt"
+    script, gone = session.root / "run.sh", session.root / "src" / "old.py"
+    # Changed before the command, and left alone by it: not this command's edit.
+    session.replace(readme, "hello", "hello there")
+    (session.root / ".cognee" / "adhoc").mkdir(parents=True)
+
+    def change():
+        notes.write_text("a new file\n", encoding="utf-8")
+        script.write_text("echo ok\n", encoding="utf-8")
+        gone.unlink()
+        (session.root / ".cognee" / "adhoc" / "check.py").write_text("print(1)\n")
+
+    assert session.bash("make build", change) == {}
+    found = {Path(edit["path"]).name: edit for edit in session.edits(temp_home)}
+    assert {name: (e["verdict"], e["reason"]) for name, e in found.items()} == {
+        "notes.txt": ("trivial", "not_code"),
+        "run.sh": ("unknown", "not_indexed"),
+        "old.py": ("unknown", "deleted"),  # who used it cannot be asked any more
+    }
+    assert found["old.py"]["after_hash"] is None
+    # A second command changes the file that was already changed: now it counts.
+    session.bash("make docs", lambda: session.replace(readme, "there", "again"))
+    assert Path(session.edits(temp_home)[-1]["path"]).name == "README.md"
+    # A commit makes every file clean: nothing changed, so nothing is recorded.
+    count = len(session.edits(temp_home))
+    session.bash("git commit -qam more", lambda: git(session.root, "commit", "-qam", "more"))
+    assert len(session.edits(temp_home)) == count
+
+
+def test_a_command_that_only_reads_or_a_reviewers_command_is_not_compared(
+    session, claude, temp_home
+):
+    pending = state_dir(claude, temp_home) / "sessions" / SESSION / "edits-pending"
+    change = lambda: session.replace(session.queue, INFO, DEBUG)  # noqa: E731
+    # git is not started for a read: nothing is kept before it.
+    session.bash("cat app/queue.py", change)
+    session.bash("grep -rn send_batch .", change)
+    reviewer = {
+        "agent_id": "ab11111111111111a",
+        "agent_type": "cognee-memory:cognee-review-behaviour",
+    }
+    session.bash("pytest -q", change, **reviewer)
+    assert session.edits(temp_home) == []
+    assert not pending.exists() or list(pending.iterdir()) == []
+    # With the area off the two hooks do their own work and nothing of this.
+    session.env["COGNEE_CODING_EDITS"] = "false"
+    session.bash(SED, lambda: session.replace(session.queue, DEBUG, INFO))
+    assert session.edits(temp_home) == []
+
+
+def test_the_indexed_checkout_is_looked_up_once_per_folder_and_remembered(
+    session, claude, temp_home, isolated_modules
+):
+    # Looking it up loads the plugin's largest modules: too much before every command.
+    session.server.set_enola_answers({})
+    session.bash("make build", lambda: (session.root / "a.txt").write_text("a\n"))
+    known = state_dir(claude, temp_home) / "sessions" / SESSION / "edits-checkout.json"
+    assert json.loads(known.read_text(encoding="utf-8"))[str(session.root)][0] == str(session.root)
+    # The index of the checkout goes away: the session still has the answer for a while.
+    graph = isolated_modules(claude, "_code_graph")
+    for state in graph.load_repo_states():
+        graph.save_repo_state({**state, "spec_kind": "url"})
+    session.bash("make more", lambda: (session.root / "b.txt").write_text("b\n"))
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["a.txt", "b.txt"]
