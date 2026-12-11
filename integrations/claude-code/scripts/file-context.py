@@ -617,7 +617,7 @@ def main() -> None:
     with quiet_hook_output("file-context"):
         refusal = _read_gate.decide_read({**payload, "tool_name": "Read"})
     if refusal:
-        print(json.dumps(_read_gate.build_refusal_output(refusal)))
+        print(json.dumps(_read_gate.build_hook_output(refusal)))
         return
     if coding_memory_enabled():
         # Coding memory (SDK-1336): no context is added during the work.

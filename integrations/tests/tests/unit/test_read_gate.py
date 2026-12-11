@@ -212,3 +212,129 @@ def test_a_failure_lets_the_read_through(claude, run_hook, repo, temp_home):
         result = run_hook(claude, "read-gate.py", stdin=broken, env=CODING)
         assert result.returncode == 0 and result.stdout.strip() == ""
 
+
+# --- memory on a search, git log or git blame ---------------------------------------
+
+HITS = [
+    {"content": "send_batch retries three times.\nSee the incident of March."},
+    {"text": "The queue is drained before shutdown."},
+]
+HEADER = '## Cognee · memory about "send_batch"'
+
+
+def _search(session, command: str, service_url: str, agent: str = "", **env) -> dict:
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(session.repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    if agent:
+        payload["agent_id"] = agent
+    result = session.run_hook(
+        session.suite, "read-gate.py", stdin=payload, service_url=service_url, env={**CODING, **env}
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout) if result.stdout.strip() else {}
+
+
+def test_a_search_goes_through_with_what_memory_holds_about_its_text(
+    session, claude, mock_server, temp_home
+):
+    mock_server.set_recall_results(HITS)
+    output = _search(session, "grep -rn send_batch .", mock_server.url)
+    assert not _refused(output) and "systemMessage" not in output
+    assert output["hookSpecificOutput"]["additionalContext"] == (
+        f"{HEADER}\n"
+        "- send_batch retries three times. See the incident of March.\n"
+        "- The queue is drained before shutdown."
+    )
+    asked = mock_server.assert_called("POST", "/api/v1/recall", query="send_batch")
+    assert asked["json"]["scope"] == ["graph"]
+
+    # The same text again, however it is searched: nothing more is added or asked.
+    calls = len(mock_server.calls)
+    assert _search(session, "rg send_batch src", mock_server.url) == {}
+    assert len(mock_server.calls) == calls
+    # A subagent has not been given it yet.
+    assert HEADER in str(_search(session, "rg send_batch", mock_server.url, agent=AGENT))
+    [first, *_] = _gate_events(claude, temp_home, "passed")
+    assert first["reason"] == "memory" and first["memory_hits"] == 2
+
+
+def test_git_log_and_blame_ask_memory_about_the_file(session, mock_server):
+    mock_server.set_recall_results(HITS)
+    output = _search(session, "git log --oneline -5 -- queue.py", mock_server.url)
+    assert (
+        '## Cognee · memory about "queue.py"' in output["hookSpecificOutput"]["additionalContext"]
+    )
+    mock_server.assert_called("POST", "/api/v1/recall", query="queue.py")
+    # The same file through git blame is the same question.
+    assert _search(session, "git blame queue.py", mock_server.url) == {}
+    # Nothing to ask about: a log of no file, a text too short to recall by.
+    calls = len(mock_server.calls)
+    assert _search(session, "git log -5", mock_server.url) == {}
+    assert _search(session, "rg ab", mock_server.url) == {}
+    assert len(mock_server.calls) == calls
+
+
+def test_a_search_with_nothing_in_memory_goes_through_silently(session, mock_server):
+    mock_server.set_recall_results([])
+    assert _search(session, "rg send_batch", mock_server.url) == {}
+    calls = len(mock_server.calls)
+    assert _search(session, "rg send_batch", mock_server.url) == {}, "asked once"
+    assert len(mock_server.calls) == calls
+
+
+def test_a_late_answer_adds_nothing_and_is_asked_again_next_time(
+    claude, isolated_modules, monkeypatch, repo, temp_home
+):
+    # The server has 2 s (COGNEE_HOOK_SERVER_WAIT). A late answer is dropped: the
+    # search goes through with nothing added, and the session's first late answer
+    # is one line for the user.
+    import importlib
+    import time
+
+    gate = isolated_modules(claude, "_read_gate")
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    answers = iter([0.5, 0.0])
+
+    def recall(query, **kwargs):
+        time.sleep(next(answers))
+        return HITS
+
+    monkeypatch.setattr(common, "recall_via_http", recall)
+    payload = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "rg send_batch"},
+    }
+    late = gate.decide_read(payload)
+    assert late == gate.Addition(
+        line="Cognee · Cognee memory did not answer in 0.05 s; this search went through unchanged"
+    )
+    assert gate.build_hook_output(late) == {"systemMessage": late.line}
+    # Nothing was marked as given, so the next search asks again and gets its memory.
+    assert gate.decide_read(payload).context.startswith(HEADER)
+
+
+def test_a_server_that_cannot_be_reached_costs_the_search_nothing(
+    session, claude, closed_port_url, mock_server, temp_home
+):
+    # The search goes through, Claude gets no error text, and the hook exits cleanly.
+    assert _search(session, "rg send_batch", closed_port_url) == {}
+    assert len(_gate_events(claude, temp_home, "failed")) == 1
+    # Nothing was marked as given: once the server answers, the search gets its memory.
+    mock_server.set_recall_results(HITS)
+    assert HEADER in str(_search(session, "rg send_batch", mock_server.url))
+
+
+def test_the_switch_also_turns_the_memory_off(session, mock_server):
+    mock_server.set_recall_results(HITS)
+    off = _search(session, "rg send_batch", mock_server.url, COGNEE_CODING_READS="false")
+    assert off == {} and mock_server.calls == []

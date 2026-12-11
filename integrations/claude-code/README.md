@@ -597,7 +597,7 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
 | `PreToolUse` (`Read`) | [repeated reads](#repeated-reads): a read of unchanged content this context already read is refused once. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
-| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [repeated reads](#repeated-reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a read (Claude Code waits for it); every other command goes through untouched |
+| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [repeated reads](#repeated-reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a read, and adds what memory holds to a text search, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read`, and each Bash command that reads one file, returned (Claude Code waits for it) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
@@ -1007,8 +1007,18 @@ changes. The user sees one line, `Cognee · skipped a repeated read of queue.py
 its line is shown the next time the main conversation ends a turn. Any failure lets the
 read through.
 
+**Memory on a search.** A text search (`grep`, `rg`, the `Grep` tool), `git log -- <file>`
+and `git blame <file>` go through as they are. The first time a context asks about a
+text or a file, Claude also gets up to three things memory holds about it, under
+`## Cognee · memory about "<text>"`. Memory has 2 seconds to answer
+(`COGNEE_HOOK_SERVER_WAIT`); a late answer adds nothing, and the first one in a session
+shows one line. Nothing is added, and nothing is shown, when memory holds nothing. A
+search that only counts or lists files (`-c`, `-l`), or that is one step of a longer
+command, is left alone.
+
 `COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
-memory. Each refusal is logged as `read.refused` (see `EVENTS.md`).
+memory. Each refusal is logged as `read.refused`, and each search that was looked up as
+`read.passed` (see `EVENTS.md`).
 
 ## Forget (delete) behavior
 

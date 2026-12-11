@@ -1,27 +1,39 @@
 """What happens to one read before it runs (SDK-2025).
 
-``decide_read`` takes the payload of a PreToolUse hook and returns a ``Refusal``, or
-None when the call goes through. It refuses one case so far: a read of content this
-context has already read and that has not changed since, which is a whole file of
-``MIN_REPEAT_BYTES`` or more, or a range of lines inside the lines already read.
+``decide_read`` takes the payload of a PreToolUse hook and returns what the hook does
+about the call, or None when the call goes through untouched:
 
-A refusal happens once: the same read sent again goes through, and so does every
-later one while the file stays as it is (``_claim_refusal``). The record of what a
-context has read is ``_context_record``, kept apart for the main conversation and
-each subagent. ``COGNEE_CODING_READS=false`` turns the area off. Any failure lets the
-read through and only reaches hook.log.
+- a ``Refusal`` for a read of content this context has already read and that has not
+  changed since: a whole file of ``MIN_REPEAT_BYTES`` or more, or a range of lines
+  inside the lines already read;
+- an ``Addition`` for a text search, ``git log`` or ``git blame``: the call goes
+  through, and Claude also gets what memory holds about that text or file. The
+  server has ``_server_wait``'s 2 s for it; a late answer adds nothing.
+
+Each happens once per context: the same read sent again goes through, and so does
+every later one while the file stays as it is (``_claim_refusal``); memory about a
+text is added the first time it is searched. The record of what a context has read
+and been given is ``_context_record``, kept apart for the main conversation and each
+subagent. ``COGNEE_CODING_READS=false`` turns the area off. Any failure lets the call
+through and only reaches hook.log.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import NamedTuple
 
-from _read_intent import FileRead, classify_read_intent
+from _read_intent import FileRead, History, Search, classify_read_intent
 
 #: A repeated read of a whole file is refused from this size on.
 MIN_REPEAT_BYTES = 4 * 1024
+#: A shorter search text says too little to recall anything by.
+MIN_MEMORY_QUERY = 3
+#: How much memory one search or history lookup adds: hits, and characters of each.
+MEMORY_HITS = 3
+MEMORY_HIT_CHARS = 400
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
@@ -30,6 +42,13 @@ class Refusal(NamedTuple):
     """``reason`` is the text for Claude; ``line`` the one for the user, ``""`` if not shown."""
 
     reason: str
+    line: str = ""
+
+
+class Addition(NamedTuple):
+    """The call goes through: ``context`` is added for Claude, ``line`` shown to the user."""
+
+    context: str = ""
     line: str = ""
 
 
@@ -97,8 +116,100 @@ def _decide_file_read(intent: FileRead, payload: dict, session_id: str):
     return Refusal(reason, shown)
 
 
+def _memory_query(intent, cwd: str) -> str:
+    """What to ask memory about: the search text, or the file's path under ``cwd``."""
+    if isinstance(intent, Search):
+        return intent.pattern.strip()
+    if not intent.path:
+        return ""
+    try:
+        return Path(os.path.relpath(intent.path, cwd or os.getcwd())).as_posix()
+    except ValueError:  # another drive on Windows
+        return Path(intent.path).name
+
+
+def _format_memory(query: str, results) -> str:
+    import _messages
+
+    hits = []
+    for entry in results or []:
+        text = entry.get("content") or entry.get("text") if isinstance(entry, dict) else ""
+        text = " ".join(str(text or "").split())
+        if text:
+            hits.append("- " + text[:MEMORY_HIT_CHARS])
+        if len(hits) == MEMORY_HITS:
+            break
+    if not hits:
+        return ""
+    return "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *hits])
+
+
+def _decide_memory(intent, payload: dict, session_id: str):
+    """Rule 5: what memory holds about a search text or a file, the first time it is asked."""
+    query = _memory_query(intent, str(payload.get("cwd") or ""))
+    if len(query) < MIN_MEMORY_QUERY:
+        return None
+    import _context_record as record
+
+    agent_id = str(payload.get("agent_id") or "")
+    context = record.context_name(agent_id)
+    key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
+    if record.was_target_handled(session_id, context, key):
+        return None
+    import _server_wait
+    from _plugin_common import (
+        DEFINITIVE_FAILURE_STATES,
+        load_resolved,
+        read_connection_state,
+        recall_via_http,
+        resolve_session_key_from_payload,
+        set_session_key,
+    )
+
+    tool = str(payload.get("tool_name") or "")
+    if str(read_connection_state().get("state") or "") in DEFINITIVE_FAILURE_STATES:
+        _log("passed", reason="server_down", tool=tool)
+        return None
+    session_key, _source = resolve_session_key_from_payload(payload)
+    if session_key:
+        set_session_key(session_key)
+    resolved = load_resolved(session_key, identity=False)
+    dataset = str(resolved.get("dataset") or "")
+    if not dataset:
+        _log("passed", reason="no_dataset", tool=tool)
+        return None
+
+    def request():
+        return recall_via_http(
+            query,
+            session_id=str(resolved.get("session_id") or ""),
+            top_k=MEMORY_HITS,
+            scope=["graph"],
+            search_type="HYBRID_COMPLETION",
+            dataset=dataset,
+            dataset_ids=list(resolved.get("dataset_ids") or []),
+            timeout=_server_wait.wait_seconds(),
+        )
+
+    answer = _server_wait.read_within_limit(
+        request,
+        session_id=session_id,
+        prompt_id=str(payload.get("prompt_id") or ""),
+        agent_id=agent_id,
+        waited_for="Cognee memory",
+        instead="this search went through unchanged",
+    )
+    if answer.late:
+        _log("passed", reason="late", tool=tool)
+        return Addition(line=answer.line) if answer.line else None
+    record.record_handled_target(session_id, context, key)
+    added = _format_memory(query, answer.value)
+    _log("passed", reason="memory", tool=tool, memory_hits=added.count("\n- ") if added else 0)
+    return Addition(context=added) if added else None
+
+
 def decide_read(payload: dict):
-    """The ``Refusal`` of this tool call, or None when it goes through."""
+    """What the hook does about this tool call (see the module docstring), or None."""
     try:
         session_id = str(payload.get("session_id") or "")
         intent = classify_read_intent(
@@ -114,22 +225,27 @@ def decide_read(payload: dict):
             return None
         if isinstance(intent, FileRead):
             return _decide_file_read(intent, payload, session_id)
+        if isinstance(intent, (Search, History)):
+            return _decide_memory(intent, payload, session_id)
         return None
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
         return None
 
 
-def build_refusal_output(refusal: Refusal) -> dict:
-    """The PreToolUse output that refuses the call: the reason for Claude, the line for the user."""
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
+def build_hook_output(decision) -> dict:
+    """The PreToolUse output for a ``Refusal`` or an ``Addition``."""
+    if isinstance(decision, Refusal):
+        specific = {
             "permissionDecision": "deny",
-            "permissionDecisionReason": refusal.reason,
+            "permissionDecisionReason": decision.reason,
         }
-    }
-    if refusal.line:
+    else:
+        specific = {"additionalContext": decision.context} if decision.context else {}
+    output = {}
+    if specific:
+        output["hookSpecificOutput"] = {"hookEventName": "PreToolUse", **specific}
+    if decision.line:
         # Claude Code shows only a top-level systemMessage.
-        output["systemMessage"] = refusal.line
+        output["systemMessage"] = decision.line
     return output

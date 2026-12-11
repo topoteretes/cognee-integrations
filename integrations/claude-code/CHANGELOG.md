@@ -13,6 +13,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A search gets what memory holds about its text (SDK-2025).** A text search (`grep`,
+  `rg`, the `Grep` tool), `git log -- <file>` and `git blame <file>` go through as they
+  are, and the first time a context asks about a text or a file, Claude also gets up to
+  three things memory holds about it. Memory has 2 seconds (`COGNEE_HOOK_SERVER_WAIT`);
+  a late answer adds nothing. With and without coding memory;
+  `COGNEE_CODING_READS=false` turns it off.
 - **A line from a subagent in the background is shown (SDK-2025).** A Cognee line sent
   from inside a subagent waited for the end of its turn. A subagent in the background
   runs on after that turn has ended, so its line was never shown. Such lines are now

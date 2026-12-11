@@ -527,7 +527,12 @@ not a read.
 content the context already read), `tool`, `target` (the file's path) and `lines` (`the
 whole file`, or `lines 10 to 20`).
 
-`read.passed`: a read that a rule matched went through. Its `detail`: `reason`
-(`handled_before`: it was refused once already for this content), `tool` and `target`.
+`read.passed`: a read that a rule matched went through. Its `detail`: `tool` and `reason`:
+
+- `handled_before`: it was refused once already for this content (with `target`);
+- `memory`: a search, `git log` or `git blame` was looked up in memory, with
+  `memory_hits`, the number of things added for Claude (0 when memory held nothing);
+- `late`: memory did not answer within the limit (see `server.late`);
+- `server_down`, `no_dataset`: memory was not asked.
 
 `read.failed`: the decision failed and the read went through, with `error`.
