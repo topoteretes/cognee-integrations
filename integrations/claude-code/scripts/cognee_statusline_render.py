@@ -879,6 +879,24 @@ def _code_index(session_id: str) -> str:
     return _CODE_INDEX_LABELS.get(status, "")
 
 
+def _review(session_id: str) -> str:
+    """Which reviewer is working and which has returned, while a review runs (SDK-2028).
+
+    ``review: behaviour working, cross-system returned``, read from the session's
+    review record; "" when no review is running.
+    """
+    if not _path_safe(session_id) or session_id in {".", ".."}:
+        return ""
+    if not (_SESSIONS_DIR / session_id / "review.json").is_file():
+        return ""
+    try:
+        from _review import status
+
+        return status(session_id)
+    except Exception:
+        return ""
+
+
 def _icon() -> str:
     """An optional brain in front of the name (``COGNEE_STATUSLINE_ICON=brain``).
 
@@ -1244,6 +1262,9 @@ def _tetris_line(session_id: str, *, now: float | None = None) -> str:
     # chat (SDK-2022). Dropped before the activity when the line runs short.
     index = _code_index(session_id)
     index = f" · {index}" if index else ""
+    # A running review, with the code index: dropped with it when the line runs short.
+    review = _review(session_id)
+    index += f" · {review}" if review else ""
     # No counters: the activity segment says what the last recall did. (The
     # classic line keeps its own.)
     credits, update = _credits_segment(), _update_segment()
@@ -1323,8 +1344,9 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
     dataset = _active_dataset(session_id)
     mode = _active_mode()
     code_index = _code_index(session_id)
+    review = _review(session_id)
     line = f"cognee · {dataset} · {mode}"
-    for segment in (code_index, credits, activity.get("text", ""), update):
+    for segment in (code_index, review, credits, activity.get("text", ""), update):
         if segment:
             line += f" · {segment}"
     return {
@@ -1337,6 +1359,7 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
         "recall": "auto" if _recall_auto(session_id) else "pinned",
         "mode": mode,
         "code_index": code_index,
+        "review": review,
         "credits": credits,
         "credits_exhausted": credits_exhausted,
         "billing_url": billing_url,

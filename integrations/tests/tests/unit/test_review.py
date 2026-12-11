@@ -667,6 +667,23 @@ def test_a_reviewer_started_by_hand_has_no_limit_and_still_writes_only_check_scr
 # -- The status row and the learning signal ----------------------------------------------------
 
 
+def test_the_status_row_says_which_reviewer_is_working_and_which_has_returned(turn, statusline):
+    assert statusline._review(SESSION) == ""
+    held(turn)
+    assert statusline._review(SESSION) == "review: behaviour not started, cross-system not started"
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+    assert statusline._review(SESSION) == "review: behaviour working, cross-system returned"
+    assert statusline._snapshot(SESSION, True)["review"] == (
+        "review: behaviour working, cross-system returned"
+    )
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    turn.stop(active=True)
+    assert statusline._review(SESSION) == ""
+    assert statusline._snapshot(SESSION, True)["review"] == ""
+
+
 def test_a_proved_problem_is_a_signal_for_a_learning_run(turn, review):
     held(turn)
     assert review.learning_signal(SESSION, PROMPT) is None

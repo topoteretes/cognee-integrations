@@ -1309,6 +1309,33 @@ test('the row says whether the code index is on, and drops it when the row is to
   await ui.unmount()
 })
 
+test('the row says which reviewer is working and which has returned, while a review runs', async ($, on) => {
+  const calls: Call[] = []
+  let review = 'review: behaviour working, cross-system returned'
+  wire(on, calls, {
+    'cognee_statusline_render.py': () => ok(JSON.stringify({ ...SNAPSHOT, code_index: 'code index on', review })),
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+
+  let ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: / · review: behaviour working, cross-system returned$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: / · code index on$/ })).toBeDefined()
+  await ui.unmount()
+
+  // Too narrow for everything: the review goes with the code index.
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND, props: { ...BAND.props, bodyColumns: 30 } })
+  expect(await ui.find({ type: 'Text', text: /review:/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^cognee$/ })).toBeDefined()
+  await ui.unmount()
+
+  review = ''
+  await $.prompt.submit({ text: 'the review is over' })
+  ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /review:/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('out of credits, the row links to billing where the text line prints the URL', async ($, on) => {
   const calls: Call[] = []
   wire(on, calls, {
