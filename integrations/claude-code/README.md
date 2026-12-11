@@ -677,6 +677,9 @@ that no review ran (`review.result`, outcome `no_review`). While a review runs, 
 says which reviewer is working and which has returned
 (`review: behaviour working, cross-system returned`). The proved problems are stored with the
 turn (`sessions/<id>/review.json`) and in `hook.log` (`review.problem`, with secrets masked).
+A turn in which a reviewer proved a problem also starts a learning run when it ends, like a
+command that failed and then passed
+(`Cognee · learning from this turn (a review proved a problem)`).
 
 The review is off with `COGNEE_CODING_REVIEW=false`, with Cognee Cloud, and in a checkout that
 is not indexed from this disk. It builds on the plugin's record of the turn's edits and their

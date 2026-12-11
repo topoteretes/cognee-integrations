@@ -549,9 +549,11 @@ these records. It is in the `turn.line` record of the line that showed it (see
   or `agent-<id>`).
 - `coding.lessons_used`: the lessons a turn cited, at its end; `lessons` and `sent` (whether
   the server took every use).
-- `coding.learning_signal`: a turn held a signal; `signal` (`command_fixed` or
-  `change_reached`), `program` (the command's program, for `command_fixed`), `changed` and
-  `user` (the file names, for `change_reached`), and `log_only`.
+- `coding.learning_signal`: a turn held a signal; `signal` (`command_fixed`,
+  `change_reached` or `review_problem`), `program` (the command's program, for
+  `command_fixed`), `changed` and `user` (the file names, for `change_reached`), `reviewer`
+  and `problems` (the first reviewer that proved a problem and how many were proved, for
+  `review_problem`), and `log_only`.
 - `coding.learning_skipped`: a signal started no run; `reason` (`busy`: a run of the project
   holds the lock; `gap`: the project ran one less than `COGNEE_LEARNING_GAP` ago) and the
   signal's fields.

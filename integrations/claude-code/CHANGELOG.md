@@ -100,7 +100,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and one for its result, the status row says which reviewer is working, and
   `hook.log` gets `review.*` events (`EVENTS.md`). Off with `COGNEE_CODING_REVIEW=false`,
   with Cognee Cloud and in a checkout that is not indexed; it needs the record of the
-  turn's edits and verdicts (SDK-2026), and does nothing in a plugin without it.
+  turn's edits and verdicts (SDK-2026), and does nothing in a plugin without it. A problem
+  a reviewer proved is a signal for a learning run, like a fixed command
+  (`Cognee · learning from this turn (a review proved a problem)`), and the inspector
+  shows each reviewer's run as one row with its problems first.
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they

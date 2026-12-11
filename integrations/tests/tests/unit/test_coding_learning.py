@@ -184,6 +184,39 @@ def test_another_project_has_its_own_gap_and_a_running_run_is_busy(learning, mon
     assert learning.claim("github.com/acme/shop") == ""
 
 
+def test_a_problem_a_reviewer_proved_is_a_signal(suite, learning, temp_home, monkeypatch):
+    """SDK-2028: the review keeps what its reviewers returned, per turn."""
+    import _review
+
+    proved = {
+        "signal": "review_problem",
+        "reason": "a review proved a problem",
+        "reviewer": "behaviour",
+        "problems": 2,
+    }
+    asked = []
+    monkeypatch.setattr(
+        _review,
+        "learning_signal",
+        lambda session, prompt: asked.append((session, prompt)) or proved,
+    )
+    assert learning.review_problem(SESSION, PROMPT) == proved
+    spawned: list = []
+    line = _end(learning, [], spawned)
+
+    assert line == "Cognee · learning from this turn (a review proved a problem)"
+    assert spawned == [PROMPT] and asked[-1] == (SESSION, PROMPT)
+    signal = [d for e, d in hook_events(suite, temp_home) if e == "coding_learning_signal"][-1]
+    assert (signal["signal"], signal["reviewer"], signal["problems"]) == (
+        "review_problem",
+        "behaviour",
+        2,
+    )
+    # A fixed command comes first: it is read from the turn itself.
+    monkeypatch.setattr(_review, "learning_signal", lambda session, prompt: None)
+    assert learning.review_problem(SESSION, PROMPT) is None
+
+
 def test_a_turn_without_a_signal_starts_nothing_and_logs_nothing(suite, learning, temp_home):
     spawned: list = []
     assert _end(learning, [bash("pytest"), bash("ls")], spawned) == ""

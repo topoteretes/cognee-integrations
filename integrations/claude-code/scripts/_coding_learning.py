@@ -1,7 +1,7 @@
 """When a turn is worth learning from before the session ends (SDK-2027).
 
 A learning run (the server's ``improve``) normally waits for the end of the
-session. At the end of a turn, two signals in the turn's tool calls start one
+session. At the end of a turn, three signals start one
 in the background, with no model involved:
 
 * **A command was fixed** (``command_fixed``): a command failed, and a later run
@@ -11,6 +11,8 @@ in the background, with no model involved:
 * **A change reached a file that uses it** (``change_reached``): Claude edited a
   file and also a file that imports it. Tests are left out: a test changes with
   the code it tests in most turns.
+* **A review proved a problem** (``review_problem``): a reviewer of the whole
+  change (``_review``, SDK-2028) showed a problem with a test in this turn.
 
 ``signal`` finds the first of them. ``claim`` allows one run per project at a
 time and one per ``gap_seconds()`` (10 minutes, ``COGNEE_LEARNING_GAP``), in
@@ -232,6 +234,23 @@ def signal(calls: list) -> dict | None:
     return command_fixed(calls) or change_reached(calls)
 
 
+# -- Signal 3: a reviewer of the whole change proved a problem -------------------------------
+
+
+def review_problem(session_id: str, prompt_id: str) -> dict | None:
+    """A reviewer proved a problem with a test in this turn (``_review``, SDK-2028).
+
+    Not read from the turn's calls: the review keeps what its reviewers returned.
+    """
+    try:
+        import _review
+
+        return _review.learning_signal(session_id, prompt_id)
+    except Exception as exc:
+        hook_log("coding_learning_failed", {"step": "review_problem", "error": str(exc)[:200]})
+        return None
+
+
 # -- One run per project at a time, and one per gap ------------------------------------------
 
 
@@ -397,7 +416,7 @@ def end_of_turn(session_id: str, prompt_id: str, turn: dict, cwd: str, spawn) ->
     if not session_id or not _coding_lessons.enabled() or switched_off():
         return ""
     try:
-        found = signal(turn.get("calls") or [])
+        found = signal(turn.get("calls") or []) or review_problem(session_id, prompt_id)
         if not found:
             return ""
         evidence = {key: value for key, value in found.items() if key != "reason"}

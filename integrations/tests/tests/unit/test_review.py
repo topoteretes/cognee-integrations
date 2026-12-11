@@ -24,7 +24,8 @@ from utils.suites import state_dir
 SESSION, PROMPT = "session-review-1", "prompt-0001"
 BEHAVIOUR, CROSS, SECURITY = "ab11111111111111a", "ab22222222222222b", "ab33333333333333c"
 FOUNDATION = Path(__file__).resolve().parents[2] / "fixtures" / "review_foundation"
-CODING = {"COGNEE_CODING_MEMORY": "true"}
+# Learning runs are off here: a turn in which a reviewer proved a problem would start one.
+CODING = {"COGNEE_CODING_MEMORY": "true", "COGNEE_LEARNING_SIGNALS": "off"}
 #: An environment entry of the tests: run the hook as the plugin alone, without SDK-2026a.
 NO_FOUNDATION = "REVIEW_TEST_NO_FOUNDATION"
 LOCAL = "http://localhost:8011"
@@ -441,6 +442,24 @@ def test_two_problems_show_one_line_with_the_count_and_the_first_problem(turn):
     # Never held a second time, and the result is shown once.
     assert turn.stop(active=True) == {}
     assert turn.stop() == {}
+
+
+def test_a_proved_problem_is_the_turns_learning_signal_when_the_review_ends(turn):
+    """The Stop after the hold is the turn's real end: the learning step of SDK-2027
+    runs there, although that Stop follows a hook's "continue"."""
+    held(turn)
+    assert turn.events("coding_learning_signal") == [], "a held turn is not over"
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("retries stop after the first failure", "problem"))
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+
+    output = turn.stop(active=True, env={"COGNEE_LEARNING_SIGNALS": "log"})
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    assert turn.events("coding_learning_signal") == [
+        {"signal": "review_problem", "reviewer": "behaviour", "problems": 1, "log_only": True}
+    ]
 
 
 def test_a_review_without_problems_passes(turn):
