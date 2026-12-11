@@ -1599,12 +1599,12 @@ export const register: Register = (on, options) => {
             autoFocus: true,
             onSubmit: (value: string) => {
               if (isReservedName(value)) {
-                $.ui.toast(cogneeLine(['"auto" is reserved for auto recall'], 'pick another name'))
+                $.ui.toast('✕ ' + cogneeLine(['"auto" is reserved for auto recall'], 'pick another name'))
                 return
               }
               // `switch-dataset.py pin` pins recall instead of creating "pin".
               if (value.trim().toLowerCase() === 'pin') {
-                $.ui.toast(cogneeLine(['"pin" restricts recall to the active dataset'], 'pick another name'))
+                $.ui.toast('✕ ' + cogneeLine(['"pin" restricts recall to the active dataset'], 'pick another name'))
                 return
               }
               namingDataset = false

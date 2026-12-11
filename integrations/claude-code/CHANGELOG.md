@@ -74,7 +74,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   tools, the answers of `/cognee-tour` and `/cognee-dataset`) and the headers of the
   text it adds for Claude come from `_messages.py` and read `Cognee · <what happened>
   (<reason>)`, e.g. `Cognee · connected · mode: local · dataset: agent_sessions ·
-  session: …`. What each line says is unchanged. Claude is asked to credit memory with `> Cognee · …`; answers with the older
+  session: …`. Two things change with the wording. The blocks of text added for Claude
+  are now headed `## Cognee · memory` and `## Cognee · memory: <kind>`, where they were
+  delimited by `=== Cognee memory ===`. And Claude is asked to credit memory with `> Cognee · …`; answers with the older
   `> Cognee memory: …` still count and are still drawn under the answer. The `>` is
   part of the new credit line: an answer that ends with another `Cognee · …` line is
   not counted as crediting memory. A dataset switch that failed is marked with `✕`

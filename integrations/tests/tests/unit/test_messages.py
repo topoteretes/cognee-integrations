@@ -46,8 +46,6 @@ def test_a_quote_stays_on_one_line_and_is_cut_at_the_width(messages):
 OWN_LABEL = re.compile(r"^(?:Cognee(?! ·)[ \w]*[:;]|cognee-plugin:)")
 # Texts that keep their form for now, each with the reason. Add nothing here without one.
 KEPT = (
-    # The question about check scripts moves with the first check script (SDK-2022 review, M6).
-    "Cognee check scripts:",
     # Cloud mode's two start lines: not converted yet.
     "Cognee cloud memory ready;",
     "Cognee cloud memory connecting in the background;",

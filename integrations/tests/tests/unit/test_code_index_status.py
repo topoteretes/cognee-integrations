@@ -180,6 +180,27 @@ def test_the_confirm_command_settles_a_run_the_server_finished(cg, repo, monkeyp
     assert cg.code_index_status(base) == "on"
 
 
+def test_in_coding_memory_a_checkout_without_an_index_has_no_word(
+    claude, cg, repo, hook_module, isolated_modules, monkeypatch, temp_home
+):
+    # Nothing offers to index a repository there and no hook reads the index, so
+    # "not indexed" would name a state the user cannot change in that mode.
+    start = hook_module(claude, "session-start.py")
+    monkeypatch.delenv("COGNEE_BASE_URL", raising=False)
+    monkeypatch.delenv("COGNEE_LOCAL_API_URL", raising=False)
+    start._record_code_index({"session_id": SESSION, "cwd": str(repo)}, coding=True)
+    sl = isolated_modules(claude, "cognee_statusline_render")
+    assert sl._code_index(SESSION) == ""
+    cg.decline_repo(str(repo), service_url=LOCAL)
+    assert sl._code_index(SESSION) == "", "nor is it 'off' after a never"
+
+    # A checkout that has an index, or a run in progress, keeps its word.
+    _indexed(cg, repo, first=True, since=time.time())
+    assert sl._code_index(SESSION) == "indexing repository"
+    _indexed(cg, repo)
+    assert sl._code_index(SESSION) == "code index on"
+
+
 def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
     claude, cg, repo, hook_module, monkeypatch
 ):

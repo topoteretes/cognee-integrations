@@ -867,13 +867,14 @@ test('"auto" is reserved: a dataset so named is not offered, and the namer refus
   calls.length = 0
   await $.ui.input({ plugin: PLUGIN, key: 'newDataset', text: ' AUTO ' })
   expect(argvOf(calls, 'switch-dataset.py')).toBeUndefined()
-  expect(toasts.some(t => t.includes('"auto" is reserved'))).toBe(true)
+  // A name that was refused is marked, like every notice of something that did not happen.
+  expect(toasts.some(t => t.startsWith('✕ Cognee · "auto" is reserved'))).toBe(true)
   // The field stays open for another name.
   expect(await ui.find({ type: 'Input', key: 'newDataset' })).toBeDefined()
   // "pin" is the script's pin action: as a new name it would pin, not create.
   await $.ui.input({ plugin: PLUGIN, key: 'newDataset', text: 'Pin' })
   expect(argvOf(calls, 'switch-dataset.py')).toBeUndefined()
-  expect(toasts.some(t => t.includes('"pin" restricts recall'))).toBe(true)
+  expect(toasts.some(t => t.startsWith('✕ Cognee · "pin" restricts recall'))).toBe(true)
   expect(await ui.find({ type: 'Input', key: 'newDataset' })).toBeDefined()
   await ui.unmount()
 })

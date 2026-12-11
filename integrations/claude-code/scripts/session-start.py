@@ -3354,12 +3354,17 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
     return result
 
 
-def _record_code_index(payload: dict | None) -> None:
+def _record_code_index(payload: dict | None, coding: bool = False) -> None:
     """Note which checkout this session is in, for the status line (SDK-2022).
 
     ``sessions/<id>/code-index.json`` holds what ``_code_graph.code_index_base``
     finds; the status line works out from it, and from the local index state,
     whether the code index is on, off, building or refreshing.
+
+    In coding memory (``coding``) nothing offers to index a repository and no hook
+    reads the index, so "not indexed" and "off" would name a state the user cannot
+    change there: the note then holds no word for a checkout without an index. A
+    checkout that has one, or a run in progress, keeps its word.
     """
     session_id = str((payload or {}).get("session_id") or "")
     if not session_id:
@@ -3370,6 +3375,8 @@ def _record_code_index(payload: dict | None) -> None:
 
         cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
         base = code_index_base(cwd, service_url=_normalize_service_url(_local_api_url()))
+        if coding and base:
+            base["status"] = ""
         atomic_json(session_dir(session_id) / "code-index.json", base)
     except Exception as exc:
         hook_log("code_index_status_failed", {"error": str(exc)[:200]})
@@ -3513,7 +3520,7 @@ def main():
     else:
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
-    _record_code_index(payload)
+    _record_code_index(payload, coding)
     output = _apply_telemetry_notice(output)
     print(json.dumps(output or {}))
     _send_session_started(payload)
