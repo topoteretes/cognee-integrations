@@ -10,6 +10,27 @@ Code only offers an update when that string changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **The plugin updates itself (installs from the `cognee` marketplace).** When a newer
+  version is published, session start runs `claude plugin marketplace update cognee` and
+  `claude plugin update` in the background for the install that is running (in its
+  scope, from its project folder for a project or local install) and says so in one
+  line; the new version runs from the next Claude Code start, and the start after the
+  update reports how it went. A failure is retried after a day. Not after a
+  compaction, and not in headless runs. `COGNEE_AUTO_UPDATE=false` turns it off and
+  brings back the one-time "update available" message. New script
+  `scripts/cognee-auto-update.py`; new `hook:auto_update_*` events in `EVENTS.md`.
+
+### Changed
+- **Installs from another marketplace are no longer told about our versions.** The update
+  check compared every install with this repo's `main`, so an install from Anthropic's
+  plugin directory, which serves its own reviewed version, was shown versions it could not
+  get. Those installs are now left to Claude Code, which updates them.
+- **The update message reaches the terminal.** It was written only into
+  `hookSpecificOutput`, which Claude Code does not show.
+
 ## [1.8.16]
 
 ### Changed

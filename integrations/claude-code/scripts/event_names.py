@@ -5,6 +5,13 @@ from __future__ import annotations
 import os
 
 EVENT_NAMES = {
+    "hook:auto_update_done": "update.auto_done",
+    "hook:auto_update_failed": "update.auto_failed",
+    "hook:auto_update_read_failed": "update.auto_read_failed",
+    "hook:auto_update_skipped": "update.auto_skipped",
+    "hook:auto_update_spawn_failed": "update.auto_spawn_failed",
+    "hook:auto_update_spawned": "update.auto_spawned",
+    "hook:auto_update_started": "update.auto_started",
     "hook:context_lookup_machine_prompt_skipped": "recall.lookup_machine_prompt_skipped",
     "hook:auto_memory_setup_failed": "cloud.auto_memory_setup_failed",
     "hook:injection_ledger_failed": "cloud.injection_ledger_failed",

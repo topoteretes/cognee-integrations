@@ -1546,13 +1546,15 @@ reinstall of the same version reuses the cached copy.
 `/plugin update` reports "already at the latest version" when your installed
 version matches the published one.
 
-**Automatic updates (recommended):** Claude Code can refresh marketplaces and
-update installed plugins in the background after startup, then prompt you to run
-`/reload-plugins`. Auto-update is **enabled by default only for official
-Anthropic marketplaces** — for the third-party `cognee` marketplace you must opt
-in via Claude Code's per-marketplace auto-update setting (see the "Configure
-auto-updates" section of the Claude Code plugin docs). With it on, new releases
-land without any manual `/plugin update`.
+**Automatic updates:** the plugin updates an install from the `cognee` marketplace
+itself, at session start (see [Automatic updates and
+notifications](#automatic-updates-and-notifications)). Claude Code also has its own
+auto-update, which can refresh marketplaces and update installed plugins in the
+background after startup, then prompt you to run `/reload-plugins`. It is
+**enabled by default only for official Anthropic marketplaces**, which covers
+installs from the plugin directory; for the `cognee` marketplace you can opt in via
+Claude Code's per-marketplace auto-update setting (see the "Configure auto-updates"
+section of the Claude Code plugin docs) instead of the plugin's own.
 
 **If updates still don't appear**, re-add the marketplace source and reinstall:
 
@@ -1563,25 +1565,40 @@ land without any manual `/plugin update`.
 /plugin install cognee-memory@cognee
 ```
 
-### Update notifications
+### Automatic updates and notifications
 
-When a newer version is published, the plugin surfaces it automatically — no
-configuration needed to receive them:
+Installs from the `cognee` marketplace update themselves; no configuration needed:
 
+- **SessionStart:** when a newer version is published, the plugin runs
+  `claude plugin marketplace update cognee` and `claude plugin update
+  cognee-memory@cognee` in the background (for a project or local install, with its
+  `--scope`, from its project folder), and says so in one line. The session doesn't
+  wait, and keeps running the version it started with; the new one runs from the next
+  Claude Code start. The next start reports how it went, once. A failed update is tried
+  again after a day, and the report names the `/plugin update` command to run by hand.
 - **Status line:** an amber `⬆ Cognee update available <installed>→<latest>`
-  segment appears, and disappears once you update.
-- **SessionStart:** a one-time message per new version, e.g. *"Cognee update
-  available 1.0.0 → 1.1.0 — run `/plugin update cognee-memory@cognee`."* (the id
-  names whichever marketplace you installed from, e.g. `@anthropic-plugin-directory`)
+  segment shows while an update is pending, and disappears once it's installed.
 
-A background check in the idle watcher runs **at most once per day** and fetches a
+Installs from another marketplace, such as Anthropic's plugin directory, are left
+alone: that marketplace serves its own reviewed version, and Claude Code updates it.
+Nothing is updated after a compaction or in a run with nobody to see the line (SDK,
+GitHub Action).
+
+With `COGNEE_AUTO_UPDATE=false` in `~/.cognee/.env`, the plugin instead shows a
+one-time message per new version, e.g. *"Cognee update available 1.0.0 → 1.1.0 —
+run `/plugin update cognee-memory@cognee`."*
+
+A background check in the idle watcher runs **at most once an hour** and fetches a
 single public file — the marketplace manifest on the tracked git ref, via
 `raw.githubusercontent.com` — to read the published version. It sends no data and
 no telemetry, uses a conditional (ETag) request, fails silently when offline, and
-skips local-path (dev) installs. Turn it off with `COGNEE_UPDATE_CHECK=false`.
+skips local-path (dev) installs. Turn it off with `COGNEE_UPDATE_CHECK=false`, which
+also stops automatic updates. In cloud mode the idle watcher doesn't run, so neither
+does the check.
 
 | Env var | Default | Effect |
 |---|---|---|
+| `COGNEE_AUTO_UPDATE` | `true` | Install a newer version in the background at session start; `false` shows a one-time message instead |
 | `COGNEE_UPDATE_CHECK` | `true` | Background "update available" check + status-line/SessionStart nudges |
 | `COGNEE_UPDATE_CHECK_INTERVAL` | `3600` | Minimum seconds between checks |
 

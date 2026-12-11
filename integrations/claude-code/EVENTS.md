@@ -6,6 +6,13 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 
 | Logger and legacy name | Canonical name |
 |---|---|
+| `hook:auto_update_done` | `update.auto_done` |
+| `hook:auto_update_failed` | `update.auto_failed` |
+| `hook:auto_update_read_failed` | `update.auto_read_failed` |
+| `hook:auto_update_skipped` | `update.auto_skipped` |
+| `hook:auto_update_spawn_failed` | `update.auto_spawn_failed` |
+| `hook:auto_update_spawned` | `update.auto_spawned` |
+| `hook:auto_update_started` | `update.auto_started` |
 | `hook:context_lookup_machine_prompt_skipped` | `recall.lookup_machine_prompt_skipped` |
 | `claude-observer:completion` | `observer.completion` |
 | `claude-observer:completion_failed` | `observer.completion_failed` |
