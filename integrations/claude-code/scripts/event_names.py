@@ -443,6 +443,7 @@ EVENT_NAMES = {
     "_edits:classified": "edit.classified",
     "_edits:failed": "edit.failed",
     "_edits:stopped": "edit.stopped",
+    "_edits:refused": "edit.refused",
     "_hold:held": "hold.held",
     "_hold:released": "hold.released",
     "_hold:failed": "hold.failed",

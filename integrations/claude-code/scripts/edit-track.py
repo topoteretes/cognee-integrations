@@ -2,9 +2,9 @@
 """Record every edit of a turn and whether it is trivial (``_edits``).
 
 PreToolUse and PostToolUse of the edit tools, both synchronous. Before the tool, the
-file is kept as it is; after it, the change is recorded with its verdict, and a
-trivial edit to code shows one line. Nothing is ever refused here. Silent otherwise,
-and a failure only reaches hook.log.
+file is kept as it is, and an edit to code that other files use is refused once
+(``_edit_stop``); after it, the change is recorded with its verdict, and a trivial
+edit to code shows one line. Silent otherwise, and a failure only reaches hook.log.
 
 Claude Code starts this script at every edit of every session. With the area off it
 ends before it loads anything of the plugin, so that a session without coding memory
@@ -37,7 +37,14 @@ def main() -> None:
     import _edits
 
     if payload.get("hook_event_name") == "PreToolUse":
-        _edits.save_file_before_edit(payload)
+        kept = _edits.save_file_before_edit(payload)
+        import _edit_stop
+
+        refusal = _edit_stop.decide_edit(payload, kept)
+        if refusal:
+            from _read_gate import build_hook_output
+
+            print(json.dumps(build_hook_output(refusal)))
         return
     line = _edits.track_edit(payload)
     if line:

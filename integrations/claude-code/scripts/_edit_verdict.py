@@ -32,7 +32,8 @@ _USER = re.compile(r"^- (?P<name>.+?) \((?P<kind>\w+)\) — (?P<file>.+?)(?::\d+
 
 
 class Verdict(NamedTuple):
-    """``users`` are the other files that use what changed; ``symbols`` what changed."""
+    """``users`` are the other files that use what changed. ``symbols`` are the symbols
+    that changed; for a non-trivial verdict, those of them that other files use."""
 
     verdict: str
     reason: str = ""
@@ -136,11 +137,15 @@ def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
     listed = [answer for answer in answers if isinstance(answer, DirectUsers)]
-    users = tuple(
-        dict.fromkeys(file for answer in listed for file in answer.files if file != rel_path)
-    )
+    used, users = [], []
+    for name, answer in zip(names, answers):
+        elsewhere = [f for f in getattr(answer, "files", ()) if f != rel_path]
+        if isinstance(answer, DirectUsers) and elsewhere:
+            used.append(name)
+            users.extend(elsewhere)
     if users:
-        return Verdict(NONTRIVIAL, "", users, names)
+        # The symbols named are those other files use, not every symbol that changed.
+        return Verdict(NONTRIVIAL, "", tuple(dict.fromkeys(users)), tuple(used))
     if not questions.all_answered:
         return _explain_missing_answer(questions)._replace(symbols=names)
     if len(listed) < len(names) or not all(answer.complete for answer in listed):

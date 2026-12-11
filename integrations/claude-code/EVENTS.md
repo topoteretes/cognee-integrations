@@ -36,6 +36,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edits:classified` | `edit.classified` |
 | `_edits:failed` | `edit.failed` |
 | `_edits:stopped` | `edit.stopped` |
+| `_edits:refused` | `edit.refused` |
 | `_hold:held` | `hold.held` |
 | `_hold:released` | `hold.released` |
 | `_hold:failed` | `hold.failed` |
@@ -581,7 +582,11 @@ the last commit has it) or `too_many_files` (the command changed more code files
 are asked about). A trivial verdict for a file that is not code has the
 reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
-`edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
+`edit.refused`: an edit to code that other files use was stopped once, before it ran
+(`_edit_stop.py`), with `path`, `tool`, the number of `users`, `prompt_id` and
+`agent_id`. With it comes `hold.held` (key `edit:<file>`), and later `hold.released`
+with the outcome `handed` (the edit subagent made the change) or `repeated` (Claude sent
+the edit again and made it itself). `edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
 how many were `classified` and how many are `left` unknown: the code index did not
 hold them as they are now, or the time was over.
 
