@@ -6,7 +6,9 @@ most ``_server_wait``'s 2 s. ``EnolaQuestions`` is a hook's several questions ab
 one checkout under one limit. ``request_enola_refresh`` asks for a new index of a
 checkout, which the server builds in the background; a session asks at its start, so
 that the first question does not wait for the checkout to load, and a read hook asks
-when it finds the index older than the files.
+when it finds the index older than the files. ``index_state`` says which content of
+given files the index holds, by hash (SDK-2026a): an edit is classified only against
+the file the index really has.
 
 enola cannot answer when the server does not read this disk (Cognee Cloud), when it
 does not accept local paths (``ACCEPT_LOCAL_FILE_PATH``), or when it predates these
@@ -40,6 +42,7 @@ _PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 UNAVAILABLE_SECONDS = 300
 CALL_PATH = "/api/v1/enola/call"
 REFRESH_PATH = "/api/v1/enola/refresh"
+STATUS_PATH = "/api/v1/enola/refresh/status"
 
 
 class EnolaAnswer(NamedTuple):
@@ -209,6 +212,65 @@ def request_enola_refresh(checkout: str) -> bool:
         log_and_pause_unavailable(checkout, "refresh", "available_false", server_reason=reason)
         return False
     return True
+
+
+def _name_file_for_index(checkout: str, path: str) -> str:
+    """``path`` as enola lists a file: relative to ``checkout``, with forward slashes."""
+    if os.path.isabs(path):
+        try:
+            path = os.path.relpath(path, checkout)
+        except ValueError:  # another drive on Windows: not in this checkout
+            pass
+    return path.replace(os.sep, "/")
+
+
+def _describe_unknown_index(files: list, error: str) -> dict:
+    """The state of an index that could not be asked: no hash, and why."""
+    return {
+        "hashes": dict.fromkeys(files),
+        "refreshing": False,
+        "last_error": error or "the code index is not available",
+    }
+
+
+def index_state(checkout: str, files, seconds: float | None = None) -> dict:
+    """Which content of each of ``files`` the index of ``checkout`` holds (SDK-2026a).
+
+    ``{"hashes": {path: sha256 or None}, "refreshing": bool, "last_error": str or None}``.
+    ``hashes`` has every path as it was given, absolute or relative to the checkout:
+    the SHA-256 of the file's content as indexed, or None for a file the index does
+    not have. A file is in the index as it is on disk when the two hashes are equal;
+    an edit is only classified then. ``refreshing`` says a new index is being built
+    or was asked for.
+
+    When the server cannot say (it does not read this disk, has no such route, or
+    did not answer in ``seconds``), every hash is None and ``last_error`` says why,
+    so that a caller waiting for the index stops waiting.
+    """
+    files = [str(each) for each in files]
+    common = _server_wait.load_plugin_common_without_reexec()
+    if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
+        return _describe_unknown_index(files, "")
+    named = {each: _name_file_for_index(checkout, each) for each in files}
+    request = {"checkout": checkout, "files": sorted(set(named.values()))}
+    limit = _server_wait.wait_seconds() if seconds is None else max(seconds, 0.05)
+    try:
+        body = common._json_http_request(STATUS_PATH, request, timeout=limit)
+    except Exception as exc:
+        _log_request_error(checkout, "refresh_status", exc)
+        return _describe_unknown_index(files, str(exc)[:200])
+    if not (isinstance(body, dict) and body.get("available")):
+        reason = str(body.get("reason") or "")[:200] if isinstance(body, dict) else ""
+        log_and_pause_unavailable(
+            checkout, "refresh_status", "available_false", server_reason=reason
+        )
+        return _describe_unknown_index(files, reason)
+    held = body.get("hashes") if isinstance(body.get("hashes"), dict) else {}
+    return {
+        "hashes": {each: held.get(named[each]) or None for each in files},
+        "refreshing": bool(body.get("refreshing")),
+        "last_error": str(body.get("last_error") or "")[:200] or None,
+    }
 
 
 # ---------------------------------------------------------------------------

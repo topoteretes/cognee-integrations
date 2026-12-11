@@ -455,6 +455,9 @@ EVENT_NAMES = {
     "_read_gate:passed": "read.passed",
     "_read_gate:failed": "read.failed",
     "_enola:unavailable": "enola.unavailable",
+    "_hold:held": "hold.held",
+    "_hold:released": "hold.released",
+    "_hold:failed": "hold.failed",
     "hook:adhoc_setup_failed": "adhoc.setup_failed",
 }
 
