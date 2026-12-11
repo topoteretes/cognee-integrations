@@ -142,27 +142,39 @@ def test_a_refresh_that_failed_keeps_its_hashes_and_says_so(enola, mock_server):
     }
 
 
-@pytest.mark.parametrize(
-    "status, body",
-    [
-        (200, {"available": False, "reason": "This server does not accept local file paths."}),
-        (404, {"detail": "Not Found"}),  # a server from before this route
-    ],
-)
-def test_a_server_that_cannot_say_gives_no_hash_and_a_reason_to_stop_waiting(
-    enola, mock_server, suite, temp_home, status, body
+def test_a_server_without_the_status_route_keeps_its_other_enola_answers(
+    enola, mock_server, suite, temp_home
 ):
-    if status == 200:
-        mock_server.set_enola_index({})
-        mock_server.force_response("POST", STATUS, status, body)
+    # The enola routes of cognee #7081 without the one that says what the index holds:
+    # the server that ships first. Asking it about its index must not switch off the
+    # answers the reads area gets from it.
+    mock_server.set_enola_answers({"explore:send_batch": {"is_error": False, "text": TEXT}})
     state = enola.index_state(CHECKOUT, ["q.py"])
     assert state["hashes"] == {"q.py": None} and state["refreshing"] is False
     assert state["last_error"]
     assert [each["tool"] for each in _unavailable(suite, temp_home)] == ["refresh_status"]
-    # It is then left alone, as after any question it could not answer.
+    assert not enola.was_unavailable_lately(CHECKOUT)
+    assert enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK).available
+    assert enola.request_enola_refresh(CHECKOUT)
+    # The question about the index itself is left alone for a while, and gives a
+    # reason at once, so that a caller waiting for the index stops waiting.
     asked = [call for call in mock_server.calls if call["path"] == STATUS]
     assert enola.index_state(CHECKOUT, ["q.py"])["last_error"]
-    assert [call for call in mock_server.calls if call["path"] == STATUS] == asked
+    assert [call for call in mock_server.calls if call["path"] == STATUS] == asked == asked[:1]
+
+
+def test_a_server_that_cannot_serve_the_checkout_is_left_alone_for_every_question(
+    enola, mock_server, suite, temp_home
+):
+    mock_server.set_enola_answers({"explore:send_batch": {"is_error": False, "text": TEXT}})
+    mock_server.set_enola_index({})
+    refused = {"available": False, "reason": "This server does not accept local file paths."}
+    mock_server.force_response("POST", STATUS, 200, refused)
+    state = enola.index_state(CHECKOUT, ["q.py"])
+    assert state["hashes"] == {"q.py": None} and state["last_error"].startswith("This server")
+    # That is true of the checkout, not of one route.
+    assert enola.was_unavailable_lately(CHECKOUT)
+    assert not enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK).available
 
 
 def test_the_receipt_dates_the_index(enola, recorded):
