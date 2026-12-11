@@ -189,7 +189,7 @@ def delete_stale_kept_files(folder: Path) -> None:
         pass
 
 
-def _find_counted_edit_path(payload: dict) -> str:
+def find_counted_edit_path(payload: dict) -> str:
     """The absolute path of the file an edit tool call names, or "" when it is not counted."""
     from _read_intent import resolve_path
 
@@ -221,7 +221,7 @@ def save_file_before_edit(payload: dict):
     Returns what was kept, or None when the call is not one that is tracked.
     """
     try:
-        path = _find_counted_edit_path(payload)
+        path = find_counted_edit_path(payload)
         session_id = str(payload.get("session_id") or "")
         if not path or not session_id or not _edit_area.is_area_on():
             return None
@@ -430,7 +430,7 @@ def request_new_index(root: str) -> None:
 def track_edit(payload: dict) -> str:
     """PostToolUse of an edit tool: record the change and its verdict; the line to show, or ""."""
     try:
-        path = _find_counted_edit_path(payload)
+        path = find_counted_edit_path(payload)
         call = build_edit_call(payload, path)
         if not (path and call.session_id and call.prompt_id and _edit_area.is_area_on()):
             return ""
