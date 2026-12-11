@@ -35,5 +35,9 @@
  "query_insights:entry-points": {
   "is_error": false,
   "text": "Explainer \"entry-points\" had nothing to analyze: it counts the symbols a framework invokes, and no symbol in this snapshot was recognised as one. Its empty answer says nothing about the code."
+ },
+ "snapshot_receipt": {
+  "is_error": false,
+  "text": "# Snapshot receipt\n\n## Provenance\n\n- **Snapshot ID:** `sha256:a705642d6f02d988dbb7c9490a95d3da56f949198791c1b63b76833c9c801a39`\n- **enola version:** 0.5.4\n- **Generated:** 2026-12-11T13:47:05Z (43.669584ms)\n- **Repository:** <checkout>\n- **Git:** master @ `04a5fbfda427` — clean\n- **Extractors:** manifests, python\n- **Facts:** 405 · **Insights:** 52\n"
  }
 }

@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -109,8 +110,12 @@ def _gate_events(suite, home, name: str) -> list[dict]:
 
 
 @pytest.fixture
-def session(claude, run_hook, repo):
-    return Session(claude, run_hook, repo, CODING)
+def session(claude, run_hook, repo, closed_port_url):
+    hooks = Session(claude, run_hook, repo, CODING)
+    # Without a server of its own a test's hooks would reach the default local one,
+    # which on a developer's machine can be a real Cognee server.
+    hooks.service_url = closed_port_url
+    return hooks
 
 
 def test_a_second_full_read_of_an_unchanged_file_is_refused_once(session, claude, temp_home, repo):
@@ -192,16 +197,35 @@ def test_what_is_never_refused(session, claude, temp_home):
 
 
 def test_the_area_runs_without_coding_memory_and_its_switch_turns_it_off(
-    claude, run_hook, repo, temp_home
+    claude, run_hook, repo, temp_home, closed_port_url
 ):
     plain = Session(claude, run_hook, repo, {})
+    plain.service_url = closed_port_url
     plain.read("queue.py")
     assert _refused(plain.bash("cat queue.py"))
 
     off = Session(claude, run_hook, repo, {"COGNEE_CODING_READS": "false"})
+    off.service_url = closed_port_url
     (repo / "queue.py").write_text("other line\n" * 600, encoding="utf-8")
     off.read("queue.py")
     assert off.read("queue.py") == {} and off.bash("cat queue.py") == {}
+
+
+def test_the_hook_does_nothing_inside_the_observers_claude(
+    session, claude, isolated_modules, hook_module
+):
+    # The local server can run a Claude of its own for its LLM calls. A hook that asked
+    # that server something from inside it would wait on itself, so every hook that
+    # reaches the server leaves at once there.
+    session.read("queue.py")
+    session.env = {**CODING, "COGNEE_OBSERVER_CHILD": "1"}
+    assert session.bash("cat queue.py") == {}
+    session.env = CODING
+    assert _refused(session.bash("cat queue.py"))
+    # The name is spelled out in the hook, which does not load the common module.
+    common = isolated_modules(claude, "_plugin_common")
+    gate_hook = hook_module(claude, "read-gate.py")
+    assert gate_hook.OBSERVER_CHILD_ENV == common.OBSERVER_CHILD_ENV
 
 
 def test_a_failure_lets_the_read_through(claude, run_hook, repo, temp_home):
@@ -222,10 +246,27 @@ def test_a_failure_lets_the_read_through(claude, run_hook, repo, temp_home):
 
 # --- memory on a search, git log or git blame ---------------------------------------
 
-HITS = [
-    {"content": "send_batch retries three times.\nSee the incident of March."},
-    {"text": "The queue is drained before shutdown."},
-]
+
+def _recall_item(question: str, *passages: str, earlier: str = "") -> list:
+    """One recall item as cognee 1.6.0 and later send it: the server's whole prompt.
+
+    The question template around the retrieved context, after the session's earlier
+    questions and answers when the request named a session.
+    """
+    context = "## Relevant passages\n" + "\n---\n".join(passages) if passages else ""
+    return [
+        {
+            "source": "graph",
+            "text": f"{earlier}The question is: `{question}`\n\nContext:\n`{context}`",
+        }
+    ]
+
+
+PASSAGES = (
+    "send_batch retries three times.\nSee the incident of March.",
+    "The queue is drained before shutdown.",
+)
+HITS = _recall_item("send_batch", *PASSAGES)
 HEADER = '## Cognee · memory about "send_batch"'
 
 
@@ -265,6 +306,8 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
     )
     asked = mock_server.assert_called("POST", "/api/v1/recall", query="send_batch")
     assert asked["json"]["scope"] == ["graph"]
+    # With a session id the server puts the session's own last turns before what it found.
+    assert "session_id" not in asked["json"]
 
     # The same text again, however it is searched: nothing more is added or asked.
     calls = _recalls(mock_server)
@@ -277,7 +320,7 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
 
 
 def test_git_log_and_blame_ask_memory_about_the_file(session, mock_server):
-    mock_server.set_recall_results(HITS)
+    mock_server.set_recall_results(_recall_item("queue.py", "queue.py was split in March."))
     output = _search(session, "git log --oneline -5 -- queue.py", mock_server.url)
     assert (
         '## Cognee · memory about "queue.py"' in output["hookSpecificOutput"]["additionalContext"]
@@ -292,8 +335,19 @@ def test_git_log_and_blame_ask_memory_about_the_file(session, mock_server):
     assert _recalls(mock_server) == calls
 
 
-def test_a_search_with_nothing_in_memory_goes_through_silently(session, mock_server):
-    mock_server.set_recall_results([])
+@pytest.mark.parametrize(
+    "found",
+    [
+        [],
+        # The server's prompt is never empty, also when it found nothing: no passage, no note.
+        _recall_item("send_batch"),
+        _recall_item(
+            "send_batch", earlier="Previous conversation:\nQ: fix the uploader\nA: done\n\n"
+        ),
+    ],
+)
+def test_a_search_with_nothing_in_memory_goes_through_silently(session, mock_server, found):
+    mock_server.set_recall_results(found)
     assert _search(session, "rg send_batch", mock_server.url) == {}
     calls = _recalls(mock_server)
     assert _search(session, "rg send_batch", mock_server.url) == {}, "asked once"
@@ -308,8 +362,13 @@ def test_a_late_answer_adds_nothing_and_is_asked_again_next_time(
     # is one line for the user.
     gate = isolated_modules(claude, "_read_gate")
     common = importlib.import_module("_plugin_common")
-    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
-    answers = iter([0.5, 0.0])
+    # A limit with room for the hook's own work on a slow machine: it counts from the
+    # start of the decision, and only the first answer below is later than it.
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.5")
+    # A server that does not read this disk: the code index is not asked, so the
+    # whole limit is the recall's. (A local URL would be asked for real.)
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
+    answers = iter([1.5, 0.0])
 
     def recall(query, **kwargs):
         time.sleep(next(answers))
@@ -325,7 +384,7 @@ def test_a_late_answer_adds_nothing_and_is_asked_again_next_time(
     }
     late = gate.decide_read(payload)
     assert late == gate.Addition(
-        line="Cognee · Cognee memory did not answer in 0.05 s; this search went through unchanged"
+        line="Cognee · Cognee memory did not answer in 0.5 s; this search went through unchanged"
     )
     assert gate.build_hook_output(late) == {"systemMessage": late.line}
     # Nothing was marked as given, so the next search asks again and gets its memory.
@@ -343,6 +402,24 @@ def test_a_server_that_cannot_be_reached_costs_the_search_nothing(
     # Nothing was marked as given: once the server answers, the search gets its memory.
     mock_server.set_recall_results(HITS)
     assert HEADER in str(_search(session, "rg send_batch", mock_server.url))
+
+
+def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_modules):
+    # What the earlier conversation and the question template say is not memory.
+    gate = isolated_modules(claude, "_read_gate")
+    earlier = "Previous conversation:\nQ: fix the uploader\nA: I changed queue.py\n\n"
+    item = _recall_item("send_batch", *PASSAGES, earlier=earlier)
+    assert gate._format_memory("send_batch", item) == (
+        f"{HEADER}\n"
+        "- send_batch retries three times. See the incident of March.\n"
+        "- The queue is drained before shutdown."
+    )
+    # A passage of this session's own transcript is in Claude's context already.
+    own = "Session ID: claude_s1\n\nQ: what does send_batch do?\nA: it sends."
+    item = _recall_item("send_batch", own, PASSAGES[1])
+    assert gate._format_memory("send_batch", item, "claude_s1") == (
+        f"{HEADER}\n- The queue is drained before shutdown."
+    )
 
 
 def test_the_switch_also_turns_the_memory_off(session, mock_server):
@@ -374,9 +451,15 @@ SEARCH_LINE = (
 )
 
 
+def _receipt(built_at: float) -> dict:
+    """enola's receipt for an index built at ``built_at``: what dates its answers."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(built_at))
+    return {"is_error": False, "text": f"# Snapshot receipt\n\n- **Generated:** {stamp} (40ms)\n"}
+
+
 @pytest.fixture
-def indexed(claude, repo, mock_server, isolated_modules, monkeypatch):
-    """A local server whose enola answers as recorded, and has been asked for this checkout."""
+def indexed(repo, mock_server):
+    """A local server whose enola answers as recorded, from an index newer than the checkout."""
     recorded = json.loads(
         (Path(__file__).resolve().parents[2] / "fixtures" / "enola_answers.json").read_text(
             encoding="utf-8"
@@ -384,16 +467,14 @@ def indexed(claude, repo, mock_server, isolated_modules, monkeypatch):
     )
     answers = {key: value for key, value in recorded.items() if isinstance(value, dict)}
     answers["locate"] = answers.pop("locate:referencers_of_send_batch")
+    answers["snapshot_receipt"] = _receipt(time.time() + 2)  # built after the files below
     # The large file of the recorded repository, at the path the test's checkout has it.
     answers["explore:uploader.py"] = answers["explore:app/uploader.py"]
     mock_server.set_enola_answers(answers)
-    large = repo / "uploader.py"
-    large.write_text("x = 1\n" * 8000, encoding="utf-8")  # 48 KB
-    os.utime(large, (time.time() - 3600, time.time() - 3600))
-    # What session start does: ask the server to load the checkout.
-    enola = isolated_modules(claude, "_enola")
-    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
-    assert enola.request_enola_refresh(str(repo))
+    (repo / "uploader.py").write_text("x = 1\n" * 8000, encoding="utf-8")  # 48 KB
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "first"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
+        subprocess.run(git, cwd=repo, check=True, capture_output=True)
     return mock_server
 
 
@@ -418,15 +499,16 @@ def test_a_search_for_a_name_the_index_knows_is_answered_once(session, indexed, 
 
 
 def test_a_name_the_index_does_not_settle_is_searched_as_text(session, indexed):
-    indexed.set_recall_results(HITS)
     # Defined in two places, not known at all, narrowed to a folder, not a plain name:
     # a text search is the better tool, and it gets what memory holds.
-    for command in (
-        "rg run",
-        "rg no_such_name_anywhere",
-        "rg send_batch app",
-        "rg 'send_batch\\('",
-    ):
+    searches = {
+        "rg run": "run",
+        "rg no_such_name_anywhere": "no_such_name_anywhere",
+        "rg send_batch app": "send_batch",
+        "rg 'send_batch\\('": "send_batch\\(",
+    }
+    for command, text in searches.items():
+        indexed.set_recall_results(_recall_item(text, "A note about it."))
         output = _search(session, command, indexed.url)
         assert not _refused(output), command
         assert "memory about" in output["hookSpecificOutput"]["additionalContext"]
@@ -471,14 +553,33 @@ def test_the_first_full_read_of_a_large_file_gets_its_map(session, indexed, repo
     assert "already read" in str(session.read("uploader.py"))
 
 
-def test_a_large_file_changed_after_the_index_was_asked_for_is_read_in_full(
-    session, indexed, repo, claude, temp_home
-):
-    # Its line numbers in the index may be wrong.
+def test_an_index_older_than_the_code_answers_nothing(session, indexed, repo, claude, temp_home):
+    # enola answers from its earlier index while it builds a new one, and that index
+    # can date from an earlier session. An answer that may describe older code is not
+    # given in place of the call; a new index is asked for instead.
     session.service_url = indexed.url
-    (repo / "uploader.py").write_text("x = 2\n" * 8000, encoding="utf-8")
+    answers = dict(indexed._enola_answers)
+    indexed.set_enola_answers({**answers, "snapshot_receipt": _receipt(time.time() - 3600)})
+    # The last commit is newer than the index: a pull, a branch switch, a commit.
+    assert _search(session, "grep -rn send_batch .", indexed.url) == {}
+    assert _search(session, "ls -R", indexed.url) == {}
     assert session.read("uploader.py") == {}
-    assert [d["reason"] for d in _gate_events(claude, temp_home, "passed")] == ["stale_index"]
+    reasons = [d["reason"] for d in _gate_events(claude, temp_home, "passed")]
+    assert reasons.count("stale_index") == 3
+    refreshes = [c for c in indexed.calls if c["path"] == "/api/v1/enola/refresh"]
+    assert len(refreshes) == 3
+
+
+def test_a_file_written_after_the_index_was_built_stops_its_answers(session, indexed, repo):
+    # Claude renamed a function a moment ago: the uses the index knows are the old ones.
+    session.service_url = indexed.url
+    assert _refused(_search(session, "grep -rn send_batch .", indexed.url, agent=AGENT))
+    (repo / "queue.py").write_text("def send_items(items):\n    return 0\n", encoding="utf-8")
+    os.utime(repo / "queue.py", (time.time() + 5, time.time() + 5))
+    assert _search(session, "grep -rn send_batch .", indexed.url) == {}
+    assert _search(session, "ls -R", indexed.url) == {}
+    # A file nobody touched is still what the index describes.
+    assert _refused(session.read("uploader.py"))
 
 
 def test_when_the_index_does_not_answer_in_time_the_search_goes_through(

@@ -48,7 +48,7 @@ class Search(NamedTuple):
 
 
 class Layout(NamedTuple):
-    """A listing of every file under ``path``, with no name filter."""
+    """A listing of every file under ``path``, with no name filter and no depth limit."""
 
     path: str
 
@@ -362,10 +362,10 @@ def _from_tree(words: list, cwd: str):
     while index < len(words):
         word = words[index]
         index += 1
-        if word in ("-L", "-I"):
+        if word == "-I":
             index += 1
-        elif word in ("-P", "--prune", "-o") or word.startswith("--"):
-            return None
+        elif word in ("-L", "-P", "--prune", "-o") or word.startswith("--"):
+            return None  # a depth limit or a name filter: not a listing of every file
         elif not word.startswith("-"):
             paths.append(word)
     return _layout(paths, cwd) if len(paths) <= 1 else None
@@ -378,14 +378,16 @@ def _from_find(words: list, cwd: str):
         index += 1
     while index < len(words):
         word = words[index]
-        if word in ("-type", "-maxdepth", "-mindepth") and index + 1 < len(words):
+        if word in ("-type", "-mindepth") and index + 1 < len(words):
             index += 2
         elif word in ("-not", "!") and words[index + 1 : index + 2] == ["-path"]:
             index += 3
         elif word == "-print":
             index += 1
         else:
-            return None  # a filter on names or dates, or an action such as -delete or -exec
+            # A filter on names or dates, a depth limit (a look at the top level, which
+            # the overview does not replace), or an action such as -delete or -exec.
+            return None
     return _layout(paths, cwd) if len(paths) <= 1 and index == len(words) else None
 
 

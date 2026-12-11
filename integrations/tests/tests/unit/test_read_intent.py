@@ -96,7 +96,8 @@ def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
         ("ls -R", "."),
         ("ls -laR src", "src"),
         ("tree", "."),
-        ("tree -L 2 src", "src"),
+        ("tree -a -I node_modules src", "src"),
+        ("find . -mindepth 1 -type f", "."),
         ("find .", "."),
         ("find . -type f", "."),
         ("find . -type f -not -path './.git/*' | head -100", "."),
@@ -162,6 +163,11 @@ def test_a_leading_cd_sets_the_folder_of_the_read(intent, cwd):
         # a filter on names is a search for files, not a layout
         "find . -name '*.py'",
         "tree -P '*.py'",
+        # a look at the top level is not a listing of every file
+        "find . -maxdepth 1",
+        "find . -maxdepth 2 -type d",
+        "tree -L 1",
+        "tree -L 2 src",
         # flags that change what a search returns
         "grep -c send_batch queue.py",
         "grep -rl send_batch .",

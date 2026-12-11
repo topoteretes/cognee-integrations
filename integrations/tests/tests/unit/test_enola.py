@@ -105,18 +105,18 @@ def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
     assert _unavailable(suite, temp_home) == [], "a late answer is server.late, logged once each"
 
 
-def test_a_refresh_request_is_remembered_when_the_server_took_it(enola, mock_server):
-    assert enola.read_last_refresh_request(CHECKOUT) == 0
+def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
     mock_server.force_response("POST", REFRESH, 200, {"available": False, "reason": "not a folder"})
     assert not enola.request_enola_refresh("/work/gone")
-    assert enola.read_last_refresh_request("/work/gone") == 0
-
     mock_server.force_response("POST", REFRESH, 200, {"available": True})
-    before = time.time()
     assert enola.request_enola_refresh(CHECKOUT)
     mock_server.assert_called("POST", REFRESH, checkout=CHECKOUT)
-    assert before <= enola.read_last_refresh_request(CHECKOUT) <= time.time()
-    assert enola.read_last_refresh_request("/work/other") == 0
+
+
+def test_the_receipt_dates_the_index(enola, recorded):
+    # 2026-12-11T13:47:05Z, to the second: what an answer of enola is as old as.
+    assert enola.parse_snapshot_time(recorded["snapshot_receipt"]["text"]) == 1796996825.0
+    assert enola.parse_snapshot_time("no receipt here") == 0
 
 
 def test_a_server_that_could_not_answer_is_left_alone_for_a_while(

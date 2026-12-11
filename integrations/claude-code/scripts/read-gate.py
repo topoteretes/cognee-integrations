@@ -11,10 +11,19 @@ Silent unless it refuses or adds something.
 from __future__ import annotations
 
 import json
+import os
 import sys
+
+#: ``_plugin_common.OBSERVER_CHILD_ENV``, spelled out: this hook does not load that
+#: module for a command that is not a read. A test holds the two together.
+OBSERVER_CHILD_ENV = "COGNEE_OBSERVER_CHILD"
 
 
 def main() -> None:
+    if os.environ.get(OBSERVER_CHILD_ENV, "").strip():
+        # Inside the Claude process that serves the local server's own LLM calls. A
+        # hook that asked that server something there would wait on itself.
+        return
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:

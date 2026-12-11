@@ -4,7 +4,8 @@ The local Cognee server keeps one enola process per checkout (cognee SDK-2021).
 ``ask_enola`` sends it one tool call through ``POST /api/v1/enola/call`` and waits at
 most ``_server_wait``'s 2 s. ``request_enola_refresh`` asks for a new index of a
 checkout, which the server builds in the background; a session asks at its start, so
-that the first question does not wait for the checkout to load.
+that the first question does not wait for the checkout to load, and a read hook asks
+when it finds the index older than the files.
 
 enola cannot answer when the server does not read this disk (Cognee Cloud), when it
 does not accept local paths (``ACCEPT_LOCAL_FILE_PATH``), or when it predates these
@@ -161,8 +162,9 @@ def ask_enola(
 def request_enola_refresh(checkout: str) -> bool:
     """Ask the server for a new index of ``checkout``; True when it took the request.
 
-    The server answers at once and builds the index in the background. The time of
-    the request is kept, so a reader can tell that a file changed after it.
+    The server answers at once and builds the index in the background, and enola
+    answers from the earlier index meanwhile. So a request says nothing about the age
+    of an answer: ``parse_snapshot_time`` of a ``snapshot_receipt`` does.
     """
     common = _server_wait.load_plugin_common()
     if not _server_reads_this_disk(common) or _was_unavailable_lately(checkout):
@@ -178,13 +180,7 @@ def request_enola_refresh(checkout: str) -> bool:
         reason = str((body or {}).get("reason") or "")[:200] if isinstance(body, dict) else ""
         _log_unavailable(checkout, "refresh", "available_false", server_reason=reason)
         return False
-    _note(checkout, "refresh")
     return True
-
-
-def read_last_refresh_request(checkout: str) -> float:
-    """When this plugin last asked for a new index of ``checkout`` (epoch seconds), or 0."""
-    return _noted(checkout, "refresh")
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +295,22 @@ def parse_file_symbols(text: str) -> list:
         Symbol(m.group("name"), m.group("kind"), int(m.group("line")))
         for m in _FILE_SYMBOL.finditer(listed)
     ]
+
+
+_GENERATED = re.compile(r"\*\*Generated:\*\* (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
+
+
+def parse_snapshot_time(text: str) -> float:
+    """When enola built the index it answers from, in epoch seconds; 0 when unknown.
+
+    Read from the answer of ``snapshot_receipt``, which dates the index to the second.
+    """
+    import calendar
+
+    match = _GENERATED.search(text or "")
+    if not match:
+        return 0.0
+    return float(calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ")))
 
 
 def parse_overview(text: str) -> Overview:

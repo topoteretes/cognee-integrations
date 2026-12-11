@@ -10,7 +10,8 @@ about the call, or None when the call goes through untouched:
   (``_read_answers``): where a name is defined and used, for a search of the whole
   checkout for it; the repository's overview, for a listing of every file; a file's
   map, for a first full read of ``LARGE_FILE_BYTES`` or more. Only with the answer in
-  hand: when enola cannot say, the call goes through;
+  hand, and only from an index newer than the files it speaks of: when enola cannot
+  say, or its index may describe older code, the call goes through;
 - an ``Addition`` for any other text search, ``git log`` or ``git blame``: the call
   goes through, and Claude also gets what memory holds about that text or file, with
   one line for the user.
@@ -141,15 +142,24 @@ def _memory_query(intent, cwd: str) -> str:
         return Path(intent.path).name
 
 
-def _format_memory(query: str, results) -> str:
+def _format_memory(query: str, results, session: str = "") -> str:
+    """The passages a recall found about ``query``, under one header; ``""`` when none.
+
+    Since cognee 1.6.0 a recall item is the whole prompt the server's own LLM would
+    get: the question template around the retrieved context. Only the passages of
+    that context are memory about the query (``_coding_memory.recalled_passages``, as
+    the lessons read them). A passage of this session's own transcript is left out:
+    Claude has it in its context already.
+    """
     import _messages
+    from _coding_memory import recalled_passages
+    from _recall_text import passage_session_id
 
     hits = []
-    for entry in results or []:
-        text = entry.get("content") or entry.get("text") if isinstance(entry, dict) else ""
-        text = " ".join(str(text or "").split())
-        if text:
-            hits.append("- " + text[:MEMORY_HIT_CHARS])
+    for passage in recalled_passages(results, query):
+        if session and passage_session_id(passage) == session:
+            continue
+        hits.append("- " + " ".join(passage.split())[:MEMORY_HIT_CHARS])
         if len(hits) == MEMORY_HITS:
             break
     if not hits:
@@ -158,7 +168,10 @@ def _format_memory(query: str, results) -> str:
 
 
 def _ask_memory(query: str, payload: dict, session_id: str, deadline: float):
-    """``_server_wait``'s answer to a recall of ``query``, or None when memory is not asked."""
+    """``(_server_wait's answer to a recall of query, this session's Cognee id)``, or None.
+
+    None when memory is not asked: the server is known to be down, or no dataset.
+    """
     import _server_wait
 
     common = _server_wait.load_plugin_common()
@@ -177,9 +190,11 @@ def _ask_memory(query: str, payload: dict, session_id: str, deadline: float):
         return None
 
     def request():
+        # Without the session id: with it the server puts the session's last ten
+        # questions and answers in front of what it found (see session-context-lookup).
         return common.recall_via_http(
             query,
-            session_id=str(resolved.get("session_id") or ""),
+            session_id="",
             top_k=MEMORY_HITS,
             scope=["graph"],
             search_type="HYBRID_COMPLETION",
@@ -188,7 +203,7 @@ def _ask_memory(query: str, payload: dict, session_id: str, deadline: float):
             timeout=max(_seconds_left(deadline), 0.05),
         )
 
-    return _server_wait.read_within_limit(
+    answer = _server_wait.read_within_limit(
         request,
         session_id=session_id,
         prompt_id=str(payload.get("prompt_id") or ""),
@@ -198,6 +213,7 @@ def _ask_memory(query: str, payload: dict, session_id: str, deadline: float):
         seconds=_seconds_left(deadline),
         limit_named=_server_wait.wait_seconds(),
     )
+    return answer, str(resolved.get("session_id") or "")
 
 
 def _admit_memory_line(query: str, hits: int, payload: dict, session_id: str) -> str:
@@ -229,15 +245,16 @@ def _decide_memory(intent, payload: dict, session_id: str, deadline: float):
     key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
     if record.was_target_handled(session_id, context, key):
         return None
-    answer = _ask_memory(query, payload, session_id, deadline)
-    if answer is None:
+    asked = _ask_memory(query, payload, session_id, deadline)
+    if asked is None:
         return None
+    answer, cognee_session = asked
     tool = str(payload.get("tool_name") or "")
     if answer.late:
         _log("passed", reason="late", tool=tool)
         return Addition(line=answer.line) if answer.line else None
     record.record_handled_target(session_id, context, key)
-    added = _format_memory(query, answer.value)
+    added = _format_memory(query, answer.value, cognee_session)
     hits = added.count("\n- ") if added else 0
     _log("passed", reason="memory", tool=tool, memory_hits=hits)
     if not added:
@@ -275,13 +292,52 @@ def _name_command(payload: dict, programs: tuple, default: str) -> str:
     return "ls -R" if named[0] == "ls" else named[0]
 
 
+def _list_changed_files(checkout: str) -> list:
+    """What may differ from an index of ``checkout``: files git sees as changed or new,
+    and git's own log of the checkout's moves (a commit, a branch switch, a pull)."""
+    import subprocess
+
+    def git(*args):
+        done = subprocess.run(
+            ["git", "-C", checkout, *args], capture_output=True, text=True, timeout=2
+        )
+        if done.returncode:
+            raise OSError(done.stderr.strip()[:200])
+        return done.stdout
+
+    listed = git("ls-files", "--modified", "--others", "--exclude-standard", "-z").split("\0")
+    moves = git("rev-parse", "--git-path", "logs/HEAD").strip()
+    return [os.path.join(checkout, name) for name in (*listed, moves) if name]
+
+
+def _has_changed_since(checkout: str, indexed_at: float, path: str = "") -> bool:
+    """Whether ``path``, or without it anything in ``checkout``, is newer than the index.
+
+    True also when that cannot be told (no index time, no git): an answer that may
+    describe older code is not given in place of the call.
+    """
+    if not indexed_at:
+        return True
+    try:
+        paths = [path] if path else _list_changed_files(checkout)
+        # enola dates its index to the second: a change in that second counts as later.
+        return any(int(os.stat(each).st_mtime) >= int(indexed_at) for each in paths)
+    except (OSError, ValueError):
+        return True
+
+
 def _refuse_with_index_answer(payload: dict, session_id: str, checkout: str, rule: dict, build):
     """Refuse once with what ``build(ask)`` gets from the code index, or let the call through.
 
     ``rule`` names the refusal: its ``key`` in the context's record, its ``name`` in the
     log, the ``kind`` of its line and what happened ``instead`` when enola is late.
+    ``rule["file"]`` is the one file the answer is about, when there is one.
     Returns a ``Refusal``; an ``Addition`` with the late line when enola did not
     answer in time; None when the index has nothing to put in place of the call.
+
+    The index answers only for the code it was built from. enola answers from its
+    earlier index while it builds a new one, and that index can date from an earlier
+    session, so its age is asked for first, and compared with the files on disk.
     """
     import _context_record as record
     import _enola
@@ -306,8 +362,17 @@ def _refuse_with_index_answer(payload: dict, session_id: str, checkout: str, rul
             late_lines.append(answer.line)
         return answer
 
-    found = build(ask)
     tool = str(payload.get("tool_name") or "")
+    receipt = ask("snapshot_receipt", {})
+    if not receipt.available or receipt.is_error:
+        return Addition(line=late_lines[0]) if late_lines else None
+    indexed_at = _enola.parse_snapshot_time(receipt.text)
+    if _has_changed_since(checkout, indexed_at, rule.get("file", "")):
+        # Ask for a new index, so that a later call can be answered from it.
+        _enola.request_enola_refresh(checkout)
+        _log("passed", reason="stale_index", tool=tool, target=rule["target"])
+        return None
+    found = build(ask)
     if found is None:
         return Addition(line=late_lines[0]) if late_lines else None
     if not _claim_refusal(session_id, record.context_name(agent_id), rule["key"]):
@@ -329,7 +394,6 @@ def _was_handled(payload: dict, session_id: str, key: str) -> bool:
 def _decide_large_file(intent: FileRead, payload: dict, session_id: str, deadline: float):
     """Rule 2: the first full read of a large file gets the file's map in its place."""
     import _context_record as record
-    import _enola
     import _read_answers
 
     stamp = record.read_file_stamp(intent.path) if intent.whole else None
@@ -340,19 +404,12 @@ def _decide_large_file(intent: FileRead, payload: dict, session_id: str, deadlin
     rel_path = Path(os.path.relpath(intent.path, checkout)).as_posix()
     if rel_path.startswith(".."):
         return None  # outside the checkout: not in its index
-    tool = str(payload.get("tool_name") or "")
-    asked_at = _enola.read_last_refresh_request(checkout)
-    if not asked_at:
-        _enola.request_enola_refresh(checkout)  # the index is built for the next read
-    if stamp["mtime_ns"] / 1e9 > asked_at:
-        # The index may be older than the file: its line numbers could be wrong.
-        _log("passed", reason="stale_index", tool=tool, target=intent.path)
-        return None
     rule = {
         "key": key,
         "name": "map",
         "kind": "map_sent",
         "target": intent.path,
+        "file": intent.path,
         "instead": "this read went through unchanged",
         "deadline": deadline,
     }
