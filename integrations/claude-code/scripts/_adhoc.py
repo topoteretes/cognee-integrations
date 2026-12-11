@@ -1,6 +1,6 @@
 """Check scripts: throwaway scripts that test a change, run from ``.cognee/adhoc/``.
 
-No part of the plugin writes one yet. The folder is kept out of git through
+Cognee's subagents write them. The folder is kept out of git through
 ``info/exclude``. ``cognee-adhoc`` runs one script with a time limit, through a
 launcher at a fixed path: the plugin's own path changes with each version, and a
 permission rule names the exact command. ``cognee-adhoc --allow`` adds the rules that
@@ -23,7 +23,7 @@ EXCLUDE_LINE = "/.cognee/adhoc/"
 SETTINGS_EXCLUDE_LINE = "/.claude/settings.local.json"
 
 
-def _state_dir() -> Path:
+def state_dir() -> Path:
     return Path.home() / ".cognee-plugin" / "claude-code"
 
 
@@ -32,7 +32,7 @@ ADHOC_COMMAND, ENOLA_COMMAND = "cognee-adhoc", "cognee-enola"
 
 
 def launcher(command: str = ADHOC_COMMAND) -> Path:
-    return _state_dir() / "bin" / command
+    return state_dir() / "bin" / command
 
 
 def _git(root: str, *args: str) -> str:
@@ -129,7 +129,7 @@ def add_allow_rules(root: str) -> Path:
 
 def _decision_path(root: str) -> Path:
     digest = hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16]
-    return _state_dir() / "adhoc" / f"{digest}.json"
+    return state_dir() / "adhoc" / f"{digest}.json"
 
 
 def read_allow_decision(root: str) -> str:
@@ -151,82 +151,12 @@ def record_allow_decision(root: str, value: str) -> None:
 # The manifest of a session's runs (SDK-2026a)
 # ---------------------------------------------------------------------------
 
-#: How long after a hook announced a run ``cognee-adhoc`` takes it for its own.
-_ANNOUNCED_SECONDS = 120
-
 
 def manifest_path(session_id: str) -> Path:
     """The session's record of its ``cognee-adhoc`` runs, one JSON object per line."""
     from _injection_ledger import session_dir
 
     return session_dir(session_id) / "adhoc-runs.jsonl"
-
-
-def _name_announced_run(command: str) -> str:
-    """What a Bash command runs that wants to know its session: the check script
-    ``cognee-adhoc`` runs, or ``cognee-enola`` itself; "" when it runs neither."""
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return ""
-    for index, word in enumerate(words):
-        if os.path.basename(word) == ENOLA_COMMAND:
-            return ENOLA_COMMAND
-        if os.path.basename(word) != ADHOC_COMMAND:
-            continue
-        rest = words[index + 1 :]
-        if rest[:1] == ["--timeout"]:
-            rest = rest[2:]
-        return os.path.basename(rest[0]) if rest and not rest[0].startswith("-") else ""
-    return ""
-
-
-def _find_announcement(root: str, script: str) -> Path:
-    digest = hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16]
-    name = "".join(c for c in script if c.isalnum() or c in "._-")
-    return _state_dir() / "adhoc" / "runs" / f"{digest}-{name}.json"
-
-
-def announce_run(payload: dict) -> None:
-    """PreToolUse ``Bash``: note whose run of a check script, or of ``cognee-enola``,
-    is about to start.
-
-    Both are started by a shell and cannot know the session, the turn or the
-    subagent that ran them. The hook before the command knows, and leaves them where
-    the command looks: by checkout and by script name (``cognee-enola`` by its own).
-    Never raises.
-    """
-    try:
-        tool_input = payload.get("tool_input")
-        command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
-        script = _name_announced_run(command) if "cognee-" in command else ""
-        session_id = str(payload.get("session_id") or "")
-        if not script or not session_id:
-            return
-        cwd = str(payload.get("cwd") or "")
-        whose = {
-            "session_id": session_id,
-            "prompt_id": str(payload.get("prompt_id") or ""),
-            "agent_id": str(payload.get("agent_id") or ""),
-            "at": datetime.now(timezone.utc).timestamp(),
-        }
-        path = _find_announcement(git_root(cwd) or cwd, script)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(whose), encoding="utf-8")
-    except Exception:
-        pass  # without the note the run is not in a manifest: it still runs
-
-
-def take_announcement(root: str, script: str) -> dict:
-    """Whose run this is, as a hook announced it a moment ago; {} when nobody did."""
-    path = _find_announcement(root, script)
-    try:
-        whose = json.loads(path.read_text(encoding="utf-8"))
-        path.unlink()
-        age = datetime.now(timezone.utc).timestamp() - float(whose["at"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
-    return whose if 0 <= age <= _ANNOUNCED_SECONDS and whose.get("session_id") else {}
 
 
 def record_run(whose: dict, run: dict) -> None:

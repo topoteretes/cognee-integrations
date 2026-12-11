@@ -66,6 +66,9 @@ def test_the_last_block_counts_and_lessons_may_be_left_out(conclusions):
         _block({"conclusions": [PROBLEM, "the second one"]}),
         _block({"conclusions": [{**PROBLEM, "verdict": "likely"}]}),
         _block({"conclusions": [{"command": "pytest", "verdict": "passed"}]}),
+        # A problem or a pass nobody ran a command for is a guess: only unchecked may lack one.
+        _block({"conclusions": [{"conclusion": "it is sent twice", "verdict": "problem"}]}),
+        _block({"conclusions": [{"conclusion": "it works", "command": " ", "verdict": "passed"}]}),
     ],
 )
 def test_anything_that_is_not_exactly_the_list_is_no_list(conclusions, answer):

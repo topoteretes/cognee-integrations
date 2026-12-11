@@ -26,7 +26,7 @@ project, or a check script of your own.
   That folder stays out of git, and each run is recorded with the turn.
 - Ask the code index with `cognee-enola <tool> [json-arguments]`, for example
   `cognee-enola impact_analysis '{"target": "app/queue.send_batch", "max_depth": 1}'`.
-  When its last line says the index may not include the latest edits, read the files
+  When it warns that the index may not include the latest edits, read the files
   yourself before you rely on the answer.
 - Keep each test small and aimed at one conclusion.
 

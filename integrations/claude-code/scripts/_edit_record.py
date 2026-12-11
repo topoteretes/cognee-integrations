@@ -1,0 +1,127 @@
+"""The record of a session's edits (SDK-2026a): ``sessions/<id>/edits.json``.
+
+By ``prompt_id``, the last ``TURNS_KEPT`` turns::
+
+    {"order": [...], "turns": {prompt_id: {"edits": [...], "changed_files": [...],
+                                           "lined": [...]}}}
+
+An edit holds its path, tool, agent, hashes, verdict, the files that use what changed
+and the reason; never its content. ``lined`` are the files whose small edit was
+already handed to the turn's lines. Changed under a lock: the hooks of one turn run
+at the same time, in the main conversation and in every subagent.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from _file_lock import file_lock
+from _injection_ledger import atomic_json, session_dir
+
+TURNS_KEPT = 8
+#: How long a hook waits for the record. Several subagents may edit at once.
+_LOCK_SECONDS = 2.0
+
+
+def _find_record_path(session_id: str) -> Path:
+    return session_dir(session_id) / "edits.json"
+
+
+def _load_record(path: Path) -> dict:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = None
+    if not isinstance(record, dict) or not isinstance(record.get("turns"), dict):
+        return {"order": [], "turns": {}}
+    return record
+
+
+def _change_record(session_id: str, change):
+    """Run ``change(record)`` on the session's record under its lock, and save."""
+    path = _find_record_path(session_id)
+    with file_lock(path.with_name(path.name + ".lock"), timeout=_LOCK_SECONDS) as acquired:
+        if not acquired:
+            raise OSError("edits record is busy")
+        record = _load_record(path)
+        result = change(record)
+        atomic_json(path, record)
+    return result
+
+
+def _find_or_start_turn(record: dict, prompt_id: str) -> dict:
+    turn = record["turns"].get(prompt_id)
+    if turn is None:
+        turn = {"edits": [], "changed_files": [], "lined": []}
+        record["turns"][prompt_id] = turn
+        order = [each for each in record.get("order") or [] if each in record["turns"]]
+        order.append(prompt_id)
+        for old in order[:-TURNS_KEPT]:
+            record["turns"].pop(old, None)
+        record["order"] = order[-TURNS_KEPT:]
+    return turn
+
+
+def _read_turns(session_id: str) -> dict:
+    try:
+        return _load_record(_find_record_path(session_id))["turns"]
+    except (OSError, ValueError):
+        return {}
+
+
+def read_turn_edits(session_id: str, prompt_id: str) -> dict:
+    """``{edits: [...], changed_files: [...]}`` of the turn, or {}."""
+    turn = _read_turns(session_id).get(prompt_id)
+    return turn if isinstance(turn, dict) else {}
+
+
+def list_turn_files(session_id: str, prompt_id: str) -> list:
+    """The files the turn changed, as absolute paths."""
+    files = read_turn_edits(session_id, prompt_id).get("changed_files") or []
+    return list(dict.fromkeys(str(path) for path in files))
+
+
+def list_recorded_contents(session_id: str) -> set:
+    """``(path, hash of its content after the edit)`` of every edit the session recorded."""
+    turns = _read_turns(session_id).values()
+    edits = [edit for turn in turns for edit in turn.get("edits") or []]
+    return {(str(edit.get("path")), edit.get("after_hash")) for edit in edits}
+
+
+def add_edits(session_id: str, prompt_id: str, edits: list, small: list) -> list:
+    """Add ``edits`` to their turn in one write.
+
+    ``small`` says for each whether it is a small edit, which may show a line. Returns
+    for each whether its file's small edit is handed to the turn's lines now: once
+    per file per turn, so that two edits of one file count as one small edit, and
+    only when an edit of the file is small, so that an unknown first one does not
+    spend it.
+    """
+
+    def change(record: dict) -> list:
+        turn, due = _find_or_start_turn(record, prompt_id), []
+        for edit, is_small in zip(edits, small):
+            turn["edits"].append(edit)
+            if edit["path"] not in turn["changed_files"]:
+                turn["changed_files"].append(edit["path"])
+            due.append(is_small and edit["path"] not in turn["lined"])
+            if due[-1]:
+                turn["lined"].append(edit["path"])
+        return due
+
+    return _change_record(session_id, change)
+
+
+def update_unknown_edits(session_id: str, prompt_id: str, found: dict) -> None:
+    """Give the turn's unknown edits of the files in ``found`` (absolute path → verdict,
+    reason, users) what was found for their file."""
+
+    def change(record: dict) -> None:
+        turn = record["turns"].get(prompt_id) or {}
+        for edit in turn.get("edits") or []:
+            new = found.get(edit.get("path"))
+            if new is not None and edit.get("verdict") == "unknown":
+                edit.update(new)
+
+    _change_record(session_id, change)

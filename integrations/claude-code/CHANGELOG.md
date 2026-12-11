@@ -17,8 +17,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   coding memory on, in a checkout the local server has indexed, each change Claude makes
   with an edit tool or through a Bash command gets a verdict: trivial (not code, or no
   other file uses what changed), non-trivial (another file does, recorded with those
-  files) or unknown, with the reason. A trivial edit to code shows `Cognee · small edit
-  to queue.py: nothing outside it uses _backoff`, once per file per turn. Nothing is
+  files) or unknown, with the reason. The first trivial edit to code of a turn shows
+  `Cognee · small edit to queue.py: nothing outside it uses _backoff`; the others are
+  counted in the turn's summary. Nothing is
   stopped: the record is for the review at the end of a turn. An edit is classified only
   against the content the code index really holds, by hash, and is unknown otherwise;
   that needs a route no cognee release has yet, so until one does every edit to code is

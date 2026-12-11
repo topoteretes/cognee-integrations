@@ -1054,13 +1054,13 @@ memory. Each refusal is logged as `read.refused`, and each search that was looke
 
 ### Edits of a turn
 
-With [coding memory](#coding-memory-opt-in) on, in a checkout the local server has
-indexed, the plugin records every change Claude makes in a turn and says whether it is
-trivial. It stops nothing. The record is what the review at the end of a turn reads.
+With [coding memory](#coding-memory-opt-in) on, in a folder the local server has
+indexed (a whole checkout, or one subfolder of it), the plugin records every change
+Claude makes there in a turn and says whether it is trivial. It stops nothing. The record is what the review at the end of a turn reads.
 
 | Claude changes | Verdict | The user sees |
 |---|---|---|
-| code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff`, once per file per turn |
+| code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff` for the first of a turn; the others are counted in the turn's summary |
 | code that another file uses | non-trivial, with those files | nothing |
 | a file that is not code (a README, a configuration file) | trivial | nothing |
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
@@ -1073,12 +1073,14 @@ trivial. It stops nothing. The record is what the review at the end of a turn re
   nothing under `.cognee/adhoc/` does. Files git ignores are not seen. Whatever else
   writes in the checkout while a command runs (your editor during a long test run, a
   server that generates files) is taken for the command's change; only an edit that
-  an edit tool made meanwhile is told apart.
+  an edit tool made meanwhile is told apart. A command started in the background is
+  compared when it starts, so what it writes later is not seen.
 - **Unknown is never trivial.** enola places a change in the index it holds. So the
   plugin first asks which content of the file the index has, by hash, and asks who
   uses the changed code only when that is the file just before the edit or just after
   it. Otherwise the edit is unknown, a new index is asked for, and the end of the turn
-  settles it. A change outside every function and class (an import, a constant) is
+  settles it. An edit that happened is always recorded: when anything about its
+  verdict fails, as unknown. A change outside every function and class (an import, a constant) is
   unknown too: enola does not say who uses those lines.
 - **What is kept.** For the moment between the two hooks of an edit, the file's text
   from before it, in the session's folder under `~/.cognee-plugin/claude-code/`, removed
@@ -1095,8 +1097,8 @@ session start beside each other in `~/.cognee-plugin/claude-code/bin/`:
   arguments, exit code, duration and turn, never the output.
 - `cognee-enola <tool> [json-arguments]` asks the code index from a command line and
   prints the answer. Right after an edit it waits until the index has the session's
-  changes, up to 20 seconds (`COGNEE_ENOLA_INDEX_WAIT`), and otherwise says in its last
-  line that the answer may be older.
+  changes of that turn, up to 20 seconds (`COGNEE_ENOLA_INDEX_WAIT`), and otherwise says
+  on stderr that the answer may be older.
 
 None of this happens with Cognee Cloud, in a checkout that is not indexed, or without
 coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is logged as

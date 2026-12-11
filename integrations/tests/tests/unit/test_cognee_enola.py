@@ -106,7 +106,8 @@ def test_after_an_edit_the_command_waits_for_the_index_and_says_when_it_did_not_
     started = time.monotonic()
     result = cli("explore", EXPLORE, COGNEE_ENOLA_INDEX_WAIT="0.6")
     assert 0.6 <= time.monotonic() - started < 10
-    assert result.returncode == 0 and result.stdout == TEXT + "\n" + OLDER + "\n"
+    # The answer on stdout is what enola gave, which may be JSON: the warning is apart.
+    assert (result.returncode, result.stdout, result.stderr) == (0, TEXT + "\n", OLDER + "\n")
     asked = _paths(mock_server)
     assert asked.count(REFRESH) >= 1 and asked.count(STATUS) >= 2 and asked[-1] == CALL
     # The index has the file as it is: asked at once, and nothing is added to the answer.
@@ -125,4 +126,22 @@ def test_a_server_that_cannot_say_what_its_index_holds_is_not_waited_for(
     started = time.monotonic()
     result = cli("explore", EXPLORE)
     assert time.monotonic() - started < 10, "not the 20 s the index is waited for"
-    assert result.returncode == 0 and result.stdout == TEXT + "\n" + OLDER + "\n"
+    assert (result.returncode, result.stdout, result.stderr) == (0, TEXT + "\n", OLDER + "\n")
+
+
+def test_only_the_files_of_the_turn_that_runs_it_are_waited_for(
+    cli, claude, run_hook, repo, temp_home, mock_server
+):
+    # An earlier turn changed a file the index never caught up with, and a folder
+    # beside the checkout whose name starts alike holds another: neither is this turn's.
+    mock_server.set_enola_index({})
+    _session_edited(claude, run_hook, repo, temp_home, mock_server)
+    path = state_dir(claude, temp_home) / "sessions" / SESSION / "edits.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["turns"]["prompt-0000"] = record["turns"].pop(PROMPT)
+    record["turns"][PROMPT] = {"changed_files": [str(repo) + "-old/app/queue.py"]}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    del mock_server.calls[:]
+    result = cli("explore", EXPLORE)
+    assert (result.stdout, result.stderr) == (TEXT + "\n", "")
+    assert _paths(mock_server) == [CALL]

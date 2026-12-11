@@ -22,11 +22,22 @@ VERDICTS = ("problem", "passed", "unchecked")
 _BLOCK = re.compile(r"```cognee-conclusions[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.DOTALL)
 
 
+def _is_valid_conclusion(item) -> bool:
+    """A sentence, a known verdict, and for anything but ``unchecked`` the command that
+    shows it: a ``problem`` nobody ran a command for is a guess."""
+    if not isinstance(item, dict) or item.get("verdict") not in VERDICTS:
+        return False
+    if not str(item.get("conclusion") or "").strip():
+        return False
+    return item["verdict"] == "unchecked" or bool(str(item.get("command") or "").strip())
+
+
 def parse(text):
     """``{conclusions, lessons}`` of the last block in ``text``, or None for no valid one.
 
     None when there is no block, when it is not JSON of the shape above, or when one
-    conclusion has no text or a verdict outside ``VERDICTS``.
+    conclusion has no text, a verdict outside ``VERDICTS``, or the verdict ``problem``
+    or ``passed`` without a command.
     """
     blocks = _BLOCK.findall(str(text or ""))
     if not blocks:
@@ -38,11 +49,8 @@ def parse(text):
     conclusions = data.get("conclusions") if isinstance(data, dict) else None
     if not isinstance(conclusions, list):
         return None
-    for item in conclusions:
-        if not isinstance(item, dict) or item.get("verdict") not in VERDICTS:
-            return None
-        if not str(item.get("conclusion") or "").strip():
-            return None
+    if not all(_is_valid_conclusion(item) for item in conclusions):
+        return None
     lessons = data.get("lessons")
     return {
         "conclusions": conclusions,

@@ -55,6 +55,28 @@ class DirectUsers(NamedTuple):
     complete: bool
 
 
+#: The reason of an edit the index had neither side of: the end of the turn settles it.
+INDEX_BEHIND = "index_behind"
+
+
+def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> str:
+    """Which side of a change the index holds, by content: ``old``, ``new``, or "".
+
+    ``state`` is ``_enola.index_state``'s answer; the hashes are those of the file
+    before and after the change (None for a side that does not exist or is not known).
+    """
+    held = (state.get("hashes") or {}).get(path)
+    if held and held == after_hash:
+        return "new"
+    return "old" if held and held == before_hash else ""
+
+
+def explain_missing_side(state: dict) -> Verdict:
+    """The verdict when the index holds neither side: it is behind, or cannot be asked."""
+    unavailable = state.get("last_error") and not any((state.get("hashes") or {}).values())
+    return Verdict(UNKNOWN, "enola_unavailable" if unavailable else INDEX_BEHIND)
+
+
 def parse_changed_symbols(text: str):
     """The symbols a diff touches, from the JSON ``locate`` answers; None when it is not that."""
     try:
@@ -90,7 +112,7 @@ def parse_direct_users(text: str):
     return DirectUsers(files, "truncated" not in lines[-1])
 
 
-def _explain_no_answer(questions) -> Verdict:
+def _explain_missing_answer(questions) -> Verdict:
     """Why enola gave no answer: it cannot serve this checkout, or it was late."""
     import _enola
 
@@ -109,7 +131,7 @@ def _ask_who_uses(questions, name: str):
     return None if answer.is_error else parse_direct_users(answer.text)
 
 
-def _weigh_users(questions, rel_path: str, names: tuple) -> Verdict:
+def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict:
     """The verdict for the changed symbols ``names`` of the file ``rel_path``."""
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
@@ -120,7 +142,7 @@ def _weigh_users(questions, rel_path: str, names: tuple) -> Verdict:
     if users:
         return Verdict(NONTRIVIAL, "", users, names)
     if not questions.all_answered:
-        return _explain_no_answer(questions)._replace(symbols=names)
+        return _explain_missing_answer(questions)._replace(symbols=names)
     if len(listed) < len(names) or not all(answer.complete for answer in listed):
         return Verdict(UNKNOWN, "enola_unparseable", symbols=names)
     return Verdict(TRIVIAL, "", symbols=names)
@@ -134,7 +156,7 @@ def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
     """
     located = questions.ask("locate", {"diff": diff, "side": side})
     if not located.available:
-        return _explain_no_answer(questions)
+        return _explain_missing_answer(questions)
     changed = None if located.is_error else parse_changed_symbols(located.text)
     if changed is None:
         return Verdict(UNKNOWN, "enola_unparseable")
@@ -146,4 +168,4 @@ def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
         return Verdict(UNKNOWN, "outside_symbols")
     if len(changed.names) > MAX_SYMBOLS:
         return Verdict(UNKNOWN, "too_many_symbols", symbols=changed.names)
-    return _weigh_users(questions, rel_path, changed.names)
+    return _build_verdict_from_users(questions, rel_path, changed.names)
