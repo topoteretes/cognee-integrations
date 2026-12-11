@@ -135,11 +135,15 @@ def test_a_subagent_has_its_own_reads(session, claude, temp_home):
     assert session.read("queue.py", agent=AGENT) == {}
 
     # Its own repetition is refused. The user does not see a line sent from inside a
-    # subagent, so the line waits for the end of the turn and is in the log.
+    # subagent, so the line waits, and the next Stop of the main conversation shows it:
+    # a later turn's, since a subagent in the background outlives its own.
     refusal = session.read("queue.py", agent=AGENT)
     assert _refused(refusal) and "systemMessage" not in refusal
     [waiting] = [d for e, d in hook_events(claude, temp_home) if e == "line"]
     assert waiting["decision"] == "waiting" and waiting["line"] == LINE
+    stop = {"hook_event_name": "Stop", "session_id": SESSION, "prompt_id": "prompt-2"}
+    shown = session.run_hook(claude, "turn-summary.py", stdin=stop, env=CODING)
+    assert json.loads(shown.stdout) == {"systemMessage": LINE}
 
     # The main conversation still gets its own refusal, once.
     assert _refused(session.read("queue.py"))
@@ -207,3 +211,4 @@ def test_a_failure_lets_the_read_through(claude, run_hook, repo, temp_home):
     for broken in ("not json", "[]"):
         result = run_hook(claude, "read-gate.py", stdin=broken, env=CODING)
         assert result.returncode == 0 and result.stdout.strip() == ""
+

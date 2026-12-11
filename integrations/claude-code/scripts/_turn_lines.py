@@ -12,16 +12,19 @@ goes through ``admit_chat_line``, which decides by the group of the line's type 
 
 In the info and routine groups each type is shown once per turn, and a repetition
 is only counted. The user does not see a line sent from inside a subagent, so such a
-line waits for the end of the turn. There the Stop hook (``turn-summary.py``) calls
-``close_turn_and_collect_lines``: the waiting lines go through the same budget, and when a line was
-not shown, one summary line gives the counts.
+line waits, in a list kept for the session. A subagent can run in the background,
+and then its hooks run after the Stop of the turn that started it: so the list is
+emptied at the next Stop of the main conversation, whichever turn that ends. There
+the Stop hook (``turn-summary.py``) calls ``close_turn_and_collect_lines``: the
+waiting lines go through the budget of the turn that ends, and when a line was not
+shown, one summary line gives the counts.
 
 Every line, shown or not, goes to hook.log. The counts live in
 ``sessions/<id>/turn.json``, under a lock, since the hooks of one turn can run at the
-same time. It keeps the last few turns apart, so that a line arriving late for an
-earlier turn (from a subagent still running in the background) never resets the
-current one. Without a ``prompt_id`` (an older Claude Code) there is no budget, and a
-record that cannot be read or written never costs a line: both show it.
+same time. It keeps the last few turns apart, so that a line counted late for an
+earlier turn never resets the current one. Without a ``prompt_id`` (an older Claude
+Code) there is no budget, and a record that cannot be read or written never costs a
+line: both show it.
 """
 
 from __future__ import annotations
@@ -66,6 +69,8 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _LINE_CAP = 4096
 #: Turns the record keeps.
 _TURNS_KEPT = 8
+#: Lines from subagents the record keeps for the next Stop; the oldest go first.
+_WAITING_KEPT = 200
 
 
 def _log(event: str, **detail) -> None:
@@ -86,31 +91,30 @@ def _load(path: Path) -> dict:
     return record
 
 
-def _change(session_id: str, prompt_id: str, change, *, start: bool = True):
-    """Run ``change(turn)`` on this turn's counts under the record's lock, and save.
-
-    A turn the record does not know is started, unless ``start`` is false: then
-    nothing changes and the result is None.
-    """
+def _change(session_id: str, change):
+    """Run ``change(record)`` on the session's record under its lock, and save."""
     path = _path(session_id)
     with file_lock(path.with_name(path.name + ".lock"), timeout=0.5) as acquired:
         if not acquired:
             raise OSError("turn record is busy")
         record = _load(path)
-        turn = record["turns"].get(prompt_id)
-        if turn is None:
-            if not start:
-                return None
-            turn = {"shown": 0, "held": False, "types": {}, "waiting": []}
-            record["turns"][prompt_id] = turn
-            order = [p for p in record.get("order") or [] if p in record["turns"]]
-            order.append(prompt_id)
-            for old in order[:-_TURNS_KEPT]:
-                record["turns"].pop(old, None)
-            record["order"] = order[-_TURNS_KEPT:]
-        result = change(turn)
+        result = change(record)
         atomic_json(path, record)
     return result
+
+
+def _turn(record: dict, prompt_id: str, *, start: bool = True):
+    """This turn's counts in ``record``; a turn it does not know is started, or None."""
+    turn = record["turns"].get(prompt_id)
+    if turn is None and start:
+        turn = {"shown": 0, "held": False, "types": {}}
+        record["turns"][prompt_id] = turn
+        order = [p for p in record.get("order") or [] if p in record["turns"]]
+        order.append(prompt_id)
+        for old in order[:-_TURNS_KEPT]:
+            record["turns"].pop(old, None)
+        record["order"] = order[-_TURNS_KEPT:]
+    return turn
 
 
 def _count_and_decide(state: dict, kind: str, count: int, quote: str) -> str:
@@ -149,24 +153,24 @@ def admit_chat_line(
 
     ``kind`` is a key of ``LINE_KINDS``. ``count`` is what the line adds to the summary (3
     for "gave Claude 3 lessons"). ``agent_id`` marks a line from inside a subagent,
-    which waits for the end of the turn. ``quote`` names the lesson of a
-    ``lesson_applied`` line, for the summary.
+    which waits for the next Stop of the main conversation. ``quote`` names the lesson
+    of a ``lesson_applied`` line, for the summary.
     """
     if kind not in LINE_KINDS:
         raise ValueError("unknown line type: {!r}".format(kind))
     count = max(1, int(count))
 
-    def change(state: dict) -> str:
+    def change(record: dict) -> str:
         if agent_id:
             item = {"kind": kind, "line": line[:_LINE_CAP], "count": count, "quote": quote}
-            state["waiting"].append(item)
+            record["waiting"] = [*(record.get("waiting") or []), item][-_WAITING_KEPT:]
             return "waiting"
-        return _count_and_decide(state, kind, count, quote)
+        return _count_and_decide(_turn(record, prompt_id), kind, count, quote)
 
     decision = "shown"
     if session_id and prompt_id:
         try:
-            decision = _change(session_id, prompt_id, change)
+            decision = _change(session_id, change)
         except Exception as exc:
             decision = "shown"  # a broken record never costs a line
             _log("failed", error=str(exc)[:200])
@@ -197,15 +201,22 @@ def _summary(state: dict) -> str:
 
 
 def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
-    """The lines the Stop hook shows: waiting lines that fit, then the summary line."""
+    """The lines the Stop hook shows: waiting lines that fit, then the summary line.
+
+    The waiting lines are the session's, from whichever turn started their subagent:
+    they count in the turn that ends now, since this is where the user sees them.
+    """
     if not (session_id and prompt_id) or not _path(session_id).is_file():
         return []
 
-    def close(state: dict):
-        if state.get("closed"):
-            return [], ""
+    def close(record: dict):
+        waiting = [item for item in record.get("waiting") or [] if isinstance(item, dict)]
+        state = _turn(record, prompt_id, start=bool(waiting))
+        if state is None or (state.get("closed") and not waiting):
+            return None
+        ended_before = bool(state.get("closed"))
         released = []
-        for item in state.get("waiting") or []:
+        for item in waiting:
             kind = item.get("kind")
             if kind in LINE_KINDS:
                 line = str(item.get("line") or "")
@@ -213,11 +224,15 @@ def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
                     state, kind, int(item.get("count") or 1), str(item.get("quote") or "")
                 )
                 released.append((kind, line, decision))
-        state["waiting"] = []
+        record["waiting"] = []
         state["closed"] = True
-        return released, (_summary(state) if state.get("held") else "")
+        # A turn ends once. A Stop that comes again for it only tells of lines that
+        # arrived since and were not shown.
+        newly_held = any(decision != "shown" for _, _, decision in released)
+        tell = state.get("held") and (newly_held or not ended_before)
+        return released, (_summary(state) if tell else "")
 
-    closed = _change(session_id, prompt_id, close, start=False)
+    closed = _change(session_id, close)
     if closed is None:
         return []
     released, summary = closed

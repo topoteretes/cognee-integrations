@@ -6,7 +6,9 @@ server something during a turn goes through ``read_within_limit``, which waits a
 the request, not from the hook's start. A late answer is dropped and the hook
 adds nothing, so the prompt or the tool call goes through unchanged. The first
 late answer in a session comes back as one problem line for the hook to show
-(through the turn's budget, ``_turn_lines``); later ones only reach hook.log.
+(through the turn's budget, ``_turn_lines``); later ones only reach hook.log. A hook
+inside a subagent passes its ``agent_id``: the user does not see a line sent from
+there, so the line waits for the next Stop of the main conversation.
 
 For reads only: a late request is not cancelled, so a write could still land
 after the hook has moved on (``_deadlines.bounded_call``).
@@ -78,6 +80,7 @@ def read_within_limit(
     *,
     session_id: str,
     prompt_id: str = "",
+    agent_id: str = "",
     waited_for: str,
     instead: str,
     seconds: float | None = None,
@@ -86,14 +89,27 @@ def read_within_limit(
 
     ``waited_for`` names who did not answer and ``instead`` what happened in its place,
     for the line: ``Cognee · the code index did not answer in 2 s; this read went
-    through unchanged``. An error ``request`` raises is the caller's, as before.
+    through unchanged``. ``agent_id`` is the subagent the hook runs in, if any. An
+    error ``request`` raises is the caller's, also a ``TimeoutError`` of its own (a
+    socket that timed out): only this function's limit makes an answer late.
     """
     limit = wait_seconds() if seconds is None else seconds
     started = time.monotonic()
+
+    def run():
+        try:
+            return True, request()
+        except Exception as exc:
+            return False, exc
+
     try:
-        return Answer(value=bounded_call(request, limit))
+        answered, value = bounded_call(run, limit)
     except TimeoutError:
-        pass
+        answered = None  # the limit, and nothing else: ``run`` hands errors back
+    if answered is not None:
+        if not answered:
+            raise value
+        return Answer(value=value)
     first = _claim_first_late_line(session_id)
     _log(
         "late",
@@ -102,10 +118,10 @@ def read_within_limit(
         limit_s=limit,
         first=first,
         prompt_id=prompt_id,
+        **({"agent_id": agent_id} if agent_id else {}),
     )
     if not first:
         return Answer(late=True)
     line = _messages.line(f"{waited_for} did not answer in {limit:g} s; {instead}")
-    return Answer(
-        late=True, line=_turn_lines.admit_chat_line(session_id, prompt_id, "problem", line)
-    )
+    shown = _turn_lines.admit_chat_line(session_id, prompt_id, "problem", line, agent_id=agent_id)
+    return Answer(late=True, line=shown)

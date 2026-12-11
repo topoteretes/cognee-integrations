@@ -501,15 +501,17 @@ written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
 - `kind` and `group`: the line's type and its group (`problem`, `info` or `routine`).
 - `decision`: `shown`; `repeated` (its type was already shown this turn, so it is only
   counted); `held` (the turn's budget was used up); `waiting` (sent from inside a
-  subagent, where the user does not see it, so it waits for the end of the turn).
-  A waiting line is recorded again with `released: true` and its final decision when the
-  turn ends.
+  subagent, where the user does not see it, so it waits for the next Stop of the main
+  conversation). A subagent in the background runs on after the turn that started it, so
+  that Stop can end a later turn. A waiting line is recorded again with `released: true`,
+  its final decision and the `prompt_id` of the turn that ended.
 - `line`: the full line; `prompt_id`: the turn; `agent_id`: the subagent, when there is one.
 
 `server.late`: a hook waited for the server longer than its limit (`_server_wait.py`:
 2 s, or `COGNEE_HOOK_SERVER_WAIT`) and went on without the answer. Its `detail`: `what`
-did not answer, `waited_s`, `limit_s`, `prompt_id`, and `first` (the session's first late
-answer, the only one shown in chat).
+did not answer, `waited_s`, `limit_s`, `prompt_id`, `agent_id` inside a subagent, and
+`first` (the session's first late answer, the only one shown in chat). A `TimeoutError`
+that the request itself raises is not a late answer: it goes to the caller.
 
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not

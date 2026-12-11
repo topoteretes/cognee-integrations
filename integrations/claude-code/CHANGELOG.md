@@ -13,6 +13,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A line from a subagent in the background is shown (SDK-2025).** A Cognee line sent
+  from inside a subagent waited for the end of its turn. A subagent in the background
+  runs on after that turn has ended, so its line was never shown. Such lines are now
+  kept for the session and shown the next time the main conversation ends a turn,
+  within that turn's four lines. `_server_wait.read_within_limit` takes the `agent_id`
+  for the same reason, and a `TimeoutError` raised by the request itself is no longer
+  taken for a late answer.
 - **A repeated read of unchanged content is refused once (SDK-2025).** The plugin now
   records what each context has read (the main conversation and each subagent apart),
   for `Read` and for a Bash command that reads one file (`cat`, `head`, `sed -n`). A

@@ -67,6 +67,38 @@ def test_the_first_late_answer_of_a_session_is_a_line_and_later_ones_only_logged
     assert [(d["group"], d["decision"]) for d in lines] == [("problem", "shown")]
 
 
+def test_a_late_answer_inside_a_subagent_waits_for_the_main_conversation(
+    suite, sw, isolated_modules, temp_home
+):
+    # The user does not see a line sent from inside a subagent, so the session's one
+    # late line is not spent there: it waits, and the next Stop shows it.
+    agent = "ad83236d7eb2244bf"
+    answer = sw.read_within_limit(
+        _slow(), session_id=SESSION, prompt_id=PROMPT, agent_id=agent, seconds=0.05, **LATE
+    )
+    assert answer == sw.Answer(late=True), "nothing to show inside the subagent"
+    [late] = [detail for event, detail in hook_events(suite, temp_home) if event == "late"]
+    assert late["first"] and late["agent_id"] == agent
+    assert sw._turn_lines.close_turn_and_collect_lines(SESSION, "prompt-0002") == [
+        "Cognee · the code index did not answer in 0.05 s; this read went through unchanged"
+    ]
+
+
+def test_a_timeout_of_the_request_itself_is_an_error_not_a_late_answer(suite, sw, temp_home):
+    # A socket that times out raises TimeoutError too. Only the limit of this
+    # function makes an answer late; anything the request raises is the caller's.
+    def request():
+        raise TimeoutError("the socket timed out")
+
+    with pytest.raises(TimeoutError, match="the socket timed out"):
+        sw.read_within_limit(request, session_id=SESSION, prompt_id=PROMPT, **LATE)
+    assert [event for event, _ in hook_events(suite, temp_home) if event == "late"] == []
+    # The session's one late line is still there for a real late answer.
+    assert sw.read_within_limit(
+        _slow(), session_id=SESSION, prompt_id=PROMPT, seconds=0.05, **LATE
+    ).line
+
+
 def test_each_session_gets_its_own_first_line(sw):
     assert sw.read_within_limit(_slow(), session_id="session-a", seconds=0.05, **LATE).line
     assert sw.read_within_limit(_slow(), session_id="session-b", seconds=0.05, **LATE).line

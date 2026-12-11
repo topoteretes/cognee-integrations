@@ -1004,7 +1004,8 @@ A refusal happens once. Claude is told which lines it already read and that repe
 the read goes through; after that, every read of the file goes through until the file
 changes. The user sees one line, `Cognee · skipped a repeated read of queue.py
 (unchanged since this context read it)`. A refusal inside a subagent is logged, and
-its line waits for the end of the turn. Any failure lets the read through.
+its line is shown the next time the main conversation ends a turn. Any failure lets the
+read through.
 
 `COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
 memory. Each refusal is logged as `read.refused` (see `EVENTS.md`).
@@ -1562,7 +1563,8 @@ lines in chat, plus one summary line at the end when more happened, such as
 always shown and does not count. A line about something Cognee gave Claude, or a change
 it made to Claude's work, may use all four places; a routine line only the first two.
 Each kind of line shows once per turn, and a repetition is only counted. A line sent
-from inside a subagent, which chat would not show, waits for the end of the turn. Every
+from inside a subagent, which chat would not show, waits for the next time the main
+conversation ends a turn: a subagent in the background runs on after its own turn. Every
 line, shown or not, is in `hook.log` as `turn.line`
 ([`EVENTS.md`](EVENTS.md#turn-lines)).
 
