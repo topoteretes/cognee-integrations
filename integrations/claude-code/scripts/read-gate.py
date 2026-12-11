@@ -7,8 +7,9 @@ call or add text before it runs. For ``Read`` the same decision runs inside
 Bash command, so a command that is not a read loads ``_read_intent`` and nothing else.
 Silent unless it refuses or adds something.
 
-With the edits area on (SDK-2026a) it also notes, before a Bash command that may
-write, which files of the checkout are changed.
+In coding memory (SDK-2026a) it also notes, before a Bash command, whose run of a
+check script this is, and with the edits area on which files of the checkout are
+changed.
 """
 
 from __future__ import annotations
@@ -38,23 +39,33 @@ def main() -> None:
     decision = _read_gate.decide_read(payload)
     if decision:
         print(json.dumps(_read_gate.build_hook_output(decision)))
-    _keep_checkout_before_command(payload)
+    _prepare_for_command(payload)
 
 
-def _keep_checkout_before_command(payload: dict) -> None:
-    """Before a Bash command that may write: note the checkout's changed files, so that
-    the hook after it can tell which files the command changed (``_command_edits``).
-    In this hook, which runs before every Bash command anyway, so that the edits area
-    starts no process of its own for one."""
+def _prepare_for_command(payload: dict) -> None:
+    """Before a Bash command, in coding memory: what the hooks after it need to know.
+
+    In this hook, which runs before every Bash command anyway, so that neither step
+    starts a process of its own for one.
+    """
     import _edit_area
 
-    if payload.get("tool_name") != "Bash" or not _edit_area.is_area_on():
+    if payload.get("tool_name") != "Bash" or not _edit_area.is_coding_memory_on():
         return
-    import _adhoc
-    import _command_edits
+    tool_input = payload.get("tool_input")
+    command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+    if "cognee-" in command:
+        # Whose run of a check script, or of cognee-enola, this is: for the manifest
+        # the reviewers read, whether or not the edits area is on.
+        import _adhoc
 
-    _adhoc.announce_run(payload)  # so that a check script's run is recorded with its turn
-    _command_edits.save_checkout_before_command(payload)
+        _adhoc.announce_run(payload)
+    if _edit_area.is_area_on():
+        # The checkout's changed files, so that the hook after the command can tell
+        # which files it changed (``_command_edits``).
+        import _command_edits
+
+        _command_edits.save_checkout_before_command(payload)
 
 
 if __name__ == "__main__":

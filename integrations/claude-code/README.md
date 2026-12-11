@@ -1100,7 +1100,10 @@ trivial. It stops nothing. The record is what the review at the end of a turn re
   command changed (`sed -i`, a `>` redirect, a formatter), found by comparing what git
   sees as changed before and after the command. A command that only reads is not
   compared. Every subagent's changes count, except those of Cognee's reviewers, and
-  nothing under `.cognee/adhoc/` does. Files git ignores are not seen.
+  nothing under `.cognee/adhoc/` does. Files git ignores are not seen. Whatever else
+  writes in the checkout while a command runs (your editor during a long test run, a
+  server that generates files) is taken for the command's change; only an edit that
+  an edit tool made meanwhile is told apart.
 - **Unknown is never trivial.** enola places a change in the index it holds. So the
   plugin first asks which content of the file the index has, by hash, and asks who
   uses the changed code only when that is the file just before the edit or just after

@@ -35,6 +35,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_enola:unavailable` | `enola.unavailable` |
 | `_edits:classified` | `edit.classified` |
 | `_edits:failed` | `edit.failed` |
+| `_edits:stopped` | `edit.stopped` |
 | `_hold:held` | `hold.held` |
 | `_hold:released` | `hold.released` |
 | `_hold:failed` | `hold.failed` |
@@ -622,9 +623,14 @@ unknown verdict its `reason`: `index_behind` (the code index holds neither the f
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 `enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
 file, or does not read its language), `outside_symbols` (the change is outside every function and class),
-`too_many_symbols`, `no_diff`, `deleted` (a command removed the file). A trivial verdict for a file that is not code has the
+`too_many_symbols`, `no_diff`, `not_kept` (the hook before the edit kept nothing of the
+file), and for a file a command changed `deleted` (removed), `restored` (put back as
+the last commit has it) or `too_many_files` (the command changed more code files than
+are asked about). A trivial verdict for a file that is not code has the
 reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
+`edit.stopped`: the verdicts made at the end of a turn ran out of their time, with how
+many files were `classified` and how many are `left` unknown.
 
 `hold.held`: the plugin stopped Claude once in this turn (`_hold.py`), with `key` (what
 was held: `review` is the end of the turn) and `prompt_id`. It happens at most once per

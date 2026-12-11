@@ -204,7 +204,7 @@ SESSION, PROMPT, AGENT = "session-adhoc-1", "prompt-0001", "ad83236d7eb2244bf"
 CODING = {"COGNEE_CODING_MEMORY": "true"}
 
 
-def _bash(claude, run_hook, repo, command: str, **more) -> None:
+def _bash(claude, run_hook, repo, command: str, env=None, **more) -> None:
     """The hook before a Bash command, as Claude Code runs it."""
     payload = {
         "hook_event_name": "PreToolUse",
@@ -216,7 +216,7 @@ def _bash(claude, run_hook, repo, command: str, **more) -> None:
         "tool_use_id": "toolu_0001",
         **more,
     }
-    result = run_hook(claude, "read-gate.py", stdin=payload, env=CODING, cwd=repo)
+    result = run_hook(claude, "read-gate.py", stdin=payload, env=env or CODING, cwd=repo)
     assert result.returncode == 0 and result.stdout.strip() == "", result.stderr
 
 
@@ -270,3 +270,17 @@ def test_a_command_that_runs_no_check_script_announces_nothing(claude, run_hook,
         _bash(claude, run_hook, repo, command)
     announced = state_dir(claude, temp_home) / "adhoc" / "runs"
     assert not announced.exists() or list(announced.iterdir()) == []
+
+
+def test_the_manifest_does_not_depend_on_the_edits_area(claude, run_hook, repo, temp_home):
+    # It is for the reviewers, who run with the edits area on or off. Without coding
+    # memory nobody reads it, and nothing is noted.
+    _script(repo, "ok.sh", "exit 0\n")
+    _bash(
+        claude, run_hook, repo, "cognee-adhoc ok.sh", env={**CODING, "COGNEE_CODING_EDITS": "false"}
+    )
+    assert run_hook(claude, "cognee-adhoc.py", "ok.sh", cwd=repo).returncode == 0
+    assert len(_manifest(claude, temp_home)) == 1
+    _bash(claude, run_hook, repo, "cognee-adhoc ok.sh", env={"COGNEE_CODING_MEMORY": "false"})
+    assert run_hook(claude, "cognee-adhoc.py", "ok.sh", cwd=repo).returncode == 0
+    assert len(_manifest(claude, temp_home)) == 1
