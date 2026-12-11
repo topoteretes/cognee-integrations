@@ -132,6 +132,14 @@ def is_adhoc_path(path: str) -> bool:
     return _ADHOC in Path(path).as_posix() + "/"
 
 
+def is_generated_path(path: str) -> bool:
+    """Whether ``path`` is a file Python writes by itself when a script runs: its
+    bytecode. A repository that does not ignore it would list one for every module
+    a test run imported."""
+    file = Path(path)
+    return "__pycache__" in file.parts or file.suffix.lower() in (".pyc", ".pyo")
+
+
 def name_kind_of_file(path: str) -> str:
     extension = Path(path).suffix.lower()
     if extension in ENOLA_READ_EXTENSIONS:

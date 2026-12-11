@@ -3,12 +3,13 @@
 By ``prompt_id``, the last ``TURNS_KEPT`` turns::
 
     {"order": [...], "turns": {prompt_id: {"edits": [...], "changed_files": [...],
-                                           "lined": [...]}}}
+                                           "lined": [...], "agents": [...]}}}
 
 An edit holds its path, tool, agent, hashes, verdict, the files that use what changed
 and the reason; never its content. ``lined`` are the files whose small edit was
-already handed to the turn's lines. Changed under a lock: the hooks of one turn run
-at the same time, in the main conversation and in every subagent.
+already handed to the turn's lines, and ``agents`` what the subagents of a handed
+change returned (their counts and cost, not their words). Changed under a lock: the
+hooks of one turn run at the same time, in the main conversation and in every subagent.
 """
 
 from __future__ import annotations
@@ -109,6 +110,28 @@ def add_edits(session_id: str, prompt_id: str, edits: list, small: list) -> list
             if due[-1]:
                 turn["lined"].append(edit["path"])
         return due
+
+    return _change_record(session_id, change)
+
+
+def add_agent_return(session_id: str, prompt_id: str, entry: dict) -> None:
+    """Keep what a subagent of a handed change returned, with its turn: for the turn's numbers."""
+
+    def change(record: dict) -> None:
+        _find_or_start_turn(record, prompt_id).setdefault("agents", []).append(entry)
+
+    _change_record(session_id, change)
+
+
+def claim_turn_numbers(session_id: str, prompt_id: str, numbers: dict) -> bool:
+    """True when ``numbers`` differ from those last logged for the turn, which they replace."""
+
+    def change(record: dict) -> bool:
+        turn = record["turns"].get(prompt_id)
+        if turn is None or turn.get("numbers") == numbers:
+            return False
+        turn["numbers"] = numbers
+        return True
 
     return _change_record(session_id, change)
 

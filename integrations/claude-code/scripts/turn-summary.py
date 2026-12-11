@@ -83,6 +83,19 @@ def _coding_lines(payload: dict, session_id: str, prompt_id: str) -> list:
     return lines + ([started] if started else [])
 
 
+def _log_handover_numbers(session_id: str, prompt_id: str) -> None:
+    """What a turn with a stopped edit cost (SDK-2026b), with the edits area on."""
+    try:
+        import _edit_area
+
+        if _edit_area.is_area_on():
+            import _edit_handover
+
+            _edit_handover.log_turn_numbers(session_id, prompt_id)
+    except Exception as exc:
+        _log("failed", error=str(exc)[:200])
+
+
 def main() -> None:
     lines: list = []
     try:
@@ -92,6 +105,7 @@ def main() -> None:
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
         return
+    _log_handover_numbers(session_id, prompt_id)
     try:
         lines.extend(_coding_lines(payload, session_id, prompt_id))
     except Exception as exc:

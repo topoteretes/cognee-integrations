@@ -16,8 +16,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **An edit to code other files use is stopped once (SDK-2026b).** Before an edit tool
   changes a function that another file uses, the call is refused once and Claude is
   told to hand the change to the `cognee-edit` subagent; the user sees `Cognee ·
-  send_batch is used in 3 other files: handing the change to a subagent`. The same
-  edit sent again goes through. Only a verdict stops an edit: when the plugin cannot
+  send_batch is used in 3 other files: stopped once, to hand the change to a subagent`.
+  The same edit sent again goes through. Only a verdict stops an edit: when the plugin cannot
   tell, the edit goes through. `COGNEE_CODING_EDIT_STOP=false` stops nothing.
 - **A finished change to shared code is checked (SDK-2026b).** When the edit subagent
   returns, or after Claude made the change itself, Claude is asked to start the
