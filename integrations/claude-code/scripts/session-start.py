@@ -2522,15 +2522,78 @@ def _apply_memory_preference(output: dict) -> dict:
     return result
 
 
-def _apply_update_nudge(output: dict) -> dict:
-    """Append a one-time 'update available' systemMessage (once per new version).
+_UPDATE_QUESTION = "Update the Cognee plugin from {installed} to {latest}?"
+
+
+def _update_commands(plugin_id: str) -> tuple[str, str]:
+    """The two shell commands that update ``plugin_id``: refresh its marketplace
+    (the local clone can predate the published version, and ``plugin update``
+    reads the clone), then update the install in the scope it was made in."""
+    import shlex
+
+    try:
+        from _plugin_common import installed_plugin_scope
+
+        scope, project_path = installed_plugin_scope(plugin_id)
+    except Exception:
+        scope, project_path = "user", ""
+    marketplace = plugin_id.partition("@")[2] or "cognee"
+    refresh = f"claude plugin marketplace update {shlex.quote(marketplace)}"
+    update = f"claude plugin update {shlex.quote(plugin_id)}"
+    if scope != "user":
+        update += f" --scope {shlex.quote(scope)}"
+        if project_path:
+            # A project or local install is found only from its own folder.
+            update = f"cd {shlex.quote(project_path)} && {update}"
+    return refresh, update
+
+
+def _update_offer_text(installed: str, latest: str, plugin_id: str) -> str:
+    """The instruction that has the agent ask the user whether to update.
+
+    A hook cannot put a question, so the agent puts it; the plugin never
+    updates itself without a yes.
+    """
+    refresh, update = _update_commands(plugin_id)
+    question = _UPDATE_QUESTION.format(installed=installed, latest=latest)
+    return (
+        f"Cognee plugin update: version {latest} of the Cognee memory plugin "
+        f"({plugin_id}) is published, and this session runs {installed}. Whether to "
+        "update is the user's decision, so ask them once: at the start of your reply to "
+        "their first message, with AskUserQuestion (single select), then carry on with "
+        "what they asked. With no AskUserQuestion tool, or nobody to answer, do not ask; "
+        f"say in one line that the update is available and that `/plugin update {plugin_id}` "
+        "installs it.\n"
+        f'Question: "{question}" Say in it that the new version takes effect once Claude '
+        "Code is quit and started again.\n"
+        "Options, and what each one means for you:\n"
+        f'- "Update now": run `{refresh}`, then `{update}`. When the second succeeds, tell '
+        "the user the update is installed and takes effect once they quit Claude Code and "
+        "start it again (`claude --continue` reopens this conversation); `/clear` and "
+        "`/reload-plugins` keep running the old version. If either fails, show its "
+        f"error and say they can run `/plugin update {plugin_id}` themselves.\n"
+        '- "Not now": do nothing.\n'
+        "This version is not offered again either way: do not ask twice."
+    )
+
+
+def _apply_update_nudge(output: dict, payload: dict | None = None) -> dict:
+    """Offer a newly published plugin version, once per version.
 
     The version comparison + marker are produced by the background check in the
     idle watcher; here we only READ the marker (no network). The status line
-    surfaces the same info ambiently on every refresh — this message is the
-    actionable, one-shot nudge. Shown once per newly-detected version (tracked
-    via ``notified_version``) so it never nags, and auto-stops once updated.
+    surfaces the same info ambiently on every refresh. This is the actionable,
+    one-shot offer: the user sees a line, and the agent is told to ask them
+    whether to update and to run the update on a yes (``_update_offer_text``).
+    Offered once per newly-detected version (tracked via ``notified_version``)
+    so it never nags, and auto-stops once updated.
+
+    Not offered after a compaction, which lands mid-task: the next start
+    offers it. In a run with nobody to answer (``_HEADLESS_ENTRYPOINTS``) only
+    the line is shown, as before.
     """
+    if str((payload or {}).get("source") or "") == "compact":
+        return output
     try:
         from _plugin_common import installed_plugin_id, mark_update_notified, read_update_status
 
@@ -2545,21 +2608,37 @@ def _apply_update_nudge(output: dict) -> dict:
         return output
 
     # The id must match the marketplace the user installed from, or the
-    # suggested command fails with "plugin not found".
+    # update command fails with "plugin not found".
     try:
         plugin_id = installed_plugin_id()
     except Exception:
         plugin_id = "cognee-memory@cognee"
-    message = (
-        f"Cognee update available {installed} → {latest} — run "
-        f"`/plugin update {plugin_id}` (or enable marketplace auto-update)."
-    )
-    result = dict(output or {})
-    hso = dict(result.get("hookSpecificOutput") or {})
-    hso.setdefault("hookEventName", "SessionStart")
-    existing = str(hso.get("systemMessage") or "").strip()
-    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
-    result["hookSpecificOutput"] = hso
+    entrypoint = str(os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
+    if entrypoint in _HEADLESS_ENTRYPOINTS:
+        message = (
+            f"Cognee update available {installed} → {latest} — run "
+            f"`/plugin update {plugin_id}` (or enable marketplace auto-update)."
+        )
+        result = _with_system_note(output, message)
+    else:
+        message = (
+            f"Cognee update available {installed} → {latest}. Claude will ask whether "
+            "to install it."
+        )
+        result = _with_system_note(output, message)
+        try:
+            text = _update_offer_text(installed, latest, plugin_id)
+        except Exception as exc:
+            hook_log("update_offer_failed", {"error": str(exc)[:200]})
+            text = ""
+        if text:
+            hso = dict(result.get("hookSpecificOutput") or {})
+            existing = str(hso.get("additionalContext") or "").strip()
+            # Leads the context, so it survives the host cutting an oversized
+            # SessionStart output down to its head.
+            hso["additionalContext"] = f"{text}\n\n{existing}" if existing else text
+            result["hookSpecificOutput"] = hso
+            hook_log("update_offered", {"installed": installed, "latest": latest})
     try:
         mark_update_notified(latest)
     except Exception:
@@ -3476,7 +3555,7 @@ def main():
             # A missing, busy or malformed cache must never cost the startup output.
             hook_log("context_digest_inject_failed", {"error": str(exc)[:200]})
     output = _apply_sync_notice(output, payload)
-    output = _apply_update_nudge(output)
+    output = _apply_update_nudge(output, payload)
     output = _apply_host_python_warning(output)
     output = _apply_key_limit_warning(output)
     if coding:

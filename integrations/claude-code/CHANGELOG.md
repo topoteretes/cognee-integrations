@@ -10,6 +10,18 @@ Code only offers an update when that string changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Claude offers to install a plugin update.** When a newer version is published,
+  Claude asks at the start of its first reply in the next session whether to update, and
+  on a yes refreshes the marketplace the plugin came from and runs `claude plugin update`
+  in the scope it was installed in; the new version runs once Claude Code is quit and
+  started again. Asked once per version, not after a compaction, and never in a headless
+  run, which gets only the line as before. The SessionStart line now reaches the
+  terminal: it was written only into `hookSpecificOutput`, which Claude Code does not
+  show. New events `hook:update_offered` and `hook:update_offer_failed`.
+
 ## [1.8.16]
 
 ### Changed

@@ -5930,6 +5930,7 @@ from _update_check import (  # noqa: E402,F401
     _update_check_enabled,
     _update_source,
     installed_plugin_id,
+    installed_plugin_scope,
     mark_update_notified,
     maybe_check_for_update,
     read_update_status,

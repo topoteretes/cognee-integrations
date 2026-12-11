@@ -144,6 +144,32 @@ def installed_plugin_id() -> str:
     return best_key or _UPDATE_DEFAULT_PLUGIN_ID
 
 
+def installed_plugin_scope(plugin_id: str) -> tuple:
+    """``(scope, project_path)`` of the newest install registered as ``plugin_id``.
+
+    ``claude plugin update`` updates the user-scope install unless given
+    ``--scope``, and a project or local install is found only from its own
+    project folder. ``("user", "")`` when the registry is missing or says
+    nothing usable, which is the default install.
+    """
+    try:
+        data = json.loads(_INSTALLED_PLUGINS_FILE.read_text(encoding="utf-8"))
+        installs = data["plugins"][plugin_id]
+    except Exception:
+        return "user", ""
+    best, chosen = None, None
+    for install in installs if isinstance(installs, list) else []:
+        if not isinstance(install, dict):
+            continue
+        parsed = _parse_semver(str(install.get("version") or "")) or ()
+        if best is None or parsed > best:
+            best, chosen = parsed, install
+    if not chosen:
+        return "user", ""
+    scope = str(chosen.get("scope") or "user").strip() or "user"
+    return scope, str(chosen.get("projectPath") or "").strip()
+
+
 def _update_source() -> Optional[tuple]:
     """Return (repo, ref) to read the published version from, or None to skip.
 

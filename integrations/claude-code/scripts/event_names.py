@@ -342,6 +342,8 @@ EVENT_NAMES = {
     "hook:update_check": "update.check",
     "hook:update_check_failed": "update.check_failed",
     "hook:update_notified_write_failed": "update.notified_write_failed",
+    "hook:update_offer_failed": "update.offer_failed",
+    "hook:update_offered": "update.offered",
     "hook:update_source_read_failed": "update.source_read_failed",
     "hook:uv_install_failed": "uv.install_failed",
     "hook:venv_install_lock_release_failed": "venv.install_lock_release_failed",

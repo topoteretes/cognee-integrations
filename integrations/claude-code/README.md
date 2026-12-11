@@ -1570,9 +1570,16 @@ configuration needed to receive them:
 
 - **Status line:** an amber `⬆ Cognee update available <installed>→<latest>`
   segment appears, and disappears once you update.
-- **SessionStart:** a one-time message per new version, e.g. *"Cognee update
-  available 1.0.0 → 1.1.0 — run `/plugin update cognee-memory@cognee`."* (the id
-  names whichever marketplace you installed from, e.g. `@anthropic-plugin-directory`)
+- **SessionStart:** once per new version, Claude asks at the start of its first reply
+  whether to update (*"Update the Cognee plugin from 1.0.0 to 1.1.0?"*). On **Update
+  now** it runs `claude plugin marketplace update <marketplace>` and
+  `claude plugin update cognee-memory@<marketplace>` for you (in the scope you installed
+  in). The new version runs once you quit Claude Code and start it again
+  (`claude --continue` reopens the conversation); `/clear` keeps the old one. **Not now** leaves it alone,
+  and that version is not offered again; the status line keeps showing it, and
+  `/plugin update cognee-memory@<marketplace>` installs it any time. The marketplace is
+  whichever you installed from, e.g. `cognee` or `anthropic-plugin-directory`. Runs with
+  nobody to answer (SDK, GitHub Action) only get the one-line message.
 
 A background check in the idle watcher runs **at most once per day** and fetches a
 single public file — the marketplace manifest on the tracked git ref, via
