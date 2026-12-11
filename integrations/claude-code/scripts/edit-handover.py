@@ -15,6 +15,8 @@ import sys
 
 #: ``_plugin_common.OBSERVER_CHILD_ENV``, spelled out as in ``read-gate.py``.
 OBSERVER_CHILD_ENV = "COGNEE_OBSERVER_CHILD"
+#: ``_edit_stop.EDIT_AGENT`` and ``CHECK_AGENT``, spelled out: this script ends for any
+#: other subagent before it loads the plugin. A test holds the two together.
 _AGENTS = ("cognee-edit", "cognee-check")
 
 
@@ -38,7 +40,7 @@ def main() -> None:
     if payload.get("hook_event_name") == "PreToolUse":
         output = _edit_handover.keep_agent_in_foreground(payload)
     else:
-        output = _edit_handover.handle_agent_return(payload)
+        output = _edit_handover.act_on_subagent_return(payload)
     if output:
         print(json.dumps(output))
 

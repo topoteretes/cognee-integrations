@@ -1016,7 +1016,7 @@ def test_a_later_edit_by_claude_does_not_turn_a_handed_change_into_a_repeated_on
     assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {})
     assert _holds(claude, temp_home) == [("held", ""), ("released", "handed")]
     hold = importlib.import_module("_hold")
-    assert list(hold.list_turn_holds(SESSION, PROMPT).values()) == ["handed"]
+    assert list(hold.list_holds_of_turn(SESSION, PROMPT).values()) == ["handed"]
 
 
 def test_the_check_after_a_repeated_edit_is_asked_for_a_path_written_another_way(
@@ -1059,7 +1059,7 @@ def test_a_file_is_waited_for_a_limited_time_and_among_a_limited_number(
 ):
     structure = isolated_modules(claude, "_edit_structure")
     many = {f"/work/app/m{n:03d}.py": "hash" for n in range(structure.MAX_WAITED_FILES + 5)}
-    structure.note_changed_code(SESSION, "/work", many)
+    structure.wait_for_index_of_changed_code(SESSION, "/work", many)
     root, waited = structure.read_waited_files(SESSION)
     assert root == "/work" and len(waited) == structure.MAX_WAITED_FILES
     # A file the index never gets to hold is forgotten after a while.
@@ -1071,3 +1071,103 @@ def test_a_file_is_waited_for_a_limited_time_and_among_a_limited_number(
     path.write_text(json.dumps(state), encoding="utf-8")
     assert structure.read_waited_files(SESSION) is None
     assert structure.read_waited_files("no-such-session") is None
+
+
+# -- After the second review of the second half ------------------------------------------------
+
+OTHER = ("    sent = 0\n", "    sent = 0  # none yet\n")
+
+
+def test_a_repeat_is_the_same_edit_and_another_edit_of_the_message_is_not_one(
+    session, claude, temp_home
+):
+    # Claude sends two edits to the file in one message. The second arrives before
+    # Claude has read the refusal of the first: it is not a decision to repeat.
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    assert _denied(session.try_edit(session.queue, *OTHER)[0]), "stopped as well"
+    assert session.edits(temp_home) == [] and _holds(claude, temp_home) == [("held", "")]
+    # An edit of that message that touches nothing shared goes through, and settles nothing.
+    session.serve("one_symbol")
+    assert session.try_edit(session.queue, INFO, DEBUG)[0] == {}
+    assert _holds(claude, temp_home) == [("held", "")]
+    # The first stopped edit sent again is not the one stopped last: stopped again.
+    session.index(session.queue)
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    # Sent once more, it is the same edit: Claude makes the change itself.
+    before, _after = session.try_edit(session.queue, *SHARED)
+    assert before == {}
+    assert _holds(claude, temp_home)[:2] == [("held", ""), ("released", "repeated")]
+
+
+def test_a_verdict_that_could_not_be_made_before_the_edit_is_asked_again_after_it(
+    session, temp_home, recorded
+):
+    # Before the edit enola could not say who uses the symbol. That is not kept: the
+    # hook after the edit asks again, of an enola that may have warmed up.
+    silent = {"impact_analysis:app/queue._send": {"is_error": True, "text": "?"}}
+    session.serve("one_symbol", **silent)
+    session.calls += 1
+    tool_input = {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG}
+    assert session._hook("PreToolUse", "Edit", tool_input, PROMPT) == {}
+    session.replace(session.queue, INFO, DEBUG)
+    session.serve("one_symbol")
+    assert session._hook("PostToolUse", "Edit", tool_input, PROMPT) == {"systemMessage": SMALL}
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial"]
+
+
+def test_the_sessions_late_line_is_shown_by_the_hook_before_an_edit(session, temp_home):
+    # With no time for enola, the first question of the session is late, and the one
+    # line that says so is not lost because it happened before an edit.
+    session.serve("one_symbol")
+    session.env["COGNEE_HOOK_SERVER_WAIT"] = "0.001"
+    session.calls += 1
+    tool_input = {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG}
+    before = session._hook("PreToolUse", "Edit", tool_input, PROMPT)
+    assert before["systemMessage"].startswith("Cognee · the code index did not answer in")
+    assert before["systemMessage"].endswith("this edit was not checked")
+    assert "hookSpecificOutput" not in before, "the edit is not stopped"
+
+
+def test_a_comparison_is_not_asked_and_not_forgotten_with_too_little_time_left(
+    claude, isolated_modules, mock_server, monkeypatch, recorded
+):
+    import time as clock
+
+    structure = isolated_modules(claude, "_edit_structure")
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    mock_server.set_enola_answers({"diff_snapshot": recorded["diff_snapshot:cycle"]})
+    mock_server.set_enola_index({"app/queue.py": "hash"})
+    payload = {"session_id": SESSION, "prompt_id": PROMPT}
+    structure.wait_for_index_of_changed_code(SESSION, "/work", {"/work/app/queue.py": "hash"})
+    waited = structure.read_waited_files(SESSION)
+    # The hook's own record took its time: the comparison waits for a later hook.
+    assert structure.collect_structure_finding(payload, waited, clock.monotonic() + 0.3) is None
+    assert mock_server.calls == [] and structure.read_waited_files(SESSION) == waited
+    finding = structure.collect_structure_finding(payload, waited, clock.monotonic() + 4)
+    assert "added a dependency cycle: app → tools → app" in finding.line
+    assert structure.read_waited_files(SESSION) is None
+
+
+def test_a_cycle_between_modules_with_dotted_names_is_named_whole(claude, isolated_modules):
+    structure = isolated_modules(claude, "_edit_structure")
+    sentence = (
+        "The following modules form a dependency cycle: cognee.api -> cognee.tools -> "
+        "cognee.api. This can cause initialization issues."
+    )
+    regression = structure.Regression("Cyclic dependency detected (2 modules)", sentence)
+    assert structure._describe_regression(regression) == (
+        "added a dependency cycle: cognee.api → cognee.tools → cognee.api"
+    )
+
+
+def test_the_check_subagent_cannot_leave_its_folder_through_it(session, temp_home):
+    session.serve("one_symbol")
+    checker = {"agent_id": "ab33333333333333c", "agent_type": "cognee-memory:cognee-check"}
+    through = session.root / ".cognee" / "adhoc" / ".." / ".." / "app" / "queue.py"
+    assert _denied(session.try_edit(through, INFO, DEBUG, **checker)[0])
+    # The names the hook script tells the two subagents by are the ones the code uses.
+    stop = importlib.import_module("_edit_stop")
+    script = importlib.import_module("edit-handover")
+    assert set(script._AGENTS) == {stop.EDIT_AGENT, stop.CHECK_AGENT}

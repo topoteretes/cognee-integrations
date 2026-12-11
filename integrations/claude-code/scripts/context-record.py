@@ -118,33 +118,15 @@ def _clear_after_compaction(payload: dict) -> None:
 
 def _track_command_changes(payload: dict) -> None:
     """PostToolUse ``Bash``, with the edits area on: record the files the command changed
-    as edits of the turn (``_command_edits``), and show the line of a small one."""
+    as edits of the turn, and print what the edits area has for Claude and the user
+    (``_edit_after``)."""
     import _edit_area
 
     if not _edit_area.is_area_on():
         return
-    import _command_edits
-    import _edit_structure
-    import _server_wait
+    import _edit_after
 
-    deadline = _server_wait.start_deadline()
-    waited = _edit_structure.read_waited_files(str(payload.get("session_id") or ""))
-    # The record first. Then, with the time that is left, what the edits before this
-    # command did to the structure, now that the index has them.
-    line = _command_edits.track_command_changes(payload)
-    finding = _edit_structure.collect_findings(payload, waited, deadline)
-    import _edit_handover
-
-    # A command changed code other files use: it could not be stopped, so ask for the check.
-    request = _edit_handover.write_request_after_command(payload)
-    lines = [text for text in (finding.line if finding else "", line) if text]
-    context = "\n\n".join(text for text in (finding.context if finding else "", request) if text)
-    output = {}
-    if context:
-        specific = {"hookEventName": "PostToolUse", "additionalContext": context}
-        output["hookSpecificOutput"] = specific
-    if lines:
-        output["systemMessage"] = "\n".join(lines)  # Claude Code shows only this field
+    output = _edit_after.run_after_command(payload)
     if output:
         print(json.dumps(output))
 

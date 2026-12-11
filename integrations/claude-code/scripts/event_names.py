@@ -446,7 +446,7 @@ EVENT_NAMES = {
     "_edits:refused": "edit.refused",
     "_edit_handover:rewritten": "handover.rewritten",
     "_edit_handover:returned": "handover.returned",
-    "_edit_handover:refused": "handover.refused",
+    "_edit_check:refused": "handover.refused",
     "_edit_handover:failed": "handover.failed",
     "_edit_handover:turn_numbers": "handover.turn_numbers",
     "_edit_structure:finding": "structure.finding",

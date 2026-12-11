@@ -1,8 +1,8 @@
 """Hold something once per turn (SDK-2026a).
 
 Two parts of the plugin stop Claude once and then let it go on: the review of the
-whole change holds the end of a turn (SDK-2028), and the edits area will refuse a
-non-trivial edit the first time (SDK-2026b). Both need the same promise: the first
+whole change holds the end of a turn (SDK-2028), and the edits area refuses an edit
+to code other files use the first time (SDK-2026b). Both need the same promise: the first
 ask for a turn and a key holds, and no later one does, whichever hook process asks.
 
 ``hold`` makes that promise and ``release`` records how the hold ended. The record
@@ -55,14 +55,18 @@ def _change_holds(session_id: str, change):
     return result
 
 
-def hold(session_id: str, prompt_id: str, key: str) -> bool:
-    """True the first time this turn asks to hold ``key``, and never again."""
+def hold(session_id: str, prompt_id: str, key: str, note: str = "") -> bool:
+    """True the first time this turn asks to hold ``key``, and never again.
+
+    ``note`` is the caller's own word about what was held, such as which edit: kept
+    with the hold, and read back with ``read_hold_note``.
+    """
 
     def change(record: dict) -> bool:
         name = _build_hold_name(prompt_id, key)
         if name in record["holds"]:
             return False
-        record["holds"][name] = {"outcome": None}
+        record["holds"][name] = {"outcome": None, "note": note}
         order = [each for each in record.get("order") or [] if each in record["holds"]]
         order.append(name)
         for old in order[:-_HOLDS_KEPT]:
@@ -101,7 +105,7 @@ def release(session_id: str, prompt_id: str, key: str, outcome: str) -> None:
     append_event(_HOOK_LOG, "_hold", "released", key=key, prompt_id=prompt_id, outcome=outcome)
 
 
-def list_turn_holds(session_id: str, prompt_id: str) -> dict:
+def list_holds_of_turn(session_id: str, prompt_id: str) -> dict:
     """``{key: outcome}`` of everything the turn held; the outcome is "" until released."""
     try:
         holds = _load_holds(_find_hold_path(session_id))["holds"]
@@ -115,7 +119,32 @@ def list_turn_holds(session_id: str, prompt_id: str) -> dict:
     }
 
 
-def read_outcome(session_id: str, prompt_id: str, key: str) -> str:
+def read_hold_note(session_id: str, prompt_id: str, key: str) -> str:
+    """The note of the turn's hold of ``key``; "" for none."""
+    try:
+        holds = _load_holds(_find_hold_path(session_id))["holds"]
+        return str((holds.get(_build_hold_name(prompt_id, key)) or {}).get("note") or "")
+    except Exception:
+        return ""
+
+
+def change_hold_note(session_id: str, prompt_id: str, key: str, note: str) -> bool:
+    """Replace the note of a hold that has not ended; True when it was replaced."""
+
+    def change(record: dict) -> bool:
+        held_ = record["holds"].get(_build_hold_name(prompt_id, key))
+        if not held_ or held_.get("outcome"):
+            return False
+        held_["note"] = note
+        return True
+
+    try:
+        return bool(_change_holds(session_id, change))
+    except Exception:
+        return False
+
+
+def read_hold_outcome(session_id: str, prompt_id: str, key: str) -> str:
     """How the turn's hold of ``key`` ended, as ``release`` recorded it; "" for none yet."""
     try:
         holds = _load_holds(_find_hold_path(session_id))["holds"]

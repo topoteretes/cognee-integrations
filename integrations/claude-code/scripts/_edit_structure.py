@@ -4,9 +4,9 @@ Some damage is not in the lines an edit changed: a new import that closes a
 dependency cycle, a call across a layer. enola sees it when it compares two indexes
 (``diff_snapshot``): the one before a change and the one after it.
 
-- ``note_changed_code`` runs when an edit to code is recorded: that file, as it is
+- ``wait_for_index_of_changed_code`` runs when an edit to code is recorded: that file, as it is
   now, is waited for.
-- ``collect_findings`` runs at the next hooks of the session, after each has recorded
+- ``collect_structure_finding`` runs at the next hooks of the session, after each has recorded
   its own change and with the time it has left. Once the index holds a waited file,
   enola is asked what the new index added. A finding is given to Claude with that
   hook's output, and shown to the user as a problem, once.
@@ -33,12 +33,16 @@ from _logfiles import append_event
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _REPORTED_KEPT = 50
+#: With less time than this left, enola is not asked to compare two indexes: the
+#: files stay waited for, and a later hook asks.
+MIN_COMPARE_SECONDS = 1.0
 #: How long, and for how many files, the index is waited for.
 WAIT_SECONDS = 600
 MAX_WAITED_FILES = 50
 _TITLE = re.compile(r"^### \d+\. (?P<title>.+)$")
 _COUNT = re.compile(r"^## Regressions introduced \((\d+)\)$", re.MULTILINE)
-_CYCLE = re.compile(r"form a dependency cycle: (?P<cycle>[^.]+)\.")
+#: The modules of a cycle, up to the end of their sentence: a module's name has dots.
+_CYCLE = re.compile(r"form a dependency cycle: (?P<cycle>.+?)\.(?: |$)")
 
 
 class Regression(NamedTuple):
@@ -91,14 +95,14 @@ def _change_state(session_id: str, change):
         except (OSError, ValueError):
             state = {}
         state = state if isinstance(state, dict) else {}
-        for key, empty in (("waiting", {}), ("reported", []), ("for_claude", [])):
+        for key, empty in (("waiting", {}), ("reported", [])):
             state.setdefault(key, empty)
         result = change(state)
         atomic_json(path, state)
     return result
 
 
-def note_changed_code(session_id: str, root: str, changed: dict) -> None:
+def wait_for_index_of_changed_code(session_id: str, root: str, changed: dict) -> None:
     """Wait for the index to hold ``changed``: ``{absolute path: hash of its content now}``."""
     if not (session_id and changed):
         return
@@ -171,7 +175,7 @@ def _describe_regression(regression: Regression) -> str:
     return "added a structural problem: " + regression.title
 
 
-def _write_finding(payload: dict, files: list, regressions: list) -> Finding:
+def _build_finding(payload: dict, files: list, regressions: list) -> Finding:
     import _messages
     import _turn_lines
 
@@ -202,7 +206,9 @@ def _write_finding(payload: dict, files: list, regressions: list) -> Finding:
     return Finding(context, shown)
 
 
-def _stop_waiting(session_id: str, compared: dict, regressions: list) -> list:
+def _stop_waiting_and_keep_new_regressions(
+    session_id: str, compared: dict, regressions: list
+) -> list:
     """Stop waiting for the ``compared`` files, and keep of ``regressions`` those not
     reported before. A file noted again since, with other content, is still waited for."""
 
@@ -219,39 +225,42 @@ def _stop_waiting(session_id: str, compared: dict, regressions: list) -> list:
     return _change_state(session_id, change)
 
 
-def collect_findings(payload: dict, waited, deadline: float):
+def collect_structure_finding(payload: dict, waited, hook_end: float):
     """A ``Finding`` for what the newest index added to the structure, or None.
 
     For a hook that has already recorded its own change. ``waited`` is what
-    ``read_waited_files`` gave before that record, and ``deadline`` what is left of
-    the hook's one limit for the server: the comparison is extra work, and never
-    takes the time of the record. Asks nothing while the index does not hold a waited
-    file. A comparison enola did not answer is not asked again: with a slow enola,
-    every later hook of the session would wait for it. Never raises.
+    ``read_waited_files`` gave before that record, and ``hook_end`` when the hook has
+    to be done (``time.monotonic``): the comparison is extra work, and never takes the
+    time of the record. Never raises.
+
+    Nothing is asked, and nothing forgotten, while no file is waited for, while the
+    index does not hold one, or with too little time left. A comparison enola was
+    given time for and did not answer is not asked again: with a slow enola, every
+    later hook of the session would wait for it.
     """
     try:
         import _server_wait
 
         session_id = str(payload.get("session_id") or "")
-        left = _server_wait.seconds_left(deadline)
-        if not (session_id and waited and left > 0):
+        if not (session_id and waited) or hook_end - time.monotonic() < MIN_COMPARE_SECONDS:
             return None
         root, files = waited
-        held = _find_files_index_caught_up_with(root, files, left)
-        if not held:
-            return None
-        compared = {path: files[path] for path in held}
-        left = _server_wait.seconds_left(deadline)
-        regressions = _ask_what_newest_index_added(root, payload, left) if left > 0 else None
-        new = _stop_waiting(session_id, compared, regressions or [])
+        seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())
+        indexed = _find_files_index_caught_up_with(root, files, seconds)
+        seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())
+        if not indexed or seconds < MIN_COMPARE_SECONDS:
+            return None  # still waited for: a later hook compares
+        regressions = _ask_what_newest_index_added(root, payload, seconds)
+        compared = {path: files[path] for path in indexed}
+        new = _stop_waiting_and_keep_new_regressions(session_id, compared, regressions or [])
         if regressions is None:
             _log("failed", step="compare", error="no answer in time: not asked again")
             return None
         if not new:
             return None
         prompt_id = str(payload.get("prompt_id") or "")
-        _log("finding", prompt_id=prompt_id, files=len(held), found=len(new))
-        return _write_finding(payload, held, new)
+        _log("finding", prompt_id=prompt_id, files=len(indexed), found=len(new))
+        return _build_finding(payload, indexed, new)
     except Exception as exc:
         _log("failed", step="collect", error=str(exc)[:200])
         return None

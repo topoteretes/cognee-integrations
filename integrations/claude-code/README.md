@@ -1120,7 +1120,9 @@ subagent makes the change with the files that use the code in view, and tests it
 
 - **Sending the same edit again goes through.** That is the way out for a change that
   cannot affect the other files, such as a comment. Claude then makes the change itself,
-  and later edits to that file in the turn are not stopped. The log says which
+  and later edits to that file in the turn are not stopped. "The same" is meant exactly:
+  another edit to the file in the same message is judged on its own, and stopped as
+  well when it changes shared code. The log says which
   happened: `handed` or `repeated` (`hold.released`).
 - **Only a verdict stops an edit.** When the plugin cannot tell before the edit (the
   code index is behind, enola is late, the file is new), the edit goes through.
@@ -1134,7 +1136,8 @@ subagent makes the change with the files that use the code in view, and tests it
 A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,
 or right after Claude made the change itself, the plugin asks Claude to start it, and
 names the files that changed and those that use the changed code and that nobody has
-opened in the session. It never changes the project. When it returns, the user sees
+opened in the session. Its definition tells it never to change the project, and its
+edit tools are refused outside `.cognee/adhoc/`; a command it runs is not held back. When it returns, the user sees
 `Cognee · check approved (4 check scripts run)`, or `Cognee · check found 1 problem: …`.
 When Claude starts the edit subagent, the user sees `Cognee · handed a change to shared
 code to the edit subagent`.
