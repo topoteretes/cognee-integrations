@@ -33,6 +33,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_read_gate:passed` | `read.passed` |
 | `_read_gate:failed` | `read.failed` |
 | `_enola:unavailable` | `enola.unavailable` |
+| `_edits:classified` | `edit.classified` |
+| `_edits:failed` | `edit.failed` |
 | `_hold:held` | `hold.held` |
 | `_hold:released` | `hold.released` |
 | `_hold:failed` | `hold.failed` |
@@ -609,6 +611,19 @@ with its own `server_reason`) or `http_error` (a server without these routes, or
 that is down, with `error`). After it, that checkout's server is not asked again for
 five minutes. A late answer is `server.late`. Nothing is logged with Cognee Cloud, where
 the code index is off as a state.
+
+`edit.classified`: an edit of the turn was recorded with its verdict (`_edits.py`). Its
+`detail`: `path` (relative to the checkout), `tool` (the edit tool, or `diff` when the
+verdict was made at the end of the turn from the file's whole diff), `verdict`
+(`trivial`, `nontrivial`, `unknown`), the number of `users` (other files that use what
+changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for an
+unknown verdict its `reason`: `index_behind` (the code index holds neither the file
+before the edit nor after it), `enola_no_answer` (no answer in the time limit),
+`enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
+file), `outside_symbols` (the change is outside every function and class),
+`too_many_symbols`, `no_diff`. A trivial verdict for a file that is not code has the
+reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
+an edit failed, with `step` and `error`; the edit itself is never affected.
 
 `hold.held`: the plugin stopped Claude once in this turn (`_hold.py`), with `key` (what
 was held: `review` is the end of the turn) and `prompt_id`. It happens at most once per

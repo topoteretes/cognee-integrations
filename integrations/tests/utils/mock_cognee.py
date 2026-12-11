@@ -389,7 +389,12 @@ class MockCogneeServer:
             return _json(404, {"detail": "Not Found"})
         body = req.get_json(silent=True) or {}
         tool = str(body.get("tool") or "")
-        focus = str((body.get("arguments") or {}).get("focus") or "")
+        arguments = body.get("arguments") or {}
+        # What a question is about: a focus, a target (impact_analysis), or for a
+        # diff the side asked for (locate).
+        focus = str(
+            arguments.get("focus") or arguments.get("target") or arguments.get("side") or ""
+        )
         answer = self._enola_answers.get(f"{tool}:{focus}") or self._enola_answers.get(tool)
         if answer is None:
             answer = {"is_error": True, "text": f'No facts matching focus "{focus}".'}

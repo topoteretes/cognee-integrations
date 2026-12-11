@@ -1,0 +1,178 @@
+"""Whether an edit changes code another file uses, from enola's recorded answers (SDK-2026a)."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+SESSION, PROMPT, CHECKOUT, QUEUE = "session-verdict-1", "prompt-0001", "/work/app", "app/queue.py"
+CALL = "/api/v1/enola/call"
+FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "enola_edit_answers.json"
+
+
+@pytest.fixture(scope="module")
+def recorded():
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def verdicts(suite, isolated_modules, monkeypatch, mock_server):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the edits area is a Claude Code feature")
+    verdict = isolated_modules(suite, "_edit_verdict")
+    # After the modules are loaded: loading them resets the plugin's environment.
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    monkeypatch.delenv("COGNEE_LOCAL_API_URL", raising=False)
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "20")
+    return verdict, importlib.import_module("_enola"), importlib.import_module("_server_wait")
+
+
+def _classify(modules, mock_server, recorded, case, side="old", path=QUEUE, **answers):
+    """The verdict for a recorded edit, with enola's recorded answers for its symbols."""
+    served = {key: value for key, value in recorded.items() if key.startswith("impact:")}
+    served = {"impact_analysis:" + key[len("impact:") :]: value for key, value in served.items()}
+    served["locate:" + side] = recorded[f"locate:{side}:{case}"]
+    mock_server.set_enola_answers({**served, **answers})
+    return _ask(modules, recorded["diff:" + case], side, path)
+
+
+def _ask(modules, diff, side="old", path=QUEUE):
+    verdict, enola, wait = modules
+    questions = enola.EnolaQuestions(
+        CHECKOUT,
+        session_id=SESSION,
+        prompt_id=PROMPT,
+        agent_id="",
+        instead="this edit was not checked",
+        deadline=wait.start_deadline(),
+    )
+    return verdict.classify_change(questions, path, diff, side)
+
+
+def _asked(mock_server) -> list:
+    calls = [call["json"] for call in mock_server.calls if call["path"] == CALL]
+    return sorted((call["tool"], call["arguments"].get("target", "")) for call in calls)
+
+
+def test_a_symbol_only_its_own_file_uses_is_trivial(verdicts, mock_server, recorded):
+    # _send is used by send_batch, in the same file.
+    verdict = _classify(verdicts, mock_server, recorded, "one_symbol")
+    assert verdict == verdicts[0].Verdict("trivial", "", (), ("app/queue._send",))
+    assert _asked(mock_server) == [("impact_analysis", "app/queue._send"), ("locate", "")]
+
+
+def test_a_symbol_another_file_uses_is_nontrivial_with_those_files(verdicts, mock_server, recorded):
+    verdict = _classify(verdicts, mock_server, recorded, "two_symbols")
+    assert verdict.verdict == "nontrivial" and verdict.reason == ""
+    # send_batch has users in three other files; app/queue.py itself does not count.
+    assert verdict.users == ("app/cli.py", "app/worker.py", "tests/test_queue.py")
+    assert verdict.symbols == ("app/queue.send_batch", "app/queue._send")
+
+
+def test_the_index_after_the_edit_is_asked_with_the_new_side(verdicts, mock_server, recorded):
+    verdict = _classify(verdicts, mock_server, recorded, "method", side="new")
+    assert verdict.verdict == "nontrivial" and verdict.users == ("app/worker.py",)
+    sent = next(c["json"] for c in mock_server.calls if c["json"].get("tool") == "locate")
+    assert sent["arguments"] == {"diff": recorded["diff:method"], "side": "new"}
+    # A function the edit adds is seen on that side, and nothing uses it yet.
+    unused = recorded["impact:app/queue._backoff"]["text"].replace("_backoff", "_jitter")
+    jitter = {"impact_analysis:app/queue._jitter": {"is_error": False, "text": unused}}
+    added = _classify(verdicts, mock_server, recorded, "added_symbol", side="new", **jitter)
+    assert added == verdicts[0].Verdict("trivial", "", (), ("app/queue._jitter",))
+
+
+def test_a_deleted_symbol_is_seen_from_the_index_before_the_edit(verdicts, mock_server, recorded):
+    assert _classify(verdicts, mock_server, recorded, "deleted_symbol").symbols == (
+        "app/queue.run",
+    )
+
+
+@pytest.mark.parametrize(
+    "case, side, path, reason",
+    [
+        ("module_level", "old", QUEUE, "outside_symbols"),  # a constant: enola names no symbol
+        ("added_symbol", "old", QUEUE, "outside_symbols"),  # nothing there before the edit
+        ("not_code", "old", "pyproject.toml", "not_indexed"),
+        ("new_file", "old", "app/retry.py", "not_indexed"),
+    ],
+)
+def test_what_enola_does_not_place_in_a_symbol_is_unknown(
+    verdicts, mock_server, recorded, case, side, path, reason
+):
+    verdict = _classify(verdicts, mock_server, recorded, case, side=side, path=path)
+    assert (verdict.verdict, verdict.reason, verdict.users) == ("unknown", reason, ())
+    assert _asked(mock_server) == [("locate", "")]
+
+
+def _nine_symbols(recorded) -> dict:
+    answer = json.loads(recorded["locate:old:one_symbol"]["text"])
+    symbol = answer["diff"]["files"][0]["symbols"][0]
+    answer["diff"]["files"][0]["symbols"] = [
+        {**symbol, "name": f"app/queue.f{n}"} for n in range(9)
+    ]
+    return {"is_error": False, "text": json.dumps(answer)}
+
+
+def test_an_answer_enola_cut_or_that_is_not_its_format_is_never_trivial(
+    verdicts, mock_server, recorded
+):
+    def classify(**answers):
+        return _classify(verdicts, mock_server, recorded, "one_symbol", **answers)
+
+    send = "impact_analysis:app/queue._send"
+    cut = recorded["impact:max_nodes"]["text"].replace("app/cli.py", QUEUE)
+    assert "truncated" in cut
+    for answer in (
+        {"is_error": False, "text": cut},  # only users in this file, but not all of them
+        {"is_error": False, "text": "Something else entirely."},
+        {"is_error": True, "text": 'no facts matching "app/queue._send"'},
+    ):
+        verdict = classify(**{send: answer})
+        assert (verdict.verdict, verdict.reason) == ("unknown", "enola_unparseable"), answer
+    # A cut list that already shows a user elsewhere is enough for non-trivial.
+    shown = {"is_error": False, "text": recorded["impact:max_nodes"]["text"]}
+    assert classify(**{send: shown}).users == ("app/cli.py",)
+    assert (
+        classify(**{"locate:old": {"is_error": False, "text": "{}"}}).reason == "enola_unparseable"
+    )
+    # More symbols than are asked about: unknown, and no question about any.
+    many = classify(**{"locate:old": _nine_symbols(recorded)})
+    assert (many.verdict, many.reason, len(many.symbols)) == ("unknown", "too_many_symbols", 9)
+    assert _asked(mock_server)[-1] == ("locate", "")
+
+
+def test_a_server_that_cannot_answer_or_is_late_is_unknown_with_the_reason(
+    verdicts, mock_server, recorded, monkeypatch
+):
+    diff = recorded["diff:one_symbol"]
+    # Late: the first question took more than the limit, and no other is asked.
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    common = importlib.import_module("_plugin_common")
+    asked = []
+
+    def slow(path, payload=None, **kwargs):
+        asked.append(payload["tool"])
+        time.sleep(0.5)
+        return {"available": True, **recorded["locate:old:one_symbol"]}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(common, "_json_http_request", slow)
+        late = _ask(verdicts, diff)
+    assert (late.verdict, late.reason, asked) == ("unknown", "enola_no_answer", ["locate"])
+    # A server from before these routes (the fake server's default) cannot answer at all.
+    gone = _ask(verdicts, diff)
+    assert (gone.verdict, gone.reason) == ("unknown", "enola_unavailable")
+
+
+def test_the_wrong_side_of_a_diff_names_other_symbols_without_an_error(recorded, verdicts):
+    # Why an edit is classified only against the content the index holds: asked for
+    # the old side after the index moved on, enola names the function that now sits
+    # on those lines.
+    parse = verdicts[0].parse_changed_symbols
+    assert parse(recorded["locate:old:deleted_symbol"]["text"]).names == ("app/queue.run",)
+    wrong = parse(recorded["locate:old_after_refresh:deleted_symbol"]["text"])
+    assert wrong.names == ("app/queue._backoff",)

@@ -1,0 +1,149 @@
+"""Whether an edit changes code that another file uses (SDK-2026a).
+
+``classify_change`` asks enola two things about one file's change: which symbols the
+changed lines belong to (``locate`` with the change's diff), and who uses each of
+them directly (``impact_analysis`` at depth 1). From the answers it gives one of
+three verdicts:
+
+- ``trivial``: every changed symbol was asked about, and none has a user in
+  another file;
+- ``nontrivial``: one of them has, with those files;
+- ``unknown``, with a reason: enola could not say. Never trivial by default.
+
+enola places a diff's lines in the index it holds, so the caller says which side of
+the diff that index has (``old`` for the file before the edit, ``new`` after it) and
+asks only when it has one of them. Against any other content the same question names
+the wrong symbols, without an error.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
+
+TRIVIAL, NONTRIVIAL, UNKNOWN = "trivial", "nontrivial", "unknown"
+#: An edit that changes more symbols than this is not asked about: it stays unknown.
+MAX_SYMBOLS = 8
+#: How many users enola lists for one symbol. One in another file is enough.
+_MAX_USERS = 200
+_USER = re.compile(r"^- (?P<name>.+?) \((?P<kind>\w+)\) — (?P<file>.+?)(?::\d+)?$")
+
+
+class Verdict(NamedTuple):
+    """``users`` are the other files that use what changed; ``symbols`` what changed."""
+
+    verdict: str
+    reason: str = ""
+    users: tuple = ()
+    symbols: tuple = ()
+
+
+class ChangedSymbols(NamedTuple):
+    """What ``locate`` says a diff touches. ``indexed`` is false for a file enola has
+    no code of (not a language it reads, or not in its index)."""
+
+    names: tuple
+    indexed: bool
+
+
+class DirectUsers(NamedTuple):
+    """The files of a symbol's direct users. ``complete`` is false when enola cut its list."""
+
+    files: tuple
+    complete: bool
+
+
+def parse_changed_symbols(text: str):
+    """The symbols a diff touches, from the JSON ``locate`` answers; None when it is not that."""
+    try:
+        files = json.loads(text)["diff"]["files"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if files is None:
+        return ChangedSymbols((), False)  # the diff's file is not on this side at all
+    if not isinstance(files, list) or not all(isinstance(each, dict) for each in files):
+        return None
+    names = []
+    for entry in files:
+        for symbol in entry.get("symbols") or []:
+            name = symbol.get("name") if isinstance(symbol, dict) else None
+            if not isinstance(name, str) or not name:
+                return None
+            names.append(name)
+    indexed = all(entry.get("match") != "no_file" for entry in files)
+    return ChangedSymbols(tuple(dict.fromkeys(names)), indexed)
+
+
+def parse_direct_users(text: str):
+    """The files of the users ``impact_analysis`` (compact) lists; None when it is not that."""
+    lines = (text or "").splitlines()
+    if not lines or not lines[0].startswith("# Impact: "):
+        return None
+    if "No dependents found." in lines:
+        return DirectUsers((), True)
+    users = [match for match in map(_USER.match, lines) if match]
+    if not users:
+        return None
+    files = tuple(dict.fromkeys(match["file"] for match in users))
+    return DirectUsers(files, "truncated" not in lines[-1])
+
+
+def _explain_no_answer(questions) -> Verdict:
+    """Why enola gave no answer: it cannot serve this checkout, or it was late."""
+    import _enola
+
+    paused = _enola.was_unavailable_lately(questions.checkout)
+    return Verdict(UNKNOWN, "enola_unavailable" if paused else "enola_no_answer")
+
+
+def _ask_who_uses(questions, name: str):
+    """A symbol's direct users, None when enola's answer is not a list of them."""
+    answer = questions.ask(
+        "impact_analysis",
+        {"target": name, "max_depth": 1, "max_nodes": _MAX_USERS, "output_mode": "compact"},
+    )
+    if not answer.available:
+        return answer
+    return None if answer.is_error else parse_direct_users(answer.text)
+
+
+def _weigh_users(questions, rel_path: str, names: tuple) -> Verdict:
+    """The verdict for the changed symbols ``names`` of the file ``rel_path``."""
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
+    listed = [answer for answer in answers if isinstance(answer, DirectUsers)]
+    users = tuple(
+        dict.fromkeys(file for answer in listed for file in answer.files if file != rel_path)
+    )
+    if users:
+        return Verdict(NONTRIVIAL, "", users, names)
+    if not questions.all_answered:
+        return _explain_no_answer(questions)._replace(symbols=names)
+    if len(listed) < len(names) or not all(answer.complete for answer in listed):
+        return Verdict(UNKNOWN, "enola_unparseable", symbols=names)
+    return Verdict(TRIVIAL, "", symbols=names)
+
+
+def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
+    """The verdict for one file's change, asked through ``questions`` under their limit.
+
+    ``diff`` is the change as a unified diff with ``rel_path`` as enola names the
+    file, and ``side`` the side of it the index holds: ``old`` or ``new``.
+    """
+    located = questions.ask("locate", {"diff": diff, "side": side})
+    if not located.available:
+        return _explain_no_answer(questions)
+    changed = None if located.is_error else parse_changed_symbols(located.text)
+    if changed is None:
+        return Verdict(UNKNOWN, "enola_unparseable")
+    if not changed.indexed:
+        return Verdict(UNKNOWN, "not_indexed")
+    if not changed.names:
+        # Lines outside every function and class (an import, a constant): enola
+        # does not say who uses those.
+        return Verdict(UNKNOWN, "outside_symbols")
+    if len(changed.names) > MAX_SYMBOLS:
+        return Verdict(UNKNOWN, "too_many_symbols", symbols=changed.names)
+    return _weigh_users(questions, rel_path, changed.names)
