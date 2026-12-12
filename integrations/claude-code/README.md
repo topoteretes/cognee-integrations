@@ -988,7 +988,9 @@ logged as `file_context_skipped` with its reason.
 
 Reading the same text twice puts it in the context twice. The plugin keeps a record
 of what each context has read: the main conversation, and each subagent apart. A
-compaction or `/clear` empties the record of the context it happens in. The record
+compaction or `/clear` empties the record of the context it happens in. Only those two events empty it.
+If Claude Code drops text from the context in another way, the plugin cannot detect it.
+The refusal tells Claude to repeat the read, and the repeat goes through. The record
 holds paths, line numbers, and the size and change time of each file, never content.
 
 A read is refused when it repeats unchanged content of its own context:
