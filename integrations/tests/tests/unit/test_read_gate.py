@@ -11,6 +11,7 @@ import importlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -633,7 +634,52 @@ def test_an_index_older_than_the_code_answers_nothing(session, indexed, repo, cl
     reasons = [d["reason"] for d in _gate_events(claude, temp_home, "passed")]
     assert reasons.count("stale_index") == 3
     refreshes = [c for c in indexed.calls if c["path"] == "/api/v1/enola/refresh"]
-    assert len(refreshes) == 3
+    assert len(refreshes) == 1
+
+
+def test_a_folder_without_git_sends_no_refresh_request(session, indexed, repo, claude, temp_home):
+    session.service_url = indexed.url
+    shutil.rmtree(repo / ".git")
+    assert _search(session, "grep -rn send_batch .", indexed.url) == {}
+    assert any(
+        d["reason"] == "index_age_unknown" for d in _gate_events(claude, temp_home, "passed")
+    )
+    assert not any(c["path"] == "/api/v1/enola/refresh" for c in indexed.calls)
+
+
+def test_a_receipt_without_a_time_sends_no_refresh_request(session, indexed, claude, temp_home):
+    session.service_url = indexed.url
+    answers = dict(indexed._enola_answers)
+    answers["snapshot_receipt"] = {"is_error": False, "text": "no receipt here"}
+    indexed.set_enola_answers(answers)
+    assert _search(session, "grep -rn send_batch .", indexed.url) == {}
+    assert any(
+        d["reason"] == "index_age_unknown" for d in _gate_events(claude, temp_home, "passed")
+    )
+    assert not any(c["path"] == "/api/v1/enola/refresh" for c in indexed.calls)
+
+
+def test_a_refresh_that_answers_slowly_ends_within_the_deadline(
+    claude, isolated_modules, monkeypatch, repo, temp_home
+):
+    enola = isolated_modules(claude, "_enola")
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.setenv("COGNEE_BASE_URL", "http://127.0.0.1:8011")
+    calls = []
+
+    def slow(path, payload=None, **kwargs):
+        calls.append(path)
+        time.sleep(0.5)
+        return {"available": True}
+
+    monkeypatch.setattr(common, "_json_http_request", slow)
+    started = time.monotonic()
+    assert not enola.request_enola_refresh(str(repo), seconds=0.1)
+    assert time.monotonic() - started < 0.4
+    started = time.monotonic()
+    assert not enola.request_enola_refresh(str(repo), seconds=0.1)
+    assert time.monotonic() - started < 0.05
+    assert calls == ["/api/v1/enola/refresh"]
 
 
 def test_a_staged_or_restored_file_makes_the_index_older(session, indexed, repo, claude, temp_home):
@@ -717,10 +763,11 @@ def test_a_name_enola_answered_with_an_error_is_asked_about_again(session, index
 
 def test_git_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
     # A slow `git ls-files` on a large checkout must not add its own seconds to the
-    # 2 s the hook has: out of time, the index counts as older and the call goes through.
+    # time the hook has. An unreadable index age raises an error for the gate to handle.
     enola = isolated_modules(claude, "_enola")
     out_of_time = time.monotonic() - 1
-    assert enola.is_index_older_than_files(time.time() + 60, str(repo), "", out_of_time)
+    with pytest.raises(OSError):
+        enola.is_index_older_than_files(time.time() + 60, str(repo), "", out_of_time)
     assert enola.find_checkout(str(repo), 0) == str(repo)
 
 

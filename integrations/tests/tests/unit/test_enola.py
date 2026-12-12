@@ -145,7 +145,13 @@ def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
     assert not enola.request_enola_refresh("/work/gone")
     mock_server.force_response("POST", REFRESH, 200, {"available": True})
     assert enola.request_enola_refresh(CHECKOUT)
-    mock_server.assert_called("POST", REFRESH, checkout=CHECKOUT)
+    assert not enola.request_enola_refresh(CHECKOUT)
+    calls = [
+        call
+        for call in mock_server.calls
+        if call["path"] == REFRESH and call["json"]["checkout"] == CHECKOUT
+    ]
+    assert len(calls) == 1
 
 
 def test_the_git_index_file_is_found_without_git_also_in_a_worktree(enola, tmp_path):

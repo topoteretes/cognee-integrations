@@ -1051,8 +1051,8 @@ After a late answer, index queries for the same checkout pause for 60 seconds.
 So does an index older than the code: the plugin asks enola when it built its index and
 compares that with the file, or with what git sees as changed, deleted or new, or when
 git's index file changed (a commit, a branch switch, a pull, `git add`, `git restore`).
-It then asks for a new index, so the first read after an edit goes through and the
-ones after it are answered again. Session start asks the server to load the checkout.
+It then asks for a new index, at most once in 30 seconds for a checkout, so reads go
+through until the new index is built. Session start asks the server to load the checkout.
 
 None of this happens with Cognee Cloud, which does not read the checkout, with a server
 that has no enola (every cognee release up to 1.6.12), or with a local server that does

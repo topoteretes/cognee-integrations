@@ -19,8 +19,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the repository's modules and declared scripts; the first full read of a file of 32 KB
   or more gets its classes and functions with their lines. Each is refused once with the
   answer in its place, and the same call sent again goes through. The index answers only
-  for the code it was built from: when it is older than the files, or cannot say, the
-  call goes through and a new index is asked for. Session start asks the server to load
+  for the code it was built from: when it is older than the files, the call goes through and a
+  new index is asked for (at most once in 30 seconds); when it cannot say, the call
+  goes through. Session start asks the server to load
   the checkout. Nothing changes with Cognee Cloud, with a server without enola (every
   cognee release up to 1.6.12), or with a local server that does not accept local paths.
 - **A search gets what memory holds about its text (SDK-2025).** A text search (`grep`,

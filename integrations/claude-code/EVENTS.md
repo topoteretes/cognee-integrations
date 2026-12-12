@@ -546,8 +546,12 @@ logged for a call that is not a read.
 - `late`: memory did not answer within the limit (see `server.late`);
 - `server_down`, `no_dataset`: memory was not asked;
 - `stale_index`: the code index is older than the code it would answer about (a file
-  changed, deleted, new, staged or restored, a commit, a branch switch), or its age
-  could not be told. A new index was asked for, and the call went through (with `target`).
+  changed, deleted, new, staged or restored, a commit, a branch switch). The call
+  went through (with `target`). A new index is asked for at most once in 30 s for a
+  checkout;
+- `index_age_unknown`: the age of the code index could not be told (no time in the
+  receipt, no git, or git did not answer in time). No new index was asked for, and
+  the call went through (with `target`).
 
 `read.failed`: the decision failed and the read went through, with `error`.
 

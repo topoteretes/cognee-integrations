@@ -32,6 +32,7 @@ from typing import NamedTuple
 
 import _plugin_loader
 import _server_wait
+from _deadlines import bounded_call
 from _logfiles import append_event
 from _read_intent import resolve_path
 
@@ -39,6 +40,7 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 #: After a server could not answer for a checkout, it is not asked again for this long.
 UNAVAILABLE_SECONDS = 300
+REFRESH_EVERY_SECONDS = 30
 CALL_PATH = "/api/v1/enola/call"
 REFRESH_PATH = "/api/v1/enola/refresh"
 # Beginning of enola's explore answer for an unknown name.
@@ -192,7 +194,7 @@ class EnolaQuestions:
         return answer
 
 
-def request_enola_refresh(checkout: str) -> bool:
+def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> bool:
     """Ask the server for a new index of ``checkout``; True when it took the request.
 
     The server answers at once and builds the index in the background, and enola
@@ -202,10 +204,22 @@ def request_enola_refresh(checkout: str) -> bool:
     common = _plugin_loader.load_plugin_common_without_reexec()
     if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
         return False
-    try:
-        body = common._json_http_request(
-            REFRESH_PATH, {"checkout": checkout}, timeout=_server_wait.wait_seconds()
+    marker = "refresh:" + checkout
+    if _server_wait.is_marker_recent(marker, REFRESH_EVERY_SECONDS):
+        return False
+
+    limit = _server_wait.wait_seconds() if seconds is None else seconds
+
+    def request():
+        return common._json_http_request(
+            REFRESH_PATH, {"checkout": checkout}, timeout=max(limit, 0.05)
         )
+
+    try:
+        body = bounded_call(request, limit)
+    except TimeoutError:
+        _server_wait.touch_marker(marker)
+        return False
     except Exception as exc:
         _log_request_error(checkout, "refresh", exc)
         return False
@@ -213,6 +227,7 @@ def request_enola_refresh(checkout: str) -> bool:
         reason = str((body or {}).get("reason") or "")[:200] if isinstance(body, dict) else ""
         log_and_pause_unavailable(checkout, "refresh", "available_false", server_reason=reason)
         return False
+    _server_wait.touch_marker(marker)
     return True
 
 
@@ -315,16 +330,12 @@ def _read_change_time(path: str) -> int:
 def is_index_older_than_files(indexed_at: float, checkout: str, path: str, deadline: float) -> bool:
     """Whether ``path``, or without it anything in ``checkout``, is newer than the index.
 
-    True also when that cannot be told (no index time, no git, git slower than what
-    is left until ``deadline``): an answer that may describe older code is not given
-    in place of a call.
+    Raises OSError when the age cannot be determined, for example when there is no
+    index time or git fails to answer within the deadline.
     """
     if not indexed_at:
-        return True
-    try:
-        seconds = _server_wait.seconds_left(deadline)
-        paths = [path] if path else _list_changed_files(checkout, seconds)
-        # enola dates its index to the second: a change in that second counts as later.
-        return any(_read_change_time(each) >= int(indexed_at) for each in paths)
-    except (OSError, ValueError):
-        return True
+        raise OSError("index age unknown")
+    seconds = _server_wait.seconds_left(deadline)
+    paths = [path] if path else _list_changed_files(checkout, seconds)
+    # enola dates its index to the second: a change in that second counts as later.
+    return any(_read_change_time(each) >= int(indexed_at) for each in paths)
