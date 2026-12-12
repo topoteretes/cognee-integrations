@@ -190,6 +190,41 @@ def test_read_in_indexed_repo_injects_code_context(fc, repo, wire, capsys, monke
     }
 
 
+LATE_LINE = "Cognee · the code index did not answer in 2 s; this read went through unchanged"
+
+
+def test_a_late_line_and_the_graph_context_come_out_as_one_output(
+    fc, repo, wire, capsys, monkeypatch
+):
+    monkeypatch.setattr(
+        fc._read_gate, "decide_read", lambda payload: fc._read_gate.Addition(line=LATE_LINE)
+    )
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)
+    assert out["systemMessage"] == LATE_LINE
+    assert "Widget:10" in out["hookSpecificOutput"]["additionalContext"]
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+
+
+def test_a_late_line_is_shown_without_coding_memory_context(fc, repo, wire, capsys, monkeypatch):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
+    monkeypatch.setattr(
+        fc._read_gate, "decide_read", lambda payload: fc._read_gate.Addition(line=LATE_LINE)
+    )
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    assert json.loads(capsys.readouterr().out) == {"systemMessage": LATE_LINE}
+    assert wire == []
+
+
+def test_a_refusal_still_ends_the_hook(fc, repo, wire, capsys, monkeypatch):
+    refusal = fc._read_gate.Refusal("already read", "Cognee · skipped a repeated read of mod.py")
+    monkeypatch.setattr(fc._read_gate, "decide_read", lambda payload: refusal)
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny" and "additionalContext" not in out
+    assert wire == []
+
+
 def test_no_file_context_when_all_content_exceeds_budget(fc, repo, wire, capsys, monkeypatch):
     monkeypatch.setenv("COGNEE_INJECT_MAX_CHARS", "256")
     monkeypatch.setattr(fc, "format_code_facts", lambda *args: "Symbols\n" + "🧠" * 2000)

@@ -536,8 +536,11 @@ def _output(context: str) -> dict:
     }
 
 
-def emit(context: str) -> None:
-    print(json.dumps(_output(context)))
+def emit(context: str, line: str = "") -> None:
+    output = _output(context) if context else {}
+    if line:
+        output["systemMessage"] = line
+    print(json.dumps(output))
 
 
 def run(payload: dict) -> str:
@@ -615,23 +618,20 @@ def main() -> None:
     if str(payload.get("tool_name") or "Read") != "Read":
         return
     with quiet_hook_output("file-context"):
-        refusal = _read_gate.decide_read({**payload, "tool_name": "Read"})
-    if refusal:
-        print(json.dumps(_read_gate.build_hook_output(refusal)))
+        decision = _read_gate.decide_read({**payload, "tool_name": "Read"})
+    if isinstance(decision, _read_gate.Refusal):
+        print(json.dumps(_read_gate.build_hook_output(decision)))
         return
-    if coding_memory_enabled():
-        # Coding memory (SDK-1336): no context is added during the work.
-        return
+    late_line = decision.line if decision is not None else ""
     context = ""
-    try:
-        # Everything but the final JSON line goes to the plugin log: a stray
-        # print or warning on stdout would corrupt the hook output.
-        with quiet_hook_output("file-context"):
-            context = run(payload)
-    except Exception as exc:
-        hook_log("file_context_error", {"stage": "run", "error": str(exc)[:200]})
-    if context:
-        emit(context)
+    if not coding_memory_enabled():
+        try:
+            with quiet_hook_output("file-context"):
+                context = run(payload)
+        except Exception as exc:
+            hook_log("file_context_error", {"stage": "run", "error": str(exc)[:200]})
+    if context or late_line:
+        emit(context, late_line)
 
 
 if __name__ == "__main__":
