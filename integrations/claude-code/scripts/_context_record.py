@@ -4,7 +4,7 @@ One file per context under ``sessions/<session_id>/contexts/``: ``main.json`` fo
 the main conversation, ``agent-<agent_id>.json`` for each subagent, holding
 ``{"reads": {path: [[first, last], ...]}, "lessons": [id, ...]}``. With the reads
 area (SDK-2025) it also holds ``stamps``, the size and change time each file had when
-it was read and whether it was read whole, and ``handled``, the targets a read hook
+it was read and whether it was read whole, and ``handled``, the stored name of targets a read hook
 has already answered once. Paths, numbers and ids only, never content.
 """
 
@@ -116,9 +116,10 @@ def stamps(session_id: str, context: str) -> dict:
     return _load(_path(session_id, context)).get("stamps") or {}
 
 
-def record_handled_target(session_id: str, context: str, key: str) -> bool:
+def mark_target_answered(session_id: str, context: str, key: str) -> bool:
     """Record that a read hook answered ``key`` (``search:send_batch``) in ``context``.
 
+    A refusal, an index answer with nothing to substitute, or a memory answer counts.
     True when this call is the first to record it, so of two hooks that run at the
     same time only one answers.
     """
@@ -134,7 +135,7 @@ def record_handled_target(session_id: str, context: str, key: str) -> bool:
     return bool(first)
 
 
-def was_target_handled(session_id: str, context: str, key: str) -> bool:
+def was_target_answered(session_id: str, context: str, key: str) -> bool:
     """Whether a read hook already answered ``key`` in ``context``."""
     return key in (_load(_path(session_id, context)).get("handled") or [])
 

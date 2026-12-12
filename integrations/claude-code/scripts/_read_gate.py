@@ -20,8 +20,8 @@ The server has ``_server_wait``'s 2 s for everything one call asks it; a late an
 adds nothing.
 
 Each happens once per context: the same read sent again goes through, and so does
-every later one while the file stays as it is (``_claim_refusal``); memory about a
-text is added the first time it is searched. The record of what a context has read
+every later one while the file stays as it is (``_context_record.mark_target_answered``).
+Memory about a text is added the first time it is searched. The record of what a context has read
 and been given is ``_context_record``, kept apart for the main conversation and each
 subagent. ``COGNEE_CODING_READS=false`` turns the area off. Any failure lets the call
 through and only reaches hook.log.
@@ -37,7 +37,17 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
-from _read_decision import Addition, ReadCall, Refusal, log_read_event
+from _read_decision import (
+    OVERVIEW_KEY,
+    Addition,
+    ReadCall,
+    Refusal,
+    admit_line,
+    log_read_event,
+    map_key,
+    repeat_key,
+    search_key,
+)
 from _read_intent import FileRead, GitHistory, Layout, Search, classify_read_intent
 
 #: A repeated read of a whole file is refused from this size on.
@@ -51,37 +61,12 @@ LARGE_FILE_BYTES = 32 * 1024
 class IndexRule(NamedTuple):
     """One kind of answer from the code index: how it is recorded, logged and shown."""
 
-    key: str  # in the context's record: asked once
+    key: str  # in the context's record, once answered
     name: str  # in the log: "search", "overview", "map"
     kind: str  # of its line, for the turn's limit
     target: str  # what the call was about, for the log
     instead: str  # what happened when enola was late, for the late line
     file: str = ""  # the one file the answer is about, when there is one
-
-
-def _claim_refusal(call: ReadCall, key: str) -> bool:
-    """True the first time ``key`` is refused in this context, and never again.
-
-    This is the one place that says how often a refusal happens.
-    """
-    import _context_record as record
-
-    return record.record_handled_target(call.session_id, call.context, key)
-
-
-def _was_refusal_claimed(call: ReadCall, key: str) -> bool:
-    import _context_record as record
-
-    return record.was_target_handled(call.session_id, call.context, key)
-
-
-def _admit_line(call: ReadCall, kind: str, line: str) -> str:
-    """``line`` when the turn shows it now, else ``""`` (``_turn_lines``)."""
-    import _turn_lines
-
-    return _turn_lines.admit_chat_line(
-        call.session_id, call.prompt_id, kind, line, agent_id=call.agent_id
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -107,8 +92,8 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
     if not repeated:
         return None
     kind = "whole" if intent.whole else "lines"
-    key = "repeat:{}:{}:{}:{}".format(intent.path, stamp["size"], stamp["mtime_ns"], kind)
-    if not _claim_refusal(call, key):
+    key = repeat_key(intent.path, stamp, kind)
+    if not record.mark_target_answered(call.session_id, call.context, key):
         log_read_event("passed", reason="handled_before", tool=call.tool, target=intent.path)
         return None
     log_read_event("refused", rule="repeat", tool=call.tool, target=intent.path, lines=repeated)
@@ -120,7 +105,7 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
         "You already read `{}` ({}) in this context and it has not changed since. "
         "If that text is no longer in your context, repeat this read and it goes through."
     ).format(intent.path, repeated)
-    return Refusal(reason, _admit_line(call, "read_skipped", line))
+    return Refusal(reason, admit_line(call, "read_skipped", line))
 
 
 # ---------------------------------------------------------------------------
@@ -184,18 +169,12 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build):
         if current and questions.all_answered:
             # enola answered, and has nothing to put in place of this call (a name it
             # does not know, or knows in several places): it is not asked again here.
-            record.record_handled_target(call.session_id, call.context, rule.key)
+            record.mark_target_answered(call.session_id, call.context, rule.key)
         return Addition(line=questions.late_line) if questions.late_line else None
-    if not _claim_refusal(call, rule.key):
+    if not record.mark_target_answered(call.session_id, call.context, rule.key):
         return None
     log_read_event("refused", rule=rule.name, tool=call.tool, target=rule.target)
-    return refusal._replace(line=_admit_line(call, rule.kind, refusal.line))
-
-
-def _find_checkout(call: ReadCall) -> str:
-    import _enola
-
-    return _enola.find_checkout(call.cwd, call.deadline)
+    return refusal._replace(line=admit_line(call, rule.kind, refusal.line))
 
 
 def _answer_large_file(intent: FileRead, call: ReadCall):
@@ -205,12 +184,16 @@ def _answer_large_file(intent: FileRead, call: ReadCall):
     import _read_answers
 
     stamp = record.read_file_stamp(intent.path) if intent.whole else None
-    key = "map:" + intent.path
-    if stamp is None or stamp["size"] < LARGE_FILE_BYTES or _was_refusal_claimed(call, key):
+    key = map_key(intent.path)
+    if (
+        stamp is None
+        or stamp["size"] < LARGE_FILE_BYTES
+        or record.was_target_answered(call.session_id, call.context, key)
+    ):
         return None
     if not _enola.can_ask_enola():
         return None
-    checkout = _find_checkout(call)
+    checkout = _enola.find_checkout(call.cwd, call.deadline)
     if not checkout:
         return None
     rel_path = Path(os.path.relpath(intent.path, checkout)).as_posix()
@@ -233,14 +216,14 @@ def _answer_name_search(intent: Search, call: ReadCall):
 
     if not _enola.can_ask_enola():
         return None
-    checkout = _find_checkout(call)
+    checkout = _enola.find_checkout(call.cwd, call.deadline)
     if not checkout:
         return None
     if intent.path != checkout:
         return None
     name, program = intent.literal_name, intent.program or "grep"
     rule = IndexRule(
-        "search:" + name, "search", "search_answered", name, "this search went through unchanged"
+        search_key(name), "search", "search_answered", name, "this search went through unchanged"
     )
     return _answer_from_index(
         call,
@@ -252,21 +235,22 @@ def _answer_name_search(intent: Search, call: ReadCall):
 
 def _answer_listing(intent: Layout, call: ReadCall):
     """The first listing of the whole checkout in a context gets the repository's overview."""
+    import _context_record as record
     import _enola
     import _read_answers
 
-    if _was_refusal_claimed(call, "overview"):
+    if record.was_target_answered(call.session_id, call.context, OVERVIEW_KEY):
         return None
     if not _enola.can_ask_enola():
         return None
-    checkout = _find_checkout(call)
+    checkout = _enola.find_checkout(call.cwd, call.deadline)
     if not checkout:
         return None
     if intent.path != checkout:
         return None
     program = intent.program or "the full listing"
     rule = IndexRule(
-        "overview", "overview", "map_sent", checkout, "this listing went through unchanged"
+        OVERVIEW_KEY, "overview", "map_sent", checkout, "this listing went through unchanged"
     )
     return _answer_from_index(
         call, checkout, rule, lambda ask: _read_answers.answer_overview(ask, checkout, program)
@@ -280,10 +264,13 @@ def _answer_listing(intent: Layout, call: ReadCall):
 
 def _decide_search(intent: Search, call: ReadCall):
     """The code index's answer for a name it knows; for every other search, memory."""
+    import _context_record as record
     import _read_memory
 
     if intent.literal_name and intent.whole_tree:
-        if _was_refusal_claimed(call, "search:" + intent.literal_name):
+        if record.was_target_answered(
+            call.session_id, call.context, search_key(intent.literal_name)
+        ):
             return None  # the index was asked about this name before: the search goes through
         answered = _answer_name_search(intent, call)
         if answered is not None:

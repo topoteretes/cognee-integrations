@@ -130,9 +130,9 @@ def test_an_update_that_changes_nothing_does_not_write_the_record(
         atomic_json(path, data)
 
     monkeypatch.setattr(record, "atomic_json", counted)
-    assert record.record_handled_target(SESSION, record.MAIN, "search:x")
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:x")
     assert len(writes) == 1
-    assert not record.record_handled_target(SESSION, record.MAIN, "search:x")
+    assert not record.mark_target_answered(SESSION, record.MAIN, "search:x")
     assert len(writes) == 1
     path = str(repo / "src" / "queue.py")
     stamp = record.read_file_stamp(path)
@@ -229,10 +229,10 @@ def test_a_changed_file_drops_the_lines_recorded_before(claude, isolated_modules
 def test_a_target_is_handled_once_per_context_until_the_record_is_cleared(claude, isolated_modules):
     record = isolated_modules(claude, "_context_record")
     agent = record.context_name(AGENT)
-    assert not record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
-    record.record_handled_target(SESSION, record.MAIN, "search:send_batch")
-    assert record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
-    assert not record.was_target_handled(SESSION, record.MAIN, "overview")
-    assert not record.was_target_handled(SESSION, agent, "search:send_batch")
+    assert not record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
+    record.mark_target_answered(SESSION, record.MAIN, "search:send_batch")
+    assert record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
+    assert not record.was_target_answered(SESSION, record.MAIN, "overview")
+    assert not record.was_target_answered(SESSION, agent, "search:send_batch")
     record.clear_record(SESSION, record.MAIN)
-    assert not record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
+    assert not record.was_target_answered(SESSION, record.MAIN, "search:send_batch")

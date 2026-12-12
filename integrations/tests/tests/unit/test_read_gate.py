@@ -7,6 +7,7 @@ before the next one.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import io
 import json
@@ -207,6 +208,20 @@ def test_a_print_during_the_decision_does_not_reach_the_hooks_output(
     gate_hook.main()
     captured = capsys.readouterr()
     assert captured.out == "" and "noise" in captured.err
+
+
+def test_the_keys_of_the_record_are_built_in_one_place(claude, isolated_modules):
+    keys = isolated_modules(claude, "_read_decision")
+    assert keys.search_key("x") == "search:x"
+    assert keys.map_key("/a/b.py") == "map:/a/b.py"
+    assert keys.OVERVIEW_KEY == "overview"
+    assert (
+        keys.repeat_key("/a/b.py", {"size": 5, "mtime_ns": 7}, "whole")
+        == "repeat:/a/b.py:5:7:whole"
+    )
+    assert (
+        keys.memory_key("send_batch") == "memory:" + hashlib.sha256(b"send_batch").hexdigest()[:16]
+    )
 
 
 def test_a_cat_is_not_recorded(session):

@@ -9,13 +9,12 @@ time. Nothing is added, and nothing is shown, when memory holds nothing.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 from pathlib import Path
 
 from _capture_policy import sanitize
-from _read_decision import Addition, ReadCall, log_read_event
+from _read_decision import Addition, ReadCall, admit_line, log_read_event, memory_key
 from _read_intent import Search
 
 #: A shorter search text says too little to recall anything by.
@@ -119,15 +118,12 @@ def _ask_memory(query: str, call: ReadCall):
 def _admit_memory_line(query: str, hits: int, call: ReadCall) -> str:
     """The user's line for memory added to a search, or ``""`` when the turn does not show it."""
     import _messages
-    import _turn_lines
 
     notes = "1 note" if hits == 1 else "{} notes".format(hits)
     line = _messages.line(
         "added {} from memory about {}".format(notes, _messages.shorten_quote(query))
     )
-    return _turn_lines.admit_chat_line(
-        call.session_id, call.prompt_id, "memory_added", line, agent_id=call.agent_id
-    )
+    return admit_line(call, "memory_added", line)
 
 
 def add_memory(intent, call: ReadCall):
@@ -141,8 +137,8 @@ def add_memory(intent, call: ReadCall):
     query = choose_memory_query(intent, call.cwd)
     if len(query) < MIN_MEMORY_QUERY:
         return None
-    key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
-    if record.was_target_handled(call.session_id, call.context, key):
+    key = memory_key(query)
+    if record.was_target_answered(call.session_id, call.context, key):
         return None
     try:
         asked = _ask_memory(query, call)
@@ -161,7 +157,7 @@ def add_memory(intent, call: ReadCall):
     if answer.late:
         log_read_event("passed", reason="late", tool=call.tool)
         return Addition(line=answer.line) if answer.line else None
-    if not record.record_handled_target(call.session_id, call.context, key):
+    if not record.mark_target_answered(call.session_id, call.context, key):
         return None  # another hook of this context got the same answer a moment ago
     must_contain = query if isinstance(intent, Search) else Path(query).name
     added = format_memory(query, answer.value, cognee_session, must_contain=must_contain)
