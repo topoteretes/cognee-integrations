@@ -17,7 +17,7 @@ import re
 import shlex
 from typing import NamedTuple
 
-from _capture_policy import is_sensitive_path
+from _capture_policy import _sensitive_path
 
 
 class FileRead(NamedTuple):
@@ -130,7 +130,7 @@ def _is_plain_path(word: str) -> bool:
 
 
 def _is_readable_text(path: str) -> bool:
-    return not path.lower().endswith(_NOT_TEXT) and not is_sensitive_path(path)
+    return not path.lower().endswith(_NOT_TEXT) and not _sensitive_path(path)
 
 
 def _build_file_read(path: str, cwd: str, first: int = 0, last: int = 0, whole: bool = False):
@@ -141,7 +141,7 @@ def _build_file_read(path: str, cwd: str, first: int = 0, last: int = 0, whole: 
 
 
 def _build_search(pattern: str, paths: list, cwd: str, *, any_case: bool, narrowed: bool):
-    if not pattern or any(is_sensitive_path(path) for path in paths):
+    if not pattern or any(_sensitive_path(path) for path in paths):
         return None
     here = resolve_path(".", cwd)
     if not paths:
@@ -417,7 +417,7 @@ def _classify_git_command(words: list, cwd: str):
         named = []  # without ``--`` a word after ``git log`` can be a branch
     if len(named) > 1 or (kind == "blame" and not named):
         return None
-    if named and (not _is_plain_path(named[0]) or is_sensitive_path(named[0])):
+    if named and (not _is_plain_path(named[0]) or _sensitive_path(named[0])):
         return None
     return GitHistory(kind, resolve_path(named[0], cwd) if named else "")
 

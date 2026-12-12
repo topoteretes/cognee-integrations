@@ -24,7 +24,7 @@ from typing import Any, Callable, NamedTuple
 
 import _messages
 import _turn_lines
-from _deadlines import DeadlineExceeded, bounded_call
+from _deadlines import bounded_call
 from _injection_ledger import session_dir
 from _logfiles import append_event
 
@@ -124,10 +124,22 @@ def read_within_limit(
     """
     limit = wait_seconds() if seconds is None else seconds
     started = time.monotonic()
+
+    def run():
+        try:
+            return True, request()
+        except Exception as exc:
+            return False, exc
+
     try:
-        return Answer(value=bounded_call(request, limit))
-    except DeadlineExceeded:
-        pass
+        answered, value = bounded_call(run, limit)
+    except TimeoutError:
+        answered = None
+    if answered is not None:
+        if not answered:
+            raise value
+        return Answer(value=value)
+
     first = _claim_first_late_line(session_id)
     _log(
         "late",
