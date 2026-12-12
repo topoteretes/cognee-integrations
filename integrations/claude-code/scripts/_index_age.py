@@ -13,6 +13,7 @@ import re
 import subprocess
 import time
 
+import _code_graph
 import _server_wait
 
 _GENERATED = re.compile(r"\*\*Generated:\*\* (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
@@ -69,8 +70,17 @@ def _find_git_index_file(checkout: str) -> str:
 def _list_paths_that_may_postdate_index(checkout: str, seconds: float) -> list:
     """What may differ from an index of ``checkout``: files git sees as changed, deleted
     or new, and the path of git's own index file."""
+    # Leave out .enola/: enola rewrites its snapshot there each time it builds the index,
+    # so a checkout that does not ignore the folder would always look newer than its index.
     listed = run_git_or_raise(
-        checkout, seconds, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
+        checkout,
+        seconds,
+        "ls-files",
+        "--modified",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        *_code_graph._FINGERPRINT_PATHSPEC,
     ).split("\0")
     changed = [os.path.join(checkout, name) for name in listed if name]
     return [*changed, _find_git_index_file(checkout)]

@@ -1021,6 +1021,22 @@ def test_a_staged_or_restored_file_makes_the_index_older(session, indexed, repo,
     assert pass_reasons().count("stale_index") == 2
 
 
+def test_the_snapshot_enola_writes_into_the_checkout_does_not_make_the_index_older(
+    session, indexed, repo
+):
+    # The checkout does not ignore .enola/, so git lists what enola wrote there as new.
+    assert not (repo / ".gitignore").exists()
+    session.service_url = indexed.url
+    snapshot = repo / ".enola" / "snapshot.json"
+    snapshot.parent.mkdir()
+    snapshot.write_text("{}\n", encoding="utf-8")
+    built_at = time.time() + 2  # after the checkout's files, as in the fixture
+    os.utime(snapshot, (built_at + 3, built_at + 3))
+    answers = dict(indexed._enola_answers)
+    indexed.set_enola_answers({**answers, "snapshot_receipt": _receipt(built_at)})
+    assert _refused(_search(session, "grep -rn send_batch .", indexed.url))
+
+
 def test_a_deleted_file_does_not_switch_the_index_off(session, indexed, repo, claude, temp_home):
     # git lists a file deleted and not committed as modified, and it cannot be dated:
     # the folder it was in can. A deletion older than the index changes nothing.
