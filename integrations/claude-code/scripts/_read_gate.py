@@ -11,7 +11,7 @@ about the call, or None when the call goes through untouched:
   checkout for it; the repository's overview, for a listing of every file; a file's
   map, for a first full read of ``LARGE_FILE_BYTES`` or more. The index must have an
   answer and be newer than the files it describes. Otherwise the call goes through.
-- an ``ContextAddition`` for any other text search, ``git log`` or ``git blame``
+- a ``ContextAddition`` for any other text search, ``git log`` or ``git blame``
   (``_read_memory``): the call goes through, and Claude also gets what memory holds
   about that text or file, with one line for the user.
 
@@ -332,7 +332,7 @@ def choose_read_response(payload: dict):
 
 
 def build_hook_output(decision) -> dict:
-    """The PreToolUse output for a ``Denial`` or an ``ContextAddition``."""
+    """The PreToolUse output for a ``Denial`` or a ``ContextAddition``."""
     if isinstance(decision, Denial):
         specific = {
             "permissionDecision": "deny",

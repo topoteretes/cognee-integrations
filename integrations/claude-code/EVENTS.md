@@ -555,7 +555,7 @@ a read.
   went through (with `target`). A new index is asked for at most once in 30 s for a
   checkout;
 - `index_age_unknown`: the age of the code index could not be told (no time in the
-  receipt, no git, or git did not answer in time). No new index was asked for, and
+  receipt or git failed during the age check). No new index was asked for, and
   the call went through (with `target`).
 
 `rule` in `read.refused` identifies the rule that refused the call.

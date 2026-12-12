@@ -13,26 +13,26 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- **Three reads are answered from the code index (SDK-2025).** With a local server that
-  has enola, a search of the whole checkout for a name the index knows in one place gets
-  its definition and its uses with file and line; the first listing of every file gets
-  the repository's modules and declared scripts; the first full read of a file of 32 KB
-  or more gets its classes and functions with their lines. Each is refused once with the
-  answer in its place, and the same call sent again goes through. The index answers only
-  for the code it was built from: when it is older than the files, the call goes through and a
-  new index is asked for (at most once in 30 seconds); when it cannot say, the call
-  goes through. Session start asks the server to load the checkout when it is a git
-  checkout, and never with `COGNEE_CODE_AUTOINDEX=off`. Nothing changes with Cognee
-  Cloud, with a server without enola (every cognee release up to 1.6.12), or with a
-  local server that does not accept local file paths (session start names this case
-  in one line).
-- **A search gets what memory holds about its text (SDK-2025).** A text search (`grep`,
-  `rg`, the `Grep` tool), `git log -- <file>` and `git blame <file>` go through as they
-  are, and the first time a context asks about a text or a file, Claude also gets up to
-  three passages memory holds about it; the user sees `Cognee · added 2 notes from memory
-  about "send_batch"`. Memory has 2 seconds (`COGNEE_HOOK_SERVER_WAIT`);
-  a late answer adds nothing and pauses memory lookups for 60 seconds. With and without coding memory;
-  `COGNEE_CODING_READS=false` turns it off.
+- **Repeated reads are refused once, and three reads can be answered from the code
+  index (SDK-2025).** After a `Read`, the main conversation or a subagent can receive
+  one refusal for a repeated whole-file read (at least 4 KB) and one for a repeated
+  range (at least 50 lines) until the file changes. This includes `cat`, `head` and
+  `sed -n`. Repeating the call lets it through. A local server with enola can answer a
+  checkout-wide name search, the first listing of every file, and the first full read
+  of a file of at least 32 KB. A stale index triggers at most one refresh per checkout
+  in 30 seconds. An unknown index age lets the read through. Session start loads only
+  git checkouts, and `COGNEE_CODE_AUTOINDEX=off` disables index answers. Cognee Cloud
+  and servers without enola routes (releases through 1.6.12) skip index answers. A
+  server that refuses local file paths at startup is reported in one line. A late
+  index answer pauses further index requests for that checkout for 60 seconds.
+  One synchronous hook, `read-gate.py`, runs before Bash. `context-record.py` runs
+  after `Read` only. See [Reads in the README](README.md#reads).
+- **A search gets matching notes from project memory (SDK-2025).** A `grep`, `rg`,
+  `Grep` with `output_mode: content`, `git log -- <file>` or `git blame <file>` can
+  receive up to three matching notes. The call goes through. A late recall pauses
+  memory lookups for 60 seconds. `COGNEE_HOOK_SERVER_WAIT` sets the wait for index
+  and memory requests (2 seconds by default). `COGNEE_CODING_READS=false` turns the
+  reads area off, with or without coding memory.
 - **A line from a subagent in the background is shown (SDK-2025).** A Cognee line sent
   from inside a subagent waited for the end of its turn. A subagent in the background
   runs on after that turn has ended, so its line was never shown. Such lines are now
@@ -40,14 +40,6 @@ project adheres to [Semantic Versioning](https://semver.org/).
   within that turn's four lines. `_server_wait.read_within_limit` takes the `agent_id`
   for the same reason, and a `TimeoutError` raised by the request itself is no longer
   taken for a late answer.
-- **A repeated read of unchanged content is refused once (SDK-2025).** The plugin now
-  records the lines returned by `Read` for the main conversation and each subagent.
-  A second read of a whole unchanged file of 4 KB or more, or of lines the context
-  already read, is refused once. This includes a `cat`, `head` or `sed -n` after a
-  `Read`. The user sees `Cognee · skipped a repeated read of <file> (unchanged since
-  you read it)`. This works with and without coding memory. One synchronous hook is
-  new on every Bash command, `read-gate.py` before it. `context-record.py` runs after
-  `Read` only. `COGNEE_CODING_READS=false` turns off the gate.
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they

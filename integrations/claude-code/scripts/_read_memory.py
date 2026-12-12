@@ -127,7 +127,7 @@ def _admit_memory_line(query: str, hits: int, call: ReadCall) -> str:
 
 
 def build_memory_addition(intent, call: ReadCall):
-    """An ``ContextAddition`` with what memory holds about a search or a file, the first time
+    """A ``ContextAddition`` with what memory holds about a search or a file, the first time
     this context asks; None when there is nothing to add."""
     import urllib.error
 
