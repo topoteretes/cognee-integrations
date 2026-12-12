@@ -564,11 +564,12 @@ def _lesson(data_id: str) -> dict:
     """One lesson an event names by id, read from the plugin's lesson cache.
 
     A cached lesson is the stored document: ``Lesson-Type:`` / ``State-Key:``
-    header lines, a ``# Session learning`` title, then the statement.
+    header lines, a ``# Session learning`` title, then the statement. Bytes that
+    are not UTF-8 are replaced, as the log readers replace them.
     """
     safe = re.sub(r"[^A-Za-z0-9-]", "", str(data_id))
     try:
-        raw = (LESSON_CACHE / f"{safe}.txt").read_text(encoding="utf-8")
+        raw = (LESSON_CACHE / f"{safe}.txt").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {"id": safe, "type": "", "text": "(not in the plugin's lesson cache)"}
     kind, body = "", []
@@ -667,29 +668,43 @@ class _Log:
                 entry[2] = self._head(path)[: min(entry[1], self.HEAD)]
 
     def _read(self, path: Path, inode: int, offset: int) -> int:
-        """Feed the complete lines from ``offset``; return where the next read starts."""
+        """Feed the complete lines from ``offset``; return where the next read starts.
+
+        The position moves past each line once it is fed, so a read that fails
+        part way does not feed the same lines again on the next refresh.
+        """
+        reached = offset
         try:
             with open(path, "rb") as handle:
                 if os.fstat(handle.fileno()).st_ino != inode:
                     return offset
                 handle.seek(offset)
-                pending, base = b"", offset
+                pending = b""
                 while True:
                     block = handle.read(READ_BLOCK)
                     if not block:
-                        return base
+                        return reached
                     data, start = pending + block, 0
                     while True:
                         end = data.find(b"\n", start)
                         if end < 0:
                             break
                         text = data[start:end].decode("utf-8", errors="replace").rstrip("\r")
-                        self.feed(text, (inode, base + start, end - start))
+                        self._feed_one(text, (inode, reached, end - start))
+                        reached += end - start + 1
                         start = end + 1
-                    base += start
                     pending = data[start:]
         except OSError:
-            return offset
+            return reached
+
+    def _feed_one(self, text: str, ref) -> None:
+        """Feed one line. A line the owner cannot turn into a row (a malformed
+        record, such as a ``pid`` that is a list) is skipped: it costs its own
+        row, not every request after it."""
+        try:
+            self.feed(text, ref)
+        except Exception:
+            pass
 
     def line(self, ref) -> str:
         """The line at ``(inode, offset, length)``, if its file is still there."""
@@ -1507,8 +1522,9 @@ def capture_backlog() -> dict | None:
 
     Counted as the plugin's ``warmup_backlog`` counts it: the ``pending_entries``
     of every session in the bridge files, and one per spool file. Read-only. A
-    file that is not a JSON object is skipped, and an entry without a usable
-    time takes its file's modification time.
+    file that is not a JSON object is skipped, and so is a ``pending_entries``
+    that is not a list. An entry without a usable time takes its file's
+    modification time.
     """
     try:
         bridges = sorted(BRIDGE_DIR.glob("*.json")) if BRIDGE_DIR.is_dir() else []
@@ -1519,9 +1535,10 @@ def capture_backlog() -> dict | None:
     for path in bridges:
         cache, mtime = _read_object(path)
         for state in (cache or {}).values():
-            if not isinstance(state, dict):
+            entries = state.get("pending_entries") if isinstance(state, dict) else None
+            if not isinstance(entries, list):
                 continue
-            for entry in state.get("pending_entries") or []:
+            for entry in entries:
                 pending += 1
                 stamp = entry.get(BUFFERED_AT_KEY) if isinstance(entry, dict) else None
                 stamps.append(_epoch(stamp, mtime))

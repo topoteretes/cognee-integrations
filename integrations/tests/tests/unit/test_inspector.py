@@ -1738,3 +1738,38 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
         "/health",
         "/api/v1/activity/pipeline-runs",
     }
+
+
+# -- Second review (PR #687) ------------------------------------------------------
+
+
+def test_a_malformed_record_costs_its_own_row_not_every_request(inspector, tmp_path, monkeypatch):
+    """A line the inspector cannot turn into a row (here a ``pid`` that is a
+    list, which cannot key the process table) used to fail every request, and
+    each retry added the lines before it again. It is skipped now, and so are a
+    lesson file that is not UTF-8 and a bridge file whose ``pending_entries`` is
+    not a list."""
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("before_it", {}, pid=1, ts="2026-11-28T13:12:34+00:00"),
+                json.dumps({"ts": "2026-11-28T13:12:35+00:00", "pid": [], "event": "bad"}),
+                _hook("coding_prompt_lessons", {"lesson_ids": ["l1"]}, pid=2),
+            ]
+        )
+        + "\n"
+    )
+    inspector.LESSON_CACHE.mkdir()
+    (inspector.LESSON_CACHE / "l1.txt").write_bytes(b"Lesson-Type: pitfall\n\nRun \xff tests.\n")
+    for _refresh in range(3):
+        rows = inspector.events()["events"]
+        assert _titles({"events": rows}) == ["coding_prompt_lessons", "before_it"]
+    assert rows[0]["lessons"] == [{"id": "l1", "type": "pitfall", "text": "Run � tests."}]
+
+    bridge = tmp_path / ".cognee-plugin" / "claude-code" / "bridge"
+    bridge.mkdir(parents=True)
+    (bridge / "host.json").write_text(
+        json.dumps({"a": {"pending_entries": 5}, "b": {"pending_entries": [{"_buffered_at": 1}]}})
+    )
+    module = _load(monkeypatch, tmp_path, "cognee_inspector_bad_bridge")
+    assert module.capture_backlog()["pending"] == 1
