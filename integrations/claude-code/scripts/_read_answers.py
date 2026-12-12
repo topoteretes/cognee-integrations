@@ -266,11 +266,14 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         "This comes from the code index and covers uses in code, not mentions in comments, "
         "strings or documents. If you need those, repeat the search and it goes through."
     )
-    summary = "defined in {}:{}, used in {}{}".format(
-        os.path.basename(definition.file),
-        definition.line,
-        format_count_with_noun(total, "place"),
-        " in " + in_files if in_files else "",
+    if total:
+        uses_summary = "used in {}{}".format(
+            format_count_with_noun(total, "place"), " in " + in_files if in_files else ""
+        )
+    else:
+        uses_summary = "no known uses"
+    summary = "defined in {}:{}, {}".format(
+        os.path.basename(definition.file), definition.line, uses_summary
     )
     line = _messages.line("answered {} {} from the code index: {}".format(program, name, summary))
     return "\n".join(lines), line

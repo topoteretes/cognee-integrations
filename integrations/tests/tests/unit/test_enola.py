@@ -301,6 +301,21 @@ def test_a_name_with_200_users_is_answered_with_its_total(answers, tmp_path):
     )
 
 
+def test_a_name_without_uses_is_answered_without_a_count(answers, tmp_path):
+    enola = importlib.import_module("_enola")
+
+    def ask(tool, arguments):
+        assert tool == "explore"
+        return enola.EnolaAnswer(True, False, _explore_text(["app/queue.make_batch"]))
+
+    reason, summary = answers.answer_name_search(ask, "make_batch", "grep", str(tmp_path))
+    assert "The code index knows no use of it." in reason
+    assert summary == (
+        "Cognee · answered grep make_batch from the code index: "
+        "defined in queue.py:24, no known uses"
+    )
+
+
 def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_path):
     # When locate cannot place a symbol, its name still looks like a path
     # (app/queue.UploadQueue.drain). It is not a file, and the number of files is not given.
