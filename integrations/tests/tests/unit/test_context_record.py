@@ -213,16 +213,28 @@ def test_a_changed_file_drops_the_lines_recorded_before(claude, isolated_modules
         stamp = record.read_file_stamp(path)
         record.record_lines_read(SESSION, record.MAIN, path, first, last, stamp=stamp, whole=whole)
 
+    def repeated(whole, first=0, last=0):
+        description, _ = record.describe_repeated_lines(
+            SESSION,
+            record.MAIN,
+            path,
+            whole=whole,
+            first=first,
+            last=last,
+            min_whole_bytes=1,
+            min_range_lines=1,
+        )
+        return description
+
     read(1, 40, whole=True)
+    assert repeated(whole=True) == "the whole file"
     read(50, 60)
     assert record.reads(SESSION, record.MAIN) == {path: [[1, 40], [50, 60]]}
     queue.write_text("changed\n" * 45, encoding="utf-8")
     read(10, 12)
     assert record.reads(SESSION, record.MAIN) == {path: [[10, 12]]}
-    assert record.stamps(SESSION, record.MAIN)[path] == {
-        **record.read_file_stamp(path),
-        "whole": False,
-    }
+    assert repeated(whole=True) == ""
+    assert repeated(whole=False, first=10, last=12) == "lines 10 to 12"
     assert record.read_file_stamp(str(repo / "missing.py")) is None
 
 

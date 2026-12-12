@@ -200,7 +200,12 @@ def _answer_large_file(intent: FileRead, call: ReadCall):
     if rel_path.startswith(".."):
         return None  # outside the checkout: not in its index
     rule = IndexRule(
-        key, "map", "map_sent", intent.path, "this read went through unchanged", intent.path
+        key=key,
+        name="map",
+        kind="map_sent",
+        target=intent.path,
+        instead="this read went through unchanged",
+        file=intent.path,
     )
     size = stamp["size"]
     return _answer_from_index(
@@ -221,9 +226,13 @@ def _answer_name_search(intent: Search, call: ReadCall):
         return None
     if intent.path != checkout:
         return None
-    name, program = intent.literal_name, intent.program or "grep"
+    name, program = intent.literal_name, intent.program
     rule = IndexRule(
-        search_key(name), "search", "search_answered", name, "this search went through unchanged"
+        key=search_key(name),
+        name="search",
+        kind="search_answered",
+        target=name,
+        instead="this search went through unchanged",
     )
     return _answer_from_index(
         call,
@@ -248,9 +257,13 @@ def _answer_listing(intent: Layout, call: ReadCall):
         return None
     if intent.path != checkout:
         return None
-    program = intent.program or "the full listing"
+    program = intent.program
     rule = IndexRule(
-        OVERVIEW_KEY, "overview", "map_sent", checkout, "this listing went through unchanged"
+        key=OVERVIEW_KEY,
+        name="overview",
+        kind="map_sent",
+        target=checkout,
+        instead="this listing went through unchanged",
     )
     return _answer_from_index(
         call, checkout, rule, lambda ask: _read_answers.answer_overview(ask, checkout, program)

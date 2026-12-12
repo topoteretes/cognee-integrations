@@ -111,11 +111,6 @@ def reads(session_id: str, context: str) -> dict:
     return _load(_path(session_id, context)).get("reads") or {}
 
 
-def stamps(session_id: str, context: str) -> dict:
-    """``{path: {"size", "mtime_ns", "whole"}}`` of the files ``context`` has read."""
-    return _load(_path(session_id, context)).get("stamps") or {}
-
-
 def mark_target_answered(session_id: str, context: str, key: str) -> bool:
     """Record that a read hook answered ``key`` (``search:send_batch``) in ``context``.
 

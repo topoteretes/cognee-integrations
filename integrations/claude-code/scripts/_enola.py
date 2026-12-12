@@ -34,6 +34,9 @@ from _deadlines import bounded_call
 from _logfiles import append_event
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
+# This marker is per checkout. The breaker in _cognee_client is per server and
+# shared by prompt and skill recall. It counts only unreachable servers and 5xx
+# responses. A server can return 404 for enola while still serving recall.
 _PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 #: After a server could not answer for a checkout, it is not asked again for this long.
 UNAVAILABLE_SECONDS = 300
