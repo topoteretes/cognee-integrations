@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 
+from _capture_policy import sanitize
 from _read_gate import Addition, ReadCall, log_read_event
 from _read_intent import Search
 
@@ -26,16 +28,23 @@ MEMORY_HIT_CHARS = 400
 def choose_memory_query(intent, cwd: str) -> str:
     """What to ask memory about: the search text, or the file's path under ``cwd``."""
     if isinstance(intent, Search):
-        return intent.pattern.strip()
-    if not intent.path:
-        return ""
+        query = intent.pattern.strip()
+        if re.search(r"[\\^$|()\[\]{}*+?]", query):
+            return ""
+    else:
+        if not intent.path:
+            return ""
+        try:
+            query = Path(os.path.relpath(intent.path, cwd or os.getcwd())).as_posix()
+        except ValueError:  # another drive on Windows
+            query = Path(intent.path).name
     try:
-        return Path(os.path.relpath(intent.path, cwd or os.getcwd())).as_posix()
-    except ValueError:  # another drive on Windows
-        return Path(intent.path).name
+        return query if sanitize(query) == query else ""
+    except Exception:
+        return ""
 
 
-def format_memory(query: str, results, session: str = "") -> str:
+def format_memory(query: str, results, session: str = "", *, must_contain: str = "") -> str:
     """The passages a recall found about ``query``, under one header; ``""`` when none.
 
     Since cognee 1.6.0 a recall item is the whole prompt the server's own LLM would
@@ -48,11 +57,15 @@ def format_memory(query: str, results, session: str = "") -> str:
     from _coding_memory import recalled_passages
     from _recall_text import passage_session_id
 
+    needle = (must_contain or query).lower()
     hits = []
     for passage in recalled_passages(results, query):
         if session and passage_session_id(passage) == session:
             continue
-        hits.append("- " + " ".join(passage.split())[:MEMORY_HIT_CHARS])
+        text = " ".join(passage.split())
+        if needle not in text.lower():
+            continue
+        hits.append("- " + text[:MEMORY_HIT_CHARS])
         if len(hits) == MEMORY_HITS:
             break
     if not hits:
@@ -142,7 +155,8 @@ def add_memory(intent, call: ReadCall):
         return Addition(line=answer.line) if answer.line else None
     if not record.record_handled_target(call.session_id, call.context, key):
         return None  # another hook of this context got the same answer a moment ago
-    added = format_memory(query, answer.value, cognee_session)
+    must_contain = query if isinstance(intent, Search) else Path(query).name
+    added = format_memory(query, answer.value, cognee_session, must_contain=must_contain)
     hits = added.count("\n- ") if added else 0
     log_read_event("passed", reason="memory", tool=call.tool, memory_hits=hits)
     if not added:

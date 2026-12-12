@@ -1015,9 +1015,11 @@ text or a file, Claude also gets up to three passages memory holds about it, und
 `## Cognee · memory about "<text>"`, and the user sees one line,
 `Cognee · added 2 notes from memory about "send_batch"`. Memory has 2 seconds to answer
 (`COGNEE_HOOK_SERVER_WAIT`); a late answer adds nothing, and the first one in a session
-shows one line. Memory lookups pause for 60 seconds. Nothing is added, and nothing is shown, when memory holds nothing. A
-search that only counts or lists files (`-c`, `-l`), or that is one step of a longer
-command, is left alone. A Bash line is recognised only when it is one command in the
+shows one line. Memory lookups pause for 60 seconds. An empty answer adds nothing.
+Memory is asked only about plain text. A pattern with regular-expression characters
+or text that the capture policy would change stays on the machine. A note is shown only
+when it mentions the text or the file. A search that only counts or lists files
+(`-c`, `-l`) is left alone. A Bash line is recognised only when it is one command in the
 plain forms above. A pipe, `;`, `&&`, a redirection such as `2>&1` or `> file`, a `cd` or a
 `VAR=value` before the command, `git -C`, and options such as `rg -l`, `rg -C` and `grep -A`
 make the line go through unchanged.

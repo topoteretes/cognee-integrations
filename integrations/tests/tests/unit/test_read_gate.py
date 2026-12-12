@@ -297,7 +297,7 @@ def _recall_item(question: str, *passages: str, earlier: str = "") -> list:
 
 PASSAGES = (
     "send_batch retries three times.\nSee the incident of March.",
-    "The queue is drained before shutdown.",
+    "The queue drains send_batch before shutdown.",
 )
 HITS = _recall_item("send_batch", *PASSAGES)
 HEADER = '## Cognee · memory about "send_batch"'
@@ -341,7 +341,7 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
     assert output["hookSpecificOutput"]["additionalContext"] == (
         f"{HEADER}\n"
         "- send_batch retries three times. See the incident of March.\n"
-        "- The queue is drained before shutdown."
+        "- The queue drains send_batch before shutdown."
     )
     asked = mock_server.assert_called("POST", "/api/v1/recall", query="send_batch")
     assert asked["json"]["scope"] == ["graph"]
@@ -456,6 +456,29 @@ def test_git_log_and_blame_ask_memory_about_the_file(session, mock_server):
     assert _recalls(mock_server) == calls
 
 
+def test_git_log_of_a_nested_file_keeps_notes_that_name_the_file(session, mock_server):
+    mock_server.set_recall_results(_recall_item("app/queue.py", "queue.py was split in March."))
+    output = _search(session, "git log -- app/queue.py", mock_server.url)
+    assert "queue.py was split in March." in output["hookSpecificOutput"]["additionalContext"]
+    mock_server.assert_called("POST", "/api/v1/recall", query="app/queue.py")
+
+
+def test_a_pattern_that_is_not_plain_text_is_not_sent_to_memory(session, mock_server):
+    for command in ('rg "TODO|FIXME"', 'rg "password=hunter2"'):
+        assert _search(session, command, mock_server.url) == {}
+    assert _recalls(mock_server) == 0
+
+
+def test_a_passage_that_does_not_mention_the_search_adds_nothing(session, mock_server):
+    mock_server.set_recall_results(
+        _recall_item("send_batch", "The queue is drained before shutdown.")
+    )
+    assert _search(session, "rg send_batch", mock_server.url) == {}
+    assert _recalls(mock_server) == 1
+    assert _search(session, "rg send_batch", mock_server.url) == {}
+    assert _recalls(mock_server) == 1
+
+
 @pytest.mark.parametrize(
     "found",
     [
@@ -548,13 +571,13 @@ def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_mod
     assert memory.format_memory("send_batch", item) == (
         f"{HEADER}\n"
         "- send_batch retries three times. See the incident of March.\n"
-        "- The queue is drained before shutdown."
+        "- The queue drains send_batch before shutdown."
     )
     # A passage of this session's own transcript is in Claude's context already.
     own = "Session ID: claude_s1\n\nQ: what does send_batch do?\nA: it sends."
     item = _recall_item("send_batch", own, PASSAGES[1])
     assert memory.format_memory("send_batch", item, "claude_s1") == (
-        f"{HEADER}\n- The queue is drained before shutdown."
+        f"{HEADER}\n- The queue drains send_batch before shutdown."
     )
 
 
@@ -650,19 +673,21 @@ def test_a_search_goes_through_when_locate_fails_and_is_answered_when_it_works(s
 
 
 def test_a_name_the_index_does_not_settle_is_searched_as_text(session, indexed):
-    # Defined in two places, not known at all, narrowed to a folder, not a plain name:
+    # Defined in two places, not known at all, or narrowed to a folder:
     # a text search is the better tool, and it gets what memory holds.
     searches = {
         "rg run": "run",
         "rg no_such_name_anywhere": "no_such_name_anywhere",
         "rg send_batch app": "send_batch",
-        "rg 'send_batch\\('": "send_batch\\(",
     }
     for command, text in searches.items():
-        indexed.set_recall_results(_recall_item(text, "A note about it."))
+        indexed.set_recall_results(_recall_item(text, f"A note about {text}."))
         output = _search(session, command, indexed.url)
         assert not _refused(output), command
         assert "memory about" in output["hookSpecificOutput"]["additionalContext"]
+    calls = _recalls(indexed)
+    assert not _refused(_search(session, "rg 'send_batch\\('", indexed.url))
+    assert _recalls(indexed) == calls
 
 
 def test_the_first_listing_of_the_checkout_gets_the_overview_once(session, indexed, repo):
