@@ -19,6 +19,9 @@ All server requests for one call share the wait from ``_server_wait.wait_seconds
 A late answer adds no context. The gate answers each target once per context
 (``_context_record.mark_target_answered``). Failures let the call through and are
 recorded in hook.log.
+
+For a refusal, the hook returns ``deny`` to Claude Code and logs ``read.refused``.
+The user's line describes the outcome, such as a skipped repeat or an answer from the code index.
 """
 
 from __future__ import annotations

@@ -250,7 +250,7 @@ def test_session_start_asks_the_server_to_load_only_a_git_checkout(
         subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", autoindex)
     mock_server.force_response("POST", REFRESH, 200, {"available": True})
-    assert start._request_code_index_refresh({}, {"cwd": str(tmp_path)}) == {}
+    assert start._request_enola_refresh_at_start({}, {"cwd": str(tmp_path)}) == {}
     assert sum(call["path"] == REFRESH for call in mock_server.calls) == expected
     assert not any(event == "unavailable" for event, _ in hook_events(suite, temp_home))
 
@@ -283,12 +283,12 @@ def test_session_start_says_when_the_server_does_not_accept_local_paths(
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     mock_server.force_response("POST", REFRESH, status, {"available": False, "reason": reason})
     payload = {"source": source, "cwd": str(tmp_path)}
-    output = start._request_code_index_refresh({}, payload)
+    output = start._request_enola_refresh_at_start({}, payload)
     mock_server.assert_called("POST", REFRESH, checkout=str(tmp_path.resolve()))
     if shown:
         assert output["systemMessage"] == _NOTICE
         assert output["hookSpecificOutput"]["systemMessage"] == _NOTICE
-        assert start._request_code_index_refresh({}, payload) == {}
+        assert start._request_enola_refresh_at_start({}, payload) == {}
         assert sum(call["path"] == REFRESH for call in mock_server.calls) == 1
     else:
         assert output == {}

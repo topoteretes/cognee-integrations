@@ -3388,7 +3388,7 @@ def _record_code_index(payload: dict | None, coding: bool = False) -> None:
         hook_log("code_index_status_failed", {"error": str(exc)[:200]})
 
 
-def _request_code_index_refresh(output: dict, payload: dict | None) -> dict:
+def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
     """Ask the server to load this checkout into enola, for the reads area (SDK-2025).
 
     The server answers at once and builds the index in the background, so the first
@@ -3429,7 +3429,7 @@ def _request_code_index_refresh(output: dict, payload: dict | None) -> dict:
         top = str(output.get("systemMessage") or "").strip()
         output["systemMessage"] = f"{top}\n\n{message}" if top else message
     except Exception as exc:
-        hook_log("code_index_refresh_failed", {"error": str(exc)[:200]})
+        hook_log("enola_refresh_failed", {"error": str(exc)[:200]})
     return output
 
 
@@ -3572,7 +3572,7 @@ def main():
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
     _record_code_index(payload, coding)
-    output = _request_code_index_refresh(output, payload)
+    output = _request_enola_refresh_at_start(output, payload)
     output = _apply_telemetry_notice(output)
     print(json.dumps(output or {}))
     _send_session_started(payload)

@@ -12,6 +12,8 @@ enola cannot answer when the server does not read this disk (Cognee Cloud), when
 does not accept local paths (``ACCEPT_LOCAL_FILE_PATH``), or when it predates these
 routes and answers 404. None of that is a failure: the caller gets ``available``
 false, logs nothing to chat, and lets its tool call through.
+
+The code and log use enola, and lines shown to users call it the code index.
 """
 
 from __future__ import annotations

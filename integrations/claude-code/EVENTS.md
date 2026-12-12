@@ -33,6 +33,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_read_gate:passed` | `read.passed` |
 | `_read_gate:failed` | `read.failed` |
 | `_enola:unavailable` | `enola.unavailable` |
+| `hook:enola_refresh_failed` | `enola.refresh_failed` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -98,7 +99,6 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_index_confirm_started` | `code.index_confirm_started` |
 | `hook:code_index_offered` | `code.index_offered` |
 | `hook:code_index_status_failed` | `code.index_status_failed` |
-| `hook:code_index_refresh_failed` | `code.index_refresh_failed` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
@@ -558,6 +558,9 @@ a read.
   receipt, no git, or git did not answer in time). No new index was asked for, and
   the call went through (with `target`).
 
+`rule` in `read.refused` identifies the rule that refused the call.
+`reason` in `read.passed` explains why the call went through or what the hook added.
+
 `read.failed`: the decision failed and the read went through, with `error`.
 
 `enola.unavailable`: a hook asked the code index (`_enola.py`) and could not get an
@@ -567,3 +570,6 @@ with its own `server_reason`) or `http_error` (a server without these routes, or
 that is down, with `error`). After it, that checkout's server is not asked again for
 five minutes. A late answer is `server.late`. Nothing is logged with Cognee Cloud, where
 the code index is off as a state.
+
+`enola.refresh_failed` records an error when the session-start hook tries to request
+a new index for the checkout. The event includes `error` and the session goes on.
