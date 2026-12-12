@@ -145,7 +145,11 @@ def ask_enola(
         return common._json_http_request(
             CALL_PATH,
             {"checkout": checkout, "tool": tool, "arguments": arguments},
-            timeout=_server_wait.wait_seconds() if seconds is None else max(seconds, 0.05),
+            timeout=(
+                _server_wait.wait_seconds()
+                if seconds is None
+                else max(seconds, _server_wait.MIN_REQUEST_SECONDS)
+            ),
         )
 
     try:
@@ -239,7 +243,9 @@ def _refresh_if_due(checkout: str, seconds: float | None) -> RefreshResult:
 
     def request():
         return common._json_http_request(
-            REFRESH_PATH, {"checkout": checkout}, timeout=max(limit, 0.05)
+            REFRESH_PATH,
+            {"checkout": checkout},
+            timeout=max(limit, _server_wait.MIN_REQUEST_SECONDS),
         )
 
     try:

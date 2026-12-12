@@ -25,7 +25,7 @@ def run_git(folder: str, seconds: float, *args: str) -> str:
             ["git", "-C", folder, *args],
             capture_output=True,
             text=True,
-            timeout=max(seconds, 0.05),
+            timeout=max(seconds, _server_wait.MIN_REQUEST_SECONDS),
         )
     except subprocess.SubprocessError as exc:
         raise OSError(str(exc)[:200]) from exc

@@ -99,7 +99,7 @@ def _ask_memory(query: str, call: ReadCall):
             query,
             resolved,
             top_k=MEMORY_HITS,
-            timeout=max(_server_wait.seconds_left(call.deadline), 0.05),
+            timeout=max(_server_wait.seconds_left(call.deadline), _server_wait.MIN_REQUEST_SECONDS),
         )
 
     answer = _server_wait.read_within_limit(

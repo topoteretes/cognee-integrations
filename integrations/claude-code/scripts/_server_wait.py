@@ -36,6 +36,8 @@ DEFAULT_SECONDS = 2.0
 ENV_WAIT = "COGNEE_HOOK_SERVER_WAIT"
 #: A longer wait than this is taken for a mistake, and the default applies.
 _MAX_SECONDS = 60.0
+#: Requests and git need a positive timeout even after ``seconds_left`` reaches zero.
+MIN_REQUEST_SECONDS = 0.05
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _LATE_MARKER = "server-late"
