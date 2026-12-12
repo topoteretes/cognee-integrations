@@ -118,6 +118,32 @@ def test_lessons_are_kept_per_context_in_the_order_given(claude, isolated_module
     assert record.lessons(SESSION, record.context_name(AGENT)) == []
 
 
+def test_an_update_that_changes_nothing_does_not_write_the_record(
+    claude, isolated_modules, monkeypatch, repo
+):
+    record = isolated_modules(claude, "_context_record")
+    atomic_json = record.atomic_json
+    writes = []
+
+    def counted(path, data):
+        writes.append(path)
+        atomic_json(path, data)
+
+    monkeypatch.setattr(record, "atomic_json", counted)
+    assert record.record_handled_target(SESSION, record.MAIN, "search:x")
+    assert len(writes) == 1
+    assert not record.record_handled_target(SESSION, record.MAIN, "search:x")
+    assert len(writes) == 1
+    path = str(repo / "src" / "queue.py")
+    stamp = record.read_file_stamp(path)
+    record.record_lines_read(SESSION, record.MAIN, path, 1, 10, stamp=stamp)
+    assert len(writes) == 2
+    record.record_lines_read(SESSION, record.MAIN, path, 1, 10, stamp=stamp)
+    assert len(writes) == 2
+    record.record_lines_read(SESSION, record.MAIN, path, 11, 12, stamp=stamp)
+    assert len(writes) == 3
+
+
 def test_a_failure_is_logged_with_the_pid_of_its_hook_run(claude, run_hook, temp_home):
     # An unsafe session id cannot name a record: the hook logs the failure, and the
     # pid ties that line to the hook_run record of the same process (SDK-2024).

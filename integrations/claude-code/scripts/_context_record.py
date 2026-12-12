@@ -10,6 +10,7 @@ has already answered once. Paths, numbers and ids only, never content.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -49,8 +50,10 @@ def _update(session_id: str, context: str, change) -> None:
         if not acquired:
             raise OSError("context record is busy")
         data = _load(path)
+        before = copy.deepcopy(data)
         change(data)
-        atomic_json(path, data)
+        if data != before:
+            atomic_json(path, data)
 
 
 def read_file_stamp(path: str):
