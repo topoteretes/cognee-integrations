@@ -1672,7 +1672,9 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
         + _hook("coding_prompt_lessons", {"lesson_ids": ["l1"]}, ts="2026-11-28T10:01:00+00:00")
         + "\n"
     )
-    inspector.SERVER_LOG.write_text("2026-11-28 10:00:05 [error] boom\n")
+    # Stamped as the server stamps its log, so it becomes a row: the error rows
+    # (and the grouping of error lines) are read on this path too.
+    inspector.SERVER_LOG.write_text("2026-11-28T10:00:05.123456 [error    ] boom\n")
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
     sent = []
 
@@ -1733,6 +1735,9 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
         chosen = inspector._session_token(SESSION)
         for query in ("errors=1", f"session={chosen}", "late=1", "q=boom", "src=run"):
             assert fetch(f"/api/events?{query}")[0] == 200
+        for query in ("errors=1", "q=boom"):
+            found = json.loads(fetch(f"/api/events?{query}")[1])["events"]
+            assert [(row["source"], row["title"]) for row in found] == [("server", "boom")]
         # The page answers nothing but GET.
         assert fetch("/api/events", "POST")[0] == 501
     finally:
