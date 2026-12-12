@@ -70,6 +70,7 @@ ISOLATED_MODULES = (
     "_turn_lines",
     "_server_wait",
     "_adhoc",
+    "_review",
     "_messages",
     "_evidence",
     "_auto_memory",

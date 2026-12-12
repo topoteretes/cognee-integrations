@@ -370,6 +370,56 @@ def test_an_event_that_names_lessons_shows_their_text_from_the_cache(inspector):
     assert rows["coding_lessons_warmed"]["lessons"] == []
 
 
+def test_a_reviewers_run_is_one_row_with_its_problems_first(inspector):
+    """The review of the whole change (SDK-2028): ``reviewer_returned`` carries the
+    problems the reviewer proved, its counts and how long it ran."""
+    returned = {
+        "prompt_id": "p-1",
+        "reviewer": "behaviour",
+        "agent_id": "ab11",
+        "list": True,
+        "held": True,
+        "late": False,
+        "took_s": 41.5,
+        "problems": ["retries stop after the first failure", "empty batches are sent"],
+        "problem": 2,
+        "passed": 3,
+        "unchecked": 1,
+    }
+    silent = {**returned, "reviewer": "security", "list": False, "late": True, "took_s": None}
+    silent.update(problems=[], problem=0, passed=0, unchecked=0)
+    inspector.HOOK_LOG.write_text(
+        _hook("reviewer_started", {"prompt_id": "p-1", "reviewer": "behaviour"})
+        + "\n"
+        + _hook("reviewer_returned", returned, ts="2026-11-28T13:13:20+00:00")
+        + "\n"
+        + _hook("reviewer_returned", silent, ts="2026-11-28T13:13:25+00:00")
+        + "\n"
+    )
+    rows = sorted(inspector.hook_events(), key=lambda row: row["ts"])
+
+    assert "review" not in rows[0]
+    assert rows[1]["review"] == {
+        "reviewer": "behaviour",
+        "problems": ["retries stop after the first failure", "empty batches are sent"],
+        "passed": 3,
+        "unchecked": 1,
+        "no_list": False,
+        "late": False,
+    }
+    assert rows[1]["took_ms"] == 41500
+    assert rows[1]["level"] == "info"
+    assert rows[2]["review"] == {
+        "reviewer": "security",
+        "problems": [],
+        "passed": 0,
+        "unchecked": 0,
+        "no_list": True,
+        "late": True,
+    }
+    assert "took_ms" not in rows[2]
+
+
 VENDOR_KEY = "sk-proj-" + "a1B2c3D4e5F6g7H8i9J0"
 
 
@@ -1613,6 +1663,8 @@ REVIEWED_INFO_EVENTS = frozenset(
     coding_cross_project_lessons coding_lessons_used coding_lessons_unsupported
     coding_lesson_learned coding_learning_signal coding_learning_started
     coding_learning_run coding_learning_skipped
+    decided index_waited late_problems_given problem result reviewer_returned
+    reviewer_started rewritten
     """.split()
 )
 

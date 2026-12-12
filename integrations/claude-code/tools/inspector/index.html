@@ -223,9 +223,16 @@ function render() {
         ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
       <span class="hookname" title="${esc(e.hook || "")}">${esc(e.hook || "")}</span>
-      <span class="title ${details.length ? "" : "wide"}">${e.late ? `<span class="badge" title="The code-graph answer missed the plugin's time limit">late</span>` : ""}${e.blocked ? `<span class="badge" title="The hook exited 2: it blocked what it was about">blocked</span>` : ""}${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${e.captures && (e.captures.held_back.trace || e.captures.held_back.answer) ? `<span class="badge" title="Captures of the turn before were buffered, not saved">held back</span>` : ""}${esc(eventOf(e))}</span>
+      <span class="title ${details.length ? "" : "wide"}">${e.late ? `<span class="badge" title="The code-graph answer missed the plugin's time limit">late</span>` : ""}${e.review && e.review.problems.length ? `<span class="badge" title="Problems this reviewer proved with a test">${e.review.problems.length} ${e.review.problems.length === 1 ? "problem" : "problems"}</span>` : ""}${e.review && e.review.no_list ? `<span class="badge" title="The reviewer's answer ended without a conclusion list that could be read">no list</span>` : ""}${e.review && e.review.late ? `<span class="badge" title="The reviewer returned after its turn had ended">after the turn</span>` : ""}${e.blocked ? `<span class="badge" title="The hook exited 2: it blocked what it was about">blocked</span>` : ""}${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${e.captures && (e.captures.held_back.trace || e.captures.held_back.answer) ? `<span class="badge" title="Captures of the turn before were buffered, not saved">held back</span>` : ""}${esc(eventOf(e))}</span>
       ${details.length ? `<span class="more" title="${esc(line)}">${details.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</span>` : ""}
       <span class="took ${took && took.ms >= 5000 ? "slow" : ""}">${took ? esc(took.text) : ""}</span>`;
+    // A reviewer's run (SDK-2028): the problems it proved first, then the rest as counts.
+    if (e.review) {
+      const r = e.review;
+      html += `<ul class="lessons">`
+        + r.problems.map(p => `<li><span class="kind">problem</span>${esc(p)}</li>`).join("")
+        + `<li class="rejected"><span class="kind">${esc(r.reviewer)} reviewer</span>${r.passed} passed · ${r.unchecked} unchecked</li></ul>`;
+    }
     if (e.lessons && e.lessons.length) {
       html += `<ul class="lessons">` + e.lessons.map(l =>
         `<li>${l.type ? `<span class="kind">${esc(l.type)}</span>` : ""}${esc(l.text)}</li>`).join("") + `</ul>`;

@@ -60,6 +60,10 @@ type Snapshot = {
   // Whether the checkout has a code index ('code index on', 'not indexed', …);
   // '' outside a repository, absent from an older renderer.
   code_index?: string
+  // Which reviewer is working and which has returned, while a review of the
+  // whole change runs ('review: behaviour working, cross-system returned');
+  // '' otherwise, absent from an older renderer.
+  review?: string
   credits: string
   credits_exhausted?: boolean
   billing_url?: string
@@ -96,6 +100,9 @@ const WARMUP_MS = 120_000
 const ADOPT_MS = 30_000
 const WARMUP_RETRY_TICKS = 5
 const BOOT_RETRY_TICKS = 30
+// While a reviewer of the whole change runs (SDK-2028), the row says which
+// reviewer is working and which has returned: the snapshot is retaken this often.
+const REVIEW_RETRY_TICKS = 3
 // Mirrors the renderer: an active phase older than this is a hook that died.
 const STALE_MS = 90_000
 const DIM_AFTER_MS = 60_000
@@ -207,6 +214,8 @@ let spin: { cancel: () => void } | null = null
 let poll: { cancel: () => void } | null = null
 let pollUntil = 0
 let pollTicks = 0
+// Reviewer subagents running now (Agent calls of a cognee-review-* agent).
+let reviewersRunning = 0
 let warmupUntil = 0
 // The mark: cognee's waveform icon, drawn only where it can be drawn as
 // itself, the official SVG on the desktop row, read from the plugin's assets
@@ -792,6 +801,7 @@ async function startPoll($: any, windowMs: number): Promise<void> {
       const every = at < warmupUntil ? WARMUP_RETRY_TICKS : BOOT_RETRY_TICKS
       if (pollTicks % every === 0) await refreshSnapshot($)
     }
+    if (reviewersRunning > 0 && pollTicks % REVIEW_RETRY_TICKS === 0) await refreshSnapshot($)
     // The picker's listing failed (the launch record was not written yet, the
     // server was still booting): try again once its wait is over, or as soon
     // as the boot it was waiting for ends (the poll may stop on this tick).
@@ -799,7 +809,7 @@ async function startPoll($: any, windowMs: number): Promise<void> {
     if (!datasetsListed && !datasetsListing && datasetsAttempts < LIST_MAX_ATTEMPTS && (at >= datasetsRetryAt || bootEnded)) {
       void loadDatasets($)
     }
-    if (!active && at > pollUntil && poll) {
+    if (!active && reviewersRunning === 0 && at > pollUntil && poll) {
       poll.cancel()
       poll = null
       await refreshSnapshot($)
@@ -1358,6 +1368,21 @@ export const register: Register = (on, options) => {
     return ran
   }).catch(($, e, next) => next(e))
 
+  // A reviewer of the whole change (SDK-2028) runs inside next(e): the plugin's
+  // PreToolUse hook makes it a foreground call. The poll retakes the snapshot
+  // meanwhile, so the row follows the reviewers as they start and return.
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    if (!asText(e.subagent_type).includes('cognee-review-')) return next(e)
+    reviewersRunning += 1
+    try {
+      await startPoll($, POLL_WINDOW_MS).catch(() => {})
+      return await next(e)
+    } finally {
+      reviewersRunning -= 1
+      void refreshSnapshot($)
+    }
+  })
+
   // Each tool call's PostToolUse hook saves a trace in the background once the
   // tool ran; next(e) is that run. Watch the marker for the save landing.
   on('tool.call', async ($, e, next) => {
@@ -1707,6 +1732,8 @@ export const register: Register = (on, options) => {
     // chat (SDK-2022). It goes for width after a healthy balance, before the
     // activity.
     if (snap?.code_index) segment(3 + snap.code_index.length, 2, Text({ children: [` · ${snap.code_index}`] }))
+    // A running review (SDK-2028): it goes for width with the code index.
+    if (snap?.review) segment(3 + snap.review.length, 2, Text({ children: [` · ${snap.review}`] }))
     if (snap?.credits) {
       // As on the text line: the balance green, red once exhausted or a
       // request was refused. The text line's "top up: <url>" becomes a link
