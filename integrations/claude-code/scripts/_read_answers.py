@@ -33,7 +33,8 @@ from typing import NamedTuple
 import _messages
 from _read_gate import Refusal
 
-#: Uses of a name listed in a search answer; the total is always given.
+#: Uses of a name listed in a search answer. enola 0.5.4 gives at most 20 in explore.
+#: The total includes uses that explore leaves out.
 MAX_USES = 50
 #: About how long a file's map may be, in characters.
 MAX_ANSWER_CHARS = 6000
@@ -52,6 +53,7 @@ class Definition(NamedTuple):
     line: int
     kind: str
     used_by: tuple = ()
+    more_users: int = 0
 
 
 class Symbol(NamedTuple):
@@ -72,6 +74,7 @@ class Overview(NamedTuple):
 _BLOCK = re.compile(r"^## (?P<name>\S+)\s*$", re.MULTILINE)
 _FIELD = re.compile(r"^- (File|Line|Kind): (.+)$", re.MULTILINE)
 _USED_BY = re.compile(r"^- (?P<name>\S+) \(", re.MULTILINE)
+_MORE_USERS = re.compile(r"^- \.\.\. and (?P<count>\d+) more\s*$", re.MULTILINE)
 _FILE_SYMBOL = re.compile(
     r"^- \*\*(?P<name>[^*]+)\*\* \(line (?P<line>\d+)\) \[(?P<kind>[^\]]+)\]", re.MULTILINE
 )
@@ -113,7 +116,9 @@ def parse_definitions(text: str, name: str) -> list:
         is_this_name = shorten_qualified_name(match.group("name")) == name
         if not is_this_name or not fields.get("Line", "").isdigit():
             continue
-        users = _USED_BY.finditer(_read_section(block, "### Referenced By"))
+        section = _read_section(block, "### Referenced By")
+        users = _USED_BY.finditer(section)
+        more = _MORE_USERS.search(section)
         found.append(
             Definition(
                 match.group("name"),
@@ -121,6 +126,7 @@ def parse_definitions(text: str, name: str) -> list:
                 int(fields["Line"]),
                 fields.get("Kind", ""),
                 tuple(user.group("name") for user in users),
+                more_users=int(more.group("count")) if more else 0,
             )
         )
     return found
@@ -224,7 +230,7 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         return None  # unknown here, or defined in several places: a text search is the better tool
     definition = definitions[0]
     uses = _locate_uses(ask, definition.used_by, checkout)
-    total = len(definition.used_by)
+    total = len(definition.used_by) + definition.more_users
     files = {file for file, _line, _name in uses if file}
     # The number of files is given only when every use listed has its place.
     all_placed = total == len(uses) and all(file for file, _line, _name in uses)

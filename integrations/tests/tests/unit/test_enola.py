@@ -162,6 +162,57 @@ def answers(suite, isolated_modules):
     return isolated_modules(suite, "_read_answers")
 
 
+def _explore_text(symbols, users=(), more=0):
+    blocks = [f"# Symbol: {symbols[0].rsplit('.', 1)[-1]}"]
+    for index, qualified in enumerate(symbols):
+        module, _ = qualified.rsplit(".", 1)
+        line = 24 if index == 0 else 30 + index
+        lines = [f"## {qualified}", f"- File: {module}.py", f"- Line: {line}", "- Kind: function"]
+        if index == 0:
+            lines += ["", "### Referenced By", ""]
+            lines += [f"- {user} (calls)" for user in users]
+            if more:
+                lines.append(f"- ... and {more} more")
+        if index < len(symbols) - 1:
+            lines += ["", "---"]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + "\n"
+
+
+def test_a_name_with_200_users_is_answered_with_its_total(answers, tmp_path):
+    enola = importlib.import_module("_enola")
+    users = [f"app/m{index}.caller" for index in range(20)]
+
+    def ask(tool, arguments):
+        if tool == "explore":
+            text = _explore_text(["app/queue.send_batch"], users=users, more=180)
+        else:
+            assert tool == "locate" and arguments == {"names": users}
+            text = json.dumps(
+                {
+                    "names": [
+                        {
+                            "name": user,
+                            "match": "one",
+                            "symbols": [{"file": "app/m1.py", "line": 3}],
+                        }
+                        for user in users
+                    ]
+                }
+            )
+        return enola.EnolaAnswer(True, False, text)
+
+    answer = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
+    assert "It is used in 200 places." in answer.reason
+    assert "- … and 180 more" in answer.reason
+    assert [line for line in answer.reason.splitlines() if line.startswith("- app/m1.py:3 ")] == [
+        f"- app/m1.py:3 {user}" for user in users
+    ]
+    assert answer.line == (
+        "Cognee · answered grep send_batch from the code index: defined in queue.py:24, 200 uses"
+    )
+
+
 def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_path):
     # When locate does not answer, a symbol's name still looks like a path
     # (app/queue.UploadQueue.drain). It is not a file, and the number of files is not given.
@@ -205,6 +256,16 @@ def test_a_name_defined_once_gives_its_definition_and_who_uses_it(answers, recor
             "tests/test_queue.py",
         ),
     )
+
+
+def test_a_name_with_more_users_than_enola_lists_has_the_count_of_the_rest(answers):
+    symbols = ["app/queue.send_batch"]
+    users = [f"app/m{index}.caller" for index in range(20)]
+    [found] = answers.parse_definitions(_explore_text(symbols, users, 180), "send_batch")
+    assert found.used_by == tuple(users)
+    assert found.more_users == 180
+    [found] = answers.parse_definitions(_explore_text(symbols, users), "send_batch")
+    assert found.more_users == 0
 
 
 def test_a_name_defined_twice_is_two_definitions(answers, recorded):
