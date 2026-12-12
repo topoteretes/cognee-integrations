@@ -1,7 +1,7 @@
 """What memory holds about a search text or a file (SDK-2025).
 
 A text search, ``git log`` and ``git blame`` go through as they are. The first time a
-context asks about a text or a file, ``add_memory`` gives Claude up to ``MEMORY_HITS``
+context asks about a text or a file, ``build_memory_addition`` gives Claude up to ``MEMORY_HITS``
 passages memory holds about it, and the user one line. Recall uses the remaining
 ``_server_wait.wait_seconds()`` budget. A late answer adds no context and pauses
 recall for 60 s. Calls during the pause do not wait. Nothing is added or shown
@@ -15,8 +15,8 @@ import re
 from pathlib import Path
 
 from _capture_policy import sanitize
-from _read_decision import Addition, ReadCall, admit_line, log_read_event, memory_key
-from _read_intent import Search
+from _read_decision import ContextAddition, ReadCall, admit_line, log_read_event, memory_key
+from _read_intent import TextSearch
 
 #: A shorter search text says too little to recall anything by.
 MIN_MEMORY_QUERY = 3
@@ -27,7 +27,7 @@ MEMORY_HIT_CHARS = 400
 
 def choose_memory_query(intent, cwd: str) -> str:
     """What to ask memory about: the search text, or the file's path under ``cwd``."""
-    if isinstance(intent, Search):
+    if isinstance(intent, TextSearch):
         query = intent.pattern.strip()
         if re.search(r"[\\^$|()\[\]{}*+?]", query):
             return ""
@@ -44,8 +44,10 @@ def choose_memory_query(intent, cwd: str) -> str:
         return ""
 
 
-def format_memory(query: str, results, session: str = "", *, must_contain: str = "") -> str:
-    """The passages a recall found about ``query``, under one header; ``""`` when none.
+def format_memory_notes(
+    query: str, results, session: str = "", *, must_contain: str = ""
+) -> list[str]:
+    """One note line for each passage a recall found about ``query``.
 
     Since cognee 1.6.0 a recall item is the whole prompt the server's own LLM would
     get: the question template around the retrieved context. Only the passages of
@@ -53,7 +55,6 @@ def format_memory(query: str, results, session: str = "", *, must_contain: str =
     the lessons read them). A passage of this session's own transcript is left out:
     Claude has it in its context already.
     """
-    import _messages
     from _coding_memory import recalled_passages
     from _recall_text import cap_passage, is_session_transcript, passage_origin, passage_session_id
 
@@ -64,19 +65,16 @@ def format_memory(query: str, results, session: str = "", *, must_contain: str =
             continue
         if needle in " ".join(passage.split()).lower():
             candidates.append(passage)
-    if not candidates:
-        return ""
     candidates.sort(key=is_session_transcript)
-    hits = [
+    return [
         "- [{}] {}".format(
             passage_origin(passage), " ".join(cap_passage(passage, MEMORY_HIT_CHARS).split())
         )
         for passage in candidates[:MEMORY_HITS]
     ]
-    return "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *hits])
 
 
-def _ask_memory(query: str, call: ReadCall):
+def _recall_memory_within_limit(query: str, call: ReadCall):
     """``(_server_wait's answer to a recall of query, this session's Cognee id)``, or None.
 
     None when memory is not asked: the server is known to be down, or no dataset.
@@ -128,12 +126,13 @@ def _admit_memory_line(query: str, hits: int, call: ReadCall) -> str:
     return admit_line(call, "memory_added", line)
 
 
-def add_memory(intent, call: ReadCall):
-    """An ``Addition`` with what memory holds about a search or a file, the first time
+def build_memory_addition(intent, call: ReadCall):
+    """An ``ContextAddition`` with what memory holds about a search or a file, the first time
     this context asks; None when there is nothing to add."""
     import urllib.error
 
     import _context_record as record
+    import _messages
     import _server_wait
 
     query = choose_memory_query(intent, call.cwd)
@@ -143,7 +142,7 @@ def add_memory(intent, call: ReadCall):
     if record.was_target_answered(call.session_id, call.context, key):
         return None
     try:
-        asked = _ask_memory(query, call)
+        asked = _recall_memory_within_limit(query, call)
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             _server_wait.touch_marker("memory")
@@ -158,13 +157,14 @@ def add_memory(intent, call: ReadCall):
     answer, cognee_session = asked
     if answer.late:
         log_read_event("passed", reason="late", tool=call.tool)
-        return Addition(line=answer.line) if answer.line else None
+        return ContextAddition(line=answer.line) if answer.line else None
     if not record.mark_target_answered(call.session_id, call.context, key):
         return None  # another hook of this context got the same answer a moment ago
-    must_contain = query if isinstance(intent, Search) else Path(query).name
-    added = format_memory(query, answer.value, cognee_session, must_contain=must_contain)
-    hits = added.count("\n- ") if added else 0
+    must_contain = query if isinstance(intent, TextSearch) else Path(query).name
+    notes = format_memory_notes(query, answer.value, cognee_session, must_contain=must_contain)
+    hits = len(notes)
     log_read_event("passed", reason="memory", tool=call.tool, memory_hits=hits)
-    if not added:
+    if not notes:
         return None
-    return Addition(context=added, line=_admit_memory_line(query, hits, call))
+    added = "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *notes])
+    return ContextAddition(context=added, line=_admit_memory_line(query, hits, call))

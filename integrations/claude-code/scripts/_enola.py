@@ -2,7 +2,7 @@
 
 The local Cognee server keeps one enola process per checkout (cognee SDK-2021).
 ``ask_enola`` sends it one tool call through ``POST /api/v1/enola/call`` and waits at
-most ``_server_wait.wait_seconds()``. ``EnolaQuestions`` is a hook's several questions about
+most ``_server_wait.wait_seconds()``. ``EnolaCheckoutClient`` is a hook's several questions about
 one checkout under one limit. ``request_enola_refresh`` asks for a new index of a
 checkout, which the server builds in the background; a session asks at its start, so
 that the first question does not wait for the checkout to load, and a read hook asks
@@ -36,7 +36,7 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 # This marker is per checkout. The breaker in _cognee_client is per server and
 # shared by prompt and skill recall. It counts only unreachable servers and 5xx
 # responses. A server can return 404 for enola while still serving recall.
-_PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
+_UNAVAILABLE_FOLDER = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 #: After a server could not answer for a checkout, it is not asked again for this long.
 UNAVAILABLE_SECONDS = 300
 REFRESH_EVERY_SECONDS = 30
@@ -49,16 +49,15 @@ _NO_FACTS = "No facts matching"
 class EnolaAnswer(NamedTuple):
     """What enola said about one tool call.
 
-    ``available`` is false when enola could not be asked or did not answer in time;
-    ``line`` is then the session's first late line, if this is it. ``is_error`` is
-    enola's own "no": it knows the checkout and has nothing for this question, such
-    as a name it does not know. ``text`` is its markdown or JSON.
+    ``available`` says whether enola replied, and ``is_error`` says whether it reported
+    an error, including its answer for an unknown name. ``text`` holds its markdown or
+    JSON. ``late_line`` holds the line for the first late answer in this session.
     """
 
     available: bool = False
     is_error: bool = False
     text: str = ""
-    line: str = ""
+    late_line: str = ""
 
 
 class RefreshResult(NamedTuple):
@@ -71,12 +70,12 @@ class RefreshResult(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def _find_pause_marker(checkout: str) -> Path:
+def _unavailable_marker_path(checkout: str) -> Path:
     """The file whose change time says when ``checkout``'s server last could not answer."""
-    return _PAUSES / hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
+    return _UNAVAILABLE_FOLDER / hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
 
 
-def log_and_pause_unavailable(
+def _record_enola_unavailable(
     checkout: str, tool: str, reason: str, *, pause: bool = True, **detail
 ) -> None:
     """Log that the server could not answer, and do not ask it again for a while.
@@ -89,20 +88,20 @@ def log_and_pause_unavailable(
     if not pause:
         return
     try:
-        _PAUSES.mkdir(parents=True, exist_ok=True)
-        _find_pause_marker(checkout).touch()
+        _UNAVAILABLE_FOLDER.mkdir(parents=True, exist_ok=True)
+        _unavailable_marker_path(checkout).touch()
     except OSError:
         pass  # without the marker the server is asked again: slower, not wrong
 
 
 def _log_request_error(checkout: str, tool: str, error: Exception) -> None:
     answered = isinstance(error, urllib.error.HTTPError)
-    log_and_pause_unavailable(checkout, tool, "http_error", pause=answered, error=str(error)[:200])
+    _record_enola_unavailable(checkout, tool, "http_error", pause=answered, error=str(error)[:200])
 
 
-def was_unavailable_lately(checkout: str) -> bool:
+def _was_unavailable_lately(checkout: str) -> bool:
     try:
-        paused_at = _find_pause_marker(checkout).stat().st_mtime
+        paused_at = _unavailable_marker_path(checkout).stat().st_mtime
     except OSError:
         return False
     return time.time() - paused_at < UNAVAILABLE_SECONDS
@@ -137,7 +136,7 @@ def ask_enola(
     """
     if not can_ask_enola():
         return EnolaAnswer()
-    if was_unavailable_lately(checkout):
+    if _was_unavailable_lately(checkout):
         return EnolaAnswer()  # a state, not an event: nothing is logged per call
     common = _plugin_loader.load_plugin_common_without_reexec()
 
@@ -167,16 +166,16 @@ def ask_enola(
         _log_request_error(checkout, tool, exc)
         return EnolaAnswer()
     if answer.late:
-        return EnolaAnswer(line=answer.line)
+        return EnolaAnswer(late_line=answer.line)
     body = answer.value if isinstance(answer.value, dict) else {}
     if not body.get("available"):
         reason = str(body.get("reason") or "")[:200]
-        log_and_pause_unavailable(checkout, tool, "available_false", server_reason=reason)
+        _record_enola_unavailable(checkout, tool, "available_false", server_reason=reason)
         return EnolaAnswer()
     return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or ""))
 
 
-class EnolaQuestions:
+class EnolaCheckoutClient:
     """The questions one hook asks about one checkout, under one time limit.
 
     ``late_line`` is the session's first late line when one of the questions earned
@@ -201,7 +200,7 @@ class EnolaQuestions:
             seconds=_server_wait.seconds_left(self.deadline),
             **self._who,
         )
-        self.late_line = self.late_line or answer.line
+        self.late_line = self.late_line or answer.late_line
         settled = answer.available and (not answer.is_error or answer.text.startswith(_NO_FACTS))
         self.all_answered = self.all_answered and settled
         return answer
@@ -221,7 +220,7 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> Ref
         return RefreshResult(False)
     # A read and SessionStart can both observe an expired marker. Claim the
     # checkout without waiting so only one hook sends a request and updates it.
-    lock_path = _find_pause_marker(checkout).with_suffix(".refresh.lock")
+    lock_path = _unavailable_marker_path(checkout).with_suffix(".refresh.lock")
     try:
         with file_lock(lock_path) as acquired:
             if acquired:
@@ -232,7 +231,7 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> Ref
 
 
 def _refresh_if_due(checkout: str, seconds: float | None) -> RefreshResult:
-    if was_unavailable_lately(checkout):
+    if _was_unavailable_lately(checkout):
         return RefreshResult(False)
     common = _plugin_loader.load_plugin_common_without_reexec()
     marker = "refresh:" + checkout
@@ -258,7 +257,7 @@ def _refresh_if_due(checkout: str, seconds: float | None) -> RefreshResult:
         return RefreshResult(False)
     if not (isinstance(body, dict) and body.get("available")):
         reason = str(body.get("reason") or "") if isinstance(body, dict) else ""
-        log_and_pause_unavailable(
+        _record_enola_unavailable(
             checkout, "refresh", "available_false", server_reason=reason[:200]
         )
         return RefreshResult(False, reason)

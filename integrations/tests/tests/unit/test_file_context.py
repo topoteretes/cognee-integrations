@@ -194,7 +194,9 @@ def test_a_late_line_and_the_graph_context_come_out_as_one_output(
     fc, repo, wire, capsys, monkeypatch
 ):
     monkeypatch.setattr(
-        fc._read_gate, "decide_read", lambda payload: fc._read_gate.Addition(line=LATE_LINE)
+        fc._read_gate,
+        "choose_read_response",
+        lambda payload: fc._read_gate.ContextAddition(line=LATE_LINE),
     )
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     out = json.loads(capsys.readouterr().out)
@@ -206,7 +208,9 @@ def test_a_late_line_and_the_graph_context_come_out_as_one_output(
 def test_a_late_line_is_shown_without_coding_memory_context(fc, repo, wire, capsys, monkeypatch):
     monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
     monkeypatch.setattr(
-        fc._read_gate, "decide_read", lambda payload: fc._read_gate.Addition(line=LATE_LINE)
+        fc._read_gate,
+        "choose_read_response",
+        lambda payload: fc._read_gate.ContextAddition(line=LATE_LINE),
     )
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     assert json.loads(capsys.readouterr().out) == {"systemMessage": LATE_LINE}
@@ -214,8 +218,8 @@ def test_a_late_line_is_shown_without_coding_memory_context(fc, repo, wire, caps
 
 
 def test_a_refusal_still_ends_the_hook(fc, repo, wire, capsys, monkeypatch):
-    refusal = fc._read_gate.Refusal("already read", "Cognee · skipped a repeated read of mod.py")
-    monkeypatch.setattr(fc._read_gate, "decide_read", lambda payload: refusal)
+    refusal = fc._read_gate.Denial("already read", "Cognee · skipped a repeated read of mod.py")
+    monkeypatch.setattr(fc._read_gate, "choose_read_response", lambda payload: refusal)
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and "additionalContext" not in out

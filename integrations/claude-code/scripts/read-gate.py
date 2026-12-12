@@ -33,7 +33,7 @@ def main() -> None:
     import _read_gate
 
     with contextlib.redirect_stdout(sys.stderr):
-        decision = _read_gate.decide_read(payload)
+        decision = _read_gate.choose_read_response(payload)
     if decision:
         print(json.dumps(_read_gate.build_hook_output(decision)))
 

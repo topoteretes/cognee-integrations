@@ -12,14 +12,14 @@ from typing import NamedTuple
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
 
-class Refusal(NamedTuple):
+class Denial(NamedTuple):
     """``reason`` is the text for Claude; ``line`` the one for the user, ``""`` if not shown."""
 
     reason: str
     line: str = ""
 
 
-class Addition(NamedTuple):
+class ContextAddition(NamedTuple):
     """The call goes through: ``context`` is added for Claude, ``line`` shown to the user."""
 
     context: str = ""

@@ -220,7 +220,7 @@ def test_a_print_during_the_decision_does_not_reach_the_hooks_output(
     gate_hook = hook_module(claude, "read-gate.py")
     import _read_gate
 
-    monkeypatch.setattr(_read_gate, "decide_read", lambda payload: print("noise"))
+    monkeypatch.setattr(_read_gate, "choose_read_response", lambda payload: print("noise"))
     monkeypatch.setattr(
         sys,
         "stdin",
@@ -437,7 +437,7 @@ def project_memory_search(claude, isolated_modules, monkeypatch, tmp_path, repo)
     monkeypatch.setattr(common, "_json_http_request", request)
 
     def search():
-        return gate.decide_read(
+        return gate.choose_read_response(
             {
                 "session_id": SESSION,
                 "prompt_id": PROMPT,
@@ -571,17 +571,19 @@ def test_a_late_answer_pauses_the_memory_for_a_minute(
         "tool_name": "Bash",
         "tool_input": {"command": "rg send_batch"},
     }
-    late = gate.decide_read(payload)
-    assert late == gate.Addition(
+    late = gate.choose_read_response(payload)
+    assert late == gate.ContextAddition(
         line="Cognee · Cognee memory did not answer in 0.5 s; this search went through unchanged"
     )
     assert gate.build_hook_output(late) == {"systemMessage": late.line}
-    assert gate.decide_read({**payload, "tool_input": {"command": "rg other_name"}}) is None
+    assert (
+        gate.choose_read_response({**payload, "tool_input": {"command": "rg other_name"}}) is None
+    )
     assert calls == ["send_batch"]
     old = time.time() - 61
     for marker in (temp_home / ".cognee-plugin" / "claude-code" / "markers").iterdir():
         os.utime(marker, (old, old))
-    given = gate.decide_read(payload)
+    given = gate.choose_read_response(payload)
     assert calls == ["send_batch", "send_batch"]
     assert [e["reason"] for e in _gate_events(claude, temp_home, "passed")] == [
         "late",
@@ -691,7 +693,7 @@ def test_a_hook_that_loses_the_claim_adds_and_refuses_nothing(
         SESSION, record.MAIN, path, 1, 401, stamp=record.read_file_stamp(path), whole=True
     )
     monkeypatch.setattr(record, "mark_target_answered", lambda *args: False)
-    assert gate.decide_read(read) is None
+    assert gate.choose_read_response(read) is None
     assert any(
         event["reason"] == "handled_before" for event in _gate_events(claude, temp_home, "passed")
     )
@@ -700,12 +702,14 @@ def test_a_hook_that_loses_the_claim_adds_and_refuses_nothing(
     intent = read_intent.classify_read_intent("Bash", search["tool_input"], str(repo))
     call = gate._build_read_call(search)
     monkeypatch.setattr(
-        memory, "_ask_memory", lambda query, call: (server_wait.Answer(value=HITS), "")
+        memory,
+        "_recall_memory_within_limit",
+        lambda query, call: (server_wait.Answer(value=HITS), ""),
     )
-    assert memory.add_memory(intent, call) is None
+    assert memory.build_memory_addition(intent, call) is None
 
     monkeypatch.setattr(record, "mark_target_answered", lambda *args: True)
-    assert memory.add_memory(intent, call).context.startswith(HEADER)
+    assert memory.build_memory_addition(intent, call).context.startswith(HEADER)
 
 
 def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_modules):
@@ -713,17 +717,16 @@ def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_mod
     memory = isolated_modules(claude, "_read_memory")
     earlier = "Previous conversation:\nQ: fix the uploader\nA: I changed queue.py\n\n"
     item = _recall_item("send_batch", *PASSAGES, earlier=earlier)
-    assert memory.format_memory("send_batch", item) == (
-        f"{HEADER}\n"
-        "- [document] send_batch retries three times. See the incident of March.\n"
-        "- [document] The queue drains send_batch before shutdown."
-    )
+    assert memory.format_memory_notes("send_batch", item) == [
+        "- [document] send_batch retries three times. See the incident of March.",
+        "- [document] The queue drains send_batch before shutdown.",
+    ]
     # A passage of this session's own transcript is in Claude's context already.
     own = "Session ID: claude_s1\n\nQ: what does send_batch do?\nA: it sends."
     item = _recall_item("send_batch", own, PASSAGES[1])
-    assert memory.format_memory("send_batch", item, "claude_s1") == (
-        f"{HEADER}\n- [document] The queue drains send_batch before shutdown."
-    )
+    assert memory.format_memory_notes("send_batch", item, "claude_s1") == [
+        "- [document] The queue drains send_batch before shutdown."
+    ]
 
 
 def test_a_long_passage_is_cut_with_a_mark_and_raw_transcripts_come_last(claude, isolated_modules):
@@ -733,8 +736,7 @@ def test_a_long_passage_is_cut_with_a_mark_and_raw_transcripts_come_last(claude,
     first_paragraph = "send_batch retries on errors. " + ("Each retry has a limit. " * 12).strip()
     last_paragraph = "Details about retrying. " * 9 + "End."
     item = _recall_item("send_batch", raw, lesson, f"{first_paragraph}\n\n{last_paragraph}")
-    header, learning, document, transcript = memory.format_memory("send_batch", item).splitlines()
-    assert header == HEADER
+    learning, document, transcript = memory.format_memory_notes("send_batch", item)
     assert learning.startswith("- [Claude Code session learning, 2026-03-10]")
     assert document == f"- [document] {first_paragraph} …[+{len(last_paragraph) + 2} chars]"
     assert transcript.startswith("- [Claude Code session] Session ID: claude_s2 ")
@@ -1093,8 +1095,8 @@ def test_when_the_index_does_not_answer_in_time_the_search_goes_through(
         "tool_name": "Bash",
         "tool_input": {"command": "grep -rn send_batch ."},
     }
-    late = gate.decide_read(payload)
-    assert late == gate.Addition(
+    late = gate.choose_read_response(payload)
+    assert late == gate.ContextAddition(
         line="Cognee · the code index did not answer in 0.05 s; this search went through unchanged"
     )
     assert "hookSpecificOutput" not in gate.build_hook_output(late)
@@ -1123,8 +1125,8 @@ def test_a_late_locate_shows_one_line_and_the_search_goes_through(
         "tool_name": "Bash",
         "tool_input": {"command": "grep -rn send_batch ."},
     }
-    late = gate.decide_read(payload)
-    assert late == gate.Addition(
+    late = gate.choose_read_response(payload)
+    assert late == gate.ContextAddition(
         line="Cognee · the code index did not answer in 1 s; this search went through unchanged"
     )
     assert _gate_events(claude, temp_home, "refused") == []

@@ -1,17 +1,17 @@
 """What happens to one read before it runs (SDK-2025).
 
-``decide_read`` takes the payload of a PreToolUse hook and returns what the hook does
+``choose_read_response`` takes the payload of a PreToolUse hook and returns what the hook does
 about the call, or None when the call goes through untouched:
 
-- a ``Refusal`` for a read of content this context has already read and that has not
+- a ``Denial`` for a read of content this context has already read and that has not
   changed since: a whole file of ``MIN_REPEAT_BYTES`` or more, or a range of
   ``MIN_REPEAT_LINES`` or more inside the lines already read;
-- a ``Refusal`` that carries the code index's answer in place of the call
+- a ``Denial`` that carries the code index's answer in place of the call
   (``_read_answers``): where a name is defined and used, for a search of the whole
   checkout for it; the repository's overview, for a listing of every file; a file's
   map, for a first full read of ``LARGE_FILE_BYTES`` or more. The index must have an
   answer and be newer than the files it describes. Otherwise the call goes through.
-- an ``Addition`` for any other text search, ``git log`` or ``git blame``
+- an ``ContextAddition`` for any other text search, ``git log`` or ``git blame``
   (``_read_memory``): the call goes through, and Claude also gets what memory holds
   about that text or file, with one line for the user.
 
@@ -34,16 +34,16 @@ from typing import NamedTuple
 # (which loads _capture_policy). The other plugin imports run inside functions as needed.
 from _read_decision import (
     OVERVIEW_KEY,
-    Addition,
+    ContextAddition,
+    Denial,
     ReadCall,
-    Refusal,
     admit_line,
     log_read_event,
     map_key,
     repeat_key,
     search_key,
 )
-from _read_intent import FileRead, GitHistory, Layout, Search, classify_read_intent
+from _read_intent import FileRead, FullListing, GitHistory, TextSearch, classify_read_intent
 
 #: A repeated read of a whole file is refused from this size on.
 MIN_REPEAT_BYTES = 4 * 1024
@@ -56,11 +56,11 @@ LARGE_FILE_BYTES = 32 * 1024
 class IndexRule(NamedTuple):
     """One kind of answer from the code index: how it is recorded, logged and shown."""
 
-    key: str  # in the context's record, once answered
-    name: str  # in the log: "search", "overview", "map"
-    kind: str  # of its line, for the turn's limit
+    record_key: str  # in the context's record, once answered
+    log_rule: str  # in the log: "search", "overview", "map"
+    line_kind: str  # of its line, for the turn's limit
     target: str  # what the call was about, for the log
-    instead: str  # what happened when enola was late, for the late line
+    unchanged_note: str  # what happened when enola was late, for the late line
     file: str = ""  # the one file the answer is about, when there is one
 
 
@@ -100,7 +100,7 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
         "You already read `{}` ({}) in this context and it has not changed since. "
         "If that text is no longer in your context, repeat this read and it goes through."
     ).format(intent.path, repeated)
-    return Refusal(reason, admit_line(call, "read_skipped", line))
+    return Denial(reason, admit_line(call, "read_skipped", line))
 
 
 # ---------------------------------------------------------------------------
@@ -108,17 +108,17 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
 # ---------------------------------------------------------------------------
 
 
-def _read_index_age_state(questions, path: str) -> str:
+def _read_index_age_state(client, path: str) -> str:
     """Return current, stale, age_unknown, or no_receipt for the code index."""
     import _index_age
 
-    receipt = questions.ask("snapshot_receipt", {})
+    receipt = client.ask("snapshot_receipt", {})
     if not receipt.available or receipt.is_error:
         return "no_receipt"
     try:
         indexed_at = _index_age.parse_snapshot_time(receipt.text)
         older = _index_age.is_index_older_than_files(
-            indexed_at, questions.checkout, path, questions.deadline
+            indexed_at, client.checkout, path, client.deadline
         )
     except (OSError, ValueError):
         return "age_unknown"
@@ -135,37 +135,37 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *a
     import _enola
     import _server_wait
 
-    questions = _enola.EnolaQuestions(
+    client = _enola.EnolaCheckoutClient(
         checkout,
         session_id=call.session_id,
         prompt_id=call.prompt_id,
         agent_id=call.agent_id,
-        instead=rule.instead,
+        instead=rule.unchanged_note,
         deadline=call.deadline,
     )
-    state = _read_index_age_state(questions, rule.file)
+    state = _read_index_age_state(client, rule.file)
     if state == "stale":
         left = _server_wait.seconds_left(call.deadline)
         if left > 0:
-            _enola.request_enola_refresh(questions.checkout, seconds=left)
+            _enola.request_enola_refresh(client.checkout, seconds=left)
         log_read_event("passed", reason="stale_index", tool=call.tool, target=rule.target)
     elif state == "age_unknown":
         log_read_event("passed", reason="index_age_unknown", tool=call.tool, target=rule.target)
-    built = build(questions.ask, *args) if state == "current" else None
+    built = build(client.ask, *args) if state == "current" else None
     if built is None:
-        if state == "current" and questions.all_answered:
+        if state == "current" and client.all_answered:
             # enola answered, and has nothing to put in place of this call (a name it
             # does not know, or knows in several places): it is not asked again here.
-            record.mark_target_answered(call.session_id, call.context, rule.key)
-        return Addition(line=questions.late_line) if questions.late_line else None
-    if not record.mark_target_answered(call.session_id, call.context, rule.key):
+            record.mark_target_answered(call.session_id, call.context, rule.record_key)
+        return ContextAddition(line=client.late_line) if client.late_line else None
+    if not record.mark_target_answered(call.session_id, call.context, rule.record_key):
         return None
     reason, summary = built
-    log_read_event("refused", rule=rule.name, tool=call.tool, target=rule.target)
-    return Refusal(reason, admit_line(call, rule.kind, summary))
+    log_read_event("refused", rule=rule.log_rule, tool=call.tool, target=rule.target)
+    return Denial(reason, admit_line(call, rule.line_kind, summary))
 
 
-def _answer_large_file(intent: FileRead, call: ReadCall):
+def _answer_large_read_from_index(intent: FileRead, call: ReadCall):
     """The first full read of a large file gets the file's map in its place."""
     import _context_record as record
     import _enola
@@ -188,18 +188,18 @@ def _answer_large_file(intent: FileRead, call: ReadCall):
     if rel_path.startswith(".."):
         return None  # outside the checkout: not in its index
     rule = IndexRule(
-        key=key,
-        name="map",
-        kind="map_sent",
+        record_key=key,
+        log_rule="map",
+        line_kind="map_sent",
         target=intent.path,
-        instead="this read went through unchanged",
+        unchanged_note="this read went through unchanged",
         file=intent.path,
     )
     size = stamp["size"]
     return _answer_from_index(call, checkout, rule, _read_answers.answer_file_map, rel_path, size)
 
 
-def _answer_name_search(intent: Search, call: ReadCall):
+def _answer_search_from_index(intent: TextSearch, call: ReadCall):
     """A search of the whole checkout for a name enola knows in one place gets its
     definition and uses."""
     import _enola
@@ -214,11 +214,11 @@ def _answer_name_search(intent: Search, call: ReadCall):
         return None
     name, program = intent.literal_name, intent.program
     rule = IndexRule(
-        key=search_key(name),
-        name="search",
-        kind="search_answered",
+        record_key=search_key(name),
+        log_rule="search",
+        line_kind="search_answered",
         target=name,
-        instead="this search went through unchanged",
+        unchanged_note="this search went through unchanged",
     )
     return _answer_from_index(
         call,
@@ -231,7 +231,7 @@ def _answer_name_search(intent: Search, call: ReadCall):
     )
 
 
-def _answer_listing(intent: Layout, call: ReadCall):
+def _answer_listing_from_index(intent: FullListing, call: ReadCall):
     """The first listing of the whole checkout in a context gets the repository's overview."""
     import _context_record as record
     import _enola
@@ -248,11 +248,11 @@ def _answer_listing(intent: Layout, call: ReadCall):
         return None
     program = intent.program
     rule = IndexRule(
-        key=OVERVIEW_KEY,
-        name="overview",
-        kind="map_sent",
+        record_key=OVERVIEW_KEY,
+        log_rule="overview",
+        line_kind="map_sent",
         target=checkout,
-        instead="this listing went through unchanged",
+        unchanged_note="this listing went through unchanged",
     )
     return _answer_from_index(
         call, checkout, rule, _read_answers.answer_overview, checkout, program
@@ -264,7 +264,7 @@ def _answer_listing(intent: Layout, call: ReadCall):
 # ---------------------------------------------------------------------------
 
 
-def _decide_search(intent: Search, call: ReadCall):
+def _decide_search(intent: TextSearch, call: ReadCall):
     """The code index's answer for a name it knows; for every other search, memory."""
     import _context_record as record
     import _read_memory
@@ -274,11 +274,11 @@ def _decide_search(intent: Search, call: ReadCall):
             call.session_id, call.context, search_key(intent.literal_name)
         ):
             return None  # the index was asked about this name before: the search goes through
-        answered = _answer_name_search(intent, call)
+        answered = _answer_search_from_index(intent, call)
         if answered is not None:
             return answered
     # The index has nothing in place of this search: it runs, with what memory holds.
-    return _read_memory.add_memory(intent, call)
+    return _read_memory.build_memory_addition(intent, call)
 
 
 def _build_read_call(payload: dict):
@@ -298,7 +298,7 @@ def _build_read_call(payload: dict):
     )
 
 
-def decide_read(payload: dict):
+def choose_read_response(payload: dict):
     """What the hook does about this tool call (see the module docstring), or None."""
     try:
         intent = classify_read_intent(
@@ -314,15 +314,17 @@ def decide_read(payload: dict):
             return None
         call = _build_read_call(payload)
         if isinstance(intent, FileRead):
-            return _refuse_repeated_read(intent, call) or _answer_large_file(intent, call)
-        if isinstance(intent, Search):
+            return _refuse_repeated_read(intent, call) or _answer_large_read_from_index(
+                intent, call
+            )
+        if isinstance(intent, TextSearch):
             return _decide_search(intent, call)
-        if isinstance(intent, Layout):
-            return _answer_listing(intent, call)
+        if isinstance(intent, FullListing):
+            return _answer_listing_from_index(intent, call)
         if isinstance(intent, GitHistory):
             import _read_memory
 
-            return _read_memory.add_memory(intent, call)
+            return _read_memory.build_memory_addition(intent, call)
         return None
     except Exception as exc:
         log_read_event("failed", error=str(exc)[:200])
@@ -330,8 +332,8 @@ def decide_read(payload: dict):
 
 
 def build_hook_output(decision) -> dict:
-    """The PreToolUse output for a ``Refusal`` or an ``Addition``."""
-    if isinstance(decision, Refusal):
+    """The PreToolUse output for a ``Denial`` or an ``ContextAddition``."""
+    if isinstance(decision, Denial):
         specific = {
             "permissionDecision": "deny",
             "permissionDecisionReason": decision.reason,

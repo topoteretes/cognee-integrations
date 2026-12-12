@@ -83,7 +83,7 @@ _FILE_SYMBOL = re.compile(
 )
 
 
-def _read_section(text: str, heading: str) -> str:
+def _find_section_text(text: str, heading: str) -> str:
     """The text under a ``heading`` (``### Referenced By``), up to the next heading or rule."""
     start = text.find(heading)
     if start < 0:
@@ -93,12 +93,12 @@ def _read_section(text: str, heading: str) -> str:
     return body[: end.start()] if end else body
 
 
-def shorten_qualified_name(qualified: str) -> str:
+def _get_unqualified_name(qualified: str) -> str:
     """``send_batch`` of ``app/queue.send_batch``; ``drain`` of ``app/queue.UploadQueue.drain``."""
     return qualified.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
 
 
-def _strip_module_from_name(qualified: str) -> str:
+def _drop_module_prefix(qualified: str) -> str:
     """``UploadQueue.drain`` of ``app/queue.UploadQueue.drain``: the name without its module."""
     module_and_name = qualified.rsplit("/", 1)[-1]
     return module_and_name.split(".", 1)[-1] if "." in module_and_name else module_and_name
@@ -116,10 +116,10 @@ def parse_definitions(text: str, name: str) -> list:
         end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
         block = text[match.start() : end]
         fields = dict(_FIELD.findall(block))
-        is_this_name = shorten_qualified_name(match.group("name")) == name
+        is_this_name = _get_unqualified_name(match.group("name")) == name
         if not is_this_name or not fields.get("Line", "").isdigit():
             continue
-        section = _read_section(block, "### Referenced By")
+        section = _find_section_text(block, "### Referenced By")
         users = _USED_BY.finditer(section)
         more = _MORE_USERS.search(section)
         found.append(
@@ -156,7 +156,7 @@ def parse_locations(text: str) -> dict:
 
 def parse_file_symbols(text: str) -> list:
     """The symbols of one file, in the order of the lines of the file."""
-    listed = _read_section(text, "## Symbols")
+    listed = _find_section_text(text, "## Symbols")
     return [
         Symbol(m.group("name"), m.group("kind"), int(m.group("line")))
         for m in _FILE_SYMBOL.finditer(listed)
@@ -169,7 +169,7 @@ def parse_overview(text: str) -> Overview:
     Its "Key Symbols" are left out: enola lists the first thirty by name, which in a
     real repository are the ones that start with "a".
     """
-    listed = _read_section(text, "## Modules").splitlines()
+    listed = _find_section_text(text, "## Modules").splitlines()
     modules = tuple(line[2:].strip() for line in listed if line.startswith("- "))
     files = re.search(r"^- Files: (\d+)$", text, re.MULTILINE)
     return Overview(modules, int(files.group(1)) if files else 0)
@@ -362,7 +362,7 @@ def answer_file_map(ask, rel_path: str, size: int):
     how_many = format_count_with_noun(len(top), "class or function", "classes and functions")
 
     def entry(symbol):
-        return "- {} {} {}".format(symbol.line, symbol.kind, _strip_module_from_name(symbol.name))
+        return "- {} {} {}".format(symbol.line, symbol.kind, _drop_module_prefix(symbol.name))
 
     everything = [entry(symbol) for symbol in symbols]
     with_methods = sum(len(line) + 1 for line in everything) <= MAX_ANSWER_CHARS

@@ -75,7 +75,9 @@ def test_an_error_of_enola_is_not_an_answer_but_its_no_is(
     mock_server.force_response(
         "POST", CALL, 200, {"available": True, "is_error": is_error, "text": text}
     )
-    questions = enola.EnolaQuestions(CHECKOUT, agent_id="", deadline=time.monotonic() + 5, **ASK)
+    questions = enola.EnolaCheckoutClient(
+        CHECKOUT, agent_id="", deadline=time.monotonic() + 5, **ASK
+    )
     questions.ask("explore", {"focus": "send_batch"})
     assert questions.all_answered is settled
 
@@ -171,7 +173,7 @@ def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
     monkeypatch.setattr(common, "_json_http_request", slow)
     first = enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK)
     assert not first.available and first.text == ""
-    assert first.line == (
+    assert first.late_line == (
         "Cognee · the code index did not answer in 0.05 s; this search went through unchanged"
     )
     assert enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK) == (

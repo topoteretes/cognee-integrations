@@ -85,7 +85,9 @@ def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
     where = "" if path is None else os.path.normpath(os.path.join(cwd, path))
     # The search also carries its program, for the line the user sees.
     program = command.split()[0]
-    assert _bash(intent, command, cwd) == intent.Search(pattern, where, name, whole_tree, program)
+    assert _bash(intent, command, cwd) == intent.TextSearch(
+        pattern, where, name, whole_tree, program
+    )
 
 
 @pytest.mark.parametrize(
@@ -102,7 +104,7 @@ def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
 )
 def test_a_bash_line_that_lists_every_file_is_a_layout(intent, cwd, command, path):
     program = "ls -R" if command.startswith("ls") else command.split()[0]
-    expected = intent.Layout(os.path.normpath(os.path.join(cwd, path)), program)
+    expected = intent.FullListing(os.path.normpath(os.path.join(cwd, path)), program)
     assert _bash(intent, command, cwd) == expected
 
 
@@ -227,7 +229,7 @@ def test_the_read_tool_is_a_file_read_with_the_lines_it_asks_for(intent, cwd):
 def test_the_grep_and_glob_tools(intent, cwd):
     classify = intent.classify_read_intent
     lines = {"pattern": "send_batch", "output_mode": "content"}
-    found = intent.Search("send_batch", cwd, "send_batch", True, "grep")
+    found = intent.TextSearch("send_batch", cwd, "send_batch", True, "grep")
     assert classify("Grep", lines, cwd) == found
     assert not classify("Grep", {**lines, "glob": "*.py"}, cwd).whole_tree
     assert not classify("Grep", {**lines, "path": "src"}, cwd).whole_tree
@@ -243,7 +245,7 @@ def test_the_grep_and_glob_tools(intent, cwd):
     ):
         assert classify("Grep", other, cwd) is None
 
-    assert classify("Glob", {"pattern": "**/*"}, cwd) == intent.Layout(cwd, "Glob")
+    assert classify("Glob", {"pattern": "**/*"}, cwd) == intent.FullListing(cwd, "Glob")
     assert classify("Glob", {"pattern": "**/*.py"}, cwd) is None
 
 

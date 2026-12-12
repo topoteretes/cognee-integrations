@@ -590,8 +590,8 @@ def main() -> None:
     if str(payload.get("tool_name") or "Read") != "Read":
         return
     with quiet_hook_output("file-context"):
-        decision = _read_gate.decide_read({**payload, "tool_name": "Read"})
-    if isinstance(decision, _read_gate.Refusal):
+        decision = _read_gate.choose_read_response({**payload, "tool_name": "Read"})
+    if isinstance(decision, _read_gate.Denial):
         print(json.dumps(_read_gate.build_hook_output(decision)))
         return
     late_line = decision.line if decision is not None else ""

@@ -18,7 +18,7 @@ import _server_wait
 _GENERATED = re.compile(r"\*\*Generated:\*\* (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
 
 
-def run_git(folder: str, seconds: float, *args: str) -> str:
+def run_git_or_raise(folder: str, seconds: float, *args: str) -> str:
     """git's output for ``args`` in ``folder``, within ``seconds``.
 
     Raises OSError when git fails or does not answer in that time, so that "no
@@ -66,17 +66,17 @@ def _find_git_index_file(checkout: str) -> str:
     return os.path.join(git_dir, "index")
 
 
-def _list_changed_files(checkout: str, seconds: float) -> list:
+def _list_paths_that_may_postdate_index(checkout: str, seconds: float) -> list:
     """What may differ from an index of ``checkout``: files git sees as changed, deleted
     or new, and the path of git's own index file."""
-    listed = run_git(
+    listed = run_git_or_raise(
         checkout, seconds, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
     ).split("\0")
     changed = [os.path.join(checkout, name) for name in listed if name]
     return [*changed, _find_git_index_file(checkout)]
 
 
-def _read_change_time(path: str) -> int:
+def _read_change_time_or_parent_time(path: str) -> int:
     """When ``path`` last changed, to the second. For a file that is gone, when its
     folder last changed: deleting a file changes the folder it was in."""
     while not os.path.lexists(path):
@@ -96,6 +96,6 @@ def is_index_older_than_files(indexed_at: float, checkout: str, path: str, deadl
     if not indexed_at:
         raise OSError("index age unknown")
     seconds = _server_wait.seconds_left(deadline)
-    paths = [path] if path else _list_changed_files(checkout, seconds)
+    paths = [path] if path else _list_paths_that_may_postdate_index(checkout, seconds)
     # enola dates its index to the second: a change in that second counts as later.
-    return any(_read_change_time(each) >= int(indexed_at) for each in paths)
+    return any(_read_change_time_or_parent_time(each) >= int(indexed_at) for each in paths)
