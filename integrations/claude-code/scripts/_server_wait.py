@@ -65,22 +65,6 @@ def seconds_left(deadline: float) -> float:
     return max(deadline - time.monotonic(), 0.0)
 
 
-def load_plugin_common_without_reexec():
-    """The plugin's common module, for a hook that has already read its input.
-
-    Loading ``_plugin_common`` starts a hook again under the plugin's own Python
-    when there is one (local mode). A hook that has read its input by then would
-    find none at its second start, so this switches that off for the process. What
-    such a hook then asks the server needs only the standard library. It lives here
-    because it cannot live in the module it loads, and every hook that needs it
-    reaches the server through this one.
-    """
-    os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
-    import _plugin_common
-
-    return _plugin_common
-
-
 def _log(event: str, **detail) -> None:
     append_event(_HOOK_LOG, "_server_wait", event, **detail)
 

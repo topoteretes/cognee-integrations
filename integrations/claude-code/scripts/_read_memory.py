@@ -65,9 +65,10 @@ def _ask_memory(query: str, call: ReadCall):
 
     None when memory is not asked: the server is known to be down, or no dataset.
     """
+    import _plugin_loader
     import _server_wait
 
-    common = _server_wait.load_plugin_common_without_reexec()
+    common = _plugin_loader.load_plugin_common_without_reexec()
     state = str(common.read_connection_state().get("state") or "")
     if state in common.DEFINITIVE_FAILURE_STATES:
         log_read_event("passed", reason="server_down", tool=call.tool)

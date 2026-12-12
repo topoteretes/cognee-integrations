@@ -30,6 +30,7 @@ import urllib.error
 from pathlib import Path
 from typing import NamedTuple
 
+import _plugin_loader
 import _server_wait
 from _logfiles import append_event
 from _read_intent import resolve_path
@@ -123,7 +124,7 @@ def ask_enola(
     "this search went through unchanged". ``seconds`` is what is left of the limit
     when a hook asks more than one question.
     """
-    common = _server_wait.load_plugin_common_without_reexec()
+    common = _plugin_loader.load_plugin_common_without_reexec()
     if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
         return EnolaAnswer()  # a state, not an event: nothing is logged per call
 
@@ -194,7 +195,7 @@ def request_enola_refresh(checkout: str) -> bool:
     answers from the earlier index meanwhile. So a request says nothing about the age
     of an answer: ``parse_snapshot_time`` of a ``snapshot_receipt`` does.
     """
-    common = _server_wait.load_plugin_common_without_reexec()
+    common = _plugin_loader.load_plugin_common_without_reexec()
     if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
         return False
     try:

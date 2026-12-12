@@ -60,6 +60,7 @@ ISOLATED_MODULES = (
     "_read_memory",
     "_turn_lines",
     "_server_wait",
+    "_plugin_loader",
     "_adhoc",
     "_messages",
     "_evidence",
