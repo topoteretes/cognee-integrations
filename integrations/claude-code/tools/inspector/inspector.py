@@ -870,7 +870,7 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> Runs:
         ts, fraction = _stamp(run.get("started_at") or run.get("created_at"))
         name = run.get("operation_name") or run.get("pipeline_name") or run.get("kind") or "run"
         status = str(run.get("outcome") or run.get("status") or "")
-        sessions = run.get("session_ids") or []
+        sessions = run.get("session_ids") if isinstance(run.get("session_ids"), list) else []
         enola_failed = run.get("error_class") == ENOLA_ERROR_CLASS
         # The server's error_message is scrubbed and capped at 512 characters;
         # a server older than that field sends none, and the row keeps the class.
@@ -914,6 +914,9 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> Runs:
                 "title": f"{name}: {status}"
                 + (f" ({run.get('dataset_name')})" if run.get("dataset_name") else ""),
                 "session": str(sessions[0]).replace("claude_", "") if sessions else "",
+                # Every session the run is for: an improve can learn from several,
+                # and the session filter finds it under each.
+                "_sessions": [str(name).replace("claude_", "") for name in sessions if name],
                 "detail": detail,
                 # The runs it started, set once every fetched run is known, and
                 # the first of them that failed ("" when none did).
@@ -1395,9 +1398,9 @@ class _Index:
         the current key. A dropped run takes its sessions with it."""
         seen = dict(self.sessions)
         for run in self.runs.values():
-            session = run["session"]
-            if session and run["ts"] > seen.get(session, ""):
-                seen[session] = run["ts"]
+            for session in run["_sessions"]:
+                if run["ts"] > seen.get(session, ""):
+                    seen[session] = run["ts"]
         return sorted(seen.items(), key=lambda item: item[1], reverse=True)[:40]
 
     def _nest_runs(self) -> None:
@@ -1506,7 +1509,11 @@ class _Index:
             return False
         if row.get("_code_graph") and not f["code_graph"]:
             return False
-        return not f["session"] or self._session(row) == f["session"]
+        if not f["session"]:
+            return True
+        if "_sessions" in row:
+            return f["session"] in row["_sessions"]
+        return self._session(row) == f["session"]
 
     def _text(self, row: dict, q: str) -> dict | None:
         """The row as shown, if it contains ``q`` once masked; else None."""

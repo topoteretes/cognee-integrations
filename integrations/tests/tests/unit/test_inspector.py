@@ -1983,3 +1983,29 @@ def test_a_fast_code_failure_is_not_late_for_the_graph_lookup_after_it(inspector
         ("file_context_error", False)
     ]
     assert inspector.events(query={"late": ["1"]})["events"] == []
+
+
+def test_a_run_of_two_sessions_is_found_under_each(inspector, monkeypatch):
+    """Cognee can improve two sessions in one run and lists both in its
+    ``session_ids``. The session filter took only the first, so the run seemed
+    never to have happened for the second."""
+    other = "0b0b0b0b-1111-4222-8333-444444444444"
+    runs = [
+        {
+            "id": "both",
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": "2026-11-28T13:17:00",
+            "session_ids": [f"claude_{SESSION}", f"claude_{other}"],
+        }
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    for session in (SESSION, other):
+        assert _titles(inspector.events(query={"session": [session]})) == ["improve: succeeded"]
+    assert (
+        inspector.events(query={"session": ["0c0c0c0c-1111-4222-8333-444444444444"]})["events"]
+        == []
+    )
+    assert sorted(session for session, _ts in inspector.events()["sessions"]) == sorted(
+        [SESSION, other]
+    )
