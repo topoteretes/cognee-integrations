@@ -65,6 +65,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1919,6 +1920,20 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_request():
             self.send_error(403, "Only http://127.0.0.1 and http://localhost may read this")
             return
+        try:
+            answer = self._answer()
+        except Exception as error:
+            # An answer the page can show (the status and what failed, masked),
+            # not a dropped connection, which it could only call unreachable.
+            traceback.print_exc()
+            answer = (json.dumps({"error": _error_text(error)}).encode(), "application/json", 500)
+        if answer is None:
+            self.send_error(404)
+        else:
+            self._send(*answer)
+
+    def _answer(self) -> tuple[bytes, str, int] | None:
+        """The body, type and status for a request; None when nothing is there."""
         url = urllib.parse.urlsplit(self.path)
         # Blank values are kept: ``src=`` (every source chip cleared) selects no
         # source, while a missing ``src`` selects them all.
@@ -1928,17 +1943,17 @@ class Handler(BaseHTTPRequestHandler):
                 cursor = (query.get("before") or [""])[0]
                 before = _cursor(cursor) if cursor else None
             except (ValueError, TypeError) as error:
-                body = json.dumps({"error": f"bad cursor: {error}"}).encode()
-                self._send(body, "application/json", 400)
-                return
-            body = json.dumps(events(before, query)).encode()
-            self._send(body, "application/json")
-        elif url.path == "/api/status":
-            self._send(json.dumps(status()).encode(), "application/json")
-        elif url.path in ("/", "/index.html"):
-            self._send(PAGE.read_bytes(), "text/html; charset=utf-8")
-        else:
-            self.send_error(404)
+                return (
+                    json.dumps({"error": f"bad cursor: {error}"}).encode(),
+                    "application/json",
+                    400,
+                )
+            return json.dumps(events(before, query)).encode(), "application/json", 200
+        if url.path == "/api/status":
+            return json.dumps(status()).encode(), "application/json", 200
+        if url.path in ("/", "/index.html"):
+            return PAGE.read_bytes(), "text/html; charset=utf-8", 200
+        return None
 
 
 if __name__ == "__main__":

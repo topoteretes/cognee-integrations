@@ -2110,3 +2110,28 @@ def test_masking_rules_in_the_plugins_config_file_apply_to_the_page(
     with pytest.raises(SystemExit) as stopped:
         inspector.check_redact_patterns()
     assert str(env_file) in str(stopped.value) and "([bad" in str(stopped.value)
+
+
+def test_a_failure_inside_the_inspector_is_an_answer_the_page_can_show(inspector, monkeypatch):
+    """An exception inside a request dropped the connection, so the page could
+    only say the inspector was not reachable. It now answers 500 with what
+    failed, masked, and the page shows that status."""
+    import http.client
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(f"cannot read {VENDOR_KEY}")
+
+    monkeypatch.setattr(inspector, "events", broken)
+    server = _serve(inspector.Handler)
+    port = server.server_address[1]
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("GET", "/api/events", headers={"Host": f"127.0.0.1:{port}"})
+        response = connection.getresponse()
+        status, body = response.status, json.loads(response.read())
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+    assert status == 500
+    assert body == {"error": "RuntimeError: cannot read [redacted:vendor-key]"}
