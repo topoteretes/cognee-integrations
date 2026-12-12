@@ -1034,8 +1034,10 @@ analyser, three reads get the index's answer in place of the call, once each per
   look at the top level and goes through. So does a listing of folders only
   (`find -type d`, `tree -d`).
 - The first full read of a file of 32 KB or more: its classes and functions with the
-  line each starts at, in about 6 KB. `Cognee · sent the map of uploader.py instead of
-  the full file (48 KB, 31 classes and functions)`.
+  line each starts at, in about 6 KB. A file with more symbols than fit gets its classes
+  and functions only, without methods, up to a cut, and a last line that says how many
+  symbols come after it. `Cognee · sent the map of uploader.py instead of the full file
+  (48 KB, 31 classes and functions)`.
 
 Each answer says what it does not cover and how to get the real result: the same call
 sent again goes through. The index answers only with the answer in hand and only for

@@ -38,7 +38,8 @@ from _read_gate import Refusal
 MAX_USES = 50
 #: enola 0.5.4 exploreSymbol returns up to 10 symbols for a name, shortest qualified names first.
 EXPLORE_SYMBOL_LIMIT = 10
-#: About how long a file's map may be, in characters.
+#: About how long an answer that lists many lines may be, in characters (a file's map,
+#: the modules of an overview).
 MAX_ANSWER_CHARS = 6000
 
 
@@ -154,7 +155,7 @@ def parse_locations(text: str) -> dict:
 
 
 def parse_file_symbols(text: str) -> list:
-    """The symbols of one file, in the order of ``explore <file>``: classes, methods, functions."""
+    """The symbols of one file, in the order of the lines of the file."""
     listed = _read_section(text, "## Symbols")
     return [
         Symbol(m.group("name"), m.group("kind"), int(m.group("line")))
@@ -184,7 +185,7 @@ def _count_noun(number: int, one: str, many: str = "") -> str:
     return "{} {}".format(number, one if number == 1 else many or one + "s")
 
 
-def _fit_lines_to_limit(lines: list, limit: int, what: str) -> list:
+def _fit_lines_to_limit(lines: list, limit: int) -> tuple[list, int]:
     """As many of ``lines`` as fit in ``limit`` characters, then how many were left out."""
     kept, used = [], 0
     for line in lines:
@@ -193,7 +194,7 @@ def _fit_lines_to_limit(lines: list, limit: int, what: str) -> list:
         kept.append(line)
         used += len(line) + 1
     left = len(lines) - len(kept)
-    return kept + (["- … and {} more {}".format(left, what)] if left else [])
+    return kept, left
 
 
 # ---------------------------------------------------------------------------
@@ -350,17 +351,31 @@ def answer_file_map(ask, rel_path: str, size: int):
     top = [symbol for symbol in symbols if symbol.kind != "method"]
     kb = max(1, size // 1024)
     how_many = _count_noun(len(top), "class or function", "classes and functions")
-    lines = [
-        _messages.header("map of " + rel_path),
-        "{} is {} KB. Its {} with the line each starts at:".format(rel_path, kb, how_many),
-    ]
-    # Methods are listed with their classes when everything fits; else the top level only.
-    listed = symbols if sum(len(s.name) + 20 for s in symbols) < MAX_ANSWER_CHARS else top
-    entries = [
-        "- {} {} {}".format(symbol.line, symbol.kind, _strip_module_from_name(symbol.name))
-        for symbol in listed
-    ]
-    lines += _fit_lines_to_limit(entries, MAX_ANSWER_CHARS, "symbols")
+
+    def entry(symbol):
+        return "- {} {} {}".format(symbol.line, symbol.kind, _strip_module_from_name(symbol.name))
+
+    everything = [entry(symbol) for symbol in symbols]
+    with_methods = sum(len(line) + 1 for line in everything) <= MAX_ANSWER_CHARS
+    listed = symbols if with_methods else top
+    if with_methods:
+        heading = "{} is {} KB. Its {}, with their methods, and the line each starts at:"
+    else:
+        heading = (
+            "{} is {} KB. Its {} with the line each starts at. Their methods are not listed; "
+            "read the lines of a class to see them:"
+        )
+    lines = [_messages.header("map of " + rel_path), heading.format(rel_path, kb, how_many)]
+    entries = everything if with_methods else [entry(symbol) for symbol in top]
+    kept, left = _fit_lines_to_limit(entries, MAX_ANSWER_CHARS)
+    lines += kept
+    if left:
+        after = " after line {}".format(listed[len(kept) - 1].line) if kept else ""
+        lines.append(
+            "- … and {} more symbols{}. To find one of them, search the file for its name.".format(
+                left, after
+            )
+        )
     lines.append(
         "Read the lines you need with offset and limit. If you need the whole file, "
         "repeat this read and it goes through."

@@ -379,8 +379,28 @@ def test_a_file_gives_its_symbols_with_their_lines(answers, recorded):
     ]
     large = answers.parse_file_symbols(recorded["explore:app/uploader.py"]["text"])
     assert len(large) == 380
+    assert [s.line for s in large] == sorted(s.line for s in large)
     assert sum(s.kind == "class" for s in large) == 40
     assert large[-1] == answers.Symbol("app/uploader.step_259", "function", 2478)
+
+
+def test_a_map_that_does_not_fit_says_what_it_leaves_out(answers, recorded):
+    enola = importlib.import_module("_enola")
+
+    def ask(tool, arguments):
+        text = recorded[f"{tool}:{arguments['focus']}"]["text"]
+        return enola.EnolaAnswer(True, False, text)
+
+    reason = answers.answer_file_map(ask, "app/uploader.py", 46 * 1024).reason
+    assert len(reason) < 7000
+    assert "Their methods are not listed" in reason
+    assert "- … and 47 more symbols after line 2102" in reason
+    assert not any(" method " in line for line in reason.splitlines() if line.startswith("- "))
+
+    reason = answers.answer_file_map(ask, "app/queue.py", 46 * 1024).reason
+    assert "with their methods" in reason
+    assert "- 12 method UploadQueue.__init__" in reason
+    assert "more symbols" not in reason
 
 
 def test_the_overview_gives_the_modules_and_the_number_of_files(answers, recorded):
