@@ -1,4 +1,9 @@
-"""Tell whether enola's index is older than the files of a checkout."""
+"""Tell whether enola's index is older than the files of a checkout.
+
+enola answers from its earlier index while it builds a new one. That index can
+date from an earlier session. ``is_index_older_than_files`` compares its date with
+the files on disk so the hook only answers from a current index.
+"""
 
 from __future__ import annotations
 
@@ -46,13 +51,10 @@ def parse_snapshot_time(text: str) -> float:
 
 
 def _find_git_index_file(checkout: str) -> str:
-    """The path of git's own index file.
+    """Find ``<git dir>/index`` without starting git, which can take much of the hook's limit.
 
-    Git rewrites it on add, restore, commit, checkout, stash, reset and when
-    git status refreshes it.
-
-    Found without starting git, which on some machines takes a good part of the
-    hook's limit: in ``.git``, or for a worktree in the folder its ``.git`` file names.
+    For a worktree, the index is in the folder named in the ``.git`` file. Git rewrites the
+    index on add, restore, commit, checkout, stash, reset and when git status refreshes it.
     """
     git_dir = os.path.join(checkout, ".git")
     if os.path.isfile(git_dir):

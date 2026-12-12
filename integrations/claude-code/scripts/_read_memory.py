@@ -2,9 +2,10 @@
 
 A text search, ``git log`` and ``git blame`` go through as they are. The first time a
 context asks about a text or a file, ``add_memory`` gives Claude up to ``MEMORY_HITS``
-passages memory holds about it, and the user one line. The recall has what is left of
-the hook's 2 s (``_server_wait``): a late answer adds nothing and is asked again next
-time. Nothing is added, and nothing is shown, when memory holds nothing.
+passages memory holds about it, and the user one line. Recall uses the remaining
+``_server_wait.wait_seconds()`` budget. A late answer adds no context and pauses
+recall for 60 s. Calls during the pause do not wait. Nothing is added or shown
+when memory holds nothing.
 """
 
 from __future__ import annotations

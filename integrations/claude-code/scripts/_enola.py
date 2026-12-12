@@ -2,7 +2,7 @@
 
 The local Cognee server keeps one enola process per checkout (cognee SDK-2021).
 ``ask_enola`` sends it one tool call through ``POST /api/v1/enola/call`` and waits at
-most ``_server_wait``'s 2 s. ``EnolaQuestions`` is a hook's several questions about
+most ``_server_wait.wait_seconds()``. ``EnolaQuestions`` is a hook's several questions about
 one checkout under one limit. ``request_enola_refresh`` asks for a new index of a
 checkout, which the server builds in the background; a session asks at its start, so
 that the first question does not wait for the checkout to load, and a read hook asks
@@ -12,10 +12,6 @@ enola cannot answer when the server does not read this disk (Cognee Cloud), when
 does not accept local paths (``ACCEPT_LOCAL_FILE_PATH``), or when it predates these
 routes and answers 404. None of that is a failure: the caller gets ``available``
 false, logs nothing to chat, and lets its tool call through.
-
-enola answers from its earlier index while it builds a new one, and that index can
-date from an earlier session. ``_index_age.is_index_older_than_files`` compares the
-index's own date with the files on disk, so that an answer about older code is never given.
 """
 
 from __future__ import annotations
@@ -129,7 +125,9 @@ def ask_enola(
     instead: str,
     seconds: float | None = None,
 ) -> EnolaAnswer:
-    """Call one enola ``tool`` for ``checkout`` and wait at most 2 s for its answer.
+    """Call one enola ``tool`` for ``checkout``.
+
+    The wait is limited to ``seconds`` if given, or ``_server_wait.wait_seconds()``.
 
     ``instead`` says what happened in place of the answer, for the late line:
     "this search went through unchanged". ``seconds`` is what is left of the limit
@@ -278,7 +276,7 @@ def find_checkout(cwd: str, deadline: float | None = None) -> str:
     """The checkout containing ``cwd``, as a real path.
 
     Return an empty string outside git or when git is late. Session start passes
-    no deadline, so git gets 2 s.
+    no deadline, so git gets ``_GIT_SECONDS``.
     """
     folder = cwd or os.getcwd()
     if deadline is None:

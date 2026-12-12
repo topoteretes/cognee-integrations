@@ -3,8 +3,7 @@
 
 PreToolUse ``Bash``, ``Grep`` and ``Glob``, synchronous: only such a hook can refuse a
 call or add text before it runs. For ``Read`` the same decision runs inside
-``file-context.py``, so that each call has one hook that decides. It runs before every
-Bash command, so a command that is not a read loads ``_read_intent`` and nothing else.
+``file-context.py``, so that each call has one hook that decides.
 Python output during the decision goes to stderr so stdout holds only the hook JSON.
 """
 

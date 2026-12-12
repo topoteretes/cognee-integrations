@@ -9,26 +9,16 @@ about the call, or None when the call goes through untouched:
 - a ``Refusal`` that carries the code index's answer in place of the call
   (``_read_answers``): where a name is defined and used, for a search of the whole
   checkout for it; the repository's overview, for a listing of every file; a file's
-  map, for a first full read of ``LARGE_FILE_BYTES`` or more. Only with the answer in
-  hand, and only from an index newer than the files it speaks of: when enola cannot
-  say, or its index may describe older code, the call goes through;
+  map, for a first full read of ``LARGE_FILE_BYTES`` or more. The index must have an
+  answer and be newer than the files it describes. Otherwise the call goes through.
 - an ``Addition`` for any other text search, ``git log`` or ``git blame``
   (``_read_memory``): the call goes through, and Claude also gets what memory holds
   about that text or file, with one line for the user.
 
-The server has ``_server_wait``'s 2 s for everything one call asks it; a late answer
-adds nothing.
-
-Each happens once per context: the same read sent again goes through, and so does
-every later one while the file stays as it is (``_context_record.mark_target_answered``).
-Memory about a text is added the first time it is searched. The record of what a context has read
-and been given is ``_context_record``, kept apart for the main conversation and each
-subagent. ``COGNEE_CODING_READS=false`` turns the area off. Any failure lets the call
-through and only reaches hook.log.
-
-This module runs before every Bash command, so it loads only ``_read_intent`` and
-``_read_decision`` at its top. The other plugin imports run after the gate recognizes
-a read.
+All server requests for one call share the wait from ``_server_wait.wait_seconds()``.
+A late answer adds no context. The gate answers each target once per context
+(``_context_record.mark_target_answered``). Failures let the call through and are
+recorded in hook.log.
 """
 
 from __future__ import annotations
@@ -37,6 +27,8 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
+# Even Bash commands that do not read load this module, _read_decision and _read_intent
+# (which loads _capture_policy). The other plugin imports run inside functions as needed.
 from _read_decision import (
     OVERVIEW_KEY,
     Addition,
