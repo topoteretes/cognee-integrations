@@ -51,12 +51,15 @@ class EnolaAnswer(NamedTuple):
     ``available`` says whether enola replied, and ``is_error`` says whether it reported
     an error, including its answer for an unknown name. ``text`` holds its markdown or
     JSON. ``late_line`` holds the line for the first late answer in this session.
+    ``indexed_at`` is when the server's latest build of the index started, in seconds
+    since the epoch, or 0 when the server does not say.
     """
 
     available: bool = False
     is_error: bool = False
     text: str = ""
     late_line: str = ""
+    indexed_at: float = 0.0
 
 
 class RefreshResult(NamedTuple):
@@ -171,7 +174,13 @@ def ask_enola(
         reason = str(body.get("reason") or "")[:200]
         _record_enola_unavailable(checkout, tool, "available_false", server_reason=reason)
         return EnolaAnswer()
-    return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or ""))
+    indexed_at = body.get("indexed_at")
+    return EnolaAnswer(
+        True,
+        bool(body.get("is_error")),
+        str(body.get("text") or ""),
+        indexed_at=float(indexed_at) if isinstance(indexed_at, (int, float)) else 0.0,
+    )
 
 
 class EnolaCheckoutClient:
@@ -213,7 +222,7 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> Ref
 
     The server answers at once and builds the index in the background, and enola
     answers from the earlier index meanwhile. So a request says nothing about the age
-    of an answer: ``_index_age.parse_snapshot_time`` of a ``snapshot_receipt`` does.
+    of an answer: the date of a ``snapshot_receipt`` and its ``indexed_at`` do.
     """
     if not can_ask_enola():
         return RefreshResult(False)

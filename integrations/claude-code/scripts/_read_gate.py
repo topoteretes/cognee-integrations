@@ -116,7 +116,9 @@ def _read_index_age_state(client, path: str) -> str:
     if not receipt.available or receipt.is_error:
         return "no_receipt"
     try:
-        indexed_at = _index_age.parse_snapshot_time(receipt.text)
+        # The receipt keeps its date when a new build finds the same content, so the
+        # time when the server's latest build started can be later.
+        indexed_at = max(_index_age.parse_snapshot_time(receipt.text), receipt.indexed_at)
         older = _index_age.is_index_older_than_files(
             indexed_at, client.checkout, path, client.deadline
         )

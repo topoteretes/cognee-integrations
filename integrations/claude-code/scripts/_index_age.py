@@ -41,9 +41,12 @@ def run_git_or_raise(folder: str, seconds: float, *args: str) -> str:
 
 
 def parse_snapshot_time(text: str) -> float:
-    """When enola built the index it answers from, in epoch seconds; 0 when unknown.
+    """When enola first built an index with the content it answers from, in epoch
+    seconds; 0 when unknown.
 
     Read from the answer of ``snapshot_receipt``, which dates the index to the second.
+    enola keeps this date when a later build finds the same content, for example after
+    ``git add``: the server's ``indexed_at`` says when the latest build started.
     """
     match = _GENERATED.search(text or "")
     if not match:

@@ -1049,6 +1049,20 @@ def test_a_staged_or_restored_file_makes_the_index_older(session, indexed, repo,
     assert pass_reasons().count("stale_index") == 2
 
 
+def test_the_start_of_the_servers_latest_build_dates_the_index(session, indexed, repo):
+    # enola keeps the date of its receipt when a new build finds the same content, as
+    # after git add. The server's indexed_at says when its latest build started.
+    session.service_url = indexed.url
+    answers = dict(indexed._enola_answers)
+    receipt = _receipt(time.time() - 3600)
+    indexed.set_enola_answers({**answers, "snapshot_receipt": receipt})
+    assert not _refused(_search(session, "grep -rn send_batch .", indexed.url))
+
+    rebuilt = {**receipt, "indexed_at": time.time() + 2}  # after the checkout's files
+    indexed.set_enola_answers({**answers, "snapshot_receipt": rebuilt})
+    assert _refused(_search(session, "grep -rn send_batch .", indexed.url, agent=AGENT))
+
+
 def test_the_snapshot_enola_writes_into_the_checkout_does_not_make_the_index_older(
     session, indexed, repo
 ):

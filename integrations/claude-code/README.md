@@ -1058,6 +1058,9 @@ Each answer explains its coverage. Repeating the call gets the tool's full resul
 An unknown or ambiguous name, a narrowed search, or an incomplete lookup lets the call
 through. A late index answer pauses index queries for the same checkout for 60 seconds.
 
+The index date is the later of two times: the date on enola's receipt, and the time
+when the server's latest build of the index started. enola keeps the date of its receipt
+when a new build finds the same content, for example after `git add`.
 For a file map, the plugin compares the index date with that file's modification time.
 For a checkout-wide answer, it checks the files git lists as changed, deleted or new,
 and git's own index file. Operations such as `git add`, `git restore`, `git commit`,
