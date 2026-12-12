@@ -59,7 +59,6 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from bisect import bisect_left
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from operator import itemgetter
@@ -246,6 +245,22 @@ QUESTION_FOLLOW_SECONDS = 30
 SOURCES = ("hook", "plugin", "run", "enola", "server")
 
 _order = itemgetter("order")
+
+
+def _first_not_older(rows: list[dict], cursor) -> int:
+    """The index of the first row (sorted by order) whose order is not below ``cursor``.
+
+    ``bisect_left(rows, cursor, key=_order)`` does the same from Python 3.10 on.
+    The inspector runs under the hooks' ``python3``, which can be 3.9.
+    """
+    low, high = 0, len(rows)
+    while low < high:
+        middle = (low + high) // 2
+        if rows[middle]["order"] < cursor:
+            low = middle + 1
+        else:
+            high = middle
+    return low
 
 
 def _mask(value):
@@ -1379,7 +1394,7 @@ class _Index:
         ]
 
         def older(rows):
-            end = len(rows) if before is None else bisect_left(rows, before, key=_order)
+            end = len(rows) if before is None else _first_not_older(rows, before)
             for i in range(end - 1, -1, -1):
                 yield rows[i]
 

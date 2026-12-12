@@ -983,6 +983,24 @@ def test_pages_reach_every_row_once_newest_first(inspector, monkeypatch):
     assert all("order" not in row for page in pages for row in page["events"])
 
 
+def test_a_cursor_finds_its_place_without_the_key_argument_of_python_3_10(inspector):
+    """Python 3.9 has no ``key`` argument to ``bisect_left``; the inspector runs
+    under the hooks' ``python3``, which can be 3.9. Its own search finds the first
+    row not older than the cursor: on a row, between rows, and past either end."""
+    orders = [
+        ("a", "", 1, (1, 0)),
+        ("b", "", 1, (1, 5)),
+        ("b", "", 1, (1, 9)),
+        ("c", "", 3, ("run", "x")),
+    ]
+    rows = [{"order": order} for order in orders]
+    assert [inspector._first_not_older(rows, order) for order in orders] == [0, 1, 2, 3]
+    assert inspector._first_not_older(rows, ("0",)) == 0
+    assert inspector._first_not_older(rows, ("b", "", 1, (1, 7))) == 2
+    assert inspector._first_not_older(rows, ("d",)) == 4
+    assert inspector._first_not_older([], ("a",)) == 0
+
+
 def test_a_cursor_names_the_same_row_while_the_log_grows(inspector, monkeypatch):
     monkeypatch.setattr(inspector, "PAGE_ROWS", 2)
     inspector.HOOK_LOG.write_text(_events(4))
