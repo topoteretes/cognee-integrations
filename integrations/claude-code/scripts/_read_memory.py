@@ -141,7 +141,10 @@ def _admit_memory_line(query: str, hits: int, call: ReadCall) -> str:
 def add_memory(intent, call: ReadCall):
     """An ``Addition`` with what memory holds about a search or a file, the first time
     this context asks; None when there is nothing to add."""
+    import urllib.error
+
     import _context_record as record
+    import _server_wait
 
     query = choose_memory_query(intent, call.cwd)
     if len(query) < MIN_MEMORY_QUERY:
@@ -149,7 +152,17 @@ def add_memory(intent, call: ReadCall):
     key = "memory:" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
     if record.was_target_handled(call.session_id, call.context, key):
         return None
-    asked = _ask_memory(query, call)
+    try:
+        asked = _ask_memory(query, call)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            _server_wait.touch_marker("memory")
+            log_read_event("passed", reason="recall_failed", tool=call.tool, error=str(exc)[:200])
+            return None
+        asked = _server_wait.Answer(value=[]), ""
+    except Exception as exc:
+        log_read_event("passed", reason="recall_failed", tool=call.tool, error=str(exc)[:200])
+        return None
     if asked is None:
         return None
     answer, cognee_session = asked

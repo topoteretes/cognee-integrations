@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from utils.hooklog import hook_events
+from utils.suites import state_dir
 
 SESSION, PROMPT, AGENT = "session-reads-1", "prompt-1", "ad83236d7eb2244bf"
 CODING = {"COGNEE_CODING_MEMORY": "true"}
@@ -558,9 +559,59 @@ def test_a_server_that_cannot_be_reached_costs_the_search_nothing(
     output = _search(session, "rg send_batch", closed_port_url)
     assert "hookSpecificOutput" not in output
     assert set(output) <= {"systemMessage"}
+    assert _gate_events(claude, temp_home, "failed") == []
+    [passed] = _gate_events(claude, temp_home, "passed")
+    assert passed["reason"] == "recall_failed"
     # Nothing was marked as given: once the server answers, the search gets its memory.
     mock_server.set_recall_results(HITS)
     assert HEADER in str(_search(session, "rg send_batch", mock_server.url))
+
+
+def test_a_recall_that_answers_with_an_error_is_logged_as_passed_and_paused(
+    session, claude, mock_server, temp_home
+):
+    mock_server.force_response("POST", "/api/v1/recall", 500, {})
+    assert _search(session, "rg send_batch", mock_server.url) == {}
+    [passed] = _gate_events(claude, temp_home, "passed")
+    assert passed["reason"] == "recall_failed" and "500" in passed["error"]
+    assert _gate_events(claude, temp_home, "failed") == []
+    assert _recalls(mock_server) == 1
+    assert _search(session, "rg other_text", mock_server.url) == {}
+    assert _recalls(mock_server) == 1
+
+    old = time.time() - 61
+    for path in (state_dir(claude, temp_home) / "markers").iterdir():
+        os.utime(path, (old, old))
+    mock_server.clear_forced()
+    mock_server.set_recall_results(HITS)
+    assert HEADER in str(_search(session, "rg send_batch", mock_server.url))
+    assert _recalls(mock_server) == 2
+
+
+def test_a_recall_that_answers_404_means_no_memory_yet(session, claude, mock_server, temp_home):
+    mock_server.force_response("POST", "/api/v1/recall", 404, {})
+    assert _search(session, "rg send_batch", mock_server.url) == {}
+    [passed] = _gate_events(claude, temp_home, "passed")
+    assert passed["reason"] == "memory" and passed["memory_hits"] == 0
+    assert _recalls(mock_server) == 1
+    assert _search(session, "rg send_batch", mock_server.url) == {}
+    assert _recalls(mock_server) == 1
+
+
+def test_a_project_state_that_is_not_ready_is_logged_as_passed(
+    project_memory_search, monkeypatch, claude, temp_home
+):
+    _, common, _, search = project_memory_search
+
+    def recall(query, **kwargs):
+        raise RuntimeError("Project memory provisioning is pending")
+
+    monkeypatch.setattr(common, "recall_via_http", recall)
+    assert search() is None
+    [passed] = _gate_events(claude, temp_home, "passed")
+    assert passed["reason"] == "recall_failed"
+    assert passed["error"] == "Project memory provisioning is pending"
+    assert _gate_events(claude, temp_home, "failed") == []
 
 
 def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_modules):

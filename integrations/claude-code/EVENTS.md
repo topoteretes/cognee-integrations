@@ -543,8 +543,12 @@ logged for a call that is not a read.
 - `handled_before`: it was refused once already for this content (with `target`);
 - `memory`: a search, `git log` or `git blame` was looked up in memory, with
   `memory_hits`, the number of things added for Claude (0 when memory held nothing);
-- `late`: memory did not answer within the limit (see `server.late`);
+- `late`: memory did not answer within the limit (see `server.late`), or the hook
+  skipped recall during the 60 s pause after a timeout or HTTP error;
 - `server_down`, `no_dataset`: memory was not asked;
+- `recall_failed`: the call went through after an HTTP error other than 404, a refused
+  connection, or a project routing error (with `error`). After an HTTP error, recall
+  pauses for 60 s;
 - `stale_index`: the code index is older than the code it would answer about (a file
   changed, deleted, new, staged or restored, a commit, a branch switch). The call
   went through (with `target`). A new index is asked for at most once in 30 s for a
