@@ -255,6 +255,13 @@ TIMED_OUT = re.compile(r"deadline exhausted|timed? ?out", re.IGNORECASE)
 # lookup's outcome (``file_context_skipped`` / ``_injected``): that event
 # repeats the failed question's time and is not a question of its own.
 QUESTION_FOLLOW_SECONDS = 30
+# The read gate asks enola's code index and waits for it at most a few seconds
+# (``_server_wait.read_within_limit``). When the wait runs out it logs ``late``
+# (``server.late``) with ``what`` naming who did not answer, the time waited
+# (``waited_s``) and the limit. Memory recall logs the same event for "Cognee
+# memory": only the code index's is a late question.
+READ_GATE_LATE = "late"
+CODE_INDEX = "the code index"
 SOURCES = ("hook", "plugin", "run", "enola", "server")
 
 _order = itemgetter("order")
@@ -517,6 +524,22 @@ def _enola_question(event: dict, detail) -> int | float | None:
     elif _failed_question(names, detail):
         took = detail.get("elapsed_ms")
     return took if isinstance(took, (int, float)) and not isinstance(took, bool) else None
+
+
+def _code_index_late(legacy: str, detail) -> bool:
+    """Whether a plugin event is the read gate's record of a question to the code
+    index that ran out of time."""
+    return (
+        legacy == READ_GATE_LATE and isinstance(detail, dict) and detail.get("what") == CODE_INDEX
+    )
+
+
+def _waited_ms(detail: dict) -> int | None:
+    """How long the read gate waited before it gave up, in milliseconds."""
+    waited = detail.get("waited_s")
+    if isinstance(waited, (int, float)) and not isinstance(waited, bool):
+        return round(waited * 1000)
+    return None
 
 
 def _event_level(names, legacy: str) -> str:
@@ -1066,7 +1089,8 @@ class _Index:
         # The legacy name: what ``event`` holds by default, ``legacy_event`` under
         # COGNEE_LOG_EVENT_SCHEMA=2. The rules below are written against it.
         legacy = names[1] or names[0]
-        question_ms = _enola_question(event, detail)
+        gate_late = _code_index_late(legacy, detail)
+        question_ms = None if gate_late else _enola_question(event, detail)
         if question_ms is not None:
             question_ms = self._question(pid, at, names, detail, question_ms)
         row = {
@@ -1074,7 +1098,7 @@ class _Index:
             # Inside the second its run started in, an event is placed after
             # that run's start (set when the run's record comes).
             "order": (ts, fraction, 1, ref[:2]),
-            "source": "plugin" if question_ms is None else "enola",
+            "source": "enola" if gate_late or question_ms is not None else "plugin",
             "level": _event_level(names, legacy),
             "title": name,
             "pid": pid,
@@ -1086,7 +1110,12 @@ class _Index:
             "_named": named,
             "_ref": ref,
         }
-        if question_ms is not None:
+        if gate_late:
+            # Late by the producer's own account; its duration is the wait.
+            row["late"] = True
+            if _waited_ms(detail) is not None:
+                row["took_ms"] = _waited_ms(detail)
+        elif question_ms is not None:
             row["took_ms"] = question_ms
             if _question_late(names, detail, question_ms):
                 row["late"] = True

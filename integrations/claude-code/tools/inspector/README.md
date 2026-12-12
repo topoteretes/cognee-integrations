@@ -16,7 +16,7 @@ It merges five sources:
 | Hook runs | which hook fired (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, StopFailure, PreCompact, SessionEnd), with which script, for how long and how it ended, the line the user was shown and the text added for Claude | the `hook_run` records in `~/.cognee-plugin/claude-code/hook.log` (see below) |
 | Plugin events | every event the plugin logs (prompt, recall, capture, lessons, review) | `~/.cognee-plugin/claude-code/hook.log` |
 | Server runs | pipeline and operation runs; an improve run expands to its stages (the runs it started) and the lessons it stored and rejected, and says what started it | `GET /api/v1/activity/pipeline-runs`, and the plugin's `improve_fired` events |
-| enola | each enola command the server ran, and each code-graph question the plugin asked on a file read, with the time the answer took | the server log, and the `file_context_*` events in `hook.log` |
+| enola | each enola command the server ran, each code-graph question the plugin asked on a file read, with the time the answer took, and each question the read gate asked the code index that ran out of time | the server log, and the `file_context_*` and read-gate `late` events in `hook.log` |
 | Server log | improve, distillation and enola lines, and errors; the code-graph logger's other lines only with "Show code-graph warnings" | the server log |
 
 Each row has seven columns: time, source, session, hook, event, a one-line summary of
@@ -34,7 +34,8 @@ bookkeeping events (a fixed list of event names; a failure is never hidden); "Er
 only" keeps failures, including a hook that crashed or exited with a status other than
 0 and 2 (a plugin event is a failure when its name says so: `fail`, `error`,
 `exception`, `crash`, `timeout`, `rejected`, `invalid`, `denied` and a few more); "enola failures only" keeps the server runs that failed in enola; "Late answers
-only" keeps the code-graph questions that missed the plugin's time limit. A hook that
+only" keeps the code-graph questions that missed the plugin's time limit, on a file read
+or at the read gate. A hook that
 exited 2 blocked what it was about (a tool call, a prompt) on purpose: it carries a
 "blocked" badge and is not an error.
 
@@ -56,6 +57,13 @@ logs "read deadline exhausted"), or that took the whole time limit
 environment, less 50 ms: the question gets only what is left of the limit when the
 lookup reaches it), carries a "late" badge. The code lookup at prompt time logs no
 time and has no row.
+
+The read gate (the check before a tool call reads code) asks enola's code index too,
+and waits for it at most 2 seconds (`COGNEE_HOOK_SERVER_WAIT`). When the wait runs out,
+the plugin logs `late` (`server.late`) with `what` "the code index": that record is a
+late question, with the time waited as its duration. Memory recall logs the same event
+for "Cognee memory", which is not a code-graph question and stays a plugin event. A
+read-gate question that was answered logs no time yet, and has no row of its own.
 
 An improve run shows what started it ("started by final", or "auto" with its reason)
 from the plugin's `improve_fired` event. The run and the event share no id: an event

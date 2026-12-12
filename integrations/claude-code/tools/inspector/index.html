@@ -124,7 +124,7 @@
     <label class="chip server"><input type="checkbox" data-src="server" checked><span class="dot"></span>Server log</label>
     <label class="chip"><input type="checkbox" id="errors">Errors only</label>
     <label class="chip" title="Server runs that failed in enola: timeout, crash, bad path, no output, format"><input type="checkbox" id="enolafail">enola failures only</label>
-    <label class="chip" title="Code-graph questions on a file read that timed out or took the plugin's whole time limit (COGNEE_FILE_CONTEXT_BUDGET, 3 s by default)"><input type="checkbox" id="late">Late answers only</label>
+    <label class="chip" title="Code-graph questions on a file read that timed out or took the plugin's whole time limit (COGNEE_FILE_CONTEXT_BUDGET, 3 s by default), and the read gate's questions to the code index that ran out of time"><input type="checkbox" id="late">Late answers only</label>
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
     <label class="chip" title="The server's code-graph log lines other than errors: while a repository is indexed, a warning for every import it cannot resolve"><input type="checkbox" id="codegraph">Show code-graph warnings</label>
   </div>

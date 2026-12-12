@@ -1917,3 +1917,40 @@ def test_runs_of_another_key_leave_the_page_with_their_sessions(inspector, monke
     for _refresh in range(2):  # counted once, not on every refresh
         assert page() == ([], [], 5, "HTTPError: HTTP Error 401: Unauthorized")
     assert "key-a" not in json.dumps(inspector.events())
+
+
+def test_the_read_gates_timeout_for_the_code_index_is_a_late_question(inspector, monkeypatch):
+    """The read gate asks enola's code index and waits a limited time; when the
+    wait runs out, the plugin's own ``read_within_limit`` logs ``late``
+    (``server.late`` under COGNEE_LOG_EVENT_SCHEMA=2) with ``what`` "the code
+    index". That is a late question, with the wait as its duration. Memory
+    recall logs the same event for "Cognee memory", which is not."""
+    import time
+
+    import _server_wait
+
+    monkeypatch.setattr(_server_wait, "_HOOK_LOG", inspector.HOOK_LOG)
+
+    def run_out(waited_for: str) -> None:
+        answer = _server_wait.read_within_limit(
+            lambda: time.sleep(1),
+            session_id="",
+            waited_for=waited_for,
+            instead="this read went through unchanged",
+            seconds=0.05,
+        )
+        assert answer.late
+
+    run_out("the code index")
+    monkeypatch.setenv("COGNEE_LOG_EVENT_SCHEMA", "2")
+    run_out("the code index")
+    run_out("Cognee memory")
+    rows = inspector.events()["events"]
+    assert sorted((row["title"], row["source"], bool(row.get("late"))) for row in rows) == [
+        ("late", "enola", True),
+        ("server.late", "enola", True),
+        ("server.late", "plugin", False),
+    ]
+    late = inspector.events(query={"late": ["1"]})["events"]
+    assert sorted(row["title"] for row in late) == ["late", "server.late"]
+    assert all(40 <= row["took_ms"] < 1000 for row in late)
