@@ -26,9 +26,9 @@ and been given is ``_context_record``, kept apart for the main conversation and 
 subagent. ``COGNEE_CODING_READS=false`` turns the area off. Any failure lets the call
 through and only reaches hook.log.
 
-This module runs before every Bash command, so it loads only ``_read_intent`` at its
-top. Everything else is imported where it is needed, after the call is known to be
-a read: that keeps a command that is not a read at one light module.
+This module runs before every Bash command, so it loads only ``_read_intent`` and
+``_read_decision`` at its top. The other plugin imports run after the gate recognizes
+a read.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
+from _read_decision import Addition, ReadCall, Refusal, log_read_event
 from _read_intent import FileRead, GitHistory, Layout, Search, classify_read_intent
 
 #: A repeated read of a whole file is refused from this size on.
@@ -45,34 +46,6 @@ MIN_REPEAT_BYTES = 4 * 1024
 MIN_REPEAT_LINES = 50
 #: A first full read of a file is answered with its map from this size on.
 LARGE_FILE_BYTES = 32 * 1024
-
-_HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
-
-
-class Refusal(NamedTuple):
-    """``reason`` is the text for Claude; ``line`` the one for the user, ``""`` if not shown."""
-
-    reason: str
-    line: str = ""
-
-
-class Addition(NamedTuple):
-    """The call goes through: ``context`` is added for Claude, ``line`` shown to the user."""
-
-    context: str = ""
-    line: str = ""
-
-
-class ReadCall(NamedTuple):
-    """One tool call as the decision needs it: whose it is, and until when it may wait."""
-
-    session_id: str
-    context: str  # "main", or "agent-<id>": the record of this context
-    agent_id: str
-    prompt_id: str
-    tool: str
-    cwd: str
-    deadline: float
 
 
 class IndexRule(NamedTuple):
@@ -84,12 +57,6 @@ class IndexRule(NamedTuple):
     target: str  # what the call was about, for the log
     instead: str  # what happened when enola was late, for the late line
     file: str = ""  # the one file the answer is about, when there is one
-
-
-def log_read_event(event: str, **detail) -> None:
-    from _logfiles import append_event
-
-    append_event(_HOOK_LOG, "_read_gate", event, **detail)
 
 
 def _claim_refusal(call: ReadCall, key: str) -> bool:

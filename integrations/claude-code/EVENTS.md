@@ -523,9 +523,10 @@ be read or written (the line was shown anyway), or the Stop hook failed.
 
 ## Reads
 
-Written by `_read_gate.py` and `_read_memory.py`, which run before `Read` (inside
-`file-context.py`) and before `Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is
-logged for a call that is not a read.
+Written by `_read_gate.py` and `_read_memory.py` through `log_read_event` in
+`_read_decision.py`. The hooks run before `Read` (`file-context.py`) and before
+`Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is logged for a call that is not
+a read.
 
 `read.refused`: a read was refused once. Its `detail`: `tool`, `target` and `rule`:
 

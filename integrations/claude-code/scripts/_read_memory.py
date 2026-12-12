@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 from _capture_policy import sanitize
-from _read_gate import Addition, ReadCall, log_read_event
+from _read_decision import Addition, ReadCall, log_read_event
 from _read_intent import Search
 
 #: A shorter search text says too little to recall anything by.

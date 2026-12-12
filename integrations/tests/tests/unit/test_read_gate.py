@@ -32,6 +32,12 @@ def claude(suite):
     return suite
 
 
+@pytest.mark.parametrize("name", ["_read_answers", "_read_memory"])
+def test_the_modules_the_gate_loads_do_not_load_the_gate(claude, isolated_modules, name):
+    isolated_modules(claude, name)
+    assert "_read_gate" not in sys.modules
+
+
 @pytest.fixture
 def repo(tmp_path):
     """A folder with a 6 KB ``queue.py`` of 400 lines and a small ``notes.py``."""

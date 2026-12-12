@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import _messages
-from _read_gate import Refusal
+from _read_decision import Refusal
 
 #: Uses of a name listed in a search answer. enola 0.5.4 gives at most 20 in explore.
 #: The total includes uses that explore leaves out.

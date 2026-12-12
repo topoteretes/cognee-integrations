@@ -54,6 +54,7 @@ ISOLATED_MODULES = (
     "_injection_ledger",
     "_context_record",
     "_read_intent",
+    "_read_decision",
     "_read_gate",
     "_enola",
     "_index_age",
