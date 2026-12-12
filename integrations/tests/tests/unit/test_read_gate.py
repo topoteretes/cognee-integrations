@@ -139,6 +139,27 @@ def test_a_second_full_read_of_an_unchanged_file_is_refused_once(session, claude
     assert _refused(session.read("queue.py"))
 
 
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_read_after_a_compaction_or_a_clear_goes_through_again(
+    session, claude, temp_home, source
+):
+    assert not _refused(session.read("queue.py"))
+    assert _refused(session.read("queue.py"))
+    session._hook("context-record.py", "SessionStart", "", {}, "", source=source)
+    assert session.read("queue.py") == {}
+    assert _refused(session.read("queue.py"))
+    assert len(_gate_events(claude, temp_home, "refused")) == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs the right to create symbolic links")
+def test_a_read_through_a_symbolic_link_is_a_read_of_the_file(session, repo):
+    (repo / "link.py").symlink_to(repo / "queue.py")
+    assert not _refused(session.read("queue.py"))
+    refusal = session.read("link.py")
+    assert _refused(refusal)
+    assert str(repo / "queue.py") in refusal["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 def test_a_subagent_has_its_own_reads(session, claude, temp_home):
     session.read("queue.py")
     # The subagent has not read the file: its full read is not a repeated read.
@@ -647,6 +668,44 @@ def test_a_project_state_that_is_not_ready_is_logged_as_passed(
     assert passed["reason"] == "recall_failed"
     assert passed["error"] == "Project memory provisioning is pending"
     assert _gate_events(claude, temp_home, "failed") == []
+
+
+def test_a_hook_that_loses_the_claim_adds_and_refuses_nothing(
+    claude, isolated_modules, monkeypatch, repo, temp_home
+):
+    gate = isolated_modules(claude, "_read_gate")
+    record = importlib.import_module("_context_record")
+    memory = importlib.import_module("_read_memory")
+    server_wait = importlib.import_module("_server_wait")
+    read_intent = importlib.import_module("_read_intent")
+    path = str(repo / "queue.py")
+    read = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(repo),
+        "tool_name": "Read",
+        "tool_input": {"file_path": path},
+    }
+
+    record.record_lines_read(
+        SESSION, record.MAIN, path, 1, 401, stamp=record.read_file_stamp(path), whole=True
+    )
+    monkeypatch.setattr(record, "mark_target_answered", lambda *args: False)
+    assert gate.decide_read(read) is None
+    assert any(
+        event["reason"] == "handled_before" for event in _gate_events(claude, temp_home, "passed")
+    )
+
+    search = {**read, "tool_name": "Bash", "tool_input": {"command": "rg send_batch"}}
+    intent = read_intent.classify_read_intent("Bash", search["tool_input"], str(repo))
+    call = gate._build_read_call(search)
+    monkeypatch.setattr(
+        memory, "_ask_memory", lambda query, call: (server_wait.Answer(value=HITS), "")
+    )
+    assert memory.add_memory(intent, call) is None
+
+    monkeypatch.setattr(record, "mark_target_answered", lambda *args: True)
+    assert memory.add_memory(intent, call).context.startswith(HEADER)
 
 
 def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_modules):

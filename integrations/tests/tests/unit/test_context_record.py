@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import tempfile
+import threading
 
 import pytest
 from utils.hooklog import hook_events
@@ -242,9 +244,23 @@ def test_a_target_is_handled_once_per_context_until_the_record_is_cleared(claude
     record = isolated_modules(claude, "_context_record")
     agent = record.context_name(AGENT)
     assert not record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
-    record.mark_target_answered(SESSION, record.MAIN, "search:send_batch")
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:send_batch") is True
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:send_batch") is False
     assert record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
     assert not record.was_target_answered(SESSION, record.MAIN, "overview")
     assert not record.was_target_answered(SESSION, agent, "search:send_batch")
     record.clear_record(SESSION, record.MAIN)
     assert not record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:send_batch") is True
+
+
+def test_only_one_of_several_simultaneous_claims_wins(claude, isolated_modules):
+    record = isolated_modules(claude, "_context_record")
+    start = threading.Barrier(4)
+
+    def claim(_):
+        start.wait()
+        return record.mark_target_answered(SESSION, record.MAIN, "search:send_batch")
+
+    with concurrent.futures.ThreadPoolExecutor(4) as executor:
+        assert sorted(executor.map(claim, range(4))) == [False, False, False, True]
