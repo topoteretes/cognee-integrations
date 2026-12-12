@@ -197,7 +197,11 @@ or `[::1]` on its port, so a web page that points its own name at your machine (
 rebinding) cannot read it. It uses the plugin's cached API key only to ask the server for
 its runs, and only the server that key was cached for: with `INSPECTOR_SERVER_URL` set
 to another server, or a cache that names no server, it sends no key and the page header
-says so. It never follows a redirect with the key.
+says so. It never follows a redirect with the key. The runs on the page are the current
+key's: when the cached key or the server changes, the key is removed, or the server
+answers 401, the runs fetched so far leave the page, with the sessions only they named,
+and an open page goes back to the newest rows. A timeout or a refused connection keeps
+them, so a short outage does not empty the page.
 
 Everything it shows goes through the plugin's own sanitizer (`_capture_policy.sanitize`,
 the one the plugin runs on what it logs and sends): `<private>` spans are removed, and

@@ -350,7 +350,20 @@ async function fetchPage(cursor) {
   return body;
 }
 
+// How many times the inspector dropped the server's runs because the API key or
+// the server changed (``runs_generation``; it carries nothing of the key). When it
+// changes, the cursors and the open rows may belong to runs that are gone.
+let generation = null;
+function runsChanged(body) {
+  const changed = generation !== null && body.runs_generation !== generation;
+  generation = body.runs_generation;
+  if (changed) open.clear();
+  return changed;
+}
+
 function show(body) {
+  // Off the live page, start again from the newest rows.
+  if (runsChanged(body) && pageNo) { newest(); return; }
   data = body;
   history.replaceState(null, "", pageNo ? "#page=" + pageNo : location.pathname + location.search);
   $("status").innerHTML = statusLine(data.health || {});
@@ -389,7 +402,9 @@ async function walkTo(target) {
 // Off the live page the rows stay put; the header still refreshes.
 async function header() {
   try {
-    Object.assign(data, await (await fetch("/api/status")).json());
+    const body = await (await fetch("/api/status")).json();
+    if (runsChanged(body)) { newest(); return; }
+    Object.assign(data, body);
     $("status").innerHTML = statusLine(data.health || {});
   } catch (error) {
     $("status").innerHTML = `<span class="bad">Inspector server not reachable.</span>`;

@@ -174,7 +174,7 @@ def test_server_log_keeps_the_lines_worth_a_row(inspector):
 
 
 def test_runs_are_rows_and_an_unreachable_server_is_reported(inspector, monkeypatch):
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert rows == [] and error  # no key file, nothing listening: said, not raised
 
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:9"}))
@@ -206,7 +206,7 @@ def test_runs_are_rows_and_an_unreachable_server_is_reported(inspector, monkeypa
         return Reply()
 
     monkeypatch.setattr(inspector, "_open_with_key", fake_open)
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert error == ""
     assert seen == [("http://127.0.0.1:9/api/v1/activity/pipeline-runs?limit=100&offset=0", "k")]
     assert rows[0]["title"] == "improve: succeeded (agent_sessions)"
@@ -219,17 +219,17 @@ def test_runs_are_rows_and_an_unreachable_server_is_reported(inspector, monkeypa
         json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:8765/"})
     )
     seen.clear()
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert rows == [] and seen == []
     assert error == "the cached API key is for http://127.0.0.1:8765, not for this server"
     # Cached for this server: sent as before.
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:9"}))
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert error == "" and len(rows) == 2 and seen[0][1] == "k"
     # A cache that does not say which server the key is for: not sent anywhere.
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k"}))
     seen.clear()
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert rows == [] and seen == []
     assert error == "the cached API key names no server, so it is not sent"
 
@@ -554,7 +554,7 @@ def test_an_enola_failure_shows_its_reason_and_duration(inspector, monkeypatch):
         },
     ]
     _serve_runs(inspector, monkeypatch, runs)
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert error == ""
     assert [row["enola_failed"] for row in rows] == [True] * 7 + [False]
     assert [row["enola_reason"] for row in rows] == [
@@ -1284,7 +1284,7 @@ def test_the_api_key_is_not_sent_past_a_redirect(inspector):
     try:
         inspector.SERVER = f"http://127.0.0.1:{redirecting.server_address[1]}"
         inspector.KEY_FILE.write_text(json.dumps({"api_key": "k-1", "base_url": inspector.SERVER}))
-        rows, error = inspector.server_runs()
+        rows, error = inspector.server_runs()[:2]
         assert rows == [] and "302" in error
         assert received == []
     finally:
@@ -1845,3 +1845,69 @@ def test_a_live_refresh_carries_one_page_of_300_rows(inspector):
     assert inspector.PAGE_ROWS == 300
     assert len(page["events"]) == 300 and page["page"]["older"]
     assert len(json.dumps(page)) < 3_000_000
+
+
+def test_runs_of_another_key_leave_the_page_with_their_sessions(inspector, monkeypatch):
+    """The runs on the page are the current key's. When the key or the server
+    changes, the key is removed, or the server answers 401, the runs kept so far
+    go, with the sessions only they named, and ``runs_generation`` counts up so
+    the page drops its cursors and open rows. A timeout keeps them: a short
+    outage does not empty the page. The count carries nothing of the key."""
+    import urllib.error
+
+    improve = {
+        "id": "run-a",
+        "operation_name": "improve",
+        "outcome": "succeeded",
+        "started_at": "2026-11-28T13:17:00",
+        "session_ids": [f"claude_{SESSION}"],
+    }
+    answers = {"key-a": [improve], "key-b": []}
+
+    class Reply:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    def fake_open(request, timeout=None):
+        answer = answers[request.get_header("X-api-key")]
+        if isinstance(answer, Exception):
+            raise answer
+        return Reply(answer)
+
+    def use_key(key):
+        inspector.KEY_FILE.write_text(json.dumps({"api_key": key, "base_url": inspector.SERVER}))
+
+    def page():
+        found = inspector.events(query={"src": ["run"]})
+        sessions = [session for session, _ts in found["sessions"]]
+        return _titles(found), sessions, found["runs_generation"], found["runs_error"]
+
+    monkeypatch.setattr(inspector, "_open_with_key", fake_open)
+    use_key("key-a")
+    assert page() == (["improve: succeeded"], [SESSION], 0, "")
+    answers["key-a"] = TimeoutError("timed out")
+    assert page() == (["improve: succeeded"], [SESSION], 0, "TimeoutError: timed out")
+    # Another user's key on the same server, whose first answer is empty.
+    use_key("key-b")
+    assert page() == ([], [], 1, "")
+    answers["key-a"] = [improve]
+    use_key("key-a")
+    assert page() == (["improve: succeeded"], [SESSION], 2, "")
+    inspector.KEY_FILE.unlink()
+    titles, sessions, generation, error = page()
+    assert (titles, sessions, generation) == ([], [], 3) and error
+    use_key("key-a")
+    assert page()[:3] == (["improve: succeeded"], [SESSION], 4)
+    answers["key-a"] = urllib.error.HTTPError("url", 401, "Unauthorized", {}, None)
+    for _refresh in range(2):  # counted once, not on every refresh
+        assert page() == ([], [], 5, "HTTPError: HTTP Error 401: Unauthorized")
+    assert "key-a" not in json.dumps(inspector.events())

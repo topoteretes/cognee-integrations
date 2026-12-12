@@ -54,6 +54,7 @@ hook runner writes to the hook event log, one per run.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import heapq
 import json
 import os
@@ -61,12 +62,14 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from operator import itemgetter
 from pathlib import Path
+from typing import NamedTuple
 
 HOME = Path.home()
 PLUGIN_DIR = HOME / ".cognee-plugin"
@@ -793,20 +796,39 @@ def _run_lessons(value) -> dict | None:
     }
 
 
-def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], str]:
+class Runs(NamedTuple):
+    """What one request for the server's runs brought."""
+
+    rows: list
+    # Why there are no rows, if there are none because of a failure.
+    error: str
+    # Whose runs these are: a digest of the server and the key that was sent,
+    # kept inside the inspector to notice when either changes. "" when no key
+    # was sent.
+    account: str
+    # The server answered 401: it does not accept the key.
+    refused: bool = False
+
+
+def _account(key: str) -> str:
+    return hashlib.sha256(f"{SERVER}\n{key}".encode()).hexdigest()
+
+
+def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> Runs:
     """One page of the server's runs, newest first, as rows; and an error, if any."""
     try:
         cache = json.loads(KEY_FILE.read_text())
         key = cache["api_key"]
     except Exception as error:
-        return [], _error_text(error)
+        return Runs([], _error_text(error), "")
     # The plugin caches the key with the server it is for: it is sent nowhere
     # else, and not at all when the cache does not say which server that is.
     cached_url = str(cache.get("base_url") or "").strip().rstrip("/")
     if not cached_url:
-        return [], "the cached API key names no server, so it is not sent"
+        return Runs([], "the cached API key names no server, so it is not sent", "")
     if cached_url != SERVER:
-        return [], f"the cached API key is for {cached_url}, not for this server"
+        return Runs([], f"the cached API key is for {cached_url}, not for this server", "")
+    account = _account(key)
     try:
         request = urllib.request.Request(
             f"{SERVER}/api/v1/activity/pipeline-runs?limit={limit}&offset={offset}",
@@ -814,8 +836,10 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
         )
         with _open_with_key(request, timeout=RUNS_TIMEOUT) as response:
             data = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        return Runs([], _error_text(error), account, refused=error.code == 401)
     except Exception as error:  # the page says the server could not be asked
-        return [], _error_text(error)
+        return Runs([], _error_text(error), account)
     rows = []
     for run in data if isinstance(data, list) else []:
         if not isinstance(run, dict):
@@ -889,7 +913,7 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
                 },
             }
         )
-    return rows, ""
+    return Runs(rows, "", account)
 
 
 def _stage_status(status: str) -> str:
@@ -933,6 +957,12 @@ class _Index:
         # whether it succeeded. Older runs are asked for only after it did.
         self.runs_error = ""
         self.newest_ok = False
+        # Whose runs ``runs`` holds (``Runs.account``; None before the first
+        # answer), and how many times runs were dropped because that changed.
+        # The page gets the count, never the account: when it changes, the page
+        # goes back to the newest rows and forgets its cursors and open rows.
+        self.runs_account: str | None = None
+        self.runs_generation = 0
         # The server's health, as the last check found it.
         self.health: dict = {"status": "checking"}
 
@@ -1289,21 +1319,48 @@ class _Index:
         # The runs may have come before the improve_fired events that started them.
         self._link_improves()
 
-    def store_newest(self, runs: list[dict], error: str, health: dict) -> None:
+    def store_newest(self, fetched: Runs, health: dict) -> None:
         """Keep what one round of asking the server brought: its newest runs (or
-        the error that kept them away) and its health."""
-        self.health, self.runs_error, self.newest_ok = health, error, not error
-        self._add_runs(runs)
-        self.runs_reached = max(self.runs_reached, len(runs))
-        if not error and len(runs) < RUNS_NEWEST:
+        the error that kept them away) and its health.
+
+        The runs kept so far go when they are no longer the current key's: the
+        key or the server changed, the key is gone, or the server answered 401.
+        A timeout or a refused connection keeps them, so a short outage does not
+        empty the page.
+        """
+        self._runs_for("" if fetched.refused else fetched.account)
+        self.health, self.runs_error = health, fetched.error
+        self.newest_ok = not fetched.error
+        self._add_runs(fetched.rows)
+        self.runs_reached = max(self.runs_reached, len(fetched.rows))
+        if not fetched.error and len(fetched.rows) < RUNS_NEWEST:
             self.runs_more = False
+
+    def _runs_for(self, account: str) -> None:
+        """Drop the runs, and how far down the server's list they reached, when
+        they were fetched for another account."""
+        if account == self.runs_account:
+            return
+        if self.runs_account is not None:
+            self.runs_generation += 1
+        self.runs_account = account
+        self.runs, self.runs_reached, self.runs_more = {}, 0, True
 
     def _add_runs(self, rows: list[dict]) -> None:
         for row in rows:
             self.runs[row["order"][3][1]] = row
-            self._seen(row["session"], row["ts"])
         self._nest_runs()
         self._link_improves()
+
+    def recent_sessions(self) -> list[tuple[str, str]]:
+        """The 40 sessions seen last, with when: in the logs, and in the runs of
+        the current key. A dropped run takes its sessions with it."""
+        seen = dict(self.sessions)
+        for run in self.runs.values():
+            session = run["session"]
+            if session and run["ts"] > seen.get(session, ""):
+                seen[session] = run["ts"]
+        return sorted(seen.items(), key=lambda item: item[1], reverse=True)[:40]
 
     def _nest_runs(self) -> None:
         """Show each run started inside another one as a stage of the outermost
@@ -1357,9 +1414,12 @@ class _Index:
             return False
         # Runs added at the top since shift the list down: overlap a little.
         offset = max(0, self.runs_reached - min(10, RUNS_PAGE // 2))
-        rows, error = server_runs(offset, RUNS_PAGE)
-        if error:
+        fetched = server_runs(offset, RUNS_PAGE)
+        # Fetched with another key than the runs kept: the next round of
+        # poll_server() drops those, and these are not added to them.
+        if fetched.error or fetched.account != self.runs_account:
             return False
+        rows = fetched.rows
         before = len(self.runs)
         self._add_runs(rows)
         self.runs_reached = offset + len(rows)
@@ -1584,9 +1644,9 @@ def poll_server() -> None:
     what they brought.
     """
     health = server_health()
-    runs, error = server_runs(0, RUNS_NEWEST)
+    fetched = server_runs(0, RUNS_NEWEST)
     with _INDEX.lock:
-        _INDEX.store_newest(runs, error, health)
+        _INDEX.store_newest(fetched, health)
 
 
 class _Poller:
@@ -1645,8 +1705,10 @@ _POLLER = _Poller()
 
 def _header() -> dict:
     """The page header: the server, its health, the error that kept its runs
-    away (if any) and the capture backlog."""
-    return _mask(
+    away (if any) and the capture backlog. ``runs_generation`` counts the times
+    the runs were dropped for another key or server (it carries nothing of the
+    key): when it changes, the page goes back to the newest rows."""
+    header = _mask(
         {
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
             "server": SERVER,
@@ -1655,6 +1717,8 @@ def _header() -> dict:
             "backlog": capture_backlog(),
         }
     )
+    header["runs_generation"] = _INDEX.runs_generation
+    return header
 
 
 def status() -> dict:
@@ -1674,7 +1738,7 @@ def events(before=None, query: dict | None = None) -> dict:
     with _INDEX.lock:
         _INDEX.refresh()
         rows, cursors = _INDEX.page(before, f)
-        sessions = sorted(_INDEX.sessions.items(), key=lambda item: item[1], reverse=True)[:40]
+        sessions = _INDEX.recent_sessions()
         hooks = sorted(_INDEX.hooks)
     payload = _header()
     payload.update(
