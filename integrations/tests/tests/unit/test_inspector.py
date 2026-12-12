@@ -1773,3 +1773,51 @@ def test_a_malformed_record_costs_its_own_row_not_every_request(inspector, tmp_p
     )
     module = _load(monkeypatch, tmp_path, "cognee_inspector_bad_bridge")
     assert module.capture_backlog()["pending"] == 1
+
+
+def test_a_server_that_does_not_answer_does_not_hold_up_the_page(inspector, monkeypatch):
+    """The server's newest runs and its health are fetched in a thread of their
+    own, and a page answers from what that thread last brought. A server that
+    accepts connections and does not answer used to hold every page for about
+    19 s: 8 s for its newest runs, 8 more for older ones, 3 for its health. Once
+    the newest runs failed, no older ones are asked for."""
+    import threading
+    import time
+
+    answer = threading.Event()
+    asked = []
+
+    def hung_runs(request, timeout=None):
+        asked.append(request.full_url)
+        answer.wait(10)
+        raise TimeoutError("timed out")
+
+    def hung_health():
+        answer.wait(10)
+        return {"status": "unreachable", "error": "TimeoutError"}
+
+    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
+    monkeypatch.setattr(inspector, "_open_with_key", hung_runs)
+    monkeypatch.setattr(inspector, "server_health", hung_health)
+    inspector.HOOK_LOG.write_text(_hook("prompt_stored", {}) + "\n")
+    inspector._POLLER.start()
+    try:
+        started = time.monotonic()
+        for _refresh in range(3):
+            page = inspector.events()
+            assert _titles(page) == ["prompt_stored"]
+            assert page["health"] == {"status": "checking"}
+        # Answered while the server still had not.
+        assert not answer.is_set() and time.monotonic() - started < 5
+        answer.set()
+        deadline = time.monotonic() + 10
+        while not inspector.status()["runs_error"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        page = inspector.events()
+        assert page["runs_error"] == "TimeoutError: timed out"
+        assert page["health"]["status"] == "unreachable"
+        assert _titles(page) == ["prompt_stored"]
+    finally:
+        answer.set()
+        inspector._POLLER.stop()
+    assert asked and all("offset=0" in url for url in asked)

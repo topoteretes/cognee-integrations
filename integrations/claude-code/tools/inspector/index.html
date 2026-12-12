@@ -313,10 +313,12 @@ function filterQuery() {
   return p;
 }
 
+// The server is asked in the background: right after the inspector starts, its
+// health is still being checked ("checking"), which is not a failure.
 function statusLine(h) {
-  const ok = h.status === "ready";
+  const ok = h.status === "ready", waiting = h.status === "checking";
   const caps = (h.capabilities || []).includes("coding_distillation_v1") ? "coding mode on" : "coding mode not reported";
-  return `Server <b>${esc(data.server)}</b>: <b class="${ok ? "" : "bad"}">${esc(h.status || "?")}</b>` +
+  return `Server <b>${esc(data.server)}</b>: <b class="${ok || waiting ? "" : "bad"}">${esc(h.status || "?")}</b>` +
     (ok ? ` · ${esc(h.version || "")} · ${caps}` : "") +
     (data.runs_error ? ` · <span class="bad">runs not loaded: ${esc(data.runs_error)}</span>` : "") +
     backlogOf(data.backlog) + ` · updated ${new Date().toLocaleTimeString([], { hour12: false })}`;

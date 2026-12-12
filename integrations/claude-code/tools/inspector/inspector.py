@@ -26,6 +26,10 @@ a time: "Older" asks for the rows just older than the last one shown (a cursor
 on that row, ``before``), so rows arriving meanwhile do not shift the pages.
 Its filters are applied here, so a page holds 1500 rows that match.
 
+The server's newest runs and its health are fetched by a thread of their own
+while a page is open (``_Poller``); a page answers from what it last brought,
+so a server that does not answer does not hold up the rows from the logs.
+
 An event that names lessons by id (the lists a session start and a prompt are
 given) is shown with their text, read from the plugin's lesson cache.
 
@@ -123,6 +127,12 @@ TEXT_CHECKS = 50_000
 RUNS_NEWEST = 100
 RUNS_PAGE = 500
 RUN_FETCHES = 20
+# How long the server gets to answer a request for runs, and its health check.
+RUNS_TIMEOUT = 8
+HEALTH_TIMEOUT = 3
+# The newest runs and the health are fetched in a thread of their own, at most
+# once in this many seconds, and only while a page asks for them.
+POLL_GAP = 2.0
 # A pid names one process only for a while: pids are reused. Events of one pid
 # more than this many seconds apart are not taken as the same process.
 PID_GAP = 900
@@ -802,7 +812,7 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
             f"{SERVER}/api/v1/activity/pipeline-runs?limit={limit}&offset={offset}",
             headers={"X-Api-Key": key},
         )
-        with _open_with_key(request, timeout=8) as response:
+        with _open_with_key(request, timeout=RUNS_TIMEOUT) as response:
             data = json.loads(response.read())
     except Exception as error:  # the page says the server could not be asked
         return [], _error_text(error)
@@ -919,7 +929,12 @@ class _Index:
         # How far down the server's run list (newest first) has been fetched.
         self.runs_reached = 0
         self.runs_more = True
+        # What the last request for the newest runs brought: its error, and
+        # whether it succeeded. Older runs are asked for only after it did.
         self.runs_error = ""
+        self.newest_ok = False
+        # The server's health, as the last check found it.
+        self.health: dict = {"status": "checking"}
 
     # -- reading -------------------------------------------------------------
 
@@ -1262,7 +1277,7 @@ class _Index:
         )
 
     def refresh(self) -> None:
-        """Read what the logs gained, and the server's newest runs."""
+        """Read what the logs gained. The server's runs come from ``poll_server()``."""
         if not self.plugin.consistent():
             self._clear_hooks()
         self.plugin.poll()
@@ -1271,10 +1286,16 @@ class _Index:
         self.server.poll()
         for rows in (self.hook_rows, self.plugin_rows, self.server_rows):
             rows.sort(key=_order)
-        runs, self.runs_error = server_runs(0, RUNS_NEWEST)
+        # The runs may have come before the improve_fired events that started them.
+        self._link_improves()
+
+    def store_newest(self, runs: list[dict], error: str, health: dict) -> None:
+        """Keep what one round of asking the server brought: its newest runs (or
+        the error that kept them away) and its health."""
+        self.health, self.runs_error, self.newest_ok = health, error, not error
         self._add_runs(runs)
         self.runs_reached = max(self.runs_reached, len(runs))
-        if not self.runs_error and len(runs) < RUNS_NEWEST:
+        if not error and len(runs) < RUNS_NEWEST:
             self.runs_more = False
 
     def _add_runs(self, rows: list[dict]) -> None:
@@ -1327,8 +1348,12 @@ class _Index:
                 ]
 
     def _older_runs(self) -> bool:
-        """Fetch the next page of older runs; False when there are none (or no server)."""
-        if not self.runs_more:
+        """Fetch the next page of older runs; False when there are none (or no server).
+
+        Nothing is asked while the last request for the newest runs failed: a
+        server that did not answer that one would hold this request as long.
+        """
+        if not self.runs_more or not self.newest_ok:
             return False
         # Runs added at the top since shift the list down: overlap a little.
         offset = max(0, self.runs_reached - min(10, RUNS_PAGE // 2))
@@ -1493,7 +1518,7 @@ def _cursor(text: str):
 
 def server_health() -> dict:
     try:
-        with urllib.request.urlopen(f"{SERVER}/health", timeout=3) as response:
+        with urllib.request.urlopen(f"{SERVER}/health", timeout=HEALTH_TIMEOUT) as response:
             return json.loads(response.read())
     except Exception as error:
         return {"status": "unreachable", "error": f"{type(error).__name__}"}
@@ -1552,17 +1577,90 @@ def capture_backlog() -> dict | None:
     return {"pending": pending, "oldest_age_seconds": oldest}
 
 
-def status() -> dict:
-    """The page header: the server, its health and the capture backlog."""
+def poll_server() -> None:
+    """Ask the server for its health and its newest runs, and keep the answers.
+
+    The requests are sent without the index lock: the lock is held only to keep
+    what they brought.
+    """
+    health = server_health()
+    runs, error = server_runs(0, RUNS_NEWEST)
+    with _INDEX.lock:
+        _INDEX.store_newest(runs, error, health)
+
+
+class _Poller:
+    """Runs ``poll_server()`` in a thread of its own while pages ask for data.
+
+    A page answers from what the last round brought, so a server that accepts
+    connections and does not answer (busy with a long cognify or enola run)
+    does not hold up the rows that come from local logs. Each page request
+    wakes the thread; it asks the server at most once every ``POLL_GAP``
+    seconds, and not at all while no page is open. What a round brings shows
+    on the next refresh.
+
+    Without the thread (a test, or a script that imports this module) a page
+    request asks the server itself before it answers.
+    """
+
+    def __init__(self):
+        self.thread: threading.Thread | None = None
+        self.wanted = threading.Event()
+        self.stopped = threading.Event()
+
+    def start(self) -> None:
+        self.stopped.clear()
+        self.thread = threading.Thread(target=self._loop, name="inspector-poller", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        self.wanted.set()
+        if self.thread is not None:
+            self.thread.join(timeout=RUNS_TIMEOUT + HEALTH_TIMEOUT)
+        self.thread = None
+
+    def ask(self) -> None:
+        """A page wants the server's data: wake the thread, or ask now without one."""
+        if self.thread is None:
+            poll_server()
+        else:
+            self.wanted.set()
+
+    def _loop(self) -> None:
+        while not self.stopped.is_set():
+            self.wanted.wait()
+            if self.stopped.is_set():
+                return
+            self.wanted.clear()
+            try:
+                poll_server()
+            except Exception:
+                pass  # the next round tries again; server_runs reports its own errors
+            self.stopped.wait(POLL_GAP)
+
+
+_POLLER = _Poller()
+
+
+def _header() -> dict:
+    """The page header: the server, its health, the error that kept its runs
+    away (if any) and the capture backlog."""
     return _mask(
         {
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
             "server": SERVER,
-            "health": server_health(),
+            "health": _INDEX.health,
             "runs_error": _INDEX.runs_error,
             "backlog": capture_backlog(),
         }
     )
+
+
+def status() -> dict:
+    """The page header, for a page that keeps its rows (off the live page)."""
+    _POLLER.ask()
+    return _header()
 
 
 def events(before=None, query: dict | None = None) -> dict:
@@ -1572,12 +1670,13 @@ def events(before=None, query: dict | None = None) -> dict:
     than a row's order (the ``older`` cursor of the page above).
     """
     f = filters(query or {})
+    _POLLER.ask()
     with _INDEX.lock:
         _INDEX.refresh()
         rows, cursors = _INDEX.page(before, f)
         sessions = sorted(_INDEX.sessions.items(), key=lambda item: item[1], reverse=True)[:40]
         hooks = sorted(_INDEX.hooks)
-    payload = status()
+    payload = _header()
     payload.update(
         {
             "events": rows,
@@ -1661,6 +1760,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     check_redact_patterns()
+    _POLLER.start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Cognee inspector: http://127.0.0.1:{PORT}  (server {SERVER})", file=sys.stderr)
     server.serve_forever()

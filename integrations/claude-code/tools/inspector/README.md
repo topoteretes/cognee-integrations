@@ -114,8 +114,14 @@ reload presses it that many times again, from the newest rows at that moment.
   `<private>` span cannot be found by typing it. To keep a request quick it reads at
   most 50,000 rows; when it stops there, the page says how far back it looked, and
   "Older" searches on from there.
-- **Server runs** are asked for newest first: the newest 100 on every refresh, and older
-  ones only when a page reaches back past them.
+- **Server runs** are asked for newest first. A thread of the inspector's own asks for
+  the newest 100 and checks the server's health while a page is open, at most every
+  2 seconds, and a page answers from what it last brought: a server that accepts
+  connections but does not answer (busy with a long cognify or enola run) does not
+  hold up the rows from the logs, and the header shows its error a refresh or two
+  later. Right after the inspector starts, the header says the server is
+  "checking". Older runs are asked for only when a page reaches back past them, and
+  not while the request for the newest ones fails.
 
 ## Hook runs
 
