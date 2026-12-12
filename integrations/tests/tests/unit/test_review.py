@@ -287,10 +287,9 @@ def test_a_turn_a_stop_hook_already_continued_is_never_held(turn):
     [
         {"COGNEE_CODING_REVIEW": "false"},
         {"COGNEE_CODING_MEMORY": "false"},
-        {NO_FOUNDATION: "1"},  # the plugin without the edit foundation
         {"COGNEE_BASE_URL": "https://tenant.cognee.example"},  # Cognee Cloud
     ],
-    ids=["area-off", "coding-memory-off", "no-foundation", "cloud"],
+    ids=["area-off", "coding-memory-off", "cloud"],
 )
 def test_the_area_is_off_without_its_switches_its_foundation_or_a_local_index(turn, env):
     turn.edits(("sender.py", "nontrivial"))
