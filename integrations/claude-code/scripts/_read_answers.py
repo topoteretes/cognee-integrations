@@ -36,6 +36,8 @@ from _read_gate import Refusal
 #: Uses of a name listed in a search answer. enola 0.5.4 gives at most 20 in explore.
 #: The total includes uses that explore leaves out.
 MAX_USES = 50
+#: enola 0.5.4 exploreSymbol returns up to 10 symbols for a name, shortest qualified names first.
+EXPLORE_SYMBOL_LIMIT = 10
 #: About how long a file's map may be, in characters.
 MAX_ANSWER_CHARS = 6000
 
@@ -221,9 +223,11 @@ def _locate_uses(ask, used_by: tuple, checkout: str) -> list:
 
 
 def answer_name_search(ask, name: str, program: str, checkout: str):
-    """The definition of ``name`` and its uses, when enola knows it in exactly one place."""
+    """The definition and uses when explore gives a complete answer with one exact match."""
     answer = ask("explore", {"focus": name})
     if not answer.available or answer.is_error:
+        return None
+    if len(_BLOCK.findall(answer.text)) >= EXPLORE_SYMBOL_LIMIT:
         return None
     definitions = parse_definitions(answer.text, name)
     if len(definitions) != 1:

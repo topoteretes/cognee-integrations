@@ -268,6 +268,23 @@ def test_a_name_with_more_users_than_enola_lists_has_the_count_of_the_rest(answe
     assert found.more_users == 0
 
 
+def test_a_name_enola_may_have_cut_off_is_not_answered(answers, tmp_path):
+    enola = importlib.import_module("_enola")
+    symbols = ["app/queue.run", *(f"app/queue.run_helper_{index}" for index in range(9))]
+    calls = []
+
+    def ask(tool, arguments):
+        calls.append(tool)
+        return enola.EnolaAnswer(True, False, _explore_text(symbols))
+
+    assert answers.answer_name_search(ask, "run", "grep", str(tmp_path)) is None
+    assert calls == ["explore"]
+
+    symbols.pop()
+    answer = answers.answer_name_search(ask, "run", "grep", str(tmp_path))
+    assert "`run` is defined in" in answer.reason
+
+
 def test_a_name_defined_twice_is_two_definitions(answers, recorded):
     found = answers.parse_definitions(recorded["explore:run"]["text"], "run")
     assert [(d.file, d.line) for d in found] == [("app/queue.py", 39), ("app/worker.py", 17)]
