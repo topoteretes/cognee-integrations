@@ -636,6 +636,32 @@ def test_an_index_older_than_the_code_answers_nothing(session, indexed, repo, cl
     assert len(refreshes) == 3
 
 
+def test_a_staged_or_restored_file_makes_the_index_older(session, indexed, repo, claude, temp_home):
+    session.service_url = indexed.url
+    old = time.time() - 3600
+    git_index = repo / ".git" / "index"
+    os.utime(git_index, (old, old))
+    os.utime(repo / ".git" / "logs" / "HEAD", (old, old))
+    answers = dict(indexed._enola_answers)
+    indexed.set_enola_answers({**answers, "snapshot_receipt": _receipt(time.time() - 5)})
+    assert _refused(_search(session, "grep -rn send_batch .", indexed.url))
+
+    def pass_reasons():
+        return [d["reason"] for d in _gate_events(claude, temp_home, "passed")]
+
+    source = repo / "queue.py"
+    source.write_text("def staged(): pass\n", encoding="utf-8")
+    subprocess.run(["git", "add", "queue.py"], cwd=repo, check=True)
+    assert not _refused(_search(session, "grep -rn send_batch .", indexed.url, agent=AGENT))
+    assert pass_reasons().count("stale_index") == 1
+
+    os.utime(git_index, (old, old))
+    source.write_text("def unstaged(): pass\n", encoding="utf-8")
+    subprocess.run(["git", "restore", "queue.py"], cwd=repo, check=True)
+    assert not _refused(_search(session, "grep -rn send_batch .", indexed.url, agent="b" * 17))
+    assert pass_reasons().count("stale_index") == 2
+
+
 def test_a_deleted_file_does_not_switch_the_index_off(session, indexed, repo, claude, temp_home):
     # git lists a file deleted and not committed as modified, and it cannot be dated:
     # the folder it was in can. A deletion older than the index changes nothing.

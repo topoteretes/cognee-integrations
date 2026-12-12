@@ -272,8 +272,11 @@ def parse_snapshot_time(text: str) -> float:
     return float(calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ")))
 
 
-def _find_log_of_moves(checkout: str) -> str:
-    """git's log of the checkout's moves (a commit, a branch switch, a pull): ``logs/HEAD``.
+def _find_git_index_file(checkout: str) -> str:
+    """The path of git's own index file.
+
+    Git rewrites it on add, restore, commit, checkout, stash, reset and when
+    git status refreshes it.
 
     Found without starting git, which on some machines takes a good part of the
     hook's limit: in ``.git``, or for a worktree in the folder its ``.git`` file names.
@@ -285,17 +288,17 @@ def _find_log_of_moves(checkout: str) -> str:
         if not named.startswith("gitdir:"):
             raise OSError("not a git checkout")
         git_dir = os.path.join(checkout, named[len("gitdir:") :].strip())
-    return os.path.join(git_dir, "logs", "HEAD")
+    return os.path.join(git_dir, "index")
 
 
 def _list_changed_files(checkout: str, seconds: float) -> list:
     """What may differ from an index of ``checkout``: files git sees as changed, deleted
-    or new, and git's own log of the checkout's moves."""
+    or new, and the path of git's own index file."""
     listed = run_git(
         checkout, seconds, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
     ).split("\0")
     changed = [os.path.join(checkout, name) for name in listed if name]
-    return [*changed, _find_log_of_moves(checkout)]
+    return [*changed, _find_git_index_file(checkout)]
 
 
 def _read_change_time(path: str) -> int:

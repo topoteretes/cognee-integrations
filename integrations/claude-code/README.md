@@ -1049,7 +1049,8 @@ the code it was built from. A name it knows in several places or not at all, a s
 narrowed to a folder, and an answer that takes more than 2 seconds let the call through.
 After a late answer, index queries for the same checkout pause for 60 seconds.
 So does an index older than the code: the plugin asks enola when it built its index and
-compares that with the file, or with what git sees as changed, deleted, new or moved.
+compares that with the file, or with what git sees as changed, deleted or new, or when
+git's index file changed (a commit, a branch switch, a pull, `git add`, `git restore`).
 It then asks for a new index, so the first read after an edit goes through and the
 ones after it are answered again. Session start asks the server to load the checkout.
 

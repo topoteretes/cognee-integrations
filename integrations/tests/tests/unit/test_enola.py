@@ -148,20 +148,20 @@ def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
     mock_server.assert_called("POST", REFRESH, checkout=CHECKOUT)
 
 
-def test_the_log_of_moves_is_found_without_git_also_in_a_worktree(enola, tmp_path):
+def test_the_git_index_file_is_found_without_git_also_in_a_worktree(enola, tmp_path):
     # git is not started for it: on a slow machine each start takes part of the limit.
     main = tmp_path / "app"
     (main / ".git" / "worktrees" / "fix").mkdir(parents=True)
-    assert enola._find_log_of_moves(str(main)) == str(main / ".git" / "logs" / "HEAD")
+    assert enola._find_git_index_file(str(main)) == str(main / ".git" / "index")
     # A worktree's .git is a file that names its folder in the main checkout.
     worktree = tmp_path / "app-fix"
     worktree.mkdir()
     named = main / ".git" / "worktrees" / "fix"
     (worktree / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
-    assert enola._find_log_of_moves(str(worktree)) == str(named / "logs" / "HEAD")
+    assert enola._find_git_index_file(str(worktree)) == str(named / "index")
     (worktree / ".git").write_text("something else", encoding="utf-8")
     with pytest.raises(OSError):
-        enola._find_log_of_moves(str(worktree))
+        enola._find_git_index_file(str(worktree))
 
 
 def test_the_receipt_dates_the_index(enola, recorded):
