@@ -369,8 +369,8 @@ def _classify_tree_command(words: list, cwd: str):
         index += 1
         if word == "-I":
             index += 1
-        elif word in ("-L", "-P", "--prune", "-o") or word.startswith("--"):
-            return None  # a depth limit or a name filter: not a listing of every file
+        elif word.startswith("--") or (word.startswith("-") and set(word[1:]) & set("dLPo")):
+            return None  # a filter or a write cannot be replaced with a listing of every file
         elif not word.startswith("-"):
             paths.append(word)
     return _build_layout(paths, cwd) if len(paths) <= 1 else None
@@ -383,7 +383,9 @@ def _classify_find_command(words: list, cwd: str):
         index += 1
     while index < len(words):
         word = words[index]
-        if word in ("-type", "-mindepth") and index + 1 < len(words):
+        if word == "-type" and words[index + 1 : index + 2] == ["f"]:
+            index += 2
+        elif word == "-mindepth" and index + 1 < len(words):
             index += 2
         elif word in ("-not", "!") and words[index + 1 : index + 2] == ["-path"]:
             index += 3
@@ -405,10 +407,16 @@ def _classify_git_command(words: list, cwd: str):
     if not words or words[0] not in ("log", "blame"):
         return None
     kind, rest = words[0], words[1:]
+    if any(word.startswith("--output") for word in rest):
+        return None  # the command writes a file
     if "--" in rest:
         named = rest[rest.index("--") + 1 :]
     elif kind == "blame":
-        named = [word for word in rest if not word.startswith("-")][-1:]
+        named = [
+            word
+            for position, word in enumerate(rest)
+            if not word.startswith("-") and rest[position - 1 : position] != ["-L"]
+        ][-1:]
     else:
         named = []  # without ``--`` a word after ``git log`` can be a branch
     if len(named) > 1 or (kind == "blame" and not named):

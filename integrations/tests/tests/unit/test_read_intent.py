@@ -110,6 +110,8 @@ def test_git_log_and_blame_are_history(intent, cwd):
     queue = os.path.join(cwd, "queue.py")
     assert _bash(intent, "git log --oneline -5 -- queue.py", cwd) == intent.GitHistory("log", queue)
     assert _bash(intent, "git blame -L 10,20 queue.py", cwd) == intent.GitHistory("blame", queue)
+    assert _bash(intent, "git blame queue.py -L 10,20", cwd) == intent.GitHistory("blame", queue)
+    assert _bash(intent, "git blame -L10,20 queue.py", cwd) == intent.GitHistory("blame", queue)
     # Without ``--`` the word can be a branch, so no path is claimed.
     assert _bash(intent, "git log main", cwd) == intent.GitHistory("log", "")
 
@@ -164,10 +166,16 @@ def test_git_log_and_blame_are_history(intent, cwd):
         "find . -type f -delete",
         "find . -name '*.py' -exec rm {} +",
         "find . -type f | xargs rm",
+        "git log --output=out.txt -- a.py",
+        "git log --output out.txt -- a.py",
         # a filter on names is a search for files, not a layout
         "find . -name '*.py'",
         "tree -P '*.py'",
-        # a look at the top level is not a listing of every file
+        # a listing of folders or the top level does not list every file
+        "find . -type d",
+        "tree -d",
+        "tree -ad",
+        "tree -dL 2",
         "find . -maxdepth 1",
         "find . -maxdepth 2 -type d",
         "tree -L 1",

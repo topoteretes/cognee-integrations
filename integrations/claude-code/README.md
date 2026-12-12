@@ -1015,7 +1015,10 @@ text or a file, Claude also gets up to three passages memory holds about it, und
 (`COGNEE_HOOK_SERVER_WAIT`); a late answer adds nothing, and the first one in a session
 shows one line. Memory lookups pause for 60 seconds. Nothing is added, and nothing is shown, when memory holds nothing. A
 search that only counts or lists files (`-c`, `-l`), or that is one step of a longer
-command, is left alone.
+command, is left alone. A Bash line is recognised only when it is one command in the
+plain forms above. A pipe, `;`, `&&`, a redirection such as `2>&1` or `> file`, a `cd` or a
+`VAR=value` before the command, `git -C`, and options such as `rg -l`, `rg -C` and `grep -A`
+make the line go through unchanged.
 
 **Answers from the code index.** With a local Cognee server that has enola, the code
 analyser, three reads get the index's answer in place of the call, once each per context:
@@ -1028,7 +1031,8 @@ analyser, three reads get the index's answer in place of the call, once each per
   the repository's modules and the scripts it declares in `pyproject.toml` or
   `package.json`. `Cognee · sent the repository overview instead of ls -R: 1 entry
   point, 12 modules`. A listing with a depth limit (`find -maxdepth 1`, `tree -L 1`) is a
-  look at the top level and goes through.
+  look at the top level and goes through. So does a listing of folders only
+  (`find -type d`, `tree -d`).
 - The first full read of a file of 32 KB or more: its classes and functions with the
   line each starts at, in about 6 KB. `Cognee · sent the map of uploader.py instead of
   the full file (48 KB, 31 classes and functions)`.
