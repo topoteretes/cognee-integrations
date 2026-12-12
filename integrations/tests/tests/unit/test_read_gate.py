@@ -595,6 +595,32 @@ def test_a_late_answer_pauses_the_memory_for_a_minute(
     assert given.line == 'Cognee · added 2 notes from memory about "send_batch"'
 
 
+def test_a_search_whose_limit_is_used_up_does_not_ask_memory_or_pause_it(
+    claude, isolated_modules, monkeypatch, repo, temp_home
+):
+    # The code index used the whole limit before memory's turn. Memory was never asked,
+    # so it is not slow: no pause, no late line, and the search goes through.
+    gate = isolated_modules(claude, "_read_gate")
+    common = importlib.import_module("_plugin_common")
+    server_wait = importlib.import_module("_server_wait")
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
+    monkeypatch.setattr(server_wait, "start_deadline", lambda: time.monotonic() - 1)
+    calls = []
+    monkeypatch.setattr(common, "recall_via_http", lambda query, **kwargs: calls.append(query))
+    payload = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "rg send_batch"},
+    }
+    assert gate.choose_read_response(payload) is None
+    assert calls == []
+    assert not server_wait.is_marker_recent("memory", 60)
+    assert _gate_events(claude, temp_home, "late") == []
+    assert [e["reason"] for e in _gate_events(claude, temp_home, "skipped")] == ["no_time_left"]
+
+
 def test_a_server_that_cannot_be_reached_costs_the_search_nothing(
     session, claude, closed_port_url, mock_server, temp_home
 ):
@@ -1123,11 +1149,13 @@ def test_when_the_index_does_not_answer_in_time_the_search_goes_through(
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     gate = isolated_modules(claude, "_read_gate")
     common = importlib.import_module("_plugin_common")
-    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    # A limit with room for the hook's own git calls: a request with almost nothing left
+    # is not sent, and only the code index's answer below is later than the limit.
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.5")
     monkeypatch.setenv("COGNEE_BASE_URL", "http://127.0.0.1:8011")
 
     def slow(path, payload=None, **kwargs):
-        time.sleep(0.5)
+        time.sleep(1.5)
         return {"available": True, "is_error": False, "text": "late"}
 
     monkeypatch.setattr(common, "_json_http_request", slow)
@@ -1140,7 +1168,7 @@ def test_when_the_index_does_not_answer_in_time_the_search_goes_through(
     }
     late = gate.choose_read_response(payload)
     assert late == gate.ContextAddition(
-        line="Cognee · the code index did not answer in 0.05 s; this search went through unchanged"
+        line="Cognee · the code index did not answer in 0.5 s; this search went through unchanged"
     )
     assert "hookSpecificOutput" not in gate.build_hook_output(late)
     assert _gate_events(claude, temp_home, "refused") == []

@@ -134,11 +134,23 @@ def read_within_limit(
 
     A hook that asks several questions shares one limit among them and passes what is
     left as ``seconds``. The line names the whole limit either way. A late answer
-    pauses later requests with the same nonempty ``slow_key`` for a minute.
+    pauses later requests with the same nonempty ``slow_key`` for a minute. A request
+    with less than ``MIN_REQUEST_SECONDS`` left is not sent: it comes back as an empty
+    ``late`` answer, without a pause or a line, because the server was never asked.
     """
     if slow_key and is_marker_recent(slow_key, SLOW_SECONDS):
         return Answer(late=True)
     limit = wait_seconds() if seconds is None else seconds
+    if limit < MIN_REQUEST_SECONDS:
+        _log(
+            "skipped",
+            reason="no_time_left",
+            what=waited_for,
+            limit_s=limit,
+            prompt_id=prompt_id,
+            **({"agent_id": agent_id} if agent_id else {}),
+        )
+        return Answer(late=True)
     started = time.monotonic()
 
     def run():

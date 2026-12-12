@@ -146,7 +146,7 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *a
     state = _read_index_age_state(client, rule.file)
     if state == "stale":
         left = _server_wait.seconds_left(call.deadline)
-        if left > 0:
+        if left >= _server_wait.MIN_REQUEST_SECONDS:
             _enola.request_enola_refresh(client.checkout, seconds=left)
         log_read_event("passed", reason="stale_index", tool=call.tool, target=rule.target)
     elif state == "age_unknown":

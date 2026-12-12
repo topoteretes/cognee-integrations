@@ -29,6 +29,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_turn_lines:failed` | `turn.failed` |
 | `turn-summary:failed` | `turn.summary_failed` |
 | `_server_wait:late` | `server.late` |
+| `_server_wait:skipped` | `server.skipped` |
 | `_read_gate:refused` | `read.refused` |
 | `_read_gate:passed` | `read.passed` |
 | `_read_gate:failed` | `read.failed` |
@@ -517,6 +518,13 @@ that the request itself raises goes to the caller. After a late answer, queries 
 same checkout or memory lookups pause for 60 s. Skipped calls produce no `server.late`
 event. A skipped memory lookup records `read.passed` with `reason: late`.
 
+`server.skipped`: a hook did not ask the server because less than 0.05 s of its limit was
+left (other questions of the same hook had used it up). Its `detail`: `reason`
+(`no_time_left`), `what` (who would have been asked), `limit_s` (the time that was left),
+`prompt_id`, and `agent_id` inside a subagent. This is not a late answer: nothing is
+paused, no line is shown to the user, and the tool call goes through unchanged. A memory
+lookup that is skipped this way also records `read.passed` with `reason: late`.
+
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
 be read or written (the line was shown anyway), or the Stop hook failed.
@@ -545,7 +553,8 @@ a read.
 - `memory`: a search, `git log` or `git blame` was looked up in memory, with
   `memory_hits`, the number of things added for Claude (0 when memory held nothing);
 - `late`: memory did not answer within the limit (see `server.late`), or the hook
-  skipped recall during the 60 s pause after a timeout or HTTP error;
+  skipped recall during the 60 s pause after a timeout or HTTP error, or because none
+  of the limit was left to ask (see `server.skipped`);
 - `server_down`, `no_dataset`: memory was not asked;
 - `recall_failed`: the call went through after an HTTP error other than 404, a refused
   connection, or a project routing error (with `error`). After an HTTP error, recall
