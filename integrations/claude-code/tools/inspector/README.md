@@ -66,7 +66,9 @@ server ran nothing.
 
 An improve run lists the runs it started as its stages (its memify runs, and the runs
 those started), with their status and duration; they are not rows of their own. A run
-whose parent is not among the runs fetched stays a row.
+whose parent is not among the runs fetched stays a row. When a stage failed, the run
+carries a "stage failed" badge that names it, and "Errors only" keeps the run, which
+still shows its own status: a successful improve can hold a failed search.
 
 An improve run that distilled in coding mode also says how many lessons it stored and
 how many it rejected (the lesson writer's own rejections, such as `already_known` or

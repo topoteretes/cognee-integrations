@@ -520,6 +520,12 @@ def test_an_improve_lists_the_runs_it_started_as_its_stages(inspector, monkeypat
         {"stage": "search", "status": "errored", "duration_ms": 250, "error": "SearchError"},
     ]
     assert rows[1]["stages"] is None
+    # The search failed inside a successful improve: "Errors only" keeps the
+    # improve, which names the stage and keeps its own level.
+    assert (rows[0]["stage_failed"], rows[0]["level"]) == ("search", "info")
+    assert rows[1]["stage_failed"] == ""
+    errors = inspector.events(query={"src": ["run"], "errors": ["1"]})["events"]
+    assert [row["title"] for row in errors] == ["improve: succeeded"]
 
 
 def test_an_enola_failure_shows_its_reason_and_duration(inspector, monkeypatch):

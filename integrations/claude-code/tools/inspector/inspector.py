@@ -892,8 +892,10 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> Runs:
                 + (f" ({run.get('dataset_name')})" if run.get("dataset_name") else ""),
                 "session": str(sessions[0]).replace("claude_", "") if sessions else "",
                 "detail": detail,
-                # The runs it started, set once every fetched run is known.
+                # The runs it started, set once every fetched run is known, and
+                # the first of them that failed ("" when none did).
                 "stages": None,
+                "stage_failed": "",
                 "run_lessons": lessons,
                 "enola_failed": enola_failed,
                 # Which enola failure it was, from the message; the run's
@@ -1372,7 +1374,7 @@ class _Index:
         """
         by_run_id: dict[str, list[dict]] = {}
         for row in self.runs.values():
-            row["stages"], row["_nested"] = None, False
+            row["stages"], row["stage_failed"], row["_nested"] = None, "", False
             if row["_run_id"]:
                 by_run_id.setdefault(row["_run_id"], []).append(row)
 
@@ -1398,11 +1400,14 @@ class _Index:
                 stages[top][key] = row
         for top, children in stages.items():
             listed = [child["_stage"] for child in sorted(children.values(), key=_order)]
+            failed = next((stage["stage"] for stage in listed if stage["status"] == "errored"), "")
             for parent in by_run_id[top]:
                 parent["stages"] = [
                     {key: value for key, value in stage.items() if key != "ended"}
                     for stage in listed
                 ]
+                # "Errors only" keeps a run whose stage failed, at its own level.
+                parent["stage_failed"] = failed
 
     def _older_runs(self) -> bool:
         """Fetch the next page of older runs; False when there are none (or no server).
@@ -1455,7 +1460,7 @@ class _Index:
             return False
         if f["hook"] and row.get("hook") != f["hook"]:
             return False
-        if f["errors"] and row["level"] != "error":
+        if f["errors"] and row["level"] != "error" and not row.get("stage_failed"):
             return False
         if f["enola_failed"] and not row.get("enola_failed"):
             return False
