@@ -1134,12 +1134,19 @@ class _Index:
         carries the same question's time: one question, one row. That outcome
         also carries the time of the whole lookup (``elapsed_ms``): when it took
         the whole budget, the failed question ran out of time and is late.
+
+        Unless the graph lookup ran after it (``lanes`` names ``graph``): the
+        hook starts that lookup only when the code question left at least 0.3 s
+        of the budget, so the code question did not run out of time, and the
+        whole lookup's time is mostly the graph's. The failed question's own
+        time then decides alone, as it did when its row was made.
         """
         if _failed_question(names, detail):
             return took_ms
         failed = self.failed_questions.pop(pid, None)
         if failed is not None and 0 <= at - failed[0] <= QUESTION_FOLLOW_SECONDS:
-            if _used_budget(detail.get("elapsed_ms")):
+            lanes = detail.get("lanes") if isinstance(detail.get("lanes"), list) else []
+            if "graph" not in lanes and _used_budget(detail.get("elapsed_ms")):
                 failed[1]["late"] = True
             return None
         return took_ms

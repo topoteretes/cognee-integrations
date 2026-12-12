@@ -1954,3 +1954,32 @@ def test_the_read_gates_timeout_for_the_code_index_is_a_late_question(inspector,
     late = inspector.events(query={"late": ["1"]})["events"]
     assert sorted(row["title"] for row in late) == ["late", "server.late"]
     assert all(40 <= row["took_ms"] < 1000 for row in late)
+
+
+def test_a_fast_code_failure_is_not_late_for_the_graph_lookup_after_it(inspector, monkeypatch):
+    """The file-read hook asks the code graph, then the knowledge graph when time
+    is left (at least 0.3 s of the budget). Its outcome event gives the time of
+    both lookups together: a code question that failed in 80 ms, followed by a
+    slow graph lookup, was marked late for the graph's time."""
+    monkeypatch.delenv("COGNEE_FILE_CONTEXT_BUDGET", raising=False)
+    failed = {"stage": "code", "error": "HTTP Error 500", "elapsed_ms": 80}
+    outcome = {"reason": "empty", "code_ms": 80, "graph_ms": 2890, "elapsed_ms": 2990}
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("file_context_error", failed, pid=7, ts="2026-11-28T13:12:35.100+00:00"),
+                _hook(
+                    "file_context_skipped",
+                    dict(outcome, lanes=["code", "graph"]),
+                    pid=7,
+                    ts="2026-11-28T13:12:38.100+00:00",
+                ),
+            ]
+        )
+        + "\n"
+    )
+    rows = inspector.events()["events"]
+    assert [(row["title"], row.get("late", False)) for row in rows if row["source"] == "enola"] == [
+        ("file_context_error", False)
+    ]
+    assert inspector.events(query={"late": ["1"]})["events"] == []

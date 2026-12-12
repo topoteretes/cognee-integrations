@@ -55,8 +55,10 @@ its time and stays a plain plugin event. A question that ran out of time (the pl
 logs "read deadline exhausted"), or that took the whole time limit
 (`COGNEE_FILE_CONTEXT_BUDGET`, 3 seconds by default, as set in the inspector's
 environment, less 50 ms: the question gets only what is left of the limit when the
-lookup reaches it), carries a "late" badge. The code lookup at prompt time logs no
-time and has no row.
+lookup reaches it), carries a "late" badge. For a failed question, the time of the whole
+lookup counts only when the knowledge-graph lookup did not run after it: the hook starts
+that lookup only when the code question left time, and its time is not the code
+question's. The code lookup at prompt time logs no time and has no row.
 
 The read gate (the check before a tool call reads code) asks enola's code index too,
 and waits for it at most 2 seconds (`COGNEE_HOOK_SERVER_WAIT`). When the wait runs out,
