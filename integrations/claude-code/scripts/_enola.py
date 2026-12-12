@@ -41,6 +41,8 @@ _PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 UNAVAILABLE_SECONDS = 300
 CALL_PATH = "/api/v1/enola/call"
 REFRESH_PATH = "/api/v1/enola/refresh"
+# Beginning of enola's explore answer for an unknown name.
+_NO_FACTS = "No facts matching"
 
 
 class EnolaAnswer(NamedTuple):
@@ -163,8 +165,8 @@ class EnolaQuestions:
     """The questions one hook asks about one checkout, under one time limit.
 
     ``late_line`` is the session's first late line when one of the questions earned
-    it, and ``all_answered`` says whether enola answered every one: only then is
-    "enola has nothing for this" a fact about the code and not about the server.
+    it. ``all_answered`` says whether every question got a result or enola's "no"
+    for an unknown name.
     """
 
     def __init__(self, checkout: str, *, session_id, prompt_id, agent_id, instead, deadline):
@@ -185,7 +187,8 @@ class EnolaQuestions:
             **self._who,
         )
         self.late_line = self.late_line or answer.line
-        self.all_answered = self.all_answered and answer.available
+        settled = answer.available and (not answer.is_error or answer.text.startswith(_NO_FACTS))
+        self.all_answered = self.all_answered and settled
         return answer
 
 

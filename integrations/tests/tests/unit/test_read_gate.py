@@ -528,6 +528,18 @@ def test_a_search_for_a_name_the_index_knows_is_answered_once(session, indexed, 
     assert _recalls(indexed) == recalls
 
 
+def test_a_search_goes_through_when_locate_fails_and_is_answered_when_it_works(session, indexed):
+    answers = dict(indexed._enola_answers)
+    error = {"is_error": True, "text": "enola: the snapshot is loading"}
+    indexed.set_enola_answers({**answers, "locate": error})
+    output = _search(session, "grep -rn send_batch .", indexed.url)
+    assert not _refused(output) and "(place not known)" not in str(output)
+
+    indexed.set_enola_answers(answers)
+    refusal = _search(session, "rg send_batch", indexed.url)
+    assert _refused(refusal) and refusal["systemMessage"] == SEARCH_LINE.replace("grep", "rg")
+
+
 def test_a_name_the_index_does_not_settle_is_searched_as_text(session, indexed):
     # Defined in two places, not known at all, narrowed to a folder, not a plain name:
     # a text search is the better tool, and it gets what memory holds.
@@ -629,6 +641,30 @@ def test_a_name_enola_does_not_settle_is_asked_about_once(session, indexed):
     assert explores() == 1
 
 
+def test_a_name_enola_answered_with_an_error_is_asked_about_again(session, indexed):
+    def explores(name):
+        return sum(
+            call["path"] == "/api/v1/enola/call"
+            and call["json"]["tool"] == "explore"
+            and call["json"]["arguments"]["focus"] == name
+            for call in indexed.calls
+        )
+
+    answers = dict(indexed._enola_answers)
+    error = {"is_error": True, "text": "enola: the snapshot is loading"}
+    indexed.set_enola_answers({**answers, "explore:send_batch": error})
+    assert not _refused(_search(session, "rg send_batch", indexed.url))
+
+    indexed.set_enola_answers(answers)
+    refusal = _search(session, "rg send_batch", indexed.url)
+    assert _refused(refusal) and refusal["systemMessage"] == SEARCH_LINE.replace("grep", "rg")
+    assert explores("send_batch") == 2
+
+    for _ in range(3):
+        assert not _refused(_search(session, "rg no_such_name_anywhere", indexed.url))
+    assert explores("no_such_name_anywhere") == 1
+
+
 def test_git_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
     # A slow `git ls-files` on a large checkout must not add its own seconds to the
     # 2 s the hook has: out of time, the index counts as older and the call goes through.
@@ -677,6 +713,36 @@ def test_when_the_index_does_not_answer_in_time_the_search_goes_through(
     )
     assert "hookSpecificOutput" not in gate.build_hook_output(late)
     assert _gate_events(claude, temp_home, "refused") == []
+
+
+def test_a_late_locate_shows_one_line_and_the_search_goes_through(
+    claude, isolated_modules, monkeypatch, repo, temp_home, indexed
+):
+    gate = isolated_modules(claude, "_read_gate")
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "1")
+    monkeypatch.setenv("COGNEE_BASE_URL", indexed.url)
+    request = common._json_http_request
+
+    def slow_locate(path, payload=None, **kwargs):
+        if (payload or {}).get("tool") == "locate":
+            time.sleep(2)
+        return request(path, payload, **kwargs)
+
+    monkeypatch.setattr(common, "_json_http_request", slow_locate)
+    payload = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "grep -rn send_batch ."},
+    }
+    late = gate.decide_read(payload)
+    assert late == gate.Addition(
+        line="Cognee · the code index did not answer in 1 s; this search went through unchanged"
+    )
+    assert _gate_events(claude, temp_home, "refused") == []
+    [_] = _gate_events(claude, temp_home, "late")
 
 
 def test_without_the_code_index_these_reads_go_through(session, mock_server, repo):

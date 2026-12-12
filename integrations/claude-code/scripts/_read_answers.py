@@ -201,8 +201,8 @@ def _fit_lines_to_limit(lines: list, limit: int, what: str) -> list:
 # ---------------------------------------------------------------------------
 
 
-def _locate_uses(ask, used_by: tuple, checkout: str) -> list:
-    """``(file, line, name)`` for each use.
+def _locate_uses(ask, used_by: tuple, checkout: str) -> list | None:
+    """``(file, line, name)`` for each use, or None when locate did not answer.
 
     Line 0 for a file that uses the name as a whole (enola names a test file so). The
     file is ``""`` for a symbol ``locate`` did not place: its name looks like a path
@@ -212,8 +212,9 @@ def _locate_uses(ask, used_by: tuple, checkout: str) -> list:
     located = {}
     if listed:
         answer = ask("locate", {"names": listed})
-        if answer.available and not answer.is_error:
-            located = parse_locations(answer.text)
+        if not answer.available or answer.is_error:
+            return None
+        located = parse_locations(answer.text)
     uses = []
     for name in listed:
         is_file = name not in located and os.path.isfile(os.path.join(checkout, name))
@@ -234,6 +235,8 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         return None  # unknown here, or defined in several places: a text search is the better tool
     definition = definitions[0]
     uses = _locate_uses(ask, definition.used_by, checkout)
+    if uses is None:
+        return None
     total = len(definition.used_by) + definition.more_users
     files = {file for file, _line, _name in uses if file}
     # The number of files is given only when every use listed has its place.

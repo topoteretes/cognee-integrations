@@ -51,6 +51,30 @@ def test_enolas_own_no_is_an_answer(enola, mock_server):
 
 
 @pytest.mark.parametrize(
+    "is_error, text, settled",
+    [
+        (True, "enola: the snapshot is loading", False),
+        (True, 'No facts matching focus "nope".', True),
+        (False, TEXT, True),
+    ],
+)
+def test_an_error_of_enola_is_not_an_answer_but_its_no_is(
+    enola, mock_server, is_error, text, settled
+):
+    mock_server.force_response(
+        "POST", CALL, 200, {"available": True, "is_error": is_error, "text": text}
+    )
+    questions = enola.EnolaQuestions(CHECKOUT, agent_id="", deadline=time.monotonic() + 5, **ASK)
+    questions.ask("explore", {"focus": "send_batch"})
+    assert questions.all_answered is settled
+
+
+def test_the_no_of_enola_starts_as_the_plugin_expects(answers, recorded):
+    enola = importlib.import_module("_enola")
+    assert recorded["explore:no_such_name_anywhere"]["text"].startswith(enola._NO_FACTS)
+
+
+@pytest.mark.parametrize(
     "status, body, reason",
     [
         (
@@ -224,13 +248,18 @@ def test_a_name_with_200_users_is_answered_with_its_total(answers, tmp_path):
 
 
 def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_path):
-    # When locate does not answer, a symbol's name still looks like a path
+    # When locate cannot place a symbol, its name still looks like a path
     # (app/queue.UploadQueue.drain). It is not a file, and the number of files is not given.
     enola = importlib.import_module("_enola")
 
     def ask(tool, arguments):
         if tool == "locate":
-            return enola.EnolaAnswer()
+            locations = json.loads(recorded["locate:referencers_of_send_batch"]["text"])
+            for index, entry in enumerate(locations["names"]):
+                if entry["name"] == "app/cli.main":
+                    locations["names"][index] = {"name": "app/cli.main", "match": "none"}
+                    break
+            return enola.EnolaAnswer(True, False, json.dumps(locations))
         found = recorded["explore:send_batch"]
         return enola.EnolaAnswer(True, found["is_error"], found["text"])
 
@@ -243,6 +272,23 @@ def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_p
     assert "It is used in 5 places. Each line" in answer.reason
     assert "- (place not known) app/cli.main" in answer.reason
     assert "- tests/test_queue.py\n" in answer.reason, "this one is a file of the checkout"
+
+
+@pytest.mark.parametrize(
+    "available, is_error, text", [(False, False, ""), (True, True, "enola: boom")]
+)
+def test_a_search_is_not_answered_when_locate_does_not_answer(
+    answers, recorded, tmp_path, available, is_error, text
+):
+    enola = importlib.import_module("_enola")
+
+    def ask(tool, arguments):
+        if tool == "locate":
+            return enola.EnolaAnswer(available, is_error, text)
+        found = recorded["explore:send_batch"]
+        return enola.EnolaAnswer(True, found["is_error"], found["text"])
+
+    assert answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path)) is None
 
 
 @pytest.fixture(scope="module")
