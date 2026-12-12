@@ -29,7 +29,6 @@ import _code_graph
 import _plugin_loader
 import _server_wait
 from _deadlines import bounded_call
-from _file_lock import file_lock
 from _logfiles import append_event
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
@@ -218,19 +217,6 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> Ref
     """
     if not can_ask_enola():
         return RefreshResult(False)
-    # A read and SessionStart can both observe an expired marker. Claim the
-    # checkout without waiting so only one hook sends a request and updates it.
-    lock_path = _unavailable_marker_path(checkout).with_suffix(".refresh.lock")
-    try:
-        with file_lock(lock_path) as acquired:
-            if acquired:
-                return _refresh_if_due(checkout, seconds)
-    except OSError:
-        pass
-    return RefreshResult(False)
-
-
-def _refresh_if_due(checkout: str, seconds: float | None) -> RefreshResult:
     if _was_unavailable_lately(checkout):
         return RefreshResult(False)
     common = _plugin_loader.load_plugin_common_without_reexec()

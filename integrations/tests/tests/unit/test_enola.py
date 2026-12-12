@@ -7,9 +7,7 @@ import json
 import os
 import re
 import subprocess
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -200,30 +198,6 @@ def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
         if call["path"] == REFRESH and call["json"]["checkout"] == CHECKOUT
     ]
     assert len(calls) == 1
-
-
-def test_overlapping_hooks_request_one_refresh_for_a_checkout(enola, monkeypatch):
-    common = importlib.import_module("_plugin_common")
-    started = threading.Event()
-    release = threading.Event()
-    calls = []
-
-    def refresh(path, payload, **kwargs):
-        calls.append(payload["checkout"])
-        started.set()
-        release.wait(timeout=2)
-        return {"available": True}
-
-    monkeypatch.setattr(common, "_json_http_request", refresh)
-    with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(enola.request_enola_refresh, CHECKOUT)
-        try:
-            assert started.wait(timeout=2)
-            assert not enola.request_enola_refresh(CHECKOUT).took
-        finally:
-            release.set()
-        assert first.result().took
-    assert calls == [CHECKOUT]
 
 
 def test_the_git_index_file_is_found_without_git_also_in_a_worktree(index_age, tmp_path):
