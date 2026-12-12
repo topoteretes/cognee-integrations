@@ -59,6 +59,11 @@ class EnolaAnswer(NamedTuple):
     line: str = ""
 
 
+class RefreshResult(NamedTuple):
+    took: bool
+    reason: str = ""
+
+
 # ---------------------------------------------------------------------------
 # The client
 # ---------------------------------------------------------------------------
@@ -194,21 +199,24 @@ class EnolaQuestions:
         return answer
 
 
-def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> bool:
-    """Ask the server for a new index of ``checkout``; True when it took the request.
+def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> RefreshResult:
+    """Ask the server for a new index of ``checkout``.
+
+    The result says whether the server took the request and carries the server
+    reason when it explicitly refused.
 
     The server answers at once and builds the index in the background, and enola
     answers from the earlier index meanwhile. So a request says nothing about the age
     of an answer: ``_index_age.parse_snapshot_time`` of a ``snapshot_receipt`` does.
     """
     if not can_ask_enola():
-        return False
+        return RefreshResult(False)
     if was_unavailable_lately(checkout):
-        return False
+        return RefreshResult(False)
     common = _plugin_loader.load_plugin_common_without_reexec()
     marker = "refresh:" + checkout
     if _server_wait.is_marker_recent(marker, REFRESH_EVERY_SECONDS):
-        return False
+        return RefreshResult(False)
 
     limit = _server_wait.wait_seconds() if seconds is None else seconds
 
@@ -221,16 +229,18 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> boo
         body = bounded_call(request, limit)
     except TimeoutError:
         _server_wait.touch_marker(marker)
-        return False
+        return RefreshResult(False)
     except Exception as exc:
         _log_request_error(checkout, "refresh", exc)
-        return False
+        return RefreshResult(False)
     if not (isinstance(body, dict) and body.get("available")):
-        reason = str((body or {}).get("reason") or "")[:200] if isinstance(body, dict) else ""
-        log_and_pause_unavailable(checkout, "refresh", "available_false", server_reason=reason)
-        return False
+        reason = str(body.get("reason") or "") if isinstance(body, dict) else ""
+        log_and_pause_unavailable(
+            checkout, "refresh", "available_false", server_reason=reason[:200]
+        )
+        return RefreshResult(False, reason)
     _server_wait.touch_marker(marker)
-    return True
+    return RefreshResult(True)
 
 
 # ---------------------------------------------------------------------------

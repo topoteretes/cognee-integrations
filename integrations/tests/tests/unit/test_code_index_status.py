@@ -250,6 +250,45 @@ def test_session_start_asks_the_server_to_load_only_a_git_checkout(
         subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", autoindex)
     mock_server.force_response("POST", REFRESH, 200, {"available": True})
-    start._request_code_index_refresh({"cwd": str(tmp_path)})
+    assert start._request_code_index_refresh({}, {"cwd": str(tmp_path)}) == {}
     assert sum(call["path"] == REFRESH for call in mock_server.calls) == expected
     assert not any(event == "unavailable" for event, _ in hook_events(suite, temp_home))
+
+
+_REFUSAL = (
+    "This server does not accept local file paths. Set ACCEPT_LOCAL_FILE_PATH=true "
+    "in the environment of the server to allow them."
+)
+_NOTICE = (
+    "Cognee · code index answers are off: this Cognee server does not accept local file paths "
+    "(set ACCEPT_LOCAL_FILE_PATH=true in the server's environment and restart it; "
+    "see the plugin README)"
+)
+
+
+@pytest.mark.parametrize(
+    "source,status,reason,shown",
+    [
+        ("startup", 200, _REFUSAL, True),
+        ("resume", 200, _REFUSAL, False),
+        ("clear", 200, _REFUSAL, False),
+        ("compact", 200, _REFUSAL, False),
+        ("startup", 200, "/x is not a folder.", False),
+        ("startup", 404, "", False),
+    ],
+)
+def test_session_start_says_when_the_server_does_not_accept_local_paths(
+    start, mock_server, tmp_path, source, status, reason, shown
+):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    mock_server.force_response("POST", REFRESH, status, {"available": False, "reason": reason})
+    payload = {"source": source, "cwd": str(tmp_path)}
+    output = start._request_code_index_refresh({}, payload)
+    mock_server.assert_called("POST", REFRESH, checkout=str(tmp_path.resolve()))
+    if shown:
+        assert output["systemMessage"] == _NOTICE
+        assert output["hookSpecificOutput"]["systemMessage"] == _NOTICE
+        assert start._request_code_index_refresh({}, payload) == {}
+        assert sum(call["path"] == REFRESH for call in mock_server.calls) == 1
+    else:
+        assert output == {}

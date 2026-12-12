@@ -1060,8 +1060,11 @@ never asks the server to load a folder, and these answers are off.
 
 None of this happens with Cognee Cloud, which does not read the checkout, with a server
 that has no enola (every cognee release up to 1.6.12), or with a local server that does
-not accept local paths (`ACCEPT_LOCAL_FILE_PATH=true`). Such a server is asked once and
-then left alone for five minutes.
+not accept local file paths. A server accepts them only when `ACCEPT_LOCAL_FILE_PATH=true`
+is set in its environment, and then any client of that server can name a path on this
+disk for it to read. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits the folders. The plugin
+sets neither variable. When a session starts against such a server, the plugin says
+so in one line. The server is asked once and then left alone for five minutes.
 
 `COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
 memory. Each refusal is logged as `read.refused`, and each search that was looked up as

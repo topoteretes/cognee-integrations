@@ -113,7 +113,7 @@ def test_a_server_that_does_not_read_this_disk_is_not_asked(
     # Cognee Cloud cannot read the checkout. That is a state, not an event per call.
     monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
     assert enola.ask_enola(CHECKOUT, "explore", {"focus": "."}, **ASK) == enola.EnolaAnswer()
-    assert not enola.request_enola_refresh(CHECKOUT)
+    assert enola.request_enola_refresh(CHECKOUT) == enola.RefreshResult(False)
     assert mock_server.calls == [] and _unavailable(suite, temp_home) == []
 
 
@@ -186,10 +186,10 @@ def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
 
 def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
     mock_server.force_response("POST", REFRESH, 200, {"available": False, "reason": "not a folder"})
-    assert not enola.request_enola_refresh("/work/gone")
+    assert enola.request_enola_refresh("/work/gone") == enola.RefreshResult(False, "not a folder")
     mock_server.force_response("POST", REFRESH, 200, {"available": True})
-    assert enola.request_enola_refresh(CHECKOUT)
-    assert not enola.request_enola_refresh(CHECKOUT)
+    assert enola.request_enola_refresh(CHECKOUT).took
+    assert enola.request_enola_refresh(CHECKOUT) == enola.RefreshResult(False)
     calls = [
         call
         for call in mock_server.calls
@@ -227,7 +227,7 @@ def test_a_server_that_could_not_answer_is_left_alone_for_a_while(
     # that out; the next ones, for that checkout, are not sent or logged.
     for _ in range(3):
         assert enola.ask_enola(CHECKOUT, "explore", {"focus": "."}, **ASK) == enola.EnolaAnswer()
-    assert not enola.request_enola_refresh(CHECKOUT)
+    assert enola.request_enola_refresh(CHECKOUT) == enola.RefreshResult(False)
     assert len(mock_server.calls) == 1 and len(_unavailable(suite, temp_home)) == 1
 
     # Another checkout is asked, and so is this one once the pause is over.

@@ -852,10 +852,10 @@ def test_a_refresh_that_answers_slowly_ends_within_the_deadline(
 
     monkeypatch.setattr(common, "_json_http_request", slow)
     started = time.monotonic()
-    assert not enola.request_enola_refresh(str(repo), seconds=0.1)
+    assert enola.request_enola_refresh(str(repo), seconds=0.1) == enola.RefreshResult(False)
     assert time.monotonic() - started < 0.4
     started = time.monotonic()
-    assert not enola.request_enola_refresh(str(repo), seconds=0.1)
+    assert enola.request_enola_refresh(str(repo), seconds=0.1) == enola.RefreshResult(False)
     assert time.monotonic() - started < 0.05
     assert calls == ["/api/v1/enola/refresh"]
 

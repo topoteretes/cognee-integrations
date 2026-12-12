@@ -24,7 +24,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   goes through. Session start asks the server to load the checkout when it is a git
   checkout, and never with `COGNEE_CODE_AUTOINDEX=off`. Nothing changes with Cognee
   Cloud, with a server without enola (every cognee release up to 1.6.12), or with a
-  local server that does not accept local paths.
+  local server that does not accept local file paths (session start names this case
+  in one line).
 - **A search gets what memory holds about its text (SDK-2025).** A text search (`grep`,
   `rg`, the `Grep` tool), `git log -- <file>` and `git blame <file>` go through as they
   are, and the first time a context asks about a text or a file, Claude also gets up to
