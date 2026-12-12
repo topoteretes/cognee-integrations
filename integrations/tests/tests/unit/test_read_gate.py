@@ -822,6 +822,8 @@ def indexed(repo, mock_server):
     (repo / "tests").mkdir()
     (repo / "tests" / "test_queue.py").write_text("", encoding="utf-8")
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "first"]):
+        if args[0] == "add":
+            (repo / ".git" / "info" / "exclude").write_text("/home/\n", encoding="utf-8")
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
         subprocess.run(git, cwd=repo, check=True, capture_output=True)
     return mock_server
