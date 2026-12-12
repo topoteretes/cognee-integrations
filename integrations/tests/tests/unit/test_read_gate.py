@@ -572,6 +572,20 @@ def test_a_server_that_cannot_be_reached_costs_the_search_nothing(
     assert HEADER in str(_search(session, "rg send_batch", mock_server.url))
 
 
+@pytest.mark.parametrize("state, open_breaker", [({"state": "unreachable"}, False), ({}, True)])
+def test_a_known_down_server_costs_the_search_nothing(
+    project_memory_search, monkeypatch, claude, temp_home, state, open_breaker
+):
+    _, common, recalls, search = project_memory_search
+    client = importlib.import_module("_cognee_client")
+    monkeypatch.setattr(client, "breaker_open", lambda: (open_breaker, 1))
+    monkeypatch.setattr(common, "read_connection_state", lambda: state)
+    assert search() is None
+    assert recalls == []
+    [passed] = _gate_events(claude, temp_home, "passed")
+    assert passed["reason"] == "server_down"
+
+
 def test_a_recall_that_answers_with_an_error_is_logged_as_passed_and_paused(
     session, claude, mock_server, temp_home
 ):

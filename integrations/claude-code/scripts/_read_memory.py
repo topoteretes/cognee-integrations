@@ -85,29 +85,21 @@ def _ask_memory(query: str, call: ReadCall):
     import _server_wait
 
     common = _plugin_loader.load_plugin_common_without_reexec()
-    state = str(common.read_connection_state().get("state") or "")
-    if state in common.DEFINITIVE_FAILURE_STATES:
+    if common.server_known_bad():
         log_read_event("passed", reason="server_down", tool=call.tool)
         return None
     if call.session_id:
         common.set_session_key(call.session_id)
     resolved = common.load_resolved(call.session_id, identity=False)
-    dataset = str(resolved.get("dataset") or "")
-    if not dataset:
+    if not str(resolved.get("dataset") or ""):
         log_read_event("passed", reason="no_dataset", tool=call.tool)
         return None
 
     def request():
-        # The Cognee session id scopes recall to the session's project node set.
-        # The reply may include earlier turns, which format_memory drops.
-        return common.recall_via_http(
+        return common.recall_graph(
             query,
-            session_id=str(resolved.get("session_id") or ""),
+            resolved,
             top_k=MEMORY_HITS,
-            scope=["graph"],
-            search_type="HYBRID_COMPLETION",
-            dataset=dataset,
-            dataset_ids=list(resolved.get("dataset_ids") or []),
             timeout=max(_server_wait.seconds_left(call.deadline), 0.05),
         )
 

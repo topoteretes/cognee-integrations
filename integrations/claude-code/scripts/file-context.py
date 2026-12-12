@@ -51,7 +51,6 @@ import _messages
 import _read_gate
 from _injection_budget import fit_sections, injection_limit
 from _plugin_common import (  # noqa: E402
-    DEFINITIVE_FAILURE_STATES,
     _float_env,
     _local_api_url,
     _session_key_path_safe,
@@ -61,9 +60,10 @@ from _plugin_common import (  # noqa: E402
     is_observer_child,
     load_resolved,
     quiet_hook_output,
-    read_connection_state,
+    recall_graph,
     recall_via_http,
     resolve_session_key_from_payload,
+    server_known_bad,
     set_session_key,
 )
 from config import coding_memory_enabled
@@ -127,25 +127,6 @@ def sensitive(path: str) -> bool:
         return bool(_sensitive_path(path))
     except Exception:
         return False
-
-
-def server_known_bad() -> str:
-    """ "unreachable"/"breaker_open"/... when a call would only add latency, else ""."""
-    try:
-        state = str(read_connection_state().get("state") or "")
-        if state in DEFINITIVE_FAILURE_STATES:
-            return state
-    except Exception:
-        pass
-    try:
-        from _cognee_client import breaker_open
-
-        is_open, _retry = breaker_open()
-        if is_open:
-            return "breaker_open"
-    except Exception:
-        pass
-    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -476,16 +457,7 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
             t0 = time.monotonic()
             try:
                 query = lane["rel"] if lane else os.path.basename(file_path)
-                results = recall_via_http(
-                    query,
-                    session_id=session_id,
-                    top_k=GRAPH_TOP_K,
-                    scope=["graph"],
-                    search_type="HYBRID_COMPLETION",
-                    dataset=str(resolved.get("dataset") or ""),
-                    dataset_ids=list(resolved.get("dataset_ids") or []),
-                    timeout=remaining,
-                )
+                results = recall_graph(query, resolved, top_k=GRAPH_TOP_K, timeout=remaining)
                 stats["answered"] = True
                 block = format_graph_hits(results)
                 stats["graph"] = block.count("\n  - ") if block else 0

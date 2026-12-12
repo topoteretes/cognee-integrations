@@ -91,9 +91,6 @@ def _payload(path, cwd=""):
 @pytest.fixture
 def wire(fc, repo, monkeypatch, isolated_modules, suite):
     """Fake the indexed repo + server; return (calls, run) where calls records recalls."""
-    # Each isolated_modules() call pops every isolated module first, so the one
-    # the hook imports lazily (_code_graph) must be loaded LAST to stay patched.
-    pc = isolated_modules(suite, "_plugin_common")
     code_graph = isolated_modules(suite, "_code_graph")
     calls: list[dict] = []
     state = {"repo_root": str(repo), "dataset": "codebase-repo-1234"}
@@ -110,13 +107,13 @@ def wire(fc, repo, monkeypatch, isolated_modules, suite):
         return [{"source": "graph", "text": "We decided Widget.run must stay idempotent."}]
 
     monkeypatch.setattr(fc, "recall_via_http", fake_recall)
+    monkeypatch.setitem(fc.recall_graph.__globals__, "recall_via_http", fake_recall)
     monkeypatch.setattr(
         fc,
         "load_resolved",
         lambda *a, **k: {"session_id": "cognee-sess", "dataset": "agent_sessions"},
     )
-    monkeypatch.setattr(fc, "read_connection_state", lambda: {})
-    monkeypatch.setattr(pc, "read_connection_state", lambda: {})
+    monkeypatch.setitem(fc.server_known_bad.__globals__, "read_connection_state", lambda: {})
     return calls
 
 
@@ -359,7 +356,7 @@ def test_file_outside_indexed_repo_has_no_lane(fc, tmp_path, wire, capsys, monke
 
 
 def test_known_down_server_is_not_asked(fc, repo, wire, monkeypatch, capsys):
-    monkeypatch.setattr(fc, "read_connection_state", lambda: {"state": "unreachable"})
+    monkeypatch.setattr(fc, "server_known_bad", lambda: "unreachable")
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     assert capsys.readouterr().out == ""
     assert wire == []
