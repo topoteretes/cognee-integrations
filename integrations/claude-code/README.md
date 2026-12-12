@@ -1029,7 +1029,8 @@ analyser, three reads get the index's answer in place of the call, once each per
   answered grep send_batch from the code index: defined in queue.py:24, 5 uses in 4 files`.
 - The first listing of every file (`ls -R`, `find .`, `tree`, a `Glob` over everything):
   the repository's modules and the scripts it declares in `pyproject.toml` or
-  `package.json`. `Cognee · sent the repository overview instead of ls -R: 1 entry
+  `package.json`. A repository with many modules gets as many as fit in 6 KB, and the
+  number of the others. `Cognee · sent the repository overview instead of ls -R: 1 entry
   point, 12 modules`. A listing with a depth limit (`find -maxdepth 1`, `tree -L 1`) is a
   look at the top level and goes through. So does a listing of folders only
   (`find -type d`, `tree -d`).

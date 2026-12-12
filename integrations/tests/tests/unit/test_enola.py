@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -407,6 +408,25 @@ def test_the_overview_gives_the_modules_and_the_number_of_files(answers, recorde
     # Not enola's "key symbols": it lists the first thirty by name, whatever they are.
     overview = answers.parse_overview(recorded["explore:."]["text"])
     assert overview == answers.Overview(modules=("app",), files=9)
+
+
+def test_the_overview_of_a_large_repository_is_cut(answers):
+    enola = importlib.import_module("_enola")
+    text = (
+        "## Summary\n\n- Files: 9000\n\n## Modules (2000)\n\n"
+        + "\n".join(f"- package/module_{index}" for index in range(2000))
+        + "\n\n## Key Symbols (showing up to 30)\n"
+    )
+    answer = answers.answer_overview(
+        lambda tool, arguments: enola.EnolaAnswer(True, False, text),
+        "/no/such/checkout",
+        "ls -R",
+    )
+    assert len(answer.reason) < answers.MAX_ANSWER_CHARS + 1000
+    assert "Modules (2000):\n- package/module_0\n" in answer.reason
+    omitted = re.search(r"^- … and (\d+) more modules$", answer.reason, re.MULTILINE)
+    assert omitted and int(omitted.group(1)) + answer.reason.count("- package/module_") == 2000
+    assert answer.line.endswith("2000 modules")
 
 
 def test_one_malformed_entry_does_not_cost_the_others(answers):

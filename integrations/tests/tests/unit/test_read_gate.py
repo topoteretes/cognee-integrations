@@ -590,7 +590,7 @@ def test_the_first_listing_of_the_checkout_gets_the_overview_once(session, index
         "Cognee · sent the repository overview instead of ls -R: 1 entry point, 1 module"
     )
     overview = refusal["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "Modules (1): app" in overview
+    assert "Modules (1):\n- app" in overview
     assert "Entry points the project declares: demo = app.cli:main" in overview
     assert "app/cli.main" not in overview, "no list of symbols: the issue asks for modules"
     # A second listing in the same context goes through, and so does one of a folder.

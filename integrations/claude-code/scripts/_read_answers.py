@@ -319,7 +319,13 @@ def answer_overview(ask, checkout: str, program: str):
     lines = [_messages.header("repository overview")]
     if overview.files:
         lines.append("{} of code.".format(_count_noun(overview.files, "file")))
-    lines.append("Modules ({}): {}".format(len(overview.modules), ", ".join(overview.modules)))
+    lines.append("Modules ({}):".format(len(overview.modules)))
+    modules, left = _fit_lines_to_limit(
+        ["- " + module for module in overview.modules], MAX_ANSWER_CHARS
+    )
+    lines += modules
+    if left:
+        lines.append("- … and {} more modules".format(left))
     if scripts:
         lines.append("Entry points the project declares: " + "; ".join(scripts))
     lines.append(
