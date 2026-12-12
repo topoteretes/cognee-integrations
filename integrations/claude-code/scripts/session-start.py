@@ -3403,8 +3403,12 @@ def _request_code_index_refresh(payload: dict | None) -> None:
             return
         import _enola
 
+        if not _enola.can_ask_enola():
+            return
         cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
-        _enola.request_enola_refresh(_enola.find_checkout(cwd))
+        checkout = _enola.find_checkout(cwd)
+        if checkout:
+            _enola.request_enola_refresh(checkout)
     except Exception as exc:
         hook_log("code_index_refresh_failed", {"error": str(exc)[:200]})
 

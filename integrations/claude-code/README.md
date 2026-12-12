@@ -933,7 +933,7 @@ knows.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: ask before indexing a new repository, on a local or a remote server · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: never ask and never index new repositories (indexed ones still refresh) |
+| `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: ask before indexing a new repository, on a local or a remote server · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: never ask and never index new repositories (indexed ones still refresh) · `off` also turns off the answers from the code index (see Reads) |
 | `COGNEE_CODE_SERVER_SHARES_FILES` | unset | `true`: the Cognee server is not on `localhost` but mounts this machine's files at the same paths (a container, a LAN host), so a repository is indexed by its path, as on a local server, instead of being cloned from its git remote. Without it, any server that is not on `localhost` is treated as unable to read this disk |
 
 No question is asked for a directory that is not a git repository or holds no source
@@ -1054,7 +1054,9 @@ So does an index older than the code: the plugin asks enola when it built its in
 compares that with the file, or with what git sees as changed, deleted or new, or when
 git's index file changed (a commit, a branch switch, a pull, `git add`, `git restore`).
 It then asks for a new index, at most once in 30 seconds for a checkout, so reads go
-through until the new index is built. Session start asks the server to load the checkout.
+through until the new index is built. Session start asks the server to load the
+checkout only when it is a git checkout. With `COGNEE_CODE_AUTOINDEX=off` the plugin
+never asks the server to load a folder, and these answers are off.
 
 None of this happens with Cognee Cloud, which does not read the checkout, with a server
 that has no enola (every cognee release up to 1.6.12), or with a local server that does

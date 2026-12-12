@@ -117,6 +117,16 @@ def test_a_server_that_does_not_read_this_disk_is_not_asked(
     assert mock_server.calls == [] and _unavailable(suite, temp_home) == []
 
 
+def test_can_ask_enola_follows_the_server_and_the_setting(enola, mock_server, monkeypatch):
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
+    assert not enola.can_ask_enola()
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", "off")
+    assert not enola.can_ask_enola()
+    monkeypatch.delenv("COGNEE_CODE_AUTOINDEX")
+    assert enola.can_ask_enola()
+
+
 def test_a_server_declared_to_share_its_files_is_asked(enola, monkeypatch):
     common = importlib.import_module("_plugin_common")
     monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
@@ -140,7 +150,7 @@ def test_the_checkout_is_the_root_of_the_repository_as_a_real_path(enola, tmp_pa
     sub.mkdir(parents=True)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     assert enola.find_checkout(str(sub), time.monotonic() + 5) == str(repo.resolve())
-    assert enola.find_checkout(str(tmp_path)) == str(tmp_path.resolve())
+    assert enola.find_checkout(str(tmp_path)) == ""
 
 
 def test_a_late_answer_is_not_available_and_shows_one_line_per_session(

@@ -101,9 +101,11 @@ def was_unavailable_lately(checkout: str) -> bool:
     return time.time() - paused_at < UNAVAILABLE_SECONDS
 
 
-def _does_server_read_this_disk(common) -> bool:
-    """Whether the server can open the checkout: a local one, or one declared to
-    share these files (see ``_code_graph.server_shares_files``)."""
+def can_ask_enola() -> bool:
+    """Whether indexing is enabled and the server can open this checkout."""
+    if _code_graph.autoindex_mode() == "off":
+        return False
+    common = _plugin_loader.load_plugin_common_without_reexec()
     return _code_graph.server_shares_files() or common.service_url_is_local()
 
 
@@ -124,9 +126,11 @@ def ask_enola(
     "this search went through unchanged". ``seconds`` is what is left of the limit
     when a hook asks more than one question.
     """
-    common = _plugin_loader.load_plugin_common_without_reexec()
-    if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
+    if not can_ask_enola():
+        return EnolaAnswer()
+    if was_unavailable_lately(checkout):
         return EnolaAnswer()  # a state, not an event: nothing is logged per call
+    common = _plugin_loader.load_plugin_common_without_reexec()
 
     def request():
         return common._json_http_request(
@@ -197,9 +201,11 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> boo
     answers from the earlier index meanwhile. So a request says nothing about the age
     of an answer: ``_index_age.parse_snapshot_time`` of a ``snapshot_receipt`` does.
     """
-    common = _plugin_loader.load_plugin_common_without_reexec()
-    if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
+    if not can_ask_enola():
         return False
+    if was_unavailable_lately(checkout):
+        return False
+    common = _plugin_loader.load_plugin_common_without_reexec()
     marker = "refresh:" + checkout
     if _server_wait.is_marker_recent(marker, REFRESH_EVERY_SECONDS):
         return False
@@ -238,7 +244,7 @@ _GIT_SECONDS = 2.0
 def find_checkout(cwd: str, deadline: float | None = None) -> str:
     """The checkout containing ``cwd``, as a real path.
 
-    Outside git or when git is late, return the folder itself. Session start passes
+    Return an empty string outside git or when git is late. Session start passes
     no deadline, so git gets 2 s.
     """
     folder = cwd or os.getcwd()
@@ -248,4 +254,4 @@ def find_checkout(cwd: str, deadline: float | None = None) -> str:
         root = _code_graph.git_repo_root(folder, deadline=deadline)
     except TimeoutError:
         root = ""
-    return root or os.path.realpath(folder)
+    return root

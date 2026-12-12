@@ -7,11 +7,13 @@ import subprocess
 import time
 
 import pytest
+from utils.hooklog import hook_events
 from utils.suites import state_dir
 
 LOCAL = "http://localhost:8011"
 CLOUD = "https://tenant.cognee.example"
 SESSION = "session-index-1"
+REFRESH = "/api/v1/enola/refresh"
 
 
 @pytest.fixture
@@ -228,3 +230,26 @@ def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
     _indexed(cg, repo, first=True, since=time.time() - 2 * cg._PENDING_SHOWN_SECONDS)
     lookup._spawn_index_confirm_if_due(prompt)
     assert len(started) == 1
+
+
+@pytest.fixture
+def start(claude, hook_module, mock_server, monkeypatch):
+    start = hook_module(claude, "session-start.py")
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    return start
+
+
+@pytest.mark.parametrize(
+    "is_checkout, autoindex, expected",
+    [(False, "ask", 0), (True, "ask", 1), (True, "off", 0)],
+)
+def test_session_start_asks_the_server_to_load_only_a_git_checkout(
+    start, suite, temp_home, mock_server, monkeypatch, tmp_path, is_checkout, autoindex, expected
+):
+    if is_checkout:
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", autoindex)
+    mock_server.force_response("POST", REFRESH, 200, {"available": True})
+    start._request_code_index_refresh({"cwd": str(tmp_path)})
+    assert sum(call["path"] == REFRESH for call in mock_server.calls) == expected
+    assert not any(event == "unavailable" for event, _ in hook_events(suite, temp_home))

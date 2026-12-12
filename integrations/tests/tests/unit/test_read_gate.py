@@ -11,7 +11,6 @@ import importlib
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -811,14 +810,19 @@ def test_an_index_older_than_the_code_answers_nothing(session, indexed, repo, cl
     assert len(refreshes) == 1
 
 
-def test_a_folder_without_git_sends_no_refresh_request(session, indexed, repo, claude, temp_home):
-    session.service_url = indexed.url
-    shutil.rmtree(repo / ".git")
-    assert _search(session, "grep -rn send_batch .", indexed.url) == {}
-    assert any(
-        d["reason"] == "index_age_unknown" for d in _gate_events(claude, temp_home, "passed")
-    )
-    assert not any(c["path"] == "/api/v1/enola/refresh" for c in indexed.calls)
+def test_a_search_in_a_folder_without_git_is_not_answered_and_not_logged_as_failed(
+    session, mock_server, claude, temp_home
+):
+    mock_server.set_enola_answers({"snapshot_receipt": _receipt(time.time() + 2)})
+    assert _search(session, "rg send_batch", mock_server.url) == {}
+    assert not any(c["path"].startswith("/api/v1/enola/") for c in mock_server.calls)
+    assert _gate_events(claude, temp_home, "failed") == []
+
+
+def test_with_autoindex_off_the_code_index_is_not_asked(session, indexed):
+    output = _search(session, "grep -rn send_batch .", indexed.url, COGNEE_CODE_AUTOINDEX="off")
+    assert not _refused(output)
+    assert not any(c["path"].startswith("/api/v1/enola/") for c in indexed.calls)
 
 
 def test_a_receipt_without_a_time_sends_no_refresh_request(session, indexed, claude, temp_home):
@@ -946,7 +950,7 @@ def test_git_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
 
 def test_checkout_lookup_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
     enola = isolated_modules(claude, "_enola")
-    assert enola.find_checkout(str(repo), time.monotonic() - 1) == str(repo)
+    assert enola.find_checkout(str(repo), time.monotonic() - 1) == ""
 
 
 def test_a_file_written_after_the_index_was_built_stops_its_answers(session, indexed, repo):
@@ -965,6 +969,7 @@ def test_when_the_index_does_not_answer_in_time_the_search_goes_through(
     claude, isolated_modules, monkeypatch, repo, temp_home
 ):
     # No error reaches Claude: the search runs as if the plugin were not there.
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     gate = isolated_modules(claude, "_read_gate")
     common = importlib.import_module("_plugin_common")
     monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")

@@ -234,13 +234,18 @@ def _find_checkout(call: ReadCall) -> str:
 def _answer_large_file(intent: FileRead, call: ReadCall):
     """The first full read of a large file gets the file's map in its place."""
     import _context_record as record
+    import _enola
     import _read_answers
 
     stamp = record.read_file_stamp(intent.path) if intent.whole else None
     key = "map:" + intent.path
     if stamp is None or stamp["size"] < LARGE_FILE_BYTES or _was_refusal_claimed(call, key):
         return None
+    if not _enola.can_ask_enola():
+        return None
     checkout = _find_checkout(call)
+    if not checkout:
+        return None
     rel_path = Path(os.path.relpath(intent.path, checkout)).as_posix()
     if rel_path.startswith(".."):
         return None  # outside the checkout: not in its index
@@ -256,9 +261,14 @@ def _answer_large_file(intent: FileRead, call: ReadCall):
 def _answer_name_search(intent: Search, call: ReadCall):
     """A search of the whole checkout for a name enola knows in one place gets its
     definition and uses."""
+    import _enola
     import _read_answers
 
+    if not _enola.can_ask_enola():
+        return None
     checkout = _find_checkout(call)
+    if not checkout:
+        return None
     if intent.path != checkout:
         return None
     name, program = intent.literal_name, intent.program or "grep"
@@ -275,11 +285,16 @@ def _answer_name_search(intent: Search, call: ReadCall):
 
 def _answer_listing(intent: Layout, call: ReadCall):
     """The first listing of the whole checkout in a context gets the repository's overview."""
+    import _enola
     import _read_answers
 
     if _was_refusal_claimed(call, "overview"):
         return None
+    if not _enola.can_ask_enola():
+        return None
     checkout = _find_checkout(call)
+    if not checkout:
+        return None
     if intent.path != checkout:
         return None
     program = intent.program or "the full listing"

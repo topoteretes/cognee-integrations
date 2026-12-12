@@ -21,9 +21,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   answer in its place, and the same call sent again goes through. The index answers only
   for the code it was built from: when it is older than the files, the call goes through and a
   new index is asked for (at most once in 30 seconds); when it cannot say, the call
-  goes through. Session start asks the server to load
-  the checkout. Nothing changes with Cognee Cloud, with a server without enola (every
-  cognee release up to 1.6.12), or with a local server that does not accept local paths.
+  goes through. Session start asks the server to load the checkout when it is a git
+  checkout, and never with `COGNEE_CODE_AUTOINDEX=off`. Nothing changes with Cognee
+  Cloud, with a server without enola (every cognee release up to 1.6.12), or with a
+  local server that does not accept local paths.
 - **A search gets what memory holds about its text (SDK-2025).** A text search (`grep`,
   `rg`, the `Grep` tool), `git log -- <file>` and `git blame <file>` go through as they
   are, and the first time a context asks about a text or a file, Claude also gets up to
