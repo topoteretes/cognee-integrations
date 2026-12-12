@@ -313,13 +313,13 @@ def test_a_name_with_200_users_is_answered_with_its_total(answers, tmp_path):
             )
         return enola.EnolaAnswer(True, False, text)
 
-    answer = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
-    assert "It is used in 200 places." in answer.reason
-    assert "- … and 180 more" in answer.reason
-    assert [line for line in answer.reason.splitlines() if line.startswith("- app/m1.py:3 ")] == [
+    reason, summary = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
+    assert "It is used in 200 places." in reason
+    assert "- … and 180 more" in reason
+    assert [line for line in reason.splitlines() if line.startswith("- app/m1.py:3 ")] == [
         f"- app/m1.py:3 {user}" for user in users
     ]
-    assert answer.line == (
+    assert summary == (
         "Cognee · answered grep send_batch from the code index: "
         "defined in queue.py:24, used in 200 places"
     )
@@ -343,14 +343,14 @@ def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_p
 
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_queue.py").write_text("", encoding="utf-8")
-    answer = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
-    assert answer.line == (
+    reason, summary = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
+    assert summary == (
         "Cognee · answered grep send_batch from the code index: "
         "defined in queue.py:24, used in 5 places"
     )
-    assert "It is used in 5 places. Each line" in answer.reason
-    assert "- (place not known) app/cli.main" in answer.reason
-    assert "- tests/test_queue.py\n" in answer.reason, "this one is a file of the checkout"
+    assert "It is used in 5 places. Each line" in reason
+    assert "- (place not known) app/cli.main" in reason
+    assert "- tests/test_queue.py\n" in reason, "this one is a file of the checkout"
 
 
 @pytest.mark.parametrize(
@@ -416,8 +416,8 @@ def test_a_name_enola_may_have_cut_off_is_not_answered(answers, tmp_path):
     assert calls == ["explore"]
 
     symbols.pop()
-    answer = answers.answer_name_search(ask, "run", "grep", str(tmp_path))
-    assert "`run` is defined in" in answer.reason
+    reason, _ = answers.answer_name_search(ask, "run", "grep", str(tmp_path))
+    assert "`run` is defined in" in reason
 
 
 def test_a_name_defined_twice_is_two_definitions(answers, recorded):
@@ -470,13 +470,13 @@ def test_a_map_that_does_not_fit_says_what_it_leaves_out(answers, recorded):
         text = recorded[f"{tool}:{arguments['focus']}"]["text"]
         return enola.EnolaAnswer(True, False, text)
 
-    reason = answers.answer_file_map(ask, "app/uploader.py", 46 * 1024).reason
+    reason, _ = answers.answer_file_map(ask, "app/uploader.py", 46 * 1024)
     assert len(reason) < 7000
     assert "Their methods are not listed" in reason
     assert "- … and 47 more symbols after line 2102" in reason
     assert not any(" method " in line for line in reason.splitlines() if line.startswith("- "))
 
-    reason = answers.answer_file_map(ask, "app/queue.py", 46 * 1024).reason
+    reason, _ = answers.answer_file_map(ask, "app/queue.py", 46 * 1024)
     assert "with their methods" in reason
     assert "- 12 method UploadQueue.__init__" in reason
     assert "more symbols" not in reason
@@ -495,16 +495,16 @@ def test_the_overview_of_a_large_repository_is_cut(answers):
         + "\n".join(f"- package/module_{index}" for index in range(2000))
         + "\n\n## Key Symbols (showing up to 30)\n"
     )
-    answer = answers.answer_overview(
+    reason, summary = answers.answer_overview(
         lambda tool, arguments: enola.EnolaAnswer(True, False, text),
         "/no/such/checkout",
         "ls -R",
     )
-    assert len(answer.reason) < answers.MAX_ANSWER_CHARS + 1000
-    assert "Modules (2000):\n- package/module_0\n" in answer.reason
-    omitted = re.search(r"^- … and (\d+) more modules$", answer.reason, re.MULTILINE)
-    assert omitted and int(omitted.group(1)) + answer.reason.count("- package/module_") == 2000
-    assert answer.line.endswith("2000 modules")
+    assert len(reason) < answers.MAX_ANSWER_CHARS + 1000
+    assert "Modules (2000):\n- package/module_0\n" in reason
+    omitted = re.search(r"^- … and (\d+) more modules$", reason, re.MULTILINE)
+    assert omitted and int(omitted.group(1)) + reason.count("- package/module_") == 2000
+    assert summary.endswith("2000 modules")
 
 
 def test_one_malformed_entry_does_not_cost_the_others(answers):

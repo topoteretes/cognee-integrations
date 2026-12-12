@@ -11,7 +11,8 @@ tool call it was about to make:
   full read of a large file.
 
 Each takes ``ask``, a function ``(tool, arguments) -> _enola.EnolaAnswer`` that the
-caller binds to the checkout and to its time limit, and returns a ``Refusal`` or None.
+caller binds to the checkout and its time limit. Each returns a reason and a summary
+line, or None.
 None means the index has nothing to put in place of the call: enola could not be
 asked, did not know the name, or knew it in several places. The call then goes
 through. Nothing here decides whether to refuse; ``_read_gate`` does.
@@ -31,7 +32,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 import _messages
-from _read_decision import Refusal
 
 #: Uses of a name listed in a search answer. enola 0.5.4 gives at most 20 in explore.
 #: The total includes uses that explore leaves out.
@@ -242,7 +242,7 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
     files = {file for file, _line, _name in uses if file}
     # The number of files is given only when every use listed has its place.
     all_placed = total == len(uses) and all(file for file, _line, _name in uses)
-    in_files = " in {}".format(_count_noun(len(files), "file")) if all_placed else ""
+    in_files = _count_noun(len(files), "file") if all_placed else ""
     where = "{}:{}".format(definition.file, definition.line)
     lines = [
         _messages.header("code index: " + name),
@@ -252,7 +252,7 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         lines.append(
             "It is used in {}{}. Each line is where the code that uses it starts, "
             "not the line of the call:".format(
-                _count_noun(total, "place"), in_files.replace(" in", ", in")
+                _count_noun(total, "place"), ", in " + in_files if in_files else ""
             )
         )
         for file, line, used_by in uses:
@@ -267,10 +267,13 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         "strings or documents. If you need those, repeat the search and it goes through."
     )
     summary = "defined in {}:{}, used in {}{}".format(
-        os.path.basename(definition.file), definition.line, _count_noun(total, "place"), in_files
+        os.path.basename(definition.file),
+        definition.line,
+        _count_noun(total, "place"),
+        " in " + in_files if in_files else "",
     )
     line = _messages.line("answered {} {} from the code index: {}".format(program, name, summary))
-    return Refusal("\n".join(lines), line)
+    return "\n".join(lines), line
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +341,7 @@ def answer_overview(ask, checkout: str, program: str):
     line = _messages.line(
         "sent the repository overview instead of {}: {}".format(program, ", ".join(counts))
     )
-    return Refusal("\n".join(lines), line)
+    return "\n".join(lines), line
 
 
 # ---------------------------------------------------------------------------
@@ -390,4 +393,4 @@ def answer_file_map(ask, rel_path: str, size: int):
         "sent the map of {} instead of the full file".format(os.path.basename(rel_path)),
         reason="{} KB, {}".format(kb, how_many),
     )
-    return Refusal("\n".join(lines), line)
+    return "\n".join(lines), line

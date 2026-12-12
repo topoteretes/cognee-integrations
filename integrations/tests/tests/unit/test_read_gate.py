@@ -845,6 +845,17 @@ def test_an_index_older_than_the_code_answers_nothing(session, indexed, repo, cl
     assert len(refreshes) == 1
 
 
+def test_a_search_that_met_a_stale_index_is_answered_once_the_index_is_new(session, indexed):
+    session.service_url = indexed.url
+    answers = dict(indexed._enola_answers)
+    indexed.set_enola_answers({**answers, "snapshot_receipt": _receipt(time.time() - 3600)})
+    assert _search(session, "grep -rn send_batch .", indexed.url) == {}
+
+    indexed.set_enola_answers({**answers, "snapshot_receipt": _receipt(time.time() + 2)})
+    assert _refused(_search(session, "grep -rn send_batch .", indexed.url))
+    assert _search(session, "grep -rn send_batch .", indexed.url) == {}
+
+
 def test_a_search_in_a_folder_without_git_is_not_answered_and_not_logged_as_failed(
     session, mock_server, claude, temp_home
 ):

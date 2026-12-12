@@ -113,47 +113,32 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
 # ---------------------------------------------------------------------------
 
 
-def _is_index_current(questions, rule: IndexRule, call: ReadCall):
-    """Whether enola's index is newer than the code this rule answers about.
-
-    None when enola did not say how old its index is. enola answers from its earlier
-    index while it builds a new one, and that index can date from an earlier session.
-    An index that may describe older code answers nothing; a new one is asked for, so
-    that a later call can be answered.
-    """
-    import _enola
+def _read_index_age_state(questions, path: str) -> str:
+    """Return current, stale, age_unknown, or no_receipt for the code index."""
     import _index_age
-    import _server_wait
 
     receipt = questions.ask("snapshot_receipt", {})
     if not receipt.available or receipt.is_error:
-        return None
+        return "no_receipt"
     try:
         indexed_at = _index_age.parse_snapshot_time(receipt.text)
-        stale = _index_age.is_index_older_than_files(
-            indexed_at, questions.checkout, rule.file, call.deadline
+        older = _index_age.is_index_older_than_files(
+            indexed_at, questions.checkout, path, questions.deadline
         )
     except (OSError, ValueError):
-        log_read_event("passed", reason="index_age_unknown", tool=call.tool, target=rule.target)
-        return None
-    if stale:
-        left = _server_wait.seconds_left(call.deadline)
-        if left > 0:
-            _enola.request_enola_refresh(questions.checkout, seconds=left)
-        log_read_event("passed", reason="stale_index", tool=call.tool, target=rule.target)
-        return False
-    return True
+        return "age_unknown"
+    return "stale" if older else "current"
 
 
-def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build):
-    """Refuse once with what ``build(ask)`` gets from the code index, or let the call through.
+def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *args):
+    """Refuse once with the answer the builder gets from the code index.
 
-    Returns the ``Refusal`` of ``build``, with its line as the turn shows it; an
-    ``Addition`` with the late line when enola did not answer in time; None when the
-    index has nothing to put in place of the call.
+    Returns a refusal with the built reason and the line allowed by the turn, an
+    addition with an available late line, or None to let the call through.
     """
     import _context_record as record
     import _enola
+    import _server_wait
 
     questions = _enola.EnolaQuestions(
         checkout,
@@ -163,18 +148,26 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build):
         instead=rule.instead,
         deadline=call.deadline,
     )
-    current = _is_index_current(questions, rule, call)
-    refusal = build(questions.ask) if current else None
-    if refusal is None:
-        if current and questions.all_answered:
+    state = _read_index_age_state(questions, rule.file)
+    if state == "stale":
+        left = _server_wait.seconds_left(call.deadline)
+        if left > 0:
+            _enola.request_enola_refresh(questions.checkout, seconds=left)
+        log_read_event("passed", reason="stale_index", tool=call.tool, target=rule.target)
+    elif state == "age_unknown":
+        log_read_event("passed", reason="index_age_unknown", tool=call.tool, target=rule.target)
+    built = build(questions.ask, *args) if state == "current" else None
+    if built is None:
+        if state == "current" and questions.all_answered:
             # enola answered, and has nothing to put in place of this call (a name it
             # does not know, or knows in several places): it is not asked again here.
             record.mark_target_answered(call.session_id, call.context, rule.key)
         return Addition(line=questions.late_line) if questions.late_line else None
     if not record.mark_target_answered(call.session_id, call.context, rule.key):
         return None
+    reason, summary = built
     log_read_event("refused", rule=rule.name, tool=call.tool, target=rule.target)
-    return refusal._replace(line=admit_line(call, rule.kind, refusal.line))
+    return Refusal(reason, admit_line(call, rule.kind, summary))
 
 
 def _answer_large_file(intent: FileRead, call: ReadCall):
@@ -208,9 +201,7 @@ def _answer_large_file(intent: FileRead, call: ReadCall):
         file=intent.path,
     )
     size = stamp["size"]
-    return _answer_from_index(
-        call, checkout, rule, lambda ask: _read_answers.answer_file_map(ask, rel_path, size)
-    )
+    return _answer_from_index(call, checkout, rule, _read_answers.answer_file_map, rel_path, size)
 
 
 def _answer_name_search(intent: Search, call: ReadCall):
@@ -238,7 +229,10 @@ def _answer_name_search(intent: Search, call: ReadCall):
         call,
         checkout,
         rule,
-        lambda ask: _read_answers.answer_name_search(ask, name, program, checkout),
+        _read_answers.answer_name_search,
+        name,
+        program,
+        checkout,
     )
 
 
@@ -266,7 +260,7 @@ def _answer_listing(intent: Layout, call: ReadCall):
         instead="this listing went through unchanged",
     )
     return _answer_from_index(
-        call, checkout, rule, lambda ask: _read_answers.answer_overview(ask, checkout, program)
+        call, checkout, rule, _read_answers.answer_overview, checkout, program
     )
 
 
