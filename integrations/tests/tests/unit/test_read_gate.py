@@ -340,8 +340,8 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
     assert output["systemMessage"] == 'Cognee · added 2 notes from memory about "send_batch"'
     assert output["hookSpecificOutput"]["additionalContext"] == (
         f"{HEADER}\n"
-        "- send_batch retries three times. See the incident of March.\n"
-        "- The queue drains send_batch before shutdown."
+        "- [document] send_batch retries three times. See the incident of March.\n"
+        "- [document] The queue drains send_batch before shutdown."
     )
     asked = mock_server.assert_called("POST", "/api/v1/recall", query="send_batch")
     assert asked["json"]["scope"] == ["graph"]
@@ -570,15 +570,29 @@ def test_only_the_passages_of_the_servers_prompt_are_memory(claude, isolated_mod
     item = _recall_item("send_batch", *PASSAGES, earlier=earlier)
     assert memory.format_memory("send_batch", item) == (
         f"{HEADER}\n"
-        "- send_batch retries three times. See the incident of March.\n"
-        "- The queue drains send_batch before shutdown."
+        "- [document] send_batch retries three times. See the incident of March.\n"
+        "- [document] The queue drains send_batch before shutdown."
     )
     # A passage of this session's own transcript is in Claude's context already.
     own = "Session ID: claude_s1\n\nQ: what does send_batch do?\nA: it sends."
     item = _recall_item("send_batch", own, PASSAGES[1])
     assert memory.format_memory("send_batch", item, "claude_s1") == (
-        f"{HEADER}\n- The queue drains send_batch before shutdown."
+        f"{HEADER}\n- [document] The queue drains send_batch before shutdown."
     )
+
+
+def test_a_long_passage_is_cut_with_a_mark_and_raw_transcripts_come_last(claude, isolated_modules):
+    memory = isolated_modules(claude, "_read_memory")
+    raw = "Session ID: claude_s2\n\nQ: What does send_batch do?\nA: It drains the queue."
+    lesson = "# Session learning — 2026-03-10 (session claude_s3)\n\nReuse send_batch for retries."
+    first_paragraph = "send_batch retries on errors. " + ("Each retry has a limit. " * 12).strip()
+    last_paragraph = "Details about retrying. " * 9 + "End."
+    item = _recall_item("send_batch", raw, lesson, f"{first_paragraph}\n\n{last_paragraph}")
+    header, learning, document, transcript = memory.format_memory("send_batch", item).splitlines()
+    assert header == HEADER
+    assert learning.startswith("- [Claude Code session learning, 2026-03-10]")
+    assert document == f"- [document] {first_paragraph} …[+{len(last_paragraph) + 2} chars]"
+    assert transcript.startswith("- [Claude Code session] Session ID: claude_s2 ")
 
 
 def test_the_switch_also_turns_the_memory_off(session, mock_server):

@@ -55,21 +55,24 @@ def format_memory(query: str, results, session: str = "", *, must_contain: str =
     """
     import _messages
     from _coding_memory import recalled_passages
-    from _recall_text import passage_session_id
+    from _recall_text import cap_passage, is_session_transcript, passage_origin, passage_session_id
 
     needle = (must_contain or query).lower()
-    hits = []
+    candidates = []
     for passage in recalled_passages(results, query):
         if session and passage_session_id(passage) == session:
             continue
-        text = " ".join(passage.split())
-        if needle not in text.lower():
-            continue
-        hits.append("- " + text[:MEMORY_HIT_CHARS])
-        if len(hits) == MEMORY_HITS:
-            break
-    if not hits:
+        if needle in " ".join(passage.split()).lower():
+            candidates.append(passage)
+    if not candidates:
         return ""
+    candidates.sort(key=is_session_transcript)
+    hits = [
+        "- [{}] {}".format(
+            passage_origin(passage), " ".join(cap_passage(passage, MEMORY_HIT_CHARS).split())
+        )
+        for passage in candidates[:MEMORY_HITS]
+    ]
     return "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *hits])
 
 
