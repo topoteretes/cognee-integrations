@@ -141,6 +141,7 @@ def ask_enola(
             session_id=session_id,
             prompt_id=prompt_id,
             agent_id=agent_id,
+            slow_key=checkout,
             waited_for="the code index",
             instead=instead,
             seconds=seconds,

@@ -513,7 +513,9 @@ written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
 2 s, or `COGNEE_HOOK_SERVER_WAIT`) and went on without the answer. Its `detail`: `what`
 did not answer, `waited_s`, `limit_s`, `prompt_id`, `agent_id` inside a subagent, and
 `first` (the session's first late answer, the only one shown in chat). A `TimeoutError`
-that the request itself raises is not a late answer: it goes to the caller.
+that the request itself raises goes to the caller. After a late answer, queries for the
+same checkout or memory lookups pause for 60 s. Skipped calls produce no `server.late`
+event. A skipped memory lookup records `read.passed` with `reason: late`.
 
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not

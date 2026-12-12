@@ -366,7 +366,7 @@ def test_a_search_with_nothing_in_memory_goes_through_silently(session, mock_ser
     assert _recalls(mock_server) == calls
 
 
-def test_a_late_answer_adds_nothing_and_is_asked_again_next_time(
+def test_a_late_answer_pauses_the_memory_for_a_minute(
     claude, isolated_modules, monkeypatch, repo, temp_home
 ):
     # The server has 2 s (COGNEE_HOOK_SERVER_WAIT). A late answer is dropped: the
@@ -380,9 +380,11 @@ def test_a_late_answer_adds_nothing_and_is_asked_again_next_time(
     # A server that does not read this disk: the code index is not asked, so the
     # whole limit is the recall's. (A local URL would be asked for real.)
     monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
+    calls = []
     answers = iter([1.5, 0.0])
 
     def recall(query, **kwargs):
+        calls.append(query)
         time.sleep(next(answers))
         return HITS
 
@@ -399,8 +401,19 @@ def test_a_late_answer_adds_nothing_and_is_asked_again_next_time(
         line="Cognee · Cognee memory did not answer in 0.5 s; this search went through unchanged"
     )
     assert gate.build_hook_output(late) == {"systemMessage": late.line}
-    # Nothing was marked as given, so the next search asks again and gets its memory.
+    assert gate.decide_read({**payload, "tool_input": {"command": "rg other_name"}}) is None
+    assert calls == ["send_batch"]
+    old = time.time() - 61
+    for marker in (temp_home / ".cognee-plugin" / "claude-code" / "markers").iterdir():
+        os.utime(marker, (old, old))
     given = gate.decide_read(payload)
+    assert calls == ["send_batch", "send_batch"]
+    assert [e["reason"] for e in _gate_events(claude, temp_home, "passed")] == [
+        "late",
+        "late",
+        "memory",
+    ]
+    assert len(_gate_events(claude, temp_home, "late")) == 1
     assert given.context.startswith(HEADER)
     assert given.line == 'Cognee · added 2 notes from memory about "send_batch"'
 

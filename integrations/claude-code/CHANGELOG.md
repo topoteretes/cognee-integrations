@@ -28,7 +28,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   are, and the first time a context asks about a text or a file, Claude also gets up to
   three passages memory holds about it; the user sees `Cognee · added 2 notes from memory
   about "send_batch"`. Memory has 2 seconds (`COGNEE_HOOK_SERVER_WAIT`);
-  a late answer adds nothing. With and without coding memory;
+  a late answer adds nothing and pauses memory lookups for 60 seconds. With and without coding memory;
   `COGNEE_CODING_READS=false` turns it off.
 - **A line from a subagent in the background is shown (SDK-2025).** A Cognee line sent
   from inside a subagent waited for the end of its turn. A subagent in the background

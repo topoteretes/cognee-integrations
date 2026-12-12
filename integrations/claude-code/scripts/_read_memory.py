@@ -100,6 +100,7 @@ def _ask_memory(query: str, call: ReadCall):
         session_id=call.session_id,
         prompt_id=call.prompt_id,
         agent_id=call.agent_id,
+        slow_key="memory",
         waited_for="Cognee memory",
         instead="this search went through unchanged",
         seconds=_server_wait.seconds_left(call.deadline),

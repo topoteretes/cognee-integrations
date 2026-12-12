@@ -1013,7 +1013,7 @@ text or a file, Claude also gets up to three passages memory holds about it, und
 `## Cognee · memory about "<text>"`, and the user sees one line,
 `Cognee · added 2 notes from memory about "send_batch"`. Memory has 2 seconds to answer
 (`COGNEE_HOOK_SERVER_WAIT`); a late answer adds nothing, and the first one in a session
-shows one line. Nothing is added, and nothing is shown, when memory holds nothing. A
+shows one line. Memory lookups pause for 60 seconds. Nothing is added, and nothing is shown, when memory holds nothing. A
 search that only counts or lists files (`-c`, `-l`), or that is one step of a longer
 command, is left alone.
 
@@ -1037,6 +1037,7 @@ Each answer says what it does not cover and how to get the real result: the same
 sent again goes through. The index answers only with the answer in hand and only for
 the code it was built from. A name it knows in several places or not at all, a search
 narrowed to a folder, and an answer that takes more than 2 seconds let the call through.
+After a late answer, index queries for the same checkout pause for 60 seconds.
 So does an index older than the code: the plugin asks enola when it built its index and
 compares that with the file, or with what git sees as changed, deleted, new or moved.
 It then asks for a new index, so the first read after an edit goes through and the

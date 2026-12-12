@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import time
 from pathlib import Path
 
@@ -89,7 +90,10 @@ def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
     monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
     common = importlib.import_module("_plugin_common")
 
+    calls = []
+
     def slow(path, payload=None, **kwargs):
+        calls.append(path)
         time.sleep(0.5)
         return {"available": True, "is_error": False, "text": TEXT}
 
@@ -102,7 +106,13 @@ def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
     assert enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK) == (
         enola.EnolaAnswer()
     )
-    assert _unavailable(suite, temp_home) == [], "a late answer is server.late, logged once each"
+    assert len(calls) == 1
+    old = time.time() - 61
+    for marker in (temp_home / ".cognee-plugin" / "claude-code" / "markers").iterdir():
+        os.utime(marker, (old, old))
+    enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK)
+    assert len(calls) == 2
+    assert _unavailable(suite, temp_home) == []
 
 
 def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):

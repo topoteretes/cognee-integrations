@@ -10,12 +10,15 @@ late answer in a session comes back as one problem line for the hook to show
 inside a subagent passes its ``agent_id``: the user does not see a line sent from
 there, so the line waits for the next Stop of the main conversation.
 
+A late answer pauses the same slow_key for 60 s. Calls during the pause do not wait.
+
 For reads only: a late request is not cancelled, so a write could still land
 after the hook has moved on (``_deadlines.bounded_call``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import time
@@ -65,6 +68,29 @@ def seconds_left(deadline: float) -> float:
     return max(deadline - time.monotonic(), 0.0)
 
 
+SLOW_SECONDS = 60
+_MARKERS = Path.home() / ".cognee-plugin" / "claude-code" / "markers"
+
+
+def _marker_path(key: str) -> Path:
+    return _MARKERS / hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def touch_marker(key: str) -> None:
+    try:
+        _MARKERS.mkdir(parents=True, exist_ok=True)
+        _marker_path(key).touch()
+    except OSError:
+        pass
+
+
+def is_marker_recent(key: str, seconds: float) -> bool:
+    try:
+        return time.time() - _marker_path(key).stat().st_mtime < seconds
+    except OSError:
+        return False
+
+
 def _log(event: str, **detail) -> None:
     append_event(_HOOK_LOG, "_server_wait", event, **detail)
 
@@ -94,6 +120,7 @@ def read_within_limit(
     waited_for: str,
     instead: str,
     seconds: float | None = None,
+    slow_key: str = "",
 ) -> Answer:
     """Run ``request`` (a read) and wait for it at most ``wait_seconds()``.
 
@@ -104,8 +131,11 @@ def read_within_limit(
     socket that timed out): only this function's limit makes an answer late.
 
     A hook that asks several questions shares one limit among them and passes what is
-    left as ``seconds``. The line names the whole limit either way.
+    left as ``seconds``. The line names the whole limit either way. A late answer
+    pauses later requests with the same nonempty ``slow_key`` for a minute.
     """
+    if slow_key and is_marker_recent(slow_key, SLOW_SECONDS):
+        return Answer(late=True)
     limit = wait_seconds() if seconds is None else seconds
     started = time.monotonic()
 
@@ -124,6 +154,8 @@ def read_within_limit(
             raise value
         return Answer(value=value)
 
+    if slow_key:
+        touch_marker(slow_key)
     first = _claim_first_late_line(session_id)
     _log(
         "late",
