@@ -596,7 +596,7 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
-| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
+| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
 | `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
@@ -1042,10 +1042,12 @@ analyser, three reads get the index's answer in place of the call, once each per
   point, 12 modules`. A listing with a depth limit (`find -maxdepth 1`, `tree -L 1`) is a
   look at the top level and goes through. So does a listing of folders only
   (`find -type d`, `tree -d`).
-- The first full read of a file of 32 KB or more: its classes and functions with the
+- The first full read of a code file of 32 KB or more: its classes and functions with the
   line each starts at. A list that fits within 6,000 characters also includes methods.
   A longer list shows classes and functions and reports any that were omitted. `Cognee · sent the map of uploader.py instead of the full file
-  (48 KB, 31 classes and functions)`.
+  (48 KB, 31 classes and functions)`. A large file that is not code (a lockfile, a
+  Markdown or CSV file) goes through, and so does a read whose text this context already
+  holds.
 
 The `Grep` tool counts only when it returns matching lines (`output_mode: content`).
 Its default file-list mode, counts, multiline searches and searches with context

@@ -907,6 +907,33 @@ def test_an_index_older_than_the_code_answers_nothing(session, indexed, repo, cl
     assert len(refreshes) == 1
 
 
+@pytest.mark.parametrize("name", ["package-lock.json", "CHANGELOG.md", "data.csv"])
+def test_a_full_read_of_a_large_file_that_is_not_code_goes_through_unasked(
+    session, indexed, repo, name
+):
+    # enola lists the functions and classes of code: it has none to list for these files.
+    session.service_url = indexed.url
+    (repo / name).write_text("a line of text\n" * 2800, encoding="utf-8")  # 42 KB
+    assert session.read(name) == {}
+    assert not any(c["path"].startswith("/api/v1/enola/") for c in indexed.calls)
+
+
+def test_a_repeat_the_plugin_let_through_is_not_answered_with_a_map(session, indexed):
+    # The index could not answer at the first full read: it is older than the file.
+    session.service_url = indexed.url
+    answers = dict(indexed._enola_answers)
+    indexed.set_enola_answers({**answers, "snapshot_receipt": _receipt(time.time() - 3600)})
+    assert session.read("uploader.py") == {}
+    # The repeat is refused, and its reason promises that repeating the read goes through.
+    refusal = session.read("uploader.py")
+    assert _refused(refusal) and "already read" in str(refusal)
+    # The server has built a new index meanwhile: the promised repeat still gets the text.
+    indexed.set_enola_answers({**answers, "snapshot_receipt": _receipt(time.time() + 2)})
+    assert session.read("uploader.py") == {}
+    explores = [c for c in indexed.calls if (c.get("json") or {}).get("tool") == "explore"]
+    assert explores == [], "the map was not even asked for"
+
+
 def test_a_search_that_met_a_stale_index_is_answered_once_the_index_is_new(session, indexed):
     session.service_url = indexed.url
     answers = dict(indexed._enola_answers)

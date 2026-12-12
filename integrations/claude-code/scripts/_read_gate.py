@@ -166,7 +166,12 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *a
 
 
 def _answer_large_read_from_index(intent: FileRead, call: ReadCall):
-    """The first full read of a large file gets the file's map in its place."""
+    """The first full read of a large code file gets the file's map in its place.
+
+    A read whose text this context already holds gets no map: once the repeat refusal
+    is used, the read that the refusal promised goes through.
+    """
+    import _code_graph
     import _context_record as record
     import _enola
     import _read_answers
@@ -177,7 +182,13 @@ def _answer_large_read_from_index(intent: FileRead, call: ReadCall):
         stamp is None
         or stamp["size"] < LARGE_FILE_BYTES
         or record.was_target_answered(call.session_id, call.context, key)
+        or record.was_target_answered(
+            call.session_id, call.context, repeat_key(intent.path, stamp, "whole")
+        )
     ):
+        return None
+    # enola lists the functions and classes of code; CODE_EXTENSIONS has bare extensions.
+    if Path(intent.path).suffix.lower().lstrip(".") not in _code_graph.CODE_EXTENSIONS:
         return None
     if not _enola.can_ask_enola():
         return None
