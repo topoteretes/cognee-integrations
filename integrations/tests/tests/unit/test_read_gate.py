@@ -464,6 +464,7 @@ def test_a_companion_routed_search_asks_twice(project_memory_search):
 def test_git_log_and_blame_ask_memory_about_the_file(session, mock_server):
     mock_server.set_recall_results(_recall_item("queue.py", "queue.py was split in March."))
     output = _search(session, "git log --oneline -5 -- queue.py", mock_server.url)
+    assert output["systemMessage"] == 'Cognee · added 1 note from memory about "queue.py"'
     assert (
         '## Cognee · memory about "queue.py"' in output["hookSpecificOutput"]["additionalContext"]
     )

@@ -180,7 +180,7 @@ def parse_overview(text: str) -> Overview:
 # ---------------------------------------------------------------------------
 
 
-def _count_noun(number: int, one: str, many: str = "") -> str:
+def format_count_with_noun(number: int, one: str, many: str = "") -> str:
     """``1 use``, ``5 uses``; ``many`` for a plural that is not ``one`` plus "s"."""
     return "{} {}".format(number, one if number == 1 else many or one + "s")
 
@@ -242,7 +242,7 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
     files = {file for file, _line, _name in uses if file}
     # The number of files is given only when every use listed has its place.
     all_placed = total == len(uses) and all(file for file, _line, _name in uses)
-    in_files = _count_noun(len(files), "file") if all_placed else ""
+    in_files = format_count_with_noun(len(files), "file") if all_placed else ""
     where = "{}:{}".format(definition.file, definition.line)
     lines = [
         _messages.header("code index: " + name),
@@ -252,7 +252,7 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         lines.append(
             "It is used in {}{}. Each line is where the code that uses it starts, "
             "not the line of the call:".format(
-                _count_noun(total, "place"), ", in " + in_files if in_files else ""
+                format_count_with_noun(total, "place"), ", in " + in_files if in_files else ""
             )
         )
         for file, line, used_by in uses:
@@ -269,7 +269,7 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
     summary = "defined in {}:{}, used in {}{}".format(
         os.path.basename(definition.file),
         definition.line,
-        _count_noun(total, "place"),
+        format_count_with_noun(total, "place"),
         " in " + in_files if in_files else "",
     )
     line = _messages.line("answered {} {} from the code index: {}".format(program, name, summary))
@@ -321,7 +321,7 @@ def answer_overview(ask, checkout: str, program: str):
     scripts = read_declared_scripts(checkout)
     lines = [_messages.header("repository overview")]
     if overview.files:
-        lines.append("{} of code.".format(_count_noun(overview.files, "file")))
+        lines.append("{} of code.".format(format_count_with_noun(overview.files, "file")))
     lines.append("Modules ({}):".format(len(overview.modules)))
     modules, left = _fit_lines_to_limit(
         ["- " + module for module in overview.modules], MAX_ANSWER_CHARS
@@ -336,8 +336,8 @@ def answer_overview(ask, checkout: str, program: str):
         "module holds, list its folder; if you need every file, repeat the command and it "
         "goes through."
     )
-    counts = [_count_noun(len(scripts), "entry point")] if scripts else []
-    counts.append(_count_noun(len(overview.modules), "module"))
+    counts = [format_count_with_noun(len(scripts), "entry point")] if scripts else []
+    counts.append(format_count_with_noun(len(overview.modules), "module"))
     line = _messages.line(
         "sent the repository overview instead of {}: {}".format(program, ", ".join(counts))
     )
@@ -359,7 +359,7 @@ def answer_file_map(ask, rel_path: str, size: int):
         return None
     top = [symbol for symbol in symbols if symbol.kind != "method"]
     kb = max(1, size // 1024)
-    how_many = _count_noun(len(top), "class or function", "classes and functions")
+    how_many = format_count_with_noun(len(top), "class or function", "classes and functions")
 
     def entry(symbol):
         return "- {} {} {}".format(symbol.line, symbol.kind, _strip_module_from_name(symbol.name))

@@ -118,8 +118,9 @@ def _ask_memory(query: str, call: ReadCall):
 def _admit_memory_line(query: str, hits: int, call: ReadCall) -> str:
     """The user's line for memory added to a search, or ``""`` when the turn does not show it."""
     import _messages
+    from _read_answers import format_count_with_noun
 
-    notes = "1 note" if hits == 1 else "{} notes".format(hits)
+    notes = format_count_with_noun(hits, "note")
     line = _messages.line(
         "added {} from memory about {}".format(notes, _messages.shorten_quote(query))
     )
