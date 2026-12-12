@@ -138,17 +138,6 @@ def _record(suite, home, context: str = "main") -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _bash(command: str, cwd, stdout: str, **response) -> dict:
-    return {
-        "hook_event_name": "PostToolUse",
-        "session_id": SESSION,
-        "cwd": str(cwd),
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-        "tool_response": {"stdout": stdout, "stderr": "", "interrupted": False, **response},
-    }
-
-
 @pytest.fixture
 def repo(tmp_path):
     """A folder with ``src/queue.py`` of 40 lines, by its real path."""
@@ -159,71 +148,18 @@ def repo(tmp_path):
     return root
 
 
-def test_a_cat_and_a_read_of_one_file_are_two_reads_of_it(claude, run_hook, temp_home, repo):
-    queue = str(repo / "src" / "queue.py")
-    read = {**_read("src/../src/queue.py", 21, 10), "cwd": str(repo)}
-    for payload in (_bash("head -20 src/queue.py", repo, "line\n" * 20), read):
-        run_hook(claude, "context-record.py", stdin=payload, env=CODING)
-    record = _record(claude, temp_home)
-    assert record["reads"] == {queue: [[1, 30]]}
-    assert record["stamps"][queue]["size"] == 200 and not record["stamps"][queue]["whole"]
-
-
-@pytest.mark.parametrize(
-    "command, lines, expected, whole",
-    [
-        ("cat src/queue.py", 40, [[1, 40]], True),
-        ("cat -n src/queue.py | head -5", 5, [[1, 5]], False),
-        ("sed -n '10,20p' src/queue.py", 11, [[10, 20]], False),
-        ("head -100 src/queue.py", 40, [[1, 40]], False),  # the file ends at line 40
-        ("sed -n '30,$p' src/queue.py", 11, [[30, 40]], False),
-        ("tail -5 src/queue.py", 5, [], False),  # which lines these are is not known
-    ],
-)
-def test_a_bash_read_records_the_lines_that_came_back(
-    claude, run_hook, temp_home, repo, command, lines, expected, whole
-):
-    run_hook(claude, "context-record.py", stdin=_bash(command, repo, "line\n" * lines), env=CODING)
-    queue = str(repo / "src" / "queue.py")
-    record = _record(claude, temp_home)
-    assert record["reads"] == {queue: expected}
-    assert record["stamps"][queue]["whole"] is whole
-
-
-def test_a_bash_line_that_is_not_one_read_or_returned_nothing_is_not_recorded(
-    claude, run_hook, temp_home, repo
-):
-    payloads = [
-        _bash("pytest -q", repo, "40 passed"),
-        _bash("cat src/queue.py && ls", repo, "line\n"),
-        _bash("cat src/missing.py", repo, ""),
-        _bash("cat src/queue.py", repo, "line\n", interrupted=True),
-        _bash("cat .env", repo, "TOKEN=1\n"),
-    ]
-    for payload in payloads:
-        result = run_hook(claude, "context-record.py", stdin=payload, env=CODING)
-        assert result.returncode == 0, result.stderr
+def test_a_bash_payload_records_nothing(claude, run_hook, temp_home, repo):
+    payload = {
+        "hook_event_name": "PostToolUse",
+        "session_id": SESSION,
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat src/queue.py"},
+        "tool_response": {"stdout": "line\n" * 40},
+    }
+    result = run_hook(claude, "context-record.py", stdin=payload, env=CODING)
+    assert result.returncode == 0, result.stderr
     assert not (state_dir(claude, temp_home) / "sessions" / SESSION).exists()
-
-
-@pytest.mark.parametrize(
-    "command, lines",
-    [
-        ("cat src/queue.py", 25),  # the file has 40 lines
-        ("cat -n src/queue.py", 26),
-        ("sed -n '10,30p' src/queue.py", 12),
-        ("head -30 src/queue.py", 31),
-    ],
-)
-def test_an_output_that_was_cut_records_the_file_without_lines(
-    claude, run_hook, temp_home, repo, command, lines
-):
-    # Claude Code cuts a long output: fewer lines come back than the file holds in
-    # the range, or other lines, and which ones Claude got is not known.
-    run_hook(claude, "context-record.py", stdin=_bash(command, repo, "line\n" * lines), env=CODING)
-    queue = str(repo / "src" / "queue.py")
-    record = _record(claude, temp_home)
-    assert record["reads"] == {queue: []} and not record["stamps"][queue]["whole"]
 
 
 def test_the_whole_file_is_read_when_the_tool_returned_every_line(

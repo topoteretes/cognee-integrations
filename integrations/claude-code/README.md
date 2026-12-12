@@ -597,8 +597,8 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
 | `PreToolUse` (`Read`) | [reads](#repeated-reads): a read of unchanged content this context already read is refused once, and a first full read of a large file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
-| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#repeated-reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a read, answers a search for a name and a listing of every file from the code index, and adds what memory holds to any other text search, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
-| `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read`, and each Bash command that reads one file, returned (Claude Code waits for it) |
+| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#repeated-reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and adds what memory holds to any other text search, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
+| `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
@@ -996,8 +996,8 @@ A read is refused when it repeats unchanged content of its own context:
 - a whole file of 4 KB or more that the context read whole, or
 - a range of lines inside the lines the context already read.
 
-It makes no difference how the file is read: `Read`, or a Bash command that reads one
-file (`cat`, `head`, `sed -n`). A command that does more than one read, such as
+Only `Read` records lines. A later `cat`, `head` or `sed -n` of that file can repeat
+a `Read`. A `cat` followed by another `cat` or by `Read` adds no repeat. A command that does more than one read, such as
 `cat a.py && ls` or `cat a.py | wc -l`, is never refused.
 
 A refusal happens once. Claude is told which lines it already read and that repeating

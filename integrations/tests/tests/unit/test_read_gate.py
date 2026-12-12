@@ -84,21 +84,8 @@ class Session:
             )
         return output
 
-    def bash(self, command: str, stdout: str = "", agent: str = "") -> dict:
-        """A Bash command that returned ``stdout``."""
-        tool_input = {"command": command}
-        output = self._hook("read-gate.py", "PreToolUse", "Bash", tool_input, agent)
-        if not _refused(output):
-            response = {"stdout": stdout, "stderr": "", "interrupted": False}
-            self._hook(
-                "context-record.py",
-                "PostToolUse",
-                "Bash",
-                tool_input,
-                agent,
-                tool_response=response,
-            )
-        return output
+    def bash(self, command: str, agent: str = "") -> dict:
+        return self._hook("read-gate.py", "PreToolUse", "Bash", {"command": command}, agent)
 
 
 def _refused(output: dict) -> bool:
@@ -171,12 +158,12 @@ def test_a_range_inside_the_lines_already_read_is_refused_once(session):
     assert session.read("queue.py") == {}
 
 
-def test_a_cat_and_a_read_are_reads_of_the_same_file(session):
-    whole = "line of code\n" * 400 + "x" * 944
-    assert session.bash("cat queue.py", whole) == {}
-    refusal = session.read("queue.py")
-    assert _refused(refusal) and refusal["systemMessage"] == LINE
-    assert session.bash("cat ./queue.py", whole) == {}, "refused once for this content"
+def test_a_cat_is_not_recorded(session):
+    assert session.bash("cat queue.py") == {}
+    assert session.bash("cat queue.py") == {}
+    assert session.read("queue.py") == {}
+    assert _refused(session.bash("cat ./queue.py"))
+    assert session.bash("cat ./queue.py") == {}
 
 
 def test_a_repeated_bash_read_is_refused_by_the_bash_hook(session):
@@ -184,7 +171,7 @@ def test_a_repeated_bash_read_is_refused_by_the_bash_hook(session):
     assert _refused(session.bash("cat queue.py"))
     session.read("notes.py", 1, 10)
     assert _refused(session.bash("sed -n '2,8p' notes.py"))
-    assert session.bash("sed -n '8,14p' notes.py", "small\n" * 7) == {}
+    assert session.bash("sed -n '8,14p' notes.py") == {}
 
 
 def test_what_is_never_refused(session, claude, temp_home):
