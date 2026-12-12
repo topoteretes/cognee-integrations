@@ -151,10 +151,35 @@ def test_a_subagent_has_its_own_reads(session, claude, temp_home):
     assert _refused(session.read("queue.py"))
 
 
+def test_a_whole_read_and_a_range_are_each_refused_once_whole_read_first(
+    session, claude, temp_home
+):
+    assert session.read("queue.py") == {}
+    assert _refused(session.read("queue.py", 20, 60))
+    assert _refused(session.read("queue.py"))
+    assert session.read("queue.py") == {}
+    assert [e["rule"] for e in _gate_events(claude, temp_home, "refused")] == ["repeat", "repeat"]
+
+
+def test_a_whole_read_and_a_range_are_each_refused_once_range_first(session):
+    assert session.read("queue.py", 1, 200) == {}
+    assert _refused(session.read("queue.py", 20, 60))
+    assert session.read("queue.py") == {}
+    assert _refused(session.read("queue.py"))
+    assert session.read("queue.py") == {}
+
+
+def test_a_repeated_range_of_fewer_than_50_lines_goes_through(session):
+    assert session.read("queue.py", 1, 200) == {}
+    assert session.read("queue.py", 20, 3) == {}
+    assert session.read("queue.py", 20, 49) == {}
+    assert _refused(session.read("queue.py", 20, 50))
+
+
 def test_a_range_inside_the_lines_already_read_is_refused_once(session):
     session.read("queue.py", 1, 200)
-    assert _refused(session.read("queue.py", 20, 30))
-    assert session.read("queue.py", 20, 30) == {}
+    assert _refused(session.read("queue.py", 20, 60))
+    assert session.read("queue.py", 20, 60) == {}
     # Lines the context has not seen, and a full read of a file read in part.
     assert session.read("queue.py", 190, 30) == {}
     assert session.read("queue.py") == {}
@@ -188,9 +213,8 @@ def test_a_cat_is_not_recorded(session):
 def test_a_repeated_bash_read_is_refused_by_the_bash_hook(session):
     session.read("queue.py")
     assert _refused(session.bash("cat queue.py"))
-    session.read("notes.py", 1, 10)
-    assert _refused(session.bash("sed -n '2,8p' notes.py"))
-    assert session.bash("sed -n '8,14p' notes.py") == {}
+    assert _refused(session.bash("sed -n '10,80p' queue.py"))
+    assert session.bash("sed -n '390,460p' queue.py") == {}
 
 
 def test_what_is_never_refused(session, claude, temp_home):

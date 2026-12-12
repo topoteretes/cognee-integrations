@@ -994,15 +994,15 @@ holds paths, line numbers, and the size and change time of each file, never cont
 A read is refused when it repeats unchanged content of its own context:
 
 - a whole file of 4 KB or more that the context read whole, or
-- a range of lines inside the lines the context already read.
+- a range of 50 lines or more inside the lines the context already read.
 
 Only `Read` records lines. A later `cat`, `head` or `sed -n` of that file can repeat
 a `Read`. A `cat` followed by another `cat` or by `Read` adds no repeat. A command that does more than one read, such as
 `cat a.py && ls` or `cat a.py | wc -l`, is never refused.
 
-A refusal happens once. Claude is told which lines it already read and that repeating
-the read goes through; after that, every read of the file goes through until the file
-changes. The user sees one line, `Cognee · skipped a repeated read of queue.py
+A refusal happens once for a whole read and once for a range read of the same
+unchanged file. Claude is told which lines it already read and that repeating the
+read goes through. The user sees one line, `Cognee · skipped a repeated read of queue.py
 (unchanged since you read it)`. A refusal inside a subagent is logged, and
 its line is shown the next time the main conversation ends a turn. Any failure lets the
 read through.

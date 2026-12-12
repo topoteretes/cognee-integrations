@@ -4,8 +4,8 @@
 about the call, or None when the call goes through untouched:
 
 - a ``Refusal`` for a read of content this context has already read and that has not
-  changed since: a whole file of ``MIN_REPEAT_BYTES`` or more, or a range of lines
-  inside the lines already read;
+  changed since: a whole file of ``MIN_REPEAT_BYTES`` or more, or a range of
+  ``MIN_REPEAT_LINES`` or more inside the lines already read;
 - a ``Refusal`` that carries the code index's answer in place of the call
   (``_read_answers``): where a name is defined and used, for a search of the whole
   checkout for it; the repository's overview, for a listing of every file; a file's
@@ -41,6 +41,8 @@ from _read_intent import FileRead, GitHistory, Layout, Search, classify_read_int
 
 #: A repeated read of a whole file is refused from this size on.
 MIN_REPEAT_BYTES = 4 * 1024
+#: Minimum number of lines worth refusing on a repeated range read.
+MIN_REPEAT_LINES = 50
 #: A first full read of a file is answered with its map from this size on.
 LARGE_FILE_BYTES = 32 * 1024
 
@@ -133,10 +135,12 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
         first=intent.first,
         last=intent.last,
         min_whole_bytes=MIN_REPEAT_BYTES,
+        min_range_lines=MIN_REPEAT_LINES,
     )
     if not repeated:
         return None
-    key = "repeat:{}:{}:{}".format(intent.path, stamp["size"], stamp["mtime_ns"])
+    kind = "whole" if intent.whole else "lines"
+    key = "repeat:{}:{}:{}:{}".format(intent.path, stamp["size"], stamp["mtime_ns"], kind)
     if not _claim_refusal(call, key):
         log_read_event("passed", reason="handled_before", tool=call.tool, target=intent.path)
         return None

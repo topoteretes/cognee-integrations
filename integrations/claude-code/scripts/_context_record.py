@@ -145,14 +145,15 @@ def describe_repeated_lines(
     first: int,
     last: int,
     min_whole_bytes: int,
+    min_range_lines: int,
 ):
     """``(which lines a read of path repeats, the file's stamp now)``.
 
     The description is ``"the whole file"`` for a read of the whole of a file that
     ``context`` read whole and that has ``min_whole_bytes`` or more, ``"lines 10 to
-    20"`` for a range inside the lines it read, and ``""`` for a read that repeats
-    nothing: the file was never read here, or has changed since. The stamp is None
-    for a file that cannot be read.
+    20"`` for a range of at least ``min_range_lines`` inside the lines it read, and ``""`` for
+    a read that repeats nothing: the file was never read here, or has changed since.
+    The stamp is None for a file that cannot be read.
     """
     stamp = read_file_stamp(path)
     if stamp is None:
@@ -164,7 +165,7 @@ def describe_repeated_lines(
     if whole:
         repeats = stored.get("whole") and stamp["size"] >= min_whole_bytes
         return ("the whole file" if repeats else ""), stamp
-    if 0 < first <= last:
+    if 0 < first <= last and last - first + 1 >= min_range_lines:
         ranges = (data.get("reads") or {}).get(path) or []
         if any(start <= first and last <= end for start, end in ranges):
             return "lines {} to {}".format(first, last), stamp
