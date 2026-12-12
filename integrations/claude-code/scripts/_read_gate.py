@@ -170,14 +170,15 @@ def _is_index_current(questions, rule: IndexRule, call: ReadCall):
     that a later call can be answered.
     """
     import _enola
+    import _index_age
     import _server_wait
 
     receipt = questions.ask("snapshot_receipt", {})
     if not receipt.available or receipt.is_error:
         return None
     try:
-        indexed_at = _enola.parse_snapshot_time(receipt.text)
-        stale = _enola.is_index_older_than_files(
+        indexed_at = _index_age.parse_snapshot_time(receipt.text)
+        stale = _index_age.is_index_older_than_files(
             indexed_at, questions.checkout, rule.file, call.deadline
         )
     except (OSError, ValueError):
@@ -226,9 +227,8 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build):
 
 def _find_checkout(call: ReadCall) -> str:
     import _enola
-    import _server_wait
 
-    return _enola.find_checkout(call.cwd, _server_wait.seconds_left(call.deadline))
+    return _enola.find_checkout(call.cwd, call.deadline)
 
 
 def _answer_large_file(intent: FileRead, call: ReadCall):

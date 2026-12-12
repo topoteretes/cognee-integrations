@@ -1,0 +1,99 @@
+"""Tell whether enola's index is older than the files of a checkout."""
+
+from __future__ import annotations
+
+import calendar
+import os
+import re
+import subprocess
+import time
+
+import _server_wait
+
+_GENERATED = re.compile(r"\*\*Generated:\*\* (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
+
+
+def run_git(folder: str, seconds: float, *args: str) -> str:
+    """git's output for ``args`` in ``folder``, within ``seconds``.
+
+    Raises OSError when git fails or does not answer in that time, so that "no
+    output" is never taken for "no change". The helper in _code_graph returns an
+    empty string for git errors.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-C", folder, *args],
+            capture_output=True,
+            text=True,
+            timeout=max(seconds, 0.05),
+        )
+    except subprocess.SubprocessError as exc:
+        raise OSError(str(exc)[:200]) from exc
+    if done.returncode:
+        raise OSError(done.stderr.strip()[:200])
+    return done.stdout
+
+
+def parse_snapshot_time(text: str) -> float:
+    """When enola built the index it answers from, in epoch seconds; 0 when unknown.
+
+    Read from the answer of ``snapshot_receipt``, which dates the index to the second.
+    """
+    match = _GENERATED.search(text or "")
+    if not match:
+        return 0.0
+    return float(calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ")))
+
+
+def _find_git_index_file(checkout: str) -> str:
+    """The path of git's own index file.
+
+    Git rewrites it on add, restore, commit, checkout, stash, reset and when
+    git status refreshes it.
+
+    Found without starting git, which on some machines takes a good part of the
+    hook's limit: in ``.git``, or for a worktree in the folder its ``.git`` file names.
+    """
+    git_dir = os.path.join(checkout, ".git")
+    if os.path.isfile(git_dir):
+        with open(git_dir, encoding="utf-8") as pointer:
+            named = pointer.read().strip()
+        if not named.startswith("gitdir:"):
+            raise OSError("not a git checkout")
+        git_dir = os.path.join(checkout, named[len("gitdir:") :].strip())
+    return os.path.join(git_dir, "index")
+
+
+def _list_changed_files(checkout: str, seconds: float) -> list:
+    """What may differ from an index of ``checkout``: files git sees as changed, deleted
+    or new, and the path of git's own index file."""
+    listed = run_git(
+        checkout, seconds, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
+    ).split("\0")
+    changed = [os.path.join(checkout, name) for name in listed if name]
+    return [*changed, _find_git_index_file(checkout)]
+
+
+def _read_change_time(path: str) -> int:
+    """When ``path`` last changed, to the second. For a file that is gone, when its
+    folder last changed: deleting a file changes the folder it was in."""
+    while not os.path.lexists(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return int(os.stat(path).st_mtime)
+
+
+def is_index_older_than_files(indexed_at: float, checkout: str, path: str, deadline: float) -> bool:
+    """Whether ``path``, or without it anything in ``checkout``, is newer than the index.
+
+    Raises OSError when the age cannot be determined, for example when there is no
+    index time or git fails to answer within the deadline.
+    """
+    if not indexed_at:
+        raise OSError("index age unknown")
+    seconds = _server_wait.seconds_left(deadline)
+    paths = [path] if path else _list_changed_files(checkout, seconds)
+    # enola dates its index to the second: a change in that second counts as later.
+    return any(_read_change_time(each) >= int(indexed_at) for each in paths)

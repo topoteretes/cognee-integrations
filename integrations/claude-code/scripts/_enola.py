@@ -14,27 +14,24 @@ routes and answers 404. None of that is a failure: the caller gets ``available``
 false, logs nothing to chat, and lets its tool call through.
 
 enola answers from its earlier index while it builds a new one, and that index can
-date from an earlier session. ``is_index_older_than_files`` compares the index's own
-date with the files on disk, so that an answer about older code is never given.
+date from an earlier session. ``_index_age.is_index_older_than_files`` compares the
+index's own date with the files on disk, so that an answer about older code is never given.
 """
 
 from __future__ import annotations
 
-import calendar
 import hashlib
 import os
-import re
-import subprocess
 import time
 import urllib.error
 from pathlib import Path
 from typing import NamedTuple
 
+import _code_graph
 import _plugin_loader
 import _server_wait
 from _deadlines import bounded_call
 from _logfiles import append_event
-from _read_intent import resolve_path
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
@@ -105,10 +102,9 @@ def was_unavailable_lately(checkout: str) -> bool:
 
 
 def _does_server_read_this_disk(common) -> bool:
-    """Whether the server is one that can open the checkout: a local one, or one that
-    is declared to share these files (``COGNEE_CODE_SERVER_SHARES_FILES``)."""
-    shares = str(os.environ.get("COGNEE_CODE_SERVER_SHARES_FILES", "") or "").strip().lower()
-    return shares in ("1", "true", "yes", "on") or common.service_url_is_local()
+    """Whether the server can open the checkout: a local one, or one declared to
+    share these files (see ``_code_graph.server_shares_files``)."""
+    return _code_graph.server_shares_files() or common.service_url_is_local()
 
 
 def ask_enola(
@@ -199,7 +195,7 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> boo
 
     The server answers at once and builds the index in the background, and enola
     answers from the earlier index meanwhile. So a request says nothing about the age
-    of an answer: ``parse_snapshot_time`` of a ``snapshot_receipt`` does.
+    of an answer: ``_index_age.parse_snapshot_time`` of a ``snapshot_receipt`` does.
     """
     common = _plugin_loader.load_plugin_common_without_reexec()
     if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
@@ -232,110 +228,24 @@ def request_enola_refresh(checkout: str, *, seconds: float | None = None) -> boo
 
 
 # ---------------------------------------------------------------------------
-# The checkout, and the age of its index
+# The checkout
 # ---------------------------------------------------------------------------
 
 #: How long git has outside a hook's own limit (session start).
 _GIT_SECONDS = 2.0
-_GENERATED = re.compile(r"\*\*Generated:\*\* (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
 
 
-def run_git(folder: str, seconds: float, *args: str) -> str:
-    """git's output for ``args`` in ``folder``, within ``seconds``.
+def find_checkout(cwd: str, deadline: float | None = None) -> str:
+    """The checkout containing ``cwd``, as a real path.
 
-    Raises OSError when git fails or does not answer in that time, so that "no
-    output" is never taken for "no change". The plugin's other git helpers either
-    turn a failure into an empty answer or live in modules too heavy for a hook that
-    runs before every search.
-    """
-    try:
-        done = subprocess.run(
-            ["git", "-C", folder, *args],
-            capture_output=True,
-            text=True,
-            timeout=max(seconds, 0.05),
-        )
-    except subprocess.SubprocessError as exc:
-        raise OSError(str(exc)[:200]) from exc
-    if done.returncode:
-        raise OSError(done.stderr.strip()[:200])
-    return done.stdout
-
-
-def find_checkout(cwd: str, seconds: float = _GIT_SECONDS) -> str:
-    """The checkout that contains ``cwd``, in the one form paths have in this area.
-
-    The folder itself outside git, or when git does not answer in time. Session
-    start and the read hooks both name the checkout to the server with this.
+    Outside git or when git is late, return the folder itself. Session start passes
+    no deadline, so git gets 2 s.
     """
     folder = cwd or os.getcwd()
+    if deadline is None:
+        deadline = time.monotonic() + _GIT_SECONDS
     try:
-        root = run_git(folder, seconds, "rev-parse", "--show-toplevel").strip()
-    except OSError:
+        root = _code_graph.git_repo_root(folder, deadline=deadline)
+    except TimeoutError:
         root = ""
-    return resolve_path(root or folder, folder)
-
-
-def parse_snapshot_time(text: str) -> float:
-    """When enola built the index it answers from, in epoch seconds; 0 when unknown.
-
-    Read from the answer of ``snapshot_receipt``, which dates the index to the second.
-    """
-    match = _GENERATED.search(text or "")
-    if not match:
-        return 0.0
-    return float(calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%SZ")))
-
-
-def _find_git_index_file(checkout: str) -> str:
-    """The path of git's own index file.
-
-    Git rewrites it on add, restore, commit, checkout, stash, reset and when
-    git status refreshes it.
-
-    Found without starting git, which on some machines takes a good part of the
-    hook's limit: in ``.git``, or for a worktree in the folder its ``.git`` file names.
-    """
-    git_dir = os.path.join(checkout, ".git")
-    if os.path.isfile(git_dir):
-        with open(git_dir, encoding="utf-8") as pointer:
-            named = pointer.read().strip()
-        if not named.startswith("gitdir:"):
-            raise OSError("not a git checkout")
-        git_dir = os.path.join(checkout, named[len("gitdir:") :].strip())
-    return os.path.join(git_dir, "index")
-
-
-def _list_changed_files(checkout: str, seconds: float) -> list:
-    """What may differ from an index of ``checkout``: files git sees as changed, deleted
-    or new, and the path of git's own index file."""
-    listed = run_git(
-        checkout, seconds, "ls-files", "--modified", "--others", "--exclude-standard", "-z"
-    ).split("\0")
-    changed = [os.path.join(checkout, name) for name in listed if name]
-    return [*changed, _find_git_index_file(checkout)]
-
-
-def _read_change_time(path: str) -> int:
-    """When ``path`` last changed, to the second. For a file that is gone, when its
-    folder last changed: deleting a file changes the folder it was in."""
-    while not os.path.lexists(path):
-        parent = os.path.dirname(path)
-        if parent == path:
-            break
-        path = parent
-    return int(os.stat(path).st_mtime)
-
-
-def is_index_older_than_files(indexed_at: float, checkout: str, path: str, deadline: float) -> bool:
-    """Whether ``path``, or without it anything in ``checkout``, is newer than the index.
-
-    Raises OSError when the age cannot be determined, for example when there is no
-    index time or git fails to answer within the deadline.
-    """
-    if not indexed_at:
-        raise OSError("index age unknown")
-    seconds = _server_wait.seconds_left(deadline)
-    paths = [path] if path else _list_changed_files(checkout, seconds)
-    # enola dates its index to the second: a change in that second counts as later.
-    return any(_read_change_time(each) >= int(indexed_at) for each in paths)
+    return root or os.path.realpath(folder)

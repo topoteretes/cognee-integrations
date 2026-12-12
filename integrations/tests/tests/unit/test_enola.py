@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -27,6 +28,13 @@ def enola(suite, isolated_modules, monkeypatch, mock_server):
     monkeypatch.delenv("COGNEE_LOCAL_API_URL", raising=False)
     monkeypatch.delenv("COGNEE_HOOK_SERVER_WAIT", raising=False)
     return module
+
+
+@pytest.fixture
+def index_age(suite, isolated_modules):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the reads area is a Claude Code feature")
+    return isolated_modules(suite, "_index_age")
 
 
 def _unavailable(suite, home) -> list[dict]:
@@ -109,6 +117,32 @@ def test_a_server_that_does_not_read_this_disk_is_not_asked(
     assert mock_server.calls == [] and _unavailable(suite, temp_home) == []
 
 
+def test_a_server_declared_to_share_its_files_is_asked(enola, monkeypatch):
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
+    calls = []
+
+    def request(path, payload=None, **kwargs):
+        calls.append(path)
+        return {"available": True, "text": TEXT}
+
+    monkeypatch.setattr(common, "_json_http_request", request)
+    monkeypatch.setenv("COGNEE_CODE_SERVER_SHARES_FILES", "true")
+    assert enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK).available
+    monkeypatch.delenv("COGNEE_CODE_SERVER_SHARES_FILES")
+    assert not enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK).available
+    assert calls == [CALL]
+
+
+def test_the_checkout_is_the_root_of_the_repository_as_a_real_path(enola, tmp_path):
+    repo = tmp_path / "checkout"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    assert enola.find_checkout(str(sub), time.monotonic() + 5) == str(repo.resolve())
+    assert enola.find_checkout(str(tmp_path)) == str(tmp_path.resolve())
+
+
 def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
     suite, enola, monkeypatch, temp_home
 ):
@@ -154,26 +188,26 @@ def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
     assert len(calls) == 1
 
 
-def test_the_git_index_file_is_found_without_git_also_in_a_worktree(enola, tmp_path):
+def test_the_git_index_file_is_found_without_git_also_in_a_worktree(index_age, tmp_path):
     # git is not started for it: on a slow machine each start takes part of the limit.
     main = tmp_path / "app"
     (main / ".git" / "worktrees" / "fix").mkdir(parents=True)
-    assert enola._find_git_index_file(str(main)) == str(main / ".git" / "index")
+    assert index_age._find_git_index_file(str(main)) == str(main / ".git" / "index")
     # A worktree's .git is a file that names its folder in the main checkout.
     worktree = tmp_path / "app-fix"
     worktree.mkdir()
     named = main / ".git" / "worktrees" / "fix"
     (worktree / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
-    assert enola._find_git_index_file(str(worktree)) == str(named / "index")
+    assert index_age._find_git_index_file(str(worktree)) == str(named / "index")
     (worktree / ".git").write_text("something else", encoding="utf-8")
     with pytest.raises(OSError):
-        enola._find_git_index_file(str(worktree))
+        index_age._find_git_index_file(str(worktree))
 
 
-def test_the_receipt_dates_the_index(enola, recorded):
+def test_the_receipt_dates_the_index(index_age, recorded):
     # 2026-12-11T13:47:05Z, to the second: what an answer of enola is as old as.
-    assert enola.parse_snapshot_time(recorded["snapshot_receipt"]["text"]) == 1796996825.0
-    assert enola.parse_snapshot_time("no receipt here") == 0
+    assert index_age.parse_snapshot_time(recorded["snapshot_receipt"]["text"]) == 1796996825.0
+    assert index_age.parse_snapshot_time("no receipt here") == 0
 
 
 def test_a_server_that_could_not_answer_is_left_alone_for_a_while(

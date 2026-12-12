@@ -938,11 +938,15 @@ def test_a_name_enola_answered_with_an_error_is_asked_about_again(session, index
 def test_git_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
     # A slow `git ls-files` on a large checkout must not add its own seconds to the
     # time the hook has. An unreadable index age raises an error for the gate to handle.
-    enola = isolated_modules(claude, "_enola")
+    index_age = isolated_modules(claude, "_index_age")
     out_of_time = time.monotonic() - 1
     with pytest.raises(OSError):
-        enola.is_index_older_than_files(time.time() + 60, str(repo), "", out_of_time)
-    assert enola.find_checkout(str(repo), 0) == str(repo)
+        index_age.is_index_older_than_files(time.time() + 60, str(repo), "", out_of_time)
+
+
+def test_checkout_lookup_shares_the_limit_of_the_decision(claude, isolated_modules, repo):
+    enola = isolated_modules(claude, "_enola")
+    assert enola.find_checkout(str(repo), time.monotonic() - 1) == str(repo)
 
 
 def test_a_file_written_after_the_index_was_built_stops_its_answers(session, indexed, repo):
