@@ -1852,10 +1852,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403, "Only http://127.0.0.1 and http://localhost may read this")
             return
         url = urllib.parse.urlsplit(self.path)
-        query = urllib.parse.parse_qs(url.query)
+        # Blank values are kept: ``src=`` (every source chip cleared) selects no
+        # source, while a missing ``src`` selects them all.
+        query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
         if url.path == "/api/events":
             try:
-                before = _cursor(query["before"][0]) if query.get("before") else None
+                cursor = (query.get("before") or [""])[0]
+                before = _cursor(cursor) if cursor else None
             except (ValueError, TypeError) as error:
                 body = json.dumps({"error": f"bad cursor: {error}"}).encode()
                 self._send(body, "application/json", 400)

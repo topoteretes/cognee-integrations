@@ -2009,3 +2009,32 @@ def test_a_run_of_two_sessions_is_found_under_each(inspector, monkeypatch):
     assert sorted(session for session, _ts in inspector.events()["sessions"]) == sorted(
         [SESSION, other]
     )
+
+
+def test_clearing_every_source_shows_no_rows(inspector):
+    """The page sends ``src=`` when every source chip is cleared. The query
+    parser dropped blank values, and a missing ``src`` means every source, so
+    every row came back. A blank ``before`` is no cursor: the newest rows."""
+    import http.client
+
+    inspector.HOOK_LOG.write_text(_hook("prompt_stored", {}) + "\n")
+    server = _serve(inspector.Handler)
+    port = server.server_address[1]
+
+    def fetch(path: str) -> dict:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request("GET", path, headers={"Host": f"127.0.0.1:{port}"})
+            response = connection.getresponse()
+            assert response.status == 200
+            return json.loads(response.read())
+        finally:
+            connection.close()
+
+    try:
+        assert _titles(fetch("/api/events")) == ["prompt_stored"]
+        assert fetch("/api/events?src=")["events"] == []
+        assert _titles(fetch("/api/events?src=plugin&before=")) == ["prompt_stored"]
+    finally:
+        server.shutdown()
+        server.server_close()
