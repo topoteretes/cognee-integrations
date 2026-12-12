@@ -82,11 +82,11 @@ def _ask_memory(query: str, call: ReadCall):
         return None
 
     def request():
-        # Without the session id: with it the server puts the session's last ten
-        # questions and answers in front of what it found (see session-context-lookup).
+        # The Cognee session id scopes recall to the session's project node set.
+        # The reply may include earlier turns, which format_memory drops.
         return common.recall_via_http(
             query,
-            session_id="",
+            session_id=str(resolved.get("session_id") or ""),
             top_k=MEMORY_HITS,
             scope=["graph"],
             search_type="HYBRID_COMPLETION",

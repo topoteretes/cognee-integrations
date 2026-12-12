@@ -333,7 +333,9 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
     session, claude, mock_server, temp_home
 ):
     mock_server.set_recall_results(HITS)
-    output = _search(session, "grep -rn send_batch .", mock_server.url)
+    output = _search(
+        session, "grep -rn send_batch .", mock_server.url, COGNEE_SESSION_ID="cognee-s1"
+    )
     assert not _refused(output)
     assert output["systemMessage"] == 'Cognee · added 2 notes from memory about "send_batch"'
     assert output["hookSpecificOutput"]["additionalContext"] == (
@@ -343,8 +345,7 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
     )
     asked = mock_server.assert_called("POST", "/api/v1/recall", query="send_batch")
     assert asked["json"]["scope"] == ["graph"]
-    # With a session id the server puts the session's own last turns before what it found.
-    assert "session_id" not in asked["json"]
+    assert asked["json"]["session_id"] == "cognee-s1"
 
     # The same text again, however it is searched: nothing more is added or asked.
     calls = _recalls(mock_server)
@@ -354,6 +355,89 @@ def test_a_search_goes_through_with_what_memory_holds_about_its_text(
     assert HEADER in str(_search(session, "rg send_batch", mock_server.url, agent=AGENT))
     [first, *_] = _gate_events(claude, temp_home, "passed")
     assert first["reason"] == "memory" and first["memory_hits"] == 2
+
+
+@pytest.fixture
+def project_memory_search(claude, isolated_modules, monkeypatch, tmp_path, repo):
+    gate = isolated_modules(claude, "_read_gate")
+    project = importlib.import_module("_project_memory")
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.setattr(common, "resolved_http_endpoint_auth", lambda: ("https://tenant", "key"))
+    monkeypatch.setattr(common, "_PLUGIN_DIR", tmp_path)
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://tenant")
+    monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", "project-fixed")
+    monkeypatch.setattr(common, "read_connection_state", lambda: {})
+    monkeypatch.setattr(
+        common,
+        "load_resolved",
+        lambda *args, **kwargs: {
+            "dataset": "primary",
+            "session_id": "cognee-s1",
+            "dataset_ids": [],
+        },
+    )
+    recalls = []
+
+    def request(path, payload=None, **kwargs):
+        if path == "/openapi.json":
+            return {
+                "components": {
+                    "schemas": {
+                        name: {"properties": {"node_set": {}}} for name in ("QAEntry", "TraceEntry")
+                    }
+                }
+            }
+        assert path == "/api/v1/recall"
+        recalls.append(payload)
+        return list(HITS)
+
+    project.begin("primary", "cognee-s1", str(repo))
+    monkeypatch.setattr(common, "_json_http_request", request)
+
+    def search():
+        return gate.decide_read(
+            {
+                "session_id": SESSION,
+                "prompt_id": PROMPT,
+                "cwd": str(repo),
+                "tool_name": "Bash",
+                "tool_input": {"command": "rg send_batch"},
+            }
+        )
+
+    return project, common, recalls, search
+
+
+def test_a_search_asks_memory_only_about_its_project(project_memory_search):
+    project, _, recalls, search = project_memory_search
+    project.prepare("primary", "cognee-s1")
+    assert HEADER in search().context
+    [asked] = recalls
+    assert asked["session_id"] == "cognee-s1"
+    assert asked["node_name"] == ["project-fixed", "global", "user_context"]
+    assert asked["node_name_filter_operator"] == "OR"
+
+
+def test_a_companion_routed_search_asks_twice(project_memory_search):
+    project, common, recalls, search = project_memory_search
+    common._write_json_file(
+        project._path("primary", "cognee-s1"),
+        {
+            "pending": False,
+            "identity": project._identity(),
+            "primary": "primary",
+            "write": "primary-agent_sessions",
+            "node_set": ["project-fixed"],
+            "read_node_sets": [["project-fixed"]],
+            "companion": True,
+        },
+    )
+    assert HEADER in search().context
+    companion, primary = recalls
+    assert companion["session_id"] == "cognee-s1"
+    assert companion["datasets"] == ["primary-agent_sessions"]
+    assert "session_id" not in primary
+    assert primary["datasets"] == ["primary"]
 
 
 def test_git_log_and_blame_ask_memory_about_the_file(session, mock_server):
