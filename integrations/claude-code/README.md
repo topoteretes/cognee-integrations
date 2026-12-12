@@ -1004,11 +1004,12 @@ Each context can receive one refusal for each kind of repeat while the file is u
 
 Claude receives the reason for every refusal and can repeat the call to let it through.
 The user sees a line such as `Cognee · skipped a repeated read of queue.py (unchanged
-since you read it)`. Each turn shows the first line of each kind. Later skips are counted
-in the summary at the end of the turn (see [Logs and state](#logs-and-state)).
-A refusal inside a subagent is logged, and
-its line is shown the next time the main conversation ends a turn. Any failure lets the
-read through.
+since you read it)`. This is a routine line. A turn shows it only once, and only while
+fewer than two lines have been shown in that turn; lines about problems do not count.
+Skips that are not shown are counted in the summary at the end of the turn (see
+[Logs and state](#logs-and-state)). A refusal inside a subagent is logged, and its line
+is shown the next time the main conversation ends a turn. Any failure lets the read
+through.
 
 **Memory on a search.** A text search (`grep`, `rg`, or the `Grep` tool with
 `output_mode: content`), `git log -- <file>` or `git blame <file>` goes through. The
@@ -1070,11 +1071,12 @@ disables both this request and index answers. These answers require a server wit
 enola routes and access to the checkout. The default Cognee Cloud service and releases
 through 1.6.12 lack this capability.
 
-If the server refuses local file paths at startup, the plugin shows one line explaining
-how to enable them. Set `ACCEPT_LOCAL_FILE_PATH=true` in the server's environment and
-restart it to allow clients to name local paths. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits
-the folders clients can name. The plugin sets neither variable. After a server refusal,
-the plugin pauses index requests for that checkout for five minutes.
+If the server refuses local file paths at startup, the plugin shows one line that explains
+how to enable them: set `ACCEPT_LOCAL_FILE_PATH=true` in the server's environment and
+restart the server. With this setting, any client of that server can name a path on this
+disk for the server to read. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits the folders that
+clients can name. The plugin sets neither variable. After a server refusal, the plugin
+pauses index requests for that checkout for five minutes.
 
 `COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
 memory. Each refusal is logged as `read.refused`, and each search that was looked up as
