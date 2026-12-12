@@ -221,13 +221,17 @@ the one the plugin runs on what it logs and sends): `<private>` spans are remove
 secrets are masked, in free text (API keys, tokens, auth headers, connection URLs,
 `key=value` credentials, private keys) as well as under keys named like a secret. The
 page always masks: `COGNEE_CAPTURE_REDACT=false` does not turn it off here. Extra
-patterns in `COGNEE_CAPTURE_REDACT_PATTERNS` apply when set in the inspector's
-environment; an invalid one stops the inspector at start, with a message naming it.
+patterns in `COGNEE_CAPTURE_REDACT_PATTERNS` apply as they do in the plugin's hooks:
+set in the inspector's environment, or else in the plugin's config file
+(`~/.cognee/.env`, or the file `COGNEE_ENV_FILE` names), which the inspector reads for
+this setting only and does not change. An invalid one stops the inspector at start,
+with a message naming it and where it was set.
 The session picker is masked too. The page chooses a session by an opaque value that
 the inspector makes (new on each start), never by the session's id, so a pattern that
 hides session ids hides them everywhere; two sessions that look alike once masked get a
 short suffix from that value.
-It uses the Python standard library and the plugin's own sanitizer only.
+It uses the Python standard library, the plugin's own sanitizer and the plugin's parser
+of its config file only.
 
 What the sanitizer does not catch, the page shows:
 

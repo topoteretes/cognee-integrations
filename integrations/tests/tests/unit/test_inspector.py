@@ -2074,3 +2074,39 @@ def test_a_session_a_masking_rule_hides_is_hidden_everywhere_and_still_selectabl
         assert {(row["session"], row["session_key"]) for row in rows} == {
             ("[redacted:custom]", value)
         }
+
+
+def test_masking_rules_in_the_plugins_config_file_apply_to_the_page(
+    inspector, tmp_path, monkeypatch
+):
+    """The plugin README has users set COGNEE_CAPTURE_REDACT_PATTERNS in
+    ~/.cognee/.env, which the hooks load. The inspector read only its own
+    environment, so text that only such a rule hides reached the page. It now
+    takes the setting from that file as the hooks do: a shell export wins, and
+    an invalid pattern in the file stops it at start, naming the file."""
+    name = "COGNEE_CAPTURE_REDACT_PATTERNS"
+    # check_redact_patterns() sets it in this process: put back after the test.
+    monkeypatch.setenv(name, "")
+    monkeypatch.delenv(name)
+    env_file = tmp_path / ".cognee" / ".env"
+    env_file.parent.mkdir()
+    env_file.write_text(f'{name}=["internal-[0-9]+"]\nCOGNEE_SERVICE_URL=http://x.invalid\n')
+    before = _file_states(tmp_path / ".cognee")
+    inspector.HOOK_LOG.write_text(_hook("recall_injected", {"text": "ticket internal-4711"}) + "\n")
+
+    inspector.check_redact_patterns()
+    page = json.dumps(inspector.events())
+    assert "internal-4711" not in page and "ticket [redacted:custom]" in page
+    # Only that setting is read, and the file is not changed.
+    assert "COGNEE_SERVICE_URL" not in os.environ
+    assert _file_states(tmp_path / ".cognee") == before
+
+    monkeypatch.setenv(name, '["ticket"]')
+    inspector.check_redact_patterns()
+    assert "[redacted:custom] internal-4711" in json.dumps(inspector.events())
+
+    monkeypatch.delenv(name)
+    env_file.write_text(f'{name}=["([bad"]\n')
+    with pytest.raises(SystemExit) as stopped:
+        inspector.check_redact_patterns()
+    assert str(env_file) in str(stopped.value) and "([bad" in str(stopped.value)

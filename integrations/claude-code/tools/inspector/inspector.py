@@ -37,9 +37,11 @@ Everything the page receives goes through the plugin's own sanitizer
 (``_capture_policy.sanitize``): ``<private>`` spans are removed and secrets
 (API keys, tokens, auth headers, connection URLs, ...) are masked, in free
 text as well as under secret-named keys. The page always masks: the plugin's
-``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. An invalid
-``COGNEE_CAPTURE_REDACT_PATTERNS`` stops the inspector at start. A text filter
-matches what the page would show, after masking.
+``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. Custom patterns
+(``COGNEE_CAPTURE_REDACT_PATTERNS``) are taken as the hooks take them: from the
+environment, else from the plugin's config file (``~/.cognee/.env``); an
+invalid one stops the inspector at start. A text filter matches what the page
+would show, after masking.
 
 The page header also shows the plugin's capture backlog: the entries in its
 bridge files and spool, counted here as the plugin's ``warmup_backlog`` counts
@@ -90,7 +92,8 @@ BRIDGE_DIR = PLUGIN_DIR / "claude-code" / "bridge"
 SPOOL_DIR = PLUGIN_DIR / "claude-code" / "spool"
 BUFFERED_AT_KEY = "_buffered_at"
 # The plugin's scripts: the sanitizer comes from there, so the page masks
-# exactly as the plugin does. ``_capture_policy`` has no import-time effects.
+# exactly as the plugin does, and so does the parser of the plugin's config
+# file. Neither ``_capture_policy`` nor ``_env_file`` has import-time effects.
 PLUGIN_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 # First on the path: the other hosts' plugins have modules of the same names.
 if str(PLUGIN_SCRIPTS) in sys.path:
@@ -99,6 +102,7 @@ sys.path.insert(0, str(PLUGIN_SCRIPTS))
 
 import _capture_policy  # noqa: E402
 from _capture_policy import _list_env, sanitize  # noqa: E402
+from _env_file import env_file_path, parse_env_file  # noqa: E402
 
 # What masking writes in place of what it hides. A text filter compares with
 # the masked row; it may look at the raw line first only for a query that
@@ -318,23 +322,40 @@ def _session_label(session: str, masked: str) -> str:
     return masked[:8] if masked == session else masked
 
 
+REDACT_PATTERNS = "COGNEE_CAPTURE_REDACT_PATTERNS"
+
+
 def check_redact_patterns() -> None:
-    """Exit with a message when ``COGNEE_CAPTURE_REDACT_PATTERNS`` cannot be used.
+    """Take the custom masking patterns as the plugin's hooks take them, and exit
+    with a message when they cannot be used.
+
+    The plugin README has users set ``COGNEE_CAPTURE_REDACT_PATTERNS`` in the
+    plugin's config file (``~/.cognee/.env``, or ``COGNEE_ENV_FILE``), and a
+    shell export wins over the file. The inspector reads that one setting from
+    the file with the plugin's own parser, which changes nothing, and puts it
+    in its environment, where the sanitizer reads it.
 
     The sanitizer compiles the patterns on every call, so a bad one would fail
     every request and the page would only say the inspector is not reachable.
     The inspector never falls back to unmasked output.
     """
-    name = "COGNEE_CAPTURE_REDACT_PATTERNS"
+    name, where = REDACT_PATTERNS, "the environment"
+    if name not in os.environ:
+        path = env_file_path()
+        value = parse_env_file(path).get(name)
+        if value:
+            os.environ[name], where = value, str(path)
     try:
         patterns = _list_env(name, separator="\n")
     except ValueError as error:
-        raise SystemExit(f"{name} cannot be read: {error}") from None
+        raise SystemExit(f"{name} in {where} cannot be read: {error}") from None
     for pattern in patterns:
         try:
             re.compile(pattern)
         except re.error as error:
-            raise SystemExit(f"{name} has an invalid pattern {pattern!r}: {error}") from None
+            raise SystemExit(
+                f"{name} in {where} has an invalid pattern {pattern!r}: {error}"
+            ) from None
 
 
 def _session_of(detail) -> str:
