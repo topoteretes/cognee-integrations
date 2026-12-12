@@ -21,10 +21,10 @@ Settings (environment):
                            lesson cache is read from beside it (``coding/lessons``)
 
 The whole of each log is read, its rotated copy (``<name>.1``) included: once
-on the first request, then only what was appended. The page shows 1500 rows at
+on the first request, then only what was appended. The page shows 300 rows at
 a time: "Older" asks for the rows just older than the last one shown (a cursor
 on that row, ``before``), so rows arriving meanwhile do not shift the pages.
-Its filters are applied here, so a page holds 1500 rows that match.
+Its filters are applied here, so a page holds 300 rows that match.
 
 The server's newest runs and its health are fetched by a thread of their own
 while a page is open (``_Poller``); a page answers from what it last brought,
@@ -118,7 +118,7 @@ def _server_url() -> str:
 SERVER = _server_url()
 
 # Rows on one page.
-PAGE_ROWS = 1500
+PAGE_ROWS = 300
 # Rows a text filter reads and masks to answer one request. A filter that
 # matches rarely stops there, and the page says how far back it looked.
 TEXT_CHECKS = 50_000

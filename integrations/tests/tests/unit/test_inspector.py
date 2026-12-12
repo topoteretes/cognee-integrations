@@ -1821,3 +1821,27 @@ def test_a_server_that_does_not_answer_does_not_hold_up_the_page(inspector, monk
         answer.set()
         inspector._POLLER.stop()
     assert asked and all("offset=0" in url for url in asked)
+
+
+def test_a_live_refresh_carries_one_page_of_300_rows(inspector):
+    """A live refresh sends every row with its whole detail, the text a hook
+    added for Claude included (up to 64 KiB of it), every 2.5 s. With 8 KB added
+    per hook run, 1,500 rows made an answer of 13 MB; a page of 300 rows makes
+    about 2.6 MB."""
+    added = "context " * 1024
+    lines = [
+        _run(
+            i,
+            f"2026-11-28T10:{i // 60:02d}:{i % 60:02d}+00:00",
+            hook="UserPromptSubmit",
+            script="session-context-lookup.py",
+            duration_ms=5,
+            added_for_claude=added,
+        )
+        for i in range(400)
+    ]
+    inspector.HOOK_LOG.write_text("\n".join(lines) + "\n")
+    page = inspector.events()
+    assert inspector.PAGE_ROWS == 300
+    assert len(page["events"]) == 300 and page["page"]["older"]
+    assert len(json.dumps(page)) < 3_000_000

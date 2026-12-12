@@ -89,7 +89,7 @@ sent, and how old the oldest is.
 
 ## Paging through history
 
-The page shows 1500 rows at a time. "Newest (live)" is the newest rows, refreshed 2.5
+The page shows 300 rows at a time. "Newest (live)" is the newest rows, refreshed 2.5
 seconds after each answer and not while the tab is hidden; "Older" moves one page back and "Newer" one page forward (from the first
 older page, back to the live one). Off the live page the rows stay put and only the
 header refreshes. The URL keeps how many times Older was pressed (`#page=5`): a
@@ -107,7 +107,7 @@ reload presses it that many times again, from the newest rows at that moment.
 - **Filters choose the page.** The source chips, session, hook, "Errors only", "enola
   failures only", "Late answers only", "Hide routine events", "Show code-graph warnings"
   and the text filter are applied by the
-  inspector before the page is cut, so a page holds 1500 rows that match, however far
+  inspector before the page is cut, so a page holds 300 rows that match, however far
   apart they are. Changing a filter goes back to the newest rows that match. The
   session and hook lists offer every session and hook read, not only those on the page.
 - **The text filter matches what the page shows**, after masking: a secret or a
