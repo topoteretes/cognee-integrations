@@ -4,7 +4,9 @@ A turn runs from a prompt to Claude's answer; Claude Code names it with the
 ``prompt_id`` it puts in every hook payload. Each line a hook wants to show in chat
 goes through ``admit_chat_line``, which decides by the group of the line's type (``LINE_KINDS``):
 
-- ``problem``: always shown, and not counted;
+- ``problem``: always shown, and not counted. The review of the whole change
+  (SDK-2028) puts its start and its results that need attention here: its start
+  explains a wait of minutes, and each comes at most once a turn;
 - ``info`` (Cognee gave Claude information or redirected its work): shown while
   fewer than ``MAX_COUNTED_LINES`` lines of the info and routine groups have been shown;
 - ``routine``: shown while fewer than ``MAX_ROUTINE_LINES`` of them have been shown, so
@@ -60,15 +62,15 @@ LINE_KINDS = {
     "memory_added": (INFO, "search given memory", "searches given memory"),
     "change_handed": (INFO, "change handed to a subagent", "changes handed to a subagent"),
     "review_passed": (INFO, "review passed", "reviews passed"),
-    "review_problems": (INFO, "review with problems", "reviews with problems"),
-    "review_limit": (INFO, "review at its time limit", "reviews at their time limit"),
-    "review_incomplete": (INFO, "review not finished", "reviews not finished"),
+    "review_problems": (PROBLEM, "review with problems", "reviews with problems"),
+    "review_limit": (PROBLEM, "review at its time limit", "reviews at their time limit"),
+    "review_incomplete": (PROBLEM, "review not finished", "reviews not finished"),
     "small_edit": (ROUTINE, "small edit", "small edits"),
     "check_approved": (ROUTINE, "check approved", "checks approved"),
     "read_skipped": (ROUTINE, "repeated read skipped", "repeated reads skipped"),
     "no_review": (ROUTINE, "review not needed", "reviews not needed"),
     "review_unknown": (ROUTINE, "review not possible", "reviews not possible"),
-    "review_started": (ROUTINE, "review started", "reviews started"),
+    "review_started": (PROBLEM, "review started", "reviews started"),
     "learning_started": (ROUTINE, "learning run started", "learning runs started"),
 }
 

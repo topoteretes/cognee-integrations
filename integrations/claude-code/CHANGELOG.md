@@ -93,14 +93,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   behaviour (does the change do what was asked), cross-system (data other components read
   or write) and security (asked for only when the diff touches permissions, which user
   sees which data, file or network access, or deletion). They test with check scripts and
-  the project's tests, write only under `.cognee/adhoc/`, run in the foreground, and have
-  5 minutes (`COGNEE_REVIEW_LIMIT`): after that each of their tool calls is refused and
-  they report what they did not test as unchecked. Claude is told to fix each proved
-  problem or say why not; the turn is not held twice. One line when the review starts
-  and one for its result, the status row says which reviewer is working, and
-  `hook.log` gets `review.*` events (`EVENTS.md`). Off with `COGNEE_CODING_REVIEW=false`,
-  with Cognee Cloud and in a checkout that is not indexed; it needs the record of the
-  turn's edits and verdicts (SDK-2026), and does nothing in a plugin without it. A problem
+  the project's tests, and run in the foreground. Their Write tool is limited to
+  `.cognee/adhoc/`, and a Bash command that changes the project as its words show (a git
+  command that changes the working tree or git state, `sed -i`, a redirect into a project
+  file) is refused. They have 5 minutes (`COGNEE_REVIEW_LIMIT`): each Bash call is stopped
+  when that time is over, after it each of their tool calls is refused, and they report
+  what they did not test as unchecked. Claude is told to fix each proved problem or say
+  why not; the turn is not held twice. One line when the review starts and one for its
+  result, naming each reviewer's outcome when one did not finish; the status row says
+  which reviewer is working, and `hook.log` gets `review.*` events (`EVENTS.md`). A review
+  whose turn the user interrupts is closed at the next prompt. Off with
+  `COGNEE_CODING_REVIEW=false`, with Cognee Cloud and in a checkout that is not indexed;
+  it reads the record of the turn's edits and verdicts (SDK-2026a). A problem
   a reviewer proved is a signal for a learning run, like a fixed command
   (`Cognee · learning from this turn (a review proved a problem)`), and the inspector
   shows each reviewer's run as one row with its problems first.

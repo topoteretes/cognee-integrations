@@ -626,9 +626,9 @@ seconds (`--timeout`, `COGNEE_ADHOC_TIMEOUT`), and stops it too when the command
 stopped. The limit is below the 120 seconds after which Claude Code's shell tool ends a command.
 The command refuses a script that git tracks: it
 came with the repository, so nobody in this checkout wrote it. It also refuses when git cannot
-say, for example with a damaged index. No part of the plugin writes a
-check script yet; the reviewers of the whole change do (below), and the question that offers
-the rules below comes with the edit feature. Until then nothing is asked, and each script asks for permission as usual.
+say, for example with a damaged index. The reviewers of the whole change (below) write and run
+check scripts; the question that offers the rules below comes with the edit feature. Until then
+nothing is asked, and each script asks for permission as usual.
 `cognee-adhoc --allow` adds two allow rules to the
 repository's `.claude/settings.local.json` (run that command; write files under `.cognee/adhoc/`;
 when the plugin creates that file it also adds it to `.git/info/exclude`),
@@ -651,13 +651,18 @@ start reviewers: subagents that test the change as a whole before Claude answers
   `api_key`, calls such as `open(`, `os.remove`, `subprocess.`, `requests.` or `DELETE FROM`,
   and paths such as `auth/` or `permissions/`.
 
-The reviewers only test: they read, search and run commands, and the one place they may write
-is `.cognee/adhoc/` (a write anywhere else is refused). They run in the foreground, with the
-session's model, and at most 30 turns each. A review has 5 minutes (`COGNEE_REVIEW_LIMIT`, in
-seconds). After that every tool call of a reviewer is refused, with the instruction to write
-its conclusion list and to mark what it did not test as `unchecked`; a `cognee-adhoc` run a
-reviewer starts is stopped after the time that is left. A reviewer that is writing its answer
-is not interrupted, so a long answer can end after the limit.
+The reviewers only test: they read, search and run commands, and write check scripts under
+`.cognee/adhoc/` of the git checkout. The Write tool is refused anywhere else, and so is a Bash
+command that changes the project as its words show: a git command that changes the working tree
+or git state (`git stash`, `checkout`, `restore`, `reset`, `commit`, …), `sed -i` or `perl -i`,
+and `>`, `>>` or `tee` into a file outside `.cognee/adhoc/`. That check reads the command's text,
+so it is not a sandbox: a script that writes files, or a command inside `bash -c "…"`, is not
+seen. The reviewers run in the foreground, with the session's model, and at most 30 turns each.
+A review has 5 minutes (`COGNEE_REVIEW_LIMIT`, in seconds). Each Bash call of a reviewer is
+stopped when that time is over, and so is each `cognee-adhoc` run in it; after it, every tool
+call of a reviewer is refused, with the instruction to write its conclusion list and to mark what
+it did not test as `unchecked`. A reviewer that is writing its answer is not interrupted, so a
+long answer can end after the limit.
 
 Claude is told to fix each problem a reviewer proved with a test, or to say why not, and to name
 each one in its answer. The turn is never held a second time. When it ends, one line gives the
@@ -668,12 +673,15 @@ result:
 | `Cognee · review passed · 5 conclusions tested (behaviour, cross-system)` | every reviewer returned, none proved a problem |
 | `Cognee · review found 2 problems · "retries stop after the first failure" (behaviour, cross-system)` | the count and the first problem |
 | `Cognee · review reached its 5 min limit · 1 problem, 2 passed, 3 unchecked` | a reviewer's tool call was refused at the limit |
-| `Cognee · review didn't finish: 1 of 2 reviewers returned` | Claude ended the turn while a reviewer was still running, or started fewer than asked. A problem that reviewer proves later is given to Claude with the next prompt |
+| `Cognee · review incomplete · cross-system passed, behaviour gave no readable list` | a reviewer did not return, was not started (`didn't run`), or ended without a conclusion list the plugin could read. Each reviewer that was asked for is named with its outcome. A problem a late reviewer proves is given to Claude with the next prompt |
+| `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
 | `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits |
-| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify. When the index was only behind, the hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), before it decides |
+| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify |
+| `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit, and the index was behind for some. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit |
 
-When Claude ends the turn without starting the reviewers, the turn ends and `hook.log` records
-that no review ran (`review.result`, outcome `no_review`). While a review runs, the status row
+The review's start and every result but "passed" are always shown, whatever else the turn showed.
+When the user interrupts a turn while its review runs, the next prompt closes that review
+(`review.result`, outcome `interrupted`). While a review runs, the status row
 says which reviewer is working and which has returned
 (`review: behaviour working, cross-system returned`). The proved problems are stored with the
 turn (`sessions/<id>/review.json`) and in `hook.log` (`review.problem`, with secrets masked).
@@ -682,19 +690,19 @@ command that failed and then passed
 (`Cognee · learning from this turn (a review proved a problem)`).
 
 The review is off with `COGNEE_CODING_REVIEW=false`, with Cognee Cloud, and in a checkout that
-is not indexed from this disk. It builds on the plugin's record of the turn's edits and their
-verdicts (trivial, non-trivial or unknown): until a plugin version has that record, nothing is
-held and nothing is shown.
+is not indexed from this disk. It reads the plugin's record of the turn's edits and their
+verdicts (trivial, non-trivial or unknown), so it also needs the edits area
+(`COGNEE_CODING_EDITS`): without that record, nothing is held and nothing is shown.
 
 ## Hooks
 
 | Hook | Behavior |
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
-| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory-opt-in), `review-hook.py` hands Claude a problem a reviewer proved after its turn had ended |
+| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory-opt-in), `review-hook.py` closes a review whose turn was interrupted and hands Claude a problem a reviewer proved after its turn had ended |
 | `PreToolUse` (`Read`) | [reads](#repeated-reads): a read of unchanged content this context already read is refused once, and a first full read of a large file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
 | `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#repeated-reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a read, answers a search for a name and a listing of every file from the code index, and adds what memory holds to any other text search, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
-| `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory-opt-in), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a check script, and a reviewer started in the foreground. Every other call leaves at once |
+| `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory-opt-in), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
 | `SubagentStart`, `SubagentStop` (reviewers) | `review-hook.py` records which reviewer is working and the conclusion list it returned |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read`, and each Bash command that reads one file, returned (Claude Code waits for it) |
 | `PreToolUse` and `PostToolUse` (`Edit`, `Write`, `NotebookEdit`, `MultiEdit`) | [edits](#edits-of-a-turn): `edit-track.py` keeps the file before an edit and records the change with its verdict after it (Claude Code waits for both). For Bash the same is done inside `read-gate.py` and `context-record.py`, so that a command starts no third hook |

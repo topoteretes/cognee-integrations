@@ -2,13 +2,15 @@
 
 The hooks run as Claude Code runs them: ``turn-summary.py`` at Stop, and
 ``review-hook.py`` for a reviewer's tool calls, its start and its return, and for
-the next prompt. The edit foundation the review builds on (SDK-2026a) is not in the
-plugin yet: ``fixtures/review_foundation`` stands in for its modules, and the tests
-write the turn's edits as that foundation records them.
+the next prompt. They run with the plugin's real modules (the edits area of
+SDK-2026a included) against a fake server that plays the code index. Only the
+classification of an edit from its diff, which needs enola's answers, is replaced
+(``fixtures/review_run_hook.py``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -23,15 +25,15 @@ from utils.suites import state_dir
 
 SESSION, PROMPT = "session-review-1", "prompt-0001"
 BEHAVIOUR, CROSS, SECURITY = "ab11111111111111a", "ab22222222222222b", "ab33333333333333c"
-FOUNDATION = Path(__file__).resolve().parents[2] / "fixtures" / "review_foundation"
+RUNNER = Path(__file__).resolve().parents[2] / "fixtures" / "review_run_hook.py"
 # Learning runs are off here: a turn in which a reviewer proved a problem would start one.
 CODING = {"COGNEE_CODING_MEMORY": "true", "COGNEE_LEARNING_SIGNALS": "off"}
-#: An environment entry of the tests: run the hook as the plugin alone, without SDK-2026a.
-NO_FOUNDATION = "REVIEW_TEST_NO_FOUNDATION"
-LOCAL = "http://localhost:8011"
+REFRESH, STATUS = "/api/v1/enola/refresh", "/api/v1/enola/refresh/status"
 
 STARTED = "Cognee · reviewing 3 changed files before Claude finishes (behaviour, cross-system)"
 NOT_NEEDED = "Cognee · no review needed: every edit stayed inside its file"
+COULD_NOT = "Cognee · no review: couldn't check who uses the edits in sender.py"
+NOT_IN_TIME = "Cognee · no review: the code index didn't catch up in time for sender.py"
 
 
 @pytest.fixture
@@ -41,11 +43,8 @@ def claude(suite):
     return suite
 
 
-@pytest.fixture
-def checkout(claude, isolated_modules, repo, monkeypatch):
-    """The repository, indexed from this disk on the local server."""
-    monkeypatch.delenv("COGNEE_BASE_URL", raising=False)
-    root = repo.resolve()
+def _index(claude, isolated_modules, server, root: Path, scope: Path) -> None:
+    """``scope`` indexed from this disk on the fake server; ``root`` is its git checkout."""
     for name in ("queue.py", "sender.py", "worker.py"):
         (root / "src" / name).write_text(f"def {name[:-3]}():\n    return 1\n", encoding="utf-8")
     git(root, "add", "-A")
@@ -53,62 +52,77 @@ def checkout(claude, isolated_modules, repo, monkeypatch):
     graph = isolated_modules(claude, "_code_graph")
     graph.save_repo_state(
         {
-            "repo_root": str(root),
-            "spec": str(root),
+            "repo_root": str(scope),
+            "spec": str(scope),
             "spec_kind": "path",
-            "server": graph.server_identity(LOCAL),
+            "server": graph.server_identity(server.url),
         }
     )
+    server.set_enola_answers({})  # the refresh route
+    server.set_enola_index({})
+
+
+@pytest.fixture
+def checkout(claude, isolated_modules, repo, mock_server):
+    """The repository, indexed from this disk on the local server."""
+    root = repo.resolve()
+    _index(claude, isolated_modules, mock_server, root, root)
     return root
+
+
+def _hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class Turn:
     """One turn of a session, driven through the plugin's hooks."""
 
-    def __init__(self, suite, run_hook, home, root):
-        self.suite, self.run_hook, self.home, self.root = suite, run_hook, home, root
+    def __init__(self, suite, home, root, server, records):
+        self.suite, self.home, self.root, self.server = suite, home, root, server
+        self.records, self.cwd = records, root
         self.session = state_dir(suite, home) / "sessions" / SESSION
 
     def edits(self, *edits, prompt=PROMPT):
-        """Record the turn's edits as SDK-2026a does: ``(file, verdict[, reason])``."""
+        """Record the turn's edits as the edits area does: ``(file, verdict[, reason])``."""
         rows = []
         for name, verdict, *reason in edits:
             path = str(self.root / "src" / name)
             rows.append(
                 {"path": path, "tool": "Edit", "verdict": verdict, "reason": "".join(reason)}
             )
-        self.session.mkdir(parents=True, exist_ok=True)
-        record = {prompt: {"edits": rows, "changed_files": [row["path"] for row in rows]}}
-        (self.session / "edits.json").write_text(json.dumps(record), encoding="utf-8")
+        self.records.add_edits(SESSION, prompt, rows, [False] * len(rows))
 
-    def foundation(self, **answers):
-        (self.home / "fake-foundation.json").write_text(json.dumps(answers), encoding="utf-8")
+    def replace(self, **config):
+        """What the runner replaces: ``verdicts``, ``classify_seconds``, ``stop_seconds``."""
+        (self.home / "review-test.json").write_text(json.dumps(config), encoding="utf-8")
 
-    def calls(self) -> list:
-        path = self.home / "fake-foundation-calls.jsonl"
-        if not path.exists():
-            return []
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    def index(self, *names, refreshing=False, last_error=None, stale=False):
+        """The code index holds these files of ``src/``, as they are on disk (or older)."""
+        held = {
+            f"src/{name}": "0" * 64 if stale else _hash(self.root / "src" / name) for name in names
+        }
+        self.server.set_enola_index(held, refreshing=refreshing, last_error=last_error)
+
+    def asked(self, path=REFRESH) -> list:
+        return [call.get("json") or {} for call in self.server.calls if call["path"] == path]
 
     def _run(self, script, payload, env=None):
-        payload = {"session_id": SESSION, "prompt_id": PROMPT, "cwd": str(self.root), **payload}
-        env = {**CODING, **(env or {})}
-        if env.pop(NO_FOUNDATION, ""):
-            result = self.run_hook(self.suite, script, stdin=payload, env=env)
-        else:
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(FOUNDATION / "run_hook.py"),
-                    str(self.suite.scripts_dir / script),
-                ],
-                input=json.dumps(payload),
-                env=build_env(self.suite, self.home, cwd=self.root, extra=env),
-                cwd=str(self.root),
-                capture_output=True,
-                encoding="utf-8",
-                timeout=30,
-            )
+        payload = {"session_id": SESSION, "prompt_id": PROMPT, "cwd": str(self.cwd), **payload}
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), str(self.suite.scripts_dir / script)],
+            input=json.dumps(payload),
+            env=build_env(
+                self.suite,
+                self.home,
+                cwd=self.root,
+                service_url=self.server.url,
+                extra={**CODING, **(env or {})},
+            ),
+            cwd=str(self.root),
+            capture_output=True,
+            encoding="utf-8",
+            timeout=40,
+        )
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout) if result.stdout.strip() else {}
 
@@ -116,8 +130,8 @@ class Turn:
         payload = {"hook_event_name": "Stop", "stop_hook_active": active, **extra}
         return self._run("turn-summary.py", payload, env)
 
-    def hook(self, event, **payload) -> dict:
-        return self._run("review-hook.py", {"hook_event_name": event, **payload})
+    def hook(self, event, env=None, **payload) -> dict:
+        return self._run("review-hook.py", {"hook_event_name": event, **payload}, env)
 
     def start(self, agent_id, name):
         self.hook(
@@ -132,9 +146,10 @@ class Turn:
             last_assistant_message=text if text is not None else answer(*conclusions),
         )
 
-    def tool(self, agent_id, name, tool, **tool_input) -> dict:
+    def tool(self, agent_id, name, tool, env=None, **tool_input) -> dict:
         return self.hook(
             "PreToolUse",
+            env=env,
             agent_id=agent_id,
             agent_type=f"cognee-memory:cognee-review-{name}",
             tool_name=tool,
@@ -143,6 +158,9 @@ class Turn:
 
     def review(self) -> dict:
         return json.loads((self.session / "review.json").read_text(encoding="utf-8"))
+
+    def holds(self) -> dict:
+        return json.loads((self.session / "hold.json").read_text(encoding="utf-8"))["holds"]
 
     def change_review(self, **fields):
         record = self.review()
@@ -154,8 +172,13 @@ class Turn:
 
 
 @pytest.fixture
-def turn(claude, run_hook, temp_home, checkout):
-    return Turn(claude, run_hook, temp_home, checkout)
+def records(claude, isolated_modules):
+    return isolated_modules(claude, "_edit_record")
+
+
+@pytest.fixture
+def turn(claude, temp_home, checkout, mock_server, records):
+    return Turn(claude, temp_home, checkout, mock_server, records)
 
 
 @pytest.fixture
@@ -164,10 +187,10 @@ def review(claude, isolated_modules, checkout):
     return isolated_modules(claude, "_review")
 
 
-def answer(*conclusions) -> str:
+def answer(*conclusions, command="cognee-adhoc check.py") -> str:
     """A reviewer's answer: prose, then the conclusion list ``(conclusion, verdict)``."""
     items = [
-        {"conclusion": text, "command": "cognee-adhoc check.py", "output": "ok", "verdict": verdict}
+        {"conclusion": text, "command": command, "output": "ok", "verdict": verdict}
         for text, verdict in conclusions
     ]
     block = json.dumps({"conclusions": items, "lessons": []})
@@ -200,9 +223,12 @@ def test_a_nontrivial_edit_holds_the_turn_once_and_asks_for_both_reviewers(turn)
     assert "name every proved problem and say for each whether you fixed it" in reason
     state = turn.review()["turns"][PROMPT]
     assert state["reviewers"] == ["behaviour", "cross-system"]
+    assert state["root"] == str(turn.root)
     assert 299 < state["deadline"] - state["started_at"] <= 300
     # The index is asked to refresh and not waited for; the hold is taken once.
-    assert [call["call"] for call in turn.calls()] == ["refresh", "hold"]
+    assert turn.asked() == [{"checkout": str(turn.root)}]
+    assert turn.asked(STATUS) == []
+    assert turn.holds() == {f"{PROMPT}:review": {"outcome": None}}
     assert turn.events("decided")[-1]["decision"] == "hold"
 
 
@@ -210,7 +236,7 @@ def test_a_turn_with_only_trivial_edits_is_not_held(turn):
     turn.edits(("queue.py", "trivial"), ("worker.py", "trivial"))
 
     assert turn.stop() == {"systemMessage": NOT_NEEDED}
-    assert turn.calls() == []
+    assert turn.asked() == []
     assert not (turn.session / "review.json").exists()
 
 
@@ -221,54 +247,70 @@ def test_a_turn_without_edits_shows_nothing(turn):
 def test_edits_that_could_not_be_checked_end_the_turn_with_a_line(turn):
     turn.edits(("sender.py", "unknown", "enola_no_answer"), ("queue.py", "trivial"))
 
-    assert turn.stop() == {
-        "systemMessage": "Cognee · no review: couldn't check who uses the edits in sender.py"
-    }
-    assert turn.calls() == [], "only an index that was behind is waited for"
+    assert turn.stop() == {"systemMessage": COULD_NOT}
+    assert turn.asked() == [], "only an index that was behind is waited for"
     assert turn.events("decided")[-1]["decision"] == "review_unknown"
 
 
 def test_an_edit_the_index_was_behind_for_is_classified_once_the_index_holds_it(turn):
     turn.edits(("sender.py", "unknown", "index_behind"), ("queue.py", "trivial"))
-    turn.foundation(index="current", verdicts={"sender.py": "nontrivial"})
+    turn.index("sender.py")
+    turn.replace(verdicts={"sender.py": "nontrivial"})
 
     output = turn.stop()
 
     assert output["decision"] == "block"
     assert "reviewing 2 changed files" in output["systemMessage"]
-    assert [call["call"] for call in turn.calls()] == [
-        "refresh",
-        "index_state",
-        "classify_from_diff",
-        "refresh",
-        "hold",
-    ]
+    # One refresh for the wait, none again for the hold.
+    assert turn.asked() == [{"checkout": str(turn.root)}]
+    assert turn.asked(STATUS)[0]["files"] == ["src/sender.py"]
     assert turn.events("index_waited")[-1]["current"] is True
 
 
 def test_an_edit_the_index_was_behind_for_can_turn_out_trivial(turn):
     turn.edits(("sender.py", "unknown", "index_behind"))
-    turn.foundation(index="current", verdicts={"sender.py": "trivial"})
+    turn.index("sender.py")
+    turn.replace(verdicts={"sender.py": "trivial"})
 
     assert turn.stop() == {"systemMessage": NOT_NEEDED}
 
 
-@pytest.mark.parametrize("index", ["behind", "error"])
-def test_an_index_that_does_not_catch_up_is_waited_for_a_bounded_time(turn, index):
+def test_an_index_that_does_not_catch_up_is_waited_for_a_bounded_time(turn):
     turn.edits(("sender.py", "unknown", "index_behind"))
-    turn.foundation(index=index)
+    turn.index("sender.py", stale=True, refreshing=True)
+    turn.replace(verdicts={})
 
     started = time.monotonic()
     output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "0.6"})
 
     assert time.monotonic() - started < 10
-    assert output == {
-        "systemMessage": "Cognee · no review: couldn't check who uses the edits in sender.py"
-    }
+    assert output == {"systemMessage": NOT_IN_TIME}
     waited = turn.events("index_waited")[-1]
-    assert waited["current"] is False
-    assert waited["waited_s"] < 0.5 if index == "error" else waited["waited_s"] >= 0.6
-    assert "classify_from_diff" not in [call["call"] for call in turn.calls()]
+    assert waited["current"] is False and waited["waited_s"] >= 0.5
+    assert turn.events("decided")[-1]["late"] is True
+
+
+def test_an_index_that_cannot_be_asked_is_not_waited_for(turn):
+    turn.edits(("sender.py", "unknown", "index_behind"))
+    turn.index(last_error="snapshot failed")
+    turn.replace(verdicts={})
+
+    assert turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "5"}) == {"systemMessage": COULD_NOT}
+    assert turn.events("index_waited")[-1]["waited_s"] < 2
+
+
+def test_the_review_keeps_to_its_budget_at_one_stop(turn):
+    """The index catches up, and the classification has no time left: the Stop ends in
+    its budget, says so, and the rest of the turn's end still runs."""
+    turn.edits(("sender.py", "unknown", "index_behind"))
+    turn.index("sender.py")
+    turn.replace(verdicts={"sender.py": "nontrivial"}, classify_seconds=30, stop_seconds=1.5)
+
+    started = time.monotonic()
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+
+    assert time.monotonic() - started < 8
+    assert output == {"systemMessage": NOT_IN_TIME}
 
 
 def test_a_turn_a_stop_hook_already_continued_is_never_held(turn):
@@ -291,7 +333,7 @@ def test_a_turn_a_stop_hook_already_continued_is_never_held(turn):
     ],
     ids=["area-off", "coding-memory-off", "cloud"],
 )
-def test_the_area_is_off_without_its_switches_its_foundation_or_a_local_index(turn, env):
+def test_the_area_is_off_without_its_switches_or_a_local_index(turn, env):
     turn.edits(("sender.py", "nontrivial"))
 
     assert turn.stop(env=env) == {}
@@ -303,6 +345,24 @@ def test_a_checkout_that_is_not_indexed_is_not_reviewed(turn, tmp_path):
 
     assert turn.stop(cwd=str(tmp_path)) == {}
     assert turn.events("decided")[-1]["decision"] == "off"
+
+
+def test_a_subfolder_that_is_indexed_is_reviewed_in_its_git_checkout(
+    claude, temp_home, repo, mock_server, records, isolated_modules
+):
+    """The edits area names the index, git and the check scripts' folder by the git
+    checkout of the folder the user indexed: so does the review."""
+    root = repo.resolve()
+    _index(claude, isolated_modules, mock_server, root, root / "src")
+    turn = Turn(claude, temp_home, root, mock_server, records)
+    turn.cwd = root / "src"  # Claude works in the folder that was indexed
+
+    assert held(turn)["decision"] == "block"
+
+    assert turn.review()["turns"][PROMPT]["root"] == str(root)
+    assert turn.asked() == [{"checkout": str(root)}]
+    script = str(root / ".cognee" / "adhoc" / "check_sender.py")
+    assert turn.tool(BEHAVIOUR, "behaviour", "Write", file_path=script, content="x") == {}
 
 
 def test_the_lessons_of_a_held_turn_are_counted_when_its_review_ends(
@@ -426,12 +486,7 @@ def test_two_problems_show_one_line_with_the_count_and_the_first_problem(turn):
     }
     result = turn.events("result")[-1]
     assert (result["outcome"], result["problem"], result["passed"]) == ("reviewed", 2, 1)
-    assert turn.calls()[-1] == {
-        "call": "release",
-        "prompt_id": PROMPT,
-        "key": "review",
-        "outcome": "reviewed",
-    }
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "reviewed"}
     returned = turn.events("reviewer_returned")
     assert returned[0]["problems"] == ["retries stop after the first failure"]
     assert returned[0]["took_s"] >= 0
@@ -474,13 +529,15 @@ def test_a_review_without_problems_passes(turn):
     }
 
 
-def test_claude_ending_the_turn_without_reviewers_is_logged_as_no_review(turn):
+def test_claude_ending_the_turn_without_reviewers_says_the_review_did_not_run(turn):
     held(turn)
 
-    assert turn.stop(active=True) == {}
+    assert turn.stop(active=True) == {
+        "systemMessage": "Cognee · review didn't run: Claude started no reviewer"
+    }
     result = turn.events("result")[-1]
     assert (result["outcome"], result["reviewers_started"]) == ("no_review", 0)
-    assert turn.calls()[-1]["outcome"] == "no_review"
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "no_review"}
 
 
 def test_a_reviewer_still_running_at_the_next_stop_ends_the_turn_as_unfinished(turn):
@@ -490,10 +547,10 @@ def test_a_reviewer_still_running_at_the_next_stop_ends_the_turn_as_unfinished(t
     turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
 
     assert turn.stop(active=True) == {
-        "systemMessage": "Cognee · review didn't finish: 1 of 2 reviewers returned"
+        "systemMessage": "Cognee · review incomplete · behaviour passed, cross-system still working"
     }
     assert turn.events("result")[-1]["outcome"] == "incomplete"
-    assert turn.calls()[-1]["outcome"] == "incomplete"
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "incomplete"}
 
     # The late reviewer is kept with its turn, and its problem goes to the next prompt, once.
     turn.returns(CROSS, "cross-system", ("worker.py reads a field that is gone", "problem"))
@@ -507,14 +564,26 @@ def test_a_reviewer_still_running_at_the_next_stop_ends_the_turn_as_unfinished(t
     assert turn.hook("UserPromptSubmit", prompt_id="prompt-0003", prompt="more") == {}
 
 
-def test_a_reviewer_claude_did_not_start_counts_as_not_returned(turn):
+def test_a_reviewer_claude_did_not_start_is_named_as_not_run(turn):
     held(turn)
     turn.start(BEHAVIOUR, "behaviour")
     turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
 
     assert turn.stop(active=True) == {
-        "systemMessage": "Cognee · review didn't finish: 1 of 2 reviewers returned"
+        "systemMessage": "Cognee · review incomplete · behaviour passed, cross-system didn't run"
     }
+
+
+def test_a_reviewer_started_twice_does_not_stand_for_one_never_started(turn):
+    held(turn)
+    for agent_id in (BEHAVIOUR, SECURITY):  # two runs of the behaviour reviewer
+        turn.start(agent_id, "behaviour")
+        turn.returns(agent_id, "behaviour", ("the batch is sent in order", "passed"))
+
+    assert turn.stop(active=True) == {
+        "systemMessage": "Cognee · review incomplete · behaviour passed, cross-system didn't run"
+    }
+    assert turn.events("result")[-1]["outcome"] == "incomplete"
 
 
 def test_reviewers_that_return_no_list_give_no_result(turn):
@@ -524,10 +593,90 @@ def test_reviewers_that_return_no_list_give_no_result(turn):
         turn.returns(agent_id, name, text="All good, I think.")
 
     assert turn.stop(active=True) == {
-        "systemMessage": "Cognee · review gave no result: no reviewer returned a conclusion "
-        "list (behaviour, cross-system)"
+        "systemMessage": "Cognee · review incomplete · behaviour gave no readable list, "
+        "cross-system gave no readable list"
     }
     assert [event["list"] for event in turn.events("reviewer_returned")] == [False, False]
+
+
+def test_a_list_the_parser_refuses_is_not_a_passed_review(turn):
+    """The conclusion parser refuses a whole list when one problem has no command: that
+    reviewer gave no result, and the review does not pass on the other one alone."""
+    held(turn)
+    for agent_id, name in ((BEHAVIOUR, "behaviour"), (CROSS, "cross-system")):
+        turn.start(agent_id, name)
+    turn.returns(BEHAVIOUR, "behaviour", text=answer(("retries never stop", "problem"), command=""))
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+
+    assert turn.stop(active=True) == {
+        "systemMessage": "Cognee · review incomplete · behaviour gave no readable list, "
+        "cross-system passed"
+    }
+    assert turn.events("result")[-1]["outcome"] == "incomplete"
+
+
+def test_a_proved_problem_leads_the_line_and_a_missing_list_follows(turn):
+    held(turn)
+    for agent_id, name in ((BEHAVIOUR, "behaviour"), (CROSS, "cross-system")):
+        turn.start(agent_id, name)
+    turn.returns(BEHAVIOUR, "behaviour", ("retries never stop", "problem"))
+    turn.returns(CROSS, "cross-system", text="All good, I think.")
+
+    assert turn.stop(active=True) == {
+        "systemMessage": 'Cognee · review found 1 problem · "retries never stop" · '
+        "cross-system gave no readable list (behaviour, cross-system)"
+    }
+
+
+def test_the_review_lines_are_shown_whatever_the_turn_showed_before(turn, claude, isolated_modules):
+    lines = isolated_modules(claude, "_turn_lines")
+    for kind in ("lessons_given", "search_answered", "map_sent", "change_handed"):
+        lines.admit_chat_line(SESSION, PROMPT, kind, "Cognee · " + kind)
+
+    assert held(turn)["systemMessage"] == STARTED
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("retries never stop", "problem"))
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+    output = turn.stop(active=True)
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+
+
+def test_a_record_that_cannot_be_written_still_ends_the_turn(turn, claude, isolated_modules):
+    """The Stop after the hold cannot mark the review done: it still shows the result,
+    releases the hold and lets the turn's end run."""
+    held(turn)
+    for agent_id, name in ((BEHAVIOUR, "behaviour"), (CROSS, "cross-system")):
+        turn.start(agent_id, name)
+    turn.returns(BEHAVIOUR, "behaviour", ("retries never stop", "problem"))
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+    locks = isolated_modules(claude, "_file_lock")
+
+    with locks.file_lock(turn.session / "review.json.lock", timeout=1) as acquired:
+        assert acquired
+        output = turn.stop(active=True, env={"COGNEE_LEARNING_SIGNALS": "log"})
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "reviewed"}
+    assert turn.events("failed")[-1]["step"] == "close"
+    assert turn.events("coding_learning_signal")[-1]["signal"] == "review_problem"
+
+
+def test_a_review_the_user_interrupted_is_closed_at_the_next_prompt(turn, statusline):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    assert statusline._review(SESSION).startswith("review: behaviour working")
+
+    # Esc: Claude Code runs no Stop, and the user types the next prompt.
+    turn.hook("UserPromptSubmit", prompt_id="prompt-0002", prompt="skip that")
+
+    assert statusline._review(SESSION) == ""
+    assert turn.review()["turns"][PROMPT]["outcome"] == "interrupted"
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "interrupted"}
+    assert turn.events("result")[-1]["outcome"] == "interrupted"
+    # The held turn's own next Stop, had it come, would not show anything again.
+    assert turn.stop(active=True) == {}
 
 
 # -- The time limit, and what a reviewer may do -----------------------------------------------
@@ -541,17 +690,21 @@ def test_after_the_limit_every_call_is_refused_and_the_result_says_so(turn):
     assert turn.tool(BEHAVIOUR, "behaviour", "Read", file_path="src/sender.py") == {}
 
     turn.change_review(deadline=time.time() - 1)
-    refused = turn.tool(BEHAVIOUR, "behaviour", "Read", file_path="src/sender.py")
-
-    decision = refused["hookSpecificOutput"]
-    assert decision["hookEventName"] == "PreToolUse"
-    assert decision["permissionDecision"] == "deny"
-    assert decision["permissionDecisionReason"].startswith("Cognee · the review's time is over")
+    for tool, tool_input in (
+        ("Read", {"file_path": "src/sender.py"}),
+        ("Bash", {"command": "cognee-adhoc check.py"}),
+        ("Write", {"file_path": str(turn.root / ".cognee" / "adhoc" / "x.py"), "content": "x"}),
+    ):
+        refused = turn.tool(BEHAVIOUR, "behaviour", tool, **tool_input)
+        decision = refused["hookSpecificOutput"]
+        assert decision["hookEventName"] == "PreToolUse"
+        assert decision["permissionDecision"] == "deny"
+        assert decision["permissionDecisionReason"].startswith("Cognee · the review's time is over")
     assert (
         "mark every conclusion you did not test as unchecked"
         in decision["permissionDecisionReason"]
     )
-    assert turn.events("refused")[-1]["reason"] == "deadline"
+    assert {event["reason"] for event in turn.events("refused")} == {"deadline"}
 
     turn.returns(
         BEHAVIOUR,
@@ -569,18 +722,67 @@ def test_after_the_limit_every_call_is_refused_and_the_result_says_so(turn):
 
 def test_a_reviewer_writes_only_check_scripts(turn):
     held(turn)
-    inside = str(turn.root / ".cognee" / "adhoc" / "check_sender.py")
+    adhoc = turn.root / ".cognee" / "adhoc"
+    adhoc.mkdir(parents=True)
+    (adhoc / "out").symlink_to(turn.root / "src")
+    inside = str(adhoc / "check_sender.py")
 
     assert turn.tool(BEHAVIOUR, "behaviour", "Write", file_path=inside, content="x") == {}
-    for path in (str(turn.root / "src" / "sender.py"), "../outside.py", ""):
+    for path in (
+        str(turn.root / "src" / "sender.py"),
+        "../outside.py",
+        "",
+        str(adhoc / ".." / ".." / "src" / "sender.py"),
+        str(turn.root / ".cognee" / "adhocX" / "x.py"),
+        str(adhoc / "out" / "sender.py"),
+    ):
         refused = turn.tool(BEHAVIOUR, "behaviour", "Write", file_path=path, content="x")
         decision = refused["hookSpecificOutput"]
-        assert decision["permissionDecision"] == "deny"
+        assert decision["permissionDecision"] == "deny", path
         assert ".cognee/adhoc/" in decision["permissionDecisionReason"]
     assert {event["reason"] for event in turn.events("refused")} == {"write_path"}
 
 
-def test_a_check_script_gets_the_time_that_is_left(turn):
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        ("git stash && pytest; git stash pop", "git stash"),
+        ("cd src && git -C .. checkout -- sender.py", "git checkout"),
+        ("git restore src/sender.py", "git restore"),
+        ("sed -i 's/1/2/' src/sender.py", "sed in place"),
+        ("echo x > src/sender.py", "redirect"),
+        ("cat src/sender.py | tee src/copy.py", "tee"),
+    ],
+)
+def test_a_reviewers_bash_command_that_changes_the_project_is_refused(turn, command, reason):
+    held(turn)
+
+    refused = turn.tool(BEHAVIOUR, "behaviour", "Bash", command=command)
+
+    decision = refused["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+    assert decision["permissionDecisionReason"].startswith(
+        "Cognee · a reviewer does not change the project's files or git state"
+    )
+    assert turn.events("refused")[-1]["reason"] == reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff HEAD -- src/sender.py",
+        "git show HEAD:src/sender.py > .cognee/adhoc/old_sender.py",
+        "pytest tests/ 2>&1 | tail -20",
+        "grep -rn send src > /dev/null",
+        "python -c 'print(1 > 0)'",
+        "sed -n 1,5p src/sender.py",
+    ],
+)
+def test_a_reviewers_bash_command_that_only_reads_runs(review, turn, command):
+    assert review.changes_files(command, str(turn.root), str(turn.root)) == ""
+
+
+def test_a_reviewers_bash_call_gets_the_time_that_is_left(turn):
     held(turn)
     turn.change_review(deadline=time.time() + 40)
     launcher = "/Users/dev/.cognee-plugin/claude-code/bin/cognee-adhoc"
@@ -594,9 +796,23 @@ def test_a_check_script_gets_the_time_that_is_left(turn):
     assert 37 <= seconds <= 40
     assert updated["command"] == f"{launcher} --timeout {seconds} check.py --fast"
     assert updated["description"] == "check"
+    assert 37000 <= updated["timeout"] <= 40000
+    assert updated["run_in_background"] is False
     # The input is rewritten and nothing decided: the user's own rules still apply.
     assert "permissionDecision" not in rewritten["hookSpecificOutput"]
-    assert turn.tool(BEHAVIOUR, "behaviour", "Bash", command="pytest tests/test_sender.py") == {}
+
+    tests = turn.tool(
+        BEHAVIOUR,
+        "behaviour",
+        "Bash",
+        command="pytest tests/test_sender.py",
+        timeout=600000,
+        run_in_background=True,
+    )["hookSpecificOutput"]["updatedInput"]
+    assert tests["command"] == "pytest tests/test_sender.py"
+    assert 37000 <= tests["timeout"] <= 40000 and tests["run_in_background"] is False
+    short = turn.tool(BEHAVIOUR, "behaviour", "Bash", command="ls", timeout=5000)
+    assert short["hookSpecificOutput"]["updatedInput"]["timeout"] == 5000
 
 
 @pytest.mark.parametrize(
@@ -605,12 +821,18 @@ def test_a_check_script_gets_the_time_that_is_left(turn):
         ("cognee-adhoc a.py", 250, "cognee-adhoc --timeout 100 a.py"),
         ("cognee-adhoc --timeout 30 a.py", 250, "cognee-adhoc --timeout 30 a.py"),
         ("cognee-adhoc --timeout=90 a.py", 12.9, "cognee-adhoc --timeout 12 a.py"),
+        ("cognee-adhoc --timeout 1e3 a.py", 42, "cognee-adhoc --timeout 42 a.py"),
         ('"/my home/bin/cognee-adhoc" a.py', 50, '"/my home/bin/cognee-adhoc" --timeout 50 a.py'),
         ("cd src && /bin/cognee-adhoc a.py; /bin/cognee-adhoc b.sh", 7, None),
+        ("FOO=1 cognee-adhoc a.py", 50, "FOO=1 cognee-adhoc --timeout 50 a.py"),
         ("cognee-adhoc a.py", 0.2, "cognee-adhoc --timeout 1 a.py"),
         ("cognee-adhoc --allow", 50, "cognee-adhoc --allow"),
         ("python cognee-adhoc.py a.py", 50, "python cognee-adhoc.py a.py"),
         ("pytest -k adhoc", 50, "pytest -k adhoc"),
+        ("grep -rn cognee-adhoc .", 50, "grep -rn cognee-adhoc ."),
+        ("git log -S cognee-adhoc --oneline", 50, "git log -S cognee-adhoc --oneline"),
+        ("cat ~/bin/cognee-adhoc", 50, "cat ~/bin/cognee-adhoc"),
+        ("echo run cognee-adhoc x.py", 50, "echo run cognee-adhoc x.py"),
     ],
 )
 def test_the_time_left_is_put_on_each_cognee_adhoc_run(review, command, left, expected):
@@ -649,7 +871,7 @@ def test_other_tool_calls_pass_untouched(turn):
             agent_id="ab99",
             agent_type="general-purpose",
             tool_name="Bash",
-            tool_input={"command": "cognee-adhoc a.py"},
+            tool_input={"command": "git stash"},
         )
         == {}
     )
@@ -674,12 +896,23 @@ def test_an_earlier_reviews_limit_does_not_reach_a_reviewer_of_a_later_turn(turn
 
 def test_a_reviewer_started_by_hand_has_no_limit_and_still_writes_only_check_scripts(turn):
     assert turn.tool(BEHAVIOUR, "behaviour", "Read", file_path="src/sender.py") == {}
+    assert turn.tool(BEHAVIOUR, "behaviour", "Bash", command="pytest") == {}
     refused = turn.tool(BEHAVIOUR, "behaviour", "Write", file_path="src/sender.py", content="x")
     assert refused["hookSpecificOutput"]["permissionDecision"] == "deny"
     turn.start(BEHAVIOUR, "behaviour")
     turn.returns(BEHAVIOUR, "behaviour", ("fine", "passed"))
     assert turn.events("reviewer_returned")[-1]["held"] is False
     assert turn.stop() == {}
+
+
+def test_with_the_review_area_off_its_hooks_do_nothing(turn):
+    off = {"COGNEE_CODING_REVIEW": "false"}
+
+    assert turn.tool(BEHAVIOUR, "behaviour", "Write", env=off, file_path="src/x.py") == {}
+    assert turn.tool(BEHAVIOUR, "behaviour", "Bash", env=off, command="git stash") == {}
+    start = {"subagent_type": "cognee-memory:cognee-review-behaviour", "prompt": "…"}
+    assert turn.hook("PreToolUse", env=off, tool_name="Agent", tool_input=start) == {}
+    assert turn.events("refused") == []
 
 
 # -- The status row and the learning signal ----------------------------------------------------

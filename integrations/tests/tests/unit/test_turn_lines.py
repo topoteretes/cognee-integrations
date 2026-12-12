@@ -14,30 +14,30 @@ ROUTINE = (
     "check_approved",
     "read_skipped",
     "no_review",
-    "review_started",
+    "review_unknown",
     "learning_started",
 )
 INFO = ("lessons_given", "search_answered", "map_sent", "change_handed", "review_passed")
-#: The other lines of a review of the whole change (SDK-2028): its other results, and
-#: the one for edits that could not be checked.
-REVIEW_RESULTS = ("review_problems", "review_limit", "review_incomplete")
-REVIEW_ROUTINE = ("review_unknown",)
+#: The lines of a review of the whole change (SDK-2028) that are always shown: its start,
+#: which explains a wait of minutes, and the results that need attention; and the one for
+#: edits that could not be checked is routine.
+REVIEW_SHOWN = ("review_started", "review_problems", "review_limit", "review_incomplete")
 
 
 def test_every_kind_of_line_has_a_group_and_its_words_for_the_summary(turn):
     groups = {kind: group for kind, (group, _one, _many) in turn.LINE_KINDS.items()}
-    assert {kind for kind, group in groups.items() if group == "routine"} == {
-        *ROUTINE,
-        *REVIEW_ROUTINE,
-    }
+    assert {kind for kind, group in groups.items() if group == "routine"} == set(ROUTINE)
     # A search that got memory is information Cognee gave Claude (SDK-2025).
     assert {kind for kind, group in groups.items() if group == "info"} == {
         *INFO,
-        *REVIEW_RESULTS,
         "lesson_applied",
         "lesson_for_file",
         "lesson_learned",
         "memory_added",
+    }
+    assert {kind for kind, group in groups.items() if group == "problem"} == {
+        "problem",
+        *REVIEW_SHOWN,
     }
 
 
@@ -69,7 +69,7 @@ def test_routine_lines_take_two_places_and_the_summary_counts_them_all(
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         "systemMessage": "Cognee · this turn: 1 small edit, 1 check approved, "
-        "1 repeated read skipped, 1 review not needed, 1 review started, "
+        "1 repeated read skipped, 1 review not needed, 1 review not possible, "
         "1 learning run started"
     }
     logged = _lines(suite, temp_home)
@@ -99,11 +99,11 @@ def test_each_prompt_is_its_own_turn_and_a_turn_ends_once(turn):
         _admit(turn, kind)
     assert turn.admit_chat_line(SESSION, "prompt-0002", "read_skipped", "Cognee · next turn")
     # A line that arrives late for the first turn does not touch the second one.
-    assert _admit(turn, "review_started") == ""
+    assert _admit(turn, "no_review") == ""
     assert turn.close_turn_and_collect_lines(SESSION, "prompt-0002") == [], "nothing was held back"
     assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == [
         "Cognee · this turn: 1 small edit, 1 check approved, 1 repeated read skipped, "
-        "1 review started"
+        "1 review not needed"
     ]
     assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == []
     assert turn.close_turn_and_collect_lines(SESSION, "prompt-never-seen") == []

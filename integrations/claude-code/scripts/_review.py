@@ -6,24 +6,25 @@ tells Claude to start the reviewers: subagents that test the change as a whole.
 A hook cannot start a subagent, it can only tell Claude to.
 
 - ``at_stop`` decides at Stop: no line, a "no review" line, or the hold with its
-  reason; at the Stop after the hold it gives the review's result line.
+  reason; at the Stop after the hold it gives the review's result line. It keeps
+  to one budget (``STOP_SECONDS``) so that the Stop hook ends within its limit.
 - ``guard`` is the reviewers' PreToolUse: after the time limit every tool call is
-  refused, a write outside ``.cognee/adhoc/`` is refused, a ``cognee-adhoc`` run
-  gets the time that is left, and a reviewer started by Claude runs in the
-  foreground.
+  refused, a write outside ``.cognee/adhoc/`` (by the Write tool, or by a Bash
+  command that changes files or git state) is refused, a Bash command gets the
+  time that is left, and a reviewer started by Claude runs in the foreground.
 - ``reviewer_started`` and ``reviewer_returned`` keep which reviewer is working
   and what it concluded; ``late_context`` hands Claude a problem that arrived
-  after its turn had ended.
+  after its turn had ended, and ``close_interrupted`` ends a review whose turn the
+  user interrupted.
 
 The state is ``sessions/<id>/review.json``: the last few turns by ``prompt_id``,
 under a lock, since the hooks of one turn run at the same time.
 
-Built on the shared foundation of SDK-2026a, which this module only reads and
-calls (``foundation``): the turn's edits and their verdicts (``edits.json``),
-``_edits.classify_from_diff``, ``_hold``, ``_conclusions.parse``, and
-``_enola.index_state``, which that issue adds to the code index's client. Without
-it, with Cognee Cloud, or in a checkout that is not indexed, the area is off:
-nothing is held and nothing shown.
+Built on the edits area of SDK-2026a: the turn's edits and their verdicts
+(``_edit_record``), ``_edits.classify_from_diff``, ``_hold``, ``_conclusions`` and
+``_enola.index_state``. With the edits area or coding memory off, with Cognee
+Cloud, or in a checkout that is not indexed from this disk, nothing is held and
+nothing shown.
 """
 
 from __future__ import annotations
@@ -33,13 +34,18 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import NamedTuple
 
+import _adhoc
+import _conclusions
+import _edit_record
+import _hold
 import _messages
+from _edit_verdict import INDEX_BEHIND, NONTRIVIAL, TRIVIAL, UNKNOWN
 from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
 from _logfiles import append_event
@@ -51,6 +57,9 @@ ENV_LIMIT = "COGNEE_REVIEW_LIMIT"
 #: after a one-file edit took 3.6 s on a 1150-file repository (enola 0.5.4).
 INDEX_WAIT_SECONDS = 10.0
 ENV_INDEX_WAIT = "COGNEE_REVIEW_INDEX_WAIT"
+#: All the review may take at one Stop, below the Stop hook's 20 s (``hooks.json``), so
+#: that the rest of the turn's end still runs.
+STOP_SECONDS = 15.0
 
 BEHAVIOUR, CROSS_SYSTEM, SECURITY = "behaviour", "cross-system", "security"
 REVIEWERS = (BEHAVIOUR, CROSS_SYSTEM, SECURITY)
@@ -60,15 +69,16 @@ PLUGIN = "cognee-memory"
 #: The key of the review's hold in ``_hold`` (SDK-2026a).
 HOLD_KEY = "review"
 
-TRIVIAL, NONTRIVIAL, UNKNOWN = "trivial", "nontrivial", "unknown"
-INDEX_BEHIND = "index_behind"
-
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _TURNS_KEPT = 8
 _TEXT_CAP = 600
 _FILES_SHOWN = 20
 #: ``cognee-adhoc`` stops a script after this long by itself (below the Bash tool's 120 s).
 _ADHOC_DEFAULT_SECONDS = 100
+#: The Bash tool's own limit for a command that asks for none, in milliseconds.
+_BASH_DEFAULT_MS = 120000
+#: The shortest a git call at Stop may take, however little of the budget is left.
+_GIT_MIN_SECONDS = 0.5
 #: A review the status row still shows this long after its limit (a last answer being written).
 _STATUS_GRACE_SECONDS = 120.0
 
@@ -78,6 +88,11 @@ DEADLINE_REASON = _messages.line(
 )
 WRITE_REASON = _messages.line(
     "a reviewer writes only check scripts under .cognee/adhoc/: write the script there, "
+    "or report the conclusion as unchecked"
+)
+CHANGE_REASON = _messages.line(
+    "a reviewer does not change the project's files or git state: test without it "
+    "(read an older version with git show HEAD:<file> > .cognee/adhoc/<name>), "
     "or report the conclusion as unchecked"
 )
 
@@ -128,35 +143,21 @@ def enabled() -> bool:
     return coding_memory_enabled() and coding_area_enabled("review")
 
 
-def checkout(cwd: str) -> str:
-    """The indexed checkout that holds ``cwd`` when the server reads it from this disk, else "".
+def checkout(cwd: str, session_id: str = "") -> str:
+    """The git checkout whose edits the edits area tracks for ``cwd``, else "".
 
-    Indexed on the server in use now. A graph a remote server built from its own
-    clone (Cognee Cloud) cannot say what an edit on this disk changed, so it does
-    not count.
+    The edits area (``_edit_checkout``) records edits under the folder the server
+    in use indexed from this disk, and names the index, git and the check scripts'
+    folder by the git checkout that holds it: the review does the same. A graph a
+    remote server built from its own clone (Cognee Cloud) does not count.
     """
     try:
-        from _code_graph import find_indexed_repo
-        from _plugin_common import _local_api_url
+        from _edit_checkout import find_tracked_checkout
 
-        state = find_indexed_repo(cwd, service_url=_local_api_url())
+        tracked = find_tracked_checkout(cwd, session_id)
     except Exception:
         return ""
-    if state.get("spec_kind") != "path":
-        return ""
-    return str(state.get("repo_root") or "")
-
-
-def foundation():
-    """The modules of SDK-2026a the review calls, or None while the plugin has none."""
-    try:
-        import _conclusions
-        import _edits
-        import _enola
-        import _hold
-    except ImportError:
-        return None
-    return SimpleNamespace(conclusions=_conclusions, edits=_edits, enola=_enola, hold=_hold)
+    return str(tracked.root) if tracked else ""
 
 
 # -- The review's state ---------------------------------------------------------------------
@@ -225,24 +226,16 @@ def _latest_turn(session_id: str) -> dict:
 
 def turn_edits(session_id: str, prompt_id: str) -> dict:
     """``{edits: [{path, verdict, reason, ...}], changed_files}`` of the turn, or {}."""
-    try:
-        record = json.loads((session_dir(session_id) / "edits.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(record, dict):
-        return {}
-    turns = record.get("turns") if isinstance(record.get("turns"), dict) else record
-    turn = turns.get(prompt_id)
-    return turn if isinstance(turn, dict) else {}
+    return _edit_record.read_turn_edits(session_id, prompt_id)
 
 
-def _edits(turn: dict) -> list:
+def _list_edits(turn: dict) -> list:
     return [edit for edit in turn.get("edits") or [] if isinstance(edit, dict) and edit.get("path")]
 
 
 def _changed_files(turn: dict) -> list:
     files = [str(path) for path in turn.get("changed_files") or [] if path]
-    for edit in _edits(turn):
+    for edit in _list_edits(turn):
         if str(edit["path"]) not in files:
             files.append(str(edit["path"]))
     return files
@@ -272,35 +265,50 @@ def _file_hash(root: str, path: str):
         return None
 
 
-def _classify_once_index_is_current(base, session_id: str, prompt_id: str, root: str, edits):
-    """Wait a bounded time for the index to hold ``edits``, then classify them; the new edits.
+def _git_seconds(end: float) -> float:
+    return max(_GIT_MIN_SECONDS, min(5.0, end - time.monotonic()))
+
+
+def _classify_once_index_is_current(session_id: str, prompt_id: str, root: str, edits, end: float):
+    """Wait a bounded time for the index to hold ``edits``, then classify them.
 
     For a turn whose edits could not be classified because the index was behind and
     that has no non-trivial edit: the one case where Stop waits before it decides.
+    Both steps keep to the Stop's budget, which ends at ``end`` (monotonic).
+    Returns the turn's edits now, and whether time ran out before the index held
+    them all (``late``).
     """
+    import _edits
+    import _enola
+    import _server_wait
+
     paths = sorted({str(edit["path"]) for edit in edits})
-    index_state = getattr(base.enola, "index_state", None)
-    if index_state is None:
-        # A code index client that cannot say what the index holds: nothing to wait for.
-        _log("index_waited", prompt_id=prompt_id, files=len(paths), current=False, waited_s=0)
-        return list(edits)
-    base.enola.request_enola_refresh(root)
-    limit = _seconds(ENV_INDEX_WAIT, INDEX_WAIT_SECONDS)
+    _enola.request_enola_refresh(root)
+    wait_end = min(end, time.monotonic() + _seconds(ENV_INDEX_WAIT, INDEX_WAIT_SECONDS))
     started = time.monotonic()
     current, error = False, ""
     while True:
-        state = index_state(root, paths) or {}
+        left = wait_end - time.monotonic()
+        if left <= 0:
+            break
+        state = _enola.index_state(root, paths, min(_server_wait.wait_seconds(), left)) or {}
         hashes = state.get("hashes") or {}
         current = all(hashes.get(path) == _file_hash(root, path) for path in paths)
         error = str(state.get("last_error") or "")
-        if current or error or time.monotonic() - started >= limit:
+        if current or error:
             break
-        time.sleep(0.25)
+        time.sleep(min(0.25, max(wait_end - time.monotonic(), 0)))
     waited = round(time.monotonic() - started, 3)
     _log("index_waited", prompt_id=prompt_id, files=len(paths), current=current, waited_s=waited)
-    if current:
-        base.edits.classify_from_diff(session_id, prompt_id, root, paths)
-    return _edits(turn_edits(session_id, prompt_id))
+    left = end - time.monotonic()
+    if current and left > 0:
+        _edits.classify_from_diff(session_id, prompt_id, root, paths, seconds=left)
+    now = _list_edits(turn_edits(session_id, prompt_id))
+    still_behind = [
+        e for e in now if e.get("verdict") == UNKNOWN and e.get("reason") == INDEX_BEHIND
+    ]
+    late = bool(still_behind) and not error
+    return now, late
 
 
 # -- Does the diff call for the security reviewer? -------------------------------------------
@@ -324,7 +332,7 @@ _SECURITY_PATHS = re.compile(
 _MAX_DIFF_BYTES = 2 * 1024 * 1024
 
 
-def _changed_lines(root: str, files: list) -> list:
+def _changed_lines(root: str, files: list, seconds: float = 5.0) -> list:
     """The lines the working tree adds or removes in ``files``, and the text of new files."""
     lines: list = []
     relative = [_relative(root, path) for path in files]
@@ -335,14 +343,14 @@ def _changed_lines(root: str, files: list) -> list:
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=5,
+            timeout=seconds,
         ).stdout
         untracked = subprocess.run(
             ["git", "ls-files", "--others", "--exclude-standard", "--", *relative],
             cwd=root,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=seconds,
         ).stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return lines
@@ -359,7 +367,7 @@ def _changed_lines(root: str, files: list) -> list:
     return lines
 
 
-def security_reasons(root: str, files: list) -> list:
+def security_reasons(root: str, files: list, seconds: float = 5.0) -> list:
     """Why the diff of ``files`` calls for the security reviewer; [] when it does not.
 
     Heuristics, with no model: a changed line that names permissions or
@@ -371,7 +379,7 @@ def security_reasons(root: str, files: list) -> list:
         if _SECURITY_PATHS.search(_relative(root, path)):
             reasons.append("path " + _relative(root, path))
             break
-    for line in _changed_lines(root, files):
+    for line in _changed_lines(root, files, seconds):
         for kind, pattern in (("word", _SECURITY_WORDS), ("api", _SECURITY_APIS)):
             found = pattern.search(line)
             if found and not any(reason.startswith(kind + " ") for reason in reasons):
@@ -421,22 +429,22 @@ def _hold_reason(session_id: str, state: dict) -> str:
 
 def _manifest_path(session_id: str) -> str:
     """Where ``cognee-adhoc`` records the session's runs (SDK-2026a)."""
-    try:
-        import _adhoc
-
-        return str(_adhoc.manifest_path(session_id))
-    except Exception:
-        return str(session_dir(session_id) / "adhoc-runs.jsonl")
+    return str(_adhoc.manifest_path(session_id))
 
 
-def _hold(base, session_id: str, prompt_id: str, root: str, turn: dict) -> Stop:
-    try:
-        # Not waited for: cognee-enola waits when a reviewer asks.
-        base.enola.request_enola_refresh(root)
-    except Exception as exc:
-        _log("failed", step="refresh", error=str(exc)[:200])
+def _start_review(
+    session_id: str, prompt_id: str, root: str, turn: dict, end: float, refreshed: bool
+) -> Stop:
+    if not refreshed:
+        try:
+            import _enola
+
+            # Not waited for: cognee-enola waits when a reviewer asks.
+            _enola.request_enola_refresh(root)
+        except Exception as exc:
+            _log("failed", step="refresh", error=str(exc)[:200])
     files = [_relative(root, path) for path in _changed_files(turn)]
-    security = security_reasons(root, files)
+    security = security_reasons(root, files, _git_seconds(end))
     reviewers = [BEHAVIOUR, CROSS_SYSTEM] + ([SECURITY] if security else [])
     now = time.time()
     state = {
@@ -449,8 +457,9 @@ def _hold(base, session_id: str, prompt_id: str, root: str, turn: dict) -> Stop:
         "security": security,
         "agents": {},
     }
-    if not base.hold.hold(session_id, prompt_id, HOLD_KEY):
-        _log("decided", prompt_id=prompt_id, decision="already_held")
+    if not _hold.hold(session_id, prompt_id, HOLD_KEY):
+        decision = "already_held" if _hold.held(session_id, prompt_id, HOLD_KEY) else "hold_failed"
+        _log("decided", prompt_id=prompt_id, decision=decision)
         return Stop()
 
     def start(record: dict) -> None:
@@ -464,7 +473,7 @@ def _hold(base, session_id: str, prompt_id: str, root: str, turn: dict) -> Stop:
     try:
         _change(session_id, start)
     except Exception:
-        base.hold.release(session_id, prompt_id, HOLD_KEY, "no_review")
+        _hold.release(session_id, prompt_id, HOLD_KEY, "no_review")
         raise
     _log(
         "decided",
@@ -501,58 +510,111 @@ def _totals_text(totals: dict) -> str:
     return ", ".join(parts) or "no conclusions"
 
 
+def _by_reviewer(state: dict) -> dict:
+    """Each reviewer asked for, and every other one started: ``name -> its runs``."""
+    runs: dict = {name: [] for name in state.get("reviewers") or []}
+    for agent in (state.get("agents") or {}).values():
+        runs.setdefault(str(agent.get("type")), []).append(agent)
+    return runs
+
+
+def _reviewer_outcome(name: str, runs: list) -> tuple:
+    """``(text, done)`` for one reviewer over all its runs. ``done``: it returned a list.
+
+    ``behaviour passed`` or ``… found 2 problems`` are done; ``… gave no readable
+    list``, ``… still working`` and ``… didn't run`` are not.
+    """
+    if not runs:
+        return name + " didn't run", False
+    if not all(run.get("stopped") for run in runs):
+        return name + " still working", False
+    problems = sum(len(run.get("problems") or []) for run in runs)
+    if problems:
+        return "{} found {}".format(name, _count(problems, "problem")), True
+    if not any(run.get("list") for run in runs):
+        return name + " gave no readable list", False
+    return name + " passed", True
+
+
 def _result(state: dict) -> tuple:
-    """``(line type, line)`` for a review whose reviewers have all returned."""
-    agents = {key: agent for key, agent in state["agents"].items() if agent.get("stopped")}
-    names = ", ".join(dict.fromkeys(str(agent.get("type")) for agent in agents.values()))
-    totals = _totals(agents)
-    problems = [p for agent in agents.values() for p in agent.get("problems") or []]
+    """``(outcome, line type, line)`` for a review some reviewer was started for.
+
+    Each reviewer counts by its name, whatever number of runs it had: one Claude
+    started twice does not stand for one it never started. A reviewer that did not
+    return, or whose answer had no readable list, makes the review incomplete, and
+    the line says so for each reviewer; a proved problem still leads the line.
+    """
+    runs = _by_reviewer(state)
+    outcomes = [_reviewer_outcome(name, own) for name, own in runs.items()]
+    every = ", ".join(text for text, _done in outcomes)
+    gaps = [text for text, done in outcomes if not done]
+    stopped = {k: a for k, a in (state.get("agents") or {}).items() if a.get("stopped")}
+    totals = _totals(stopped)
+    problems = [p for agent in stopped.values() for p in agent.get("problems") or []]
+    names = ", ".join(name for name, own in runs.items() if own)
+    returned = all(own and all(run.get("stopped") for run in own) for own in runs.values())
+    outcome = "reviewed" if returned and not gaps else "incomplete"
+    if not returned:
+        return (
+            outcome,
+            "review_incomplete",
+            _messages.line("review incomplete", every),
+        )
     if state.get("limit_hit"):
         text = _messages.line(
-            "review reached its {} limit".format(_limit_text()), _totals_text(totals)
+            "review reached its {} limit".format(_limit_text()), _totals_text(totals), *gaps
         )
-        return "review_limit", text
+        return outcome, "review_limit", text
     if problems:
-        return "review_problems", _messages.line(
-            "review found " + _count(len(problems), "problem"),
-            _messages.shorten_quote(problems[0].get("conclusion")),
-            reason=names,
+        return (
+            outcome,
+            "review_problems",
+            _messages.line(
+                "review found " + _count(len(problems), "problem"),
+                _messages.shorten_quote(problems[0].get("conclusion")),
+                ", ".join(gaps),
+                reason=names,
+            ),
         )
-    if not any(agent.get("list") for agent in agents.values()):
-        return "review_incomplete", _messages.line(
-            "review gave no result: no reviewer returned a conclusion list", reason=names
+    if gaps:
+        return (
+            outcome,
+            "review_incomplete",
+            _messages.line("review incomplete", every),
         )
     tested = _count(totals["passed"], "conclusion") + " tested"
     unchecked = "{} unchecked".format(totals["unchecked"]) if totals["unchecked"] else ""
-    return "review_passed", _messages.line("review passed", tested, unchecked, reason=names)
+    return (
+        outcome,
+        "review_passed",
+        _messages.line("review passed", tested, unchecked, reason=names),
+    )
 
 
-def _after_hold(base, session_id: str, prompt_id: str, state: dict) -> Stop:
-    """The Stop after the hold: the result, an unfinished review, or no review. Never a hold."""
+def _after_hold(session_id: str, prompt_id: str, state: dict) -> Stop:
+    """The Stop after the hold: the result, an unfinished review, or no review. Never a hold.
+
+    A record that cannot be written now still ends the turn: the hold is released
+    and the result shown, so that the rest of the turn's end runs.
+    """
     if state.get("outcome"):
         return Stop()
     agents = state.get("agents") or {}
-    returned = sum(1 for agent in agents.values() if agent.get("stopped"))
-    expected = max(len(agents), len(state.get("reviewers") or []))
-    kind = line = ""
     if not agents:
-        outcome = "no_review"
-    elif returned < expected:
-        outcome = "incomplete"
-        kind = "review_incomplete"
-        line = _messages.line(
-            "review didn't finish: {} of {} returned".format(returned, _count(expected, "reviewer"))
-        )
+        outcome, kind = "no_review", "review_incomplete"
+        line = _messages.line("review didn't run: Claude started no reviewer")
     else:
-        outcome = "reviewed"
-        kind, line = _result(state)
+        outcome, kind, line = _result(state)
 
     def close(turn: dict) -> None:
         turn["outcome"] = outcome
 
-    _change_turn(session_id, prompt_id, close)
-    if base is not None:
-        base.hold.release(session_id, prompt_id, HOLD_KEY, outcome)
+    try:
+        _change_turn(session_id, prompt_id, close)
+    except Exception as exc:
+        _log("failed", step="close", prompt_id=prompt_id, error=str(exc)[:200])
+    _hold.release(session_id, prompt_id, HOLD_KEY, outcome)
+    returned = sum(1 for agent in agents.values() if agent.get("stopped"))
     _log(
         "result",
         prompt_id=prompt_id,
@@ -562,7 +624,7 @@ def _after_hold(base, session_id: str, prompt_id: str, state: dict) -> Stop:
         limit_hit=bool(state.get("limit_hit")),
         **_totals(agents),
     )
-    return Stop(lines=_admit(session_id, prompt_id, kind, line) if line else (), closed=True)
+    return Stop(lines=_admit(session_id, prompt_id, kind, line), closed=True)
 
 
 def at_stop(payload: dict) -> Stop:
@@ -571,29 +633,34 @@ def at_stop(payload: dict) -> Stop:
     Every edit trivial: ``no review needed``. No non-trivial edit and some that
     could not be checked: ``no review``, after one bounded wait for the index when
     it was only behind. A non-trivial edit: the hold, unless the turn was already
-    continued by a Stop hook (``stop_hook_active``), when it is never held.
+    continued by a Stop hook (``stop_hook_active``), when it is never held. All of
+    it within ``STOP_SECONDS``.
     """
+    end = time.monotonic() + STOP_SECONDS
     session_id = str(payload.get("session_id") or "")
     prompt_id = str(payload.get("prompt_id") or "")
     if not (session_id and prompt_id) or not enabled():
         return Stop()
-    base = foundation()
     state = read_turn(session_id, prompt_id)
     if state.get("held"):
-        return _after_hold(base, session_id, prompt_id, state)
+        return _after_hold(session_id, prompt_id, state)
     turn = turn_edits(session_id, prompt_id)
-    edits = _edits(turn)
+    edits = _list_edits(turn)
     if not edits:
         return Stop()
-    root = checkout(str(payload.get("cwd") or os.getcwd()))
-    if base is None or not root:
-        _log("decided", prompt_id=prompt_id, decision="off", foundation=base is not None)
+    root = checkout(str(payload.get("cwd") or os.getcwd()), session_id)
+    if not root:
+        _log("decided", prompt_id=prompt_id, decision="off")
         return Stop()
+    refreshed = late = False
     if not _with(edits, NONTRIVIAL):
         behind = [e for e in _with(edits, UNKNOWN) if e.get("reason") == INDEX_BEHIND]
         if behind:
+            refreshed = True
             try:
-                edits = _classify_once_index_is_current(base, session_id, prompt_id, root, behind)
+                edits, late = _classify_once_index_is_current(
+                    session_id, prompt_id, root, behind, end
+                )
             except Exception as exc:
                 _log("failed", step="index_wait", error=str(exc)[:200])
             turn = turn_edits(session_id, prompt_id) or turn
@@ -605,16 +672,21 @@ def at_stop(payload: dict) -> Stop:
                 " and {} more".format(len(names) - 3) if len(names) > 3 else ""
             )
             kind = "review_unknown"
-            line = _messages.line("no review: couldn't check who uses the edits in " + shown)
+            if late:
+                line = _messages.line(
+                    "no review: the code index didn't catch up in time for " + shown
+                )
+            else:
+                line = _messages.line("no review: couldn't check who uses the edits in " + shown)
         else:
             kind = "no_review"
             line = _messages.line("no review needed: every edit stayed inside its file")
-        _log("decided", prompt_id=prompt_id, decision=kind, edits=len(edits))
+        _log("decided", prompt_id=prompt_id, decision=kind, edits=len(edits), late=late)
         return Stop(lines=_admit(session_id, prompt_id, kind, line))
     if payload.get("stop_hook_active"):
         _log("decided", prompt_id=prompt_id, decision="not_held", reason="stop_hook_active")
         return Stop()
-    return _hold(base, session_id, prompt_id, root, turn)
+    return _start_review(session_id, prompt_id, root, turn, end, refreshed)
 
 
 # -- The reviewers' runs ----------------------------------------------------------------------
@@ -662,10 +734,7 @@ def reviewer_returned(payload: dict) -> None:
     name, agent_id = reviewer_name(payload.get("agent_type")), str(payload.get("agent_id") or "")
     if not (session_id and prompt_id and name and agent_id):
         return
-    base = foundation()
-    parsed = None
-    if base is not None:
-        parsed = base.conclusions.parse(str(payload.get("last_assistant_message") or ""))
+    parsed = _conclusions.parse(str(payload.get("last_assistant_message") or ""))
     conclusions = [c for c in (parsed or {}).get("conclusions") or [] if isinstance(c, dict)]
     counts = {"problem": 0, "passed": 0, "unchecked": 0}
     problems = []
@@ -729,6 +798,57 @@ def reviewer_returned(payload: dict) -> None:
         _log("problem", prompt_id=prompt_id, reviewer=name, agent_id=agent_id, **problem)
 
 
+def close_interrupted(payload: dict) -> None:
+    """UserPromptSubmit: end the reviews of earlier turns that never had their last Stop.
+
+    Claude Code runs no Stop after the user interrupts a turn, so a review held in
+    it would stay open: its hold, and the status row's "working". A new prompt
+    closes it as ``interrupted``.
+    """
+    session_id, prompt_id = (
+        str(payload.get("session_id") or ""),
+        str(payload.get("prompt_id") or ""),
+    )
+    if not session_id or not _path(session_id).is_file():
+        return
+    try:
+        record = _load(_path(session_id))
+    except (OSError, ValueError):
+        return
+    if not any(
+        isinstance(turn, dict) and turn.get("held") and not turn.get("outcome") and key != prompt_id
+        for key, turn in record["turns"].items()
+    ):
+        return
+
+    def close(record: dict) -> list:
+        closed = []
+        for key, turn in record["turns"].items():
+            if isinstance(turn, dict) and turn.get("held") and not turn.get("outcome"):
+                if key != prompt_id:
+                    turn["outcome"] = "interrupted"
+                    closed.append((key, turn))
+        return closed
+
+    try:
+        closed = _change(session_id, close)
+    except Exception as exc:
+        _log("failed", step="close_interrupted", error=str(exc)[:200])
+        return
+    for key, turn in closed:
+        _hold.release(session_id, key, HOLD_KEY, "interrupted")
+        agents = turn.get("agents") or {}
+        _log(
+            "result",
+            prompt_id=key,
+            outcome="interrupted",
+            reviewers_started=len(agents),
+            reviewers_returned=sum(1 for agent in agents.values() if agent.get("stopped")),
+            limit_hit=bool(turn.get("limit_hit")),
+            **_totals(agents),
+        )
+
+
 def late_context(payload: dict) -> str:
     """UserPromptSubmit: the problems reviewers proved after their turn had ended, once."""
     session_id = str(payload.get("session_id") or "")
@@ -768,17 +888,24 @@ def late_context(payload: dict) -> str:
 
 # -- PreToolUse for reviewers -------------------------------------------------------------------
 
+#: ``cognee-adhoc`` where a command starts (the start of the line, or after ``;``, ``&``,
+#: ``|``, ``(`` or a newline, with ``VAR=value`` prefixes), never a word that only names it.
 _ADHOC_CALL = re.compile(
-    r"""(?P<launcher>"[^"\n]*cognee-adhoc"|'[^'\n]*cognee-adhoc'|[^\s;&|()"']*cognee-adhoc)"""
-    r"""(?P<timeout>\s+--timeout(?:=|\s+)(?P<seconds>[0-9.]+))?(?=\s|$)(?!\s+--(?:allow|decline)\b)"""
+    r"""(?P<head>(?:^|[;&|(\n])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*)"""
+    r"""(?P<launcher>"[^"\n]*cognee-adhoc"|'[^'\n]*cognee-adhoc'|[^\s;&|()"'=]*cognee-adhoc)"""
+    r"""(?P<timeout>[ \t]+--timeout(?:=|[ \t]+)(?P<seconds>[^\s;&|()]+))?"""
+    r"""(?=[\s;&|)]|$)(?![ \t]+--(?:allow|decline)\b)"""
 )
 
 
 def adhoc_with_time_left(command: str, left: float) -> str:
     """``command`` with each ``cognee-adhoc`` run stopped after the review's time that is left.
 
-    A shorter ``--timeout`` the reviewer asked for stays; without one the script
-    would get ``cognee-adhoc``'s own 100 s, whatever is left of the review.
+    A shorter ``--timeout`` the reviewer asked for stays, and any other is replaced;
+    without one the script would get ``cognee-adhoc``'s own 100 s, whatever is left
+    of the review. A command that only names the launcher (``grep cognee-adhoc``) is
+    left alone. Text matching: a launcher run through ``bash -c`` is not seen, and
+    keeps its own limit.
     """
 
     def with_timeout(match) -> str:
@@ -786,20 +913,129 @@ def adhoc_with_time_left(command: str, left: float) -> str:
             asked = float(match.group("seconds")) if match.group("seconds") else float("inf")
         except ValueError:
             asked = float("inf")
+        if not math.isfinite(asked) and match.group("seconds"):
+            asked = float("inf")
         seconds = max(1, int(min(left, asked, _ADHOC_DEFAULT_SECONDS)))
-        return "{} --timeout {}".format(match.group("launcher"), seconds)
+        return "{}{} --timeout {}".format(match.group("head"), match.group("launcher"), seconds)
 
     return _ADHOC_CALL.sub(with_timeout, command)
 
 
-def _inside_adhoc(root: str, path: str) -> bool:
+def _inside_adhoc(root: str, path: str, cwd: str = "") -> bool:
     folder = os.path.realpath(os.path.join(root, ".cognee", "adhoc"))
-    target = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+    target = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd or root, path))
     return target.startswith(folder + os.sep)
+
+
+#: Between two commands of one Bash call.
+_SEPARATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "|&", ";;"})
+#: Redirections that write their target.
+_WRITES = frozenset({">", ">>", ">|", "&>", "&>>"})
+#: git commands that change the working tree, the index or the history.
+_GIT_CHANGES = frozenset(
+    {
+        "am",
+        "apply",
+        "checkout",
+        "cherry-pick",
+        "clean",
+        "commit",
+        "merge",
+        "mv",
+        "pull",
+        "rebase",
+        "reset",
+        "restore",
+        "revert",
+        "rm",
+        "stash",
+        "switch",
+    }
+)
+_HARMLESS_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
+
+
+def changes_files(command: str, root: str, cwd: str = "") -> str:
+    """Why a reviewer's Bash ``command`` would change the project, or "".
+
+    A git command that changes the working tree or git state, ``sed`` or ``perl``
+    editing in place, and ``>``, ``>>`` or ``tee`` writing a file outside
+    ``.cognee/adhoc/``. Text matching on the command's words: a script that writes
+    files, or a command inside ``bash -c "…"``, is not seen.
+    """
+    try:
+        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return ""
+
+    def harmless(target: str) -> bool:
+        return target in _HARMLESS_TARGETS or _inside_adhoc(root, target, cwd)
+
+    at_start, index = True, 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _SEPARATORS:
+            at_start, index = True, index + 1
+            continue
+        if token in _WRITES:
+            target = tokens[index + 1] if index + 1 < len(tokens) else ""
+            if target and not harmless(target):
+                return "redirect"
+            index += 2
+            continue
+        if token == ">&":  # 2>&1, >&2: to another stream
+            index += 2
+            continue
+        if at_start and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", token):
+            index += 1  # VAR=value before the command
+            continue
+        if at_start:
+            word = os.path.basename(token)
+            rest = []
+            for each in tokens[index + 1 :]:
+                if each in _SEPARATORS or each in _WRITES or each == ">&":
+                    break
+                rest.append(each)
+            if word == "git":
+                position = 0
+                while position < len(rest) and rest[position].startswith("-"):
+                    skip = rest[position] in ("-C", "-c", "--git-dir", "--work-tree")
+                    position += 2 if skip else 1
+                if position < len(rest) and rest[position] in _GIT_CHANGES:
+                    return "git " + rest[position]
+            elif word in ("sed", "perl"):
+                for each in rest:
+                    short = each.startswith("-") and not each.startswith("--")
+                    if each.startswith("--in-place") or (short and "i" in each[1:]):
+                        return word + " in place"
+            elif word == "tee":
+                if any(not each.startswith("-") and not harmless(each) for each in rest):
+                    return "tee"
+            at_start = False
+        index += 1
+    return ""
 
 
 def _decision(**fields) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", **fields}}
+
+
+def _bash_with_time_left(tool_input: dict, left: float) -> dict:
+    """The Bash input stopped after the review's time that is left, in the foreground."""
+    command = str(tool_input.get("command") or "")
+    try:
+        asked = float(tool_input.get("timeout") or _BASH_DEFAULT_MS)
+    except (TypeError, ValueError):
+        asked = _BASH_DEFAULT_MS
+    timeout = max(1000, int(min(asked, left * 1000)))
+    return {
+        **tool_input,
+        "command": adhoc_with_time_left(command, left),
+        "timeout": timeout,
+        "run_in_background": False,
+    }
 
 
 def guard(payload: dict):
@@ -807,10 +1043,12 @@ def guard(payload: dict):
 
     Inside a reviewer: every call is refused once the review's time is over, with
     the instruction to write the list; a write outside ``.cognee/adhoc/`` is
-    refused; a ``cognee-adhoc`` run is stopped after the time that is left. In the
-    main conversation: an Agent call that starts a reviewer runs in the foreground.
-    Inputs are rewritten without a permission decision, so the user's own rules
-    still decide whether the call runs.
+    refused, by the Write tool or by a Bash command that changes files or git state
+    (``changes_files``); in a held turn a Bash call runs in the foreground and is
+    stopped after the time that is left, and so is each ``cognee-adhoc`` run in it.
+    In the main conversation: an Agent call that starts a reviewer runs in the
+    foreground. Inputs are rewritten without a permission decision, so the user's
+    own rules still decide whether the call runs.
     """
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
@@ -846,28 +1084,29 @@ def guard(payload: dict):
                 _log("failed", step="limit_hit", error=str(exc)[:200])
         _log("refused", prompt_id=prompt_id, reviewer=name, tool=tool, reason="deadline")
         return _decision(permissionDecision="deny", permissionDecisionReason=DEADLINE_REASON)
+    cwd = str(payload.get("cwd") or os.getcwd())
+    root = str(state.get("root") or "") or _git_root(cwd)
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-        root = str(state.get("root") or "") or _git_root(str(payload.get("cwd") or os.getcwd()))
         if not path or not _inside_adhoc(root, path):
             _log("refused", prompt_id=prompt_id, reviewer=name, tool=tool, reason="write_path")
             return _decision(permissionDecision="deny", permissionDecisionReason=WRITE_REASON)
-    if tool == "Bash" and deadline:
+    if tool == "Bash":
         command = str(tool_input.get("command") or "")
-        rewritten = adhoc_with_time_left(command, deadline - now)
-        if rewritten != command:
-            _log("rewritten", prompt_id=prompt_id, what="adhoc_timeout", reviewer=name)
-            return _decision(updatedInput={**tool_input, "command": rewritten})
+        changes = changes_files(command, root, cwd)
+        if changes:
+            _log("refused", prompt_id=prompt_id, reviewer=name, tool=tool, reason=changes)
+            return _decision(permissionDecision="deny", permissionDecisionReason=CHANGE_REASON)
+        if deadline:
+            rewritten = _bash_with_time_left(tool_input, deadline - now)
+            if rewritten != tool_input:
+                _log("rewritten", prompt_id=prompt_id, what="bash_time_left", reviewer=name)
+                return _decision(updatedInput=rewritten)
     return None
 
 
 def _git_root(cwd: str) -> str:
-    try:
-        import _adhoc
-
-        return _adhoc.git_root(cwd) or cwd
-    except Exception:
-        return cwd
+    return _adhoc.git_root(cwd) or cwd
 
 
 # -- The status row, and the learning signal --------------------------------------------------

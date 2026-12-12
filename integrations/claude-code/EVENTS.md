@@ -665,12 +665,15 @@ and the `problems` of `review.reviewer_returned`, which hold a reviewer's own wo
 reviewer is among them, empty when it is not); `no_review` (every edit trivial);
 `review_unknown` (no non-trivial edit, and some that could not be checked); `not_held`
 (a non-trivial edit in a turn a Stop hook had already continued, `reason`
-`stop_hook_active`); `already_held`; `off` (no indexed checkout this server reads from
-disk, or the plugin lacks the edit foundation: `foundation` false).
+`stop_hook_active`); `already_held`; `hold_failed` (the record of holds could not be
+changed, so the turn was not held); `off` (no indexed checkout this server reads from
+disk). `review_unknown` and `no_review` have `edits` and `late`: whether the index was
+behind and did not catch up in the Stop's time.
 
 `review.index_waited`: before deciding, Stop waited for the code index to hold edits
 that could not be classified because it was behind. `files`, `current` (whether it
-caught up) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s).
+caught up) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s, and within the
+15 s the review has at one Stop).
 
 `review.reviewer_started` and `review.reviewer_returned`: a reviewer's run, with
 `reviewer` (`behaviour`, `cross-system` or `security`) and `agent_id`. `held` is false
@@ -685,14 +688,18 @@ turn had ended and proved a problem, which the next prompt hands to Claude:
 `command` and `output`, each cut at 600 characters.
 
 `review.refused`: a reviewer's tool call was refused. `reason`: `deadline` (the review's
-time, `COGNEE_REVIEW_LIMIT`, 300 s, was over) or `write_path` (a write outside
-`.cognee/adhoc/`); `tool` names the tool. `review.rewritten`: a call was changed
-before it ran. `what`: `adhoc_timeout` (a `cognee-adhoc` run stops after the time that
-is left) or `foreground` (a reviewer Claude started runs in the foreground).
+time, `COGNEE_REVIEW_LIMIT`, 300 s, was over), `write_path` (a Write outside
+`.cognee/adhoc/`), or what a Bash command would change: `git <command>`, `sed in place`,
+`perl in place`, `redirect` or `tee`; `tool` names the tool. `review.rewritten`: a call
+was changed before it ran. `what`: `bash_time_left` (a reviewer's Bash call, and each
+`cognee-adhoc` run in it, stops after the time that is left, in the foreground) or
+`foreground` (a reviewer Claude started runs in the foreground).
 
-`review.result`: the Stop after the hold. `outcome`: `reviewed` (every reviewer
-returned), `incomplete` (Claude ended the turn while a reviewer was still running, or
-started fewer than it was asked to) or `no_review` (Claude started none).
+`review.result`: the Stop after the hold. `outcome`: `reviewed` (every reviewer asked
+for returned a readable list), `incomplete` (a reviewer was still running, was not
+started, or returned no readable list), `no_review` (Claude started none), or
+`interrupted` (written at the next prompt: the user interrupted the turn, so its last
+Stop never came).
 `reviewers_started`, `reviewers_returned`, `limit_hit`, and the counts `problem`,
 `passed` and `unchecked`.
 

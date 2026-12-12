@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""The review's hooks other than Stop (``_review``, SDK-2028). Coding memory only.
+"""The review's hooks other than Stop (``_review``, SDK-2028). Only while the review
+area is on (coding memory, and ``COGNEE_CODING_REVIEW`` not off).
 
 - PreToolUse (``Read|Grep|Glob|Bash|Write|Agent``): the reviewers' time limit,
-  their write limit, the time left for a ``cognee-adhoc`` run, and a reviewer
-  started in the foreground. Any other tool call leaves at once: nothing of the
+  their write limit (the Write tool, and Bash commands that change files or git
+  state), the time left for a Bash call, and a reviewer started in the
+  foreground. Any other tool call leaves at once: nothing of the
   plugin is imported for it.
 - SubagentStart and SubagentStop of a reviewer: which reviewer is working, and
   the conclusion list it returned.
-- UserPromptSubmit: a problem a reviewer proved after its turn had ended, given
-  to Claude once.
+- UserPromptSubmit: a review whose turn the user interrupted is closed, and a
+  problem a reviewer proved after its turn had ended is given to Claude once.
 
 Synchronous, so the record is current for the next hook. A failure only reaches
 hook.log, and the tool call or the prompt goes through unchanged.
@@ -48,12 +50,10 @@ def main() -> None:
     if event == "PreToolUse" and not _names_reviewer(payload):
         return
     try:
-        from config import coding_memory_enabled
-
-        if not coding_memory_enabled():
-            return
         import _review
 
+        if not _review.enabled():
+            return
         if event == "PreToolUse":
             output = _review.guard(payload)
             if output:
@@ -63,6 +63,7 @@ def main() -> None:
         elif event == "SubagentStop":
             _review.reviewer_returned(payload)
         elif event == "UserPromptSubmit":
+            _review.close_interrupted(payload)
             text = _review.late_context(payload)
             if text:
                 output = {"hookEventName": "UserPromptSubmit", "additionalContext": text}
