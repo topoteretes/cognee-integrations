@@ -3,8 +3,8 @@
 ``classify_read_intent`` turns a ``Read``, ``Grep``, ``Glob`` or ``Bash`` call into one
 intent: a file read, a search, a layout listing or a history lookup. It returns
 ``None`` for every call it is not sure about, and such a call goes through untouched.
-So a Bash line is a read only when the whole line is one read: one command, at most
-piped into ``head`` or ``tail``, and written with the flags listed here.
+Only single commands with the flags listed here are classified. Pipes, redirects,
+a leading ``cd`` and variable prefixes pass through.
 
 Standard library only, and it never opens a file: ``resolve_path`` follows symbolic
 links, and that is all it asks the file system.
@@ -67,13 +67,10 @@ class GitHistory(NamedTuple):
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_ENV_PREFIX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _OPERATOR = re.compile(r"[();<>|&]+\Z")
 _COUNT = re.compile(r"\d+\Z")
 #: ``sed -n`` scripts that print a range: ``12p``, ``12,40p``, ``12,$p``.
 _SED_PRINT = re.compile(r"(\d+)(?:,(\d+|\$))?p\Z")
-#: Errors sent to nowhere change nothing about what the command reads.
-_ERRORS_DROPPED = re.compile(r"(?<=\s)2>\s?/dev/null(?=\s|\Z)")
 #: Not text, so there are no lines to record or to refuse.
 _NOT_TEXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".ipynb")
 _EXPANDED = set("*?[]{}$")
@@ -85,7 +82,6 @@ _HEAD_DEFAULT = 10
 # here, and the call is not classified.
 PLAIN = "plain"  # leaves the question unchanged
 VALUE = "value"  # takes a value, which only cuts or colours the output
-OPTIONAL = "optional"  # may carry a value after "=", never as the next word
 NARROWING = "narrowing"  # takes a value that narrows the search to some files
 ANY_CASE = "any case"  # matches without the case of the pattern
 PATTERN = "pattern"  # takes the pattern as its value
@@ -100,7 +96,7 @@ GREP_FLAGS = {
     **dict.fromkeys(("i", "--ignore-case"), ANY_CASE),
     **dict.fromkeys(("e", "--regexp"), PATTERN),
     **dict.fromkeys(("m", "--max-count"), VALUE),
-    **dict.fromkeys(("--color", "--colour"), OPTIONAL),
+    **dict.fromkeys(("--color", "--colour"), PLAIN),
     **dict.fromkeys(("--include", "--exclude", "--exclude-dir"), NARROWING),
 }
 RG_FLAGS = {
@@ -210,7 +206,7 @@ def _split_command(command: str):
     """The words of ``command`` and the operators between them, or None."""
     if "`" in command or "$(" in command or "\n" in command.strip():
         return None
-    lexer = shlex.shlex(_ERRORS_DROPPED.sub("", command), posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
@@ -434,52 +430,11 @@ _COMMANDS = {
 }
 
 
-def _narrow_intent_by_pipes(intent, pipes: list):
-    """``intent`` after ``| head`` or ``| tail``: the same question, with fewer lines."""
-    for program, words in pipes:
-        count, files = _split_line_count_options(words)
-        if program not in ("head", "tail") or count is None or files:
-            return None
-    if not pipes or not isinstance(intent, FileRead):
-        return intent
-    program, words = pipes[0]
-    count = _split_line_count_options(words)[0]
-    if len(pipes) > 1 or program == "tail" or not count or not intent.first:
-        return FileRead(intent.path)  # which lines are left is not known here
-    end = intent.first + count - 1
-    return FileRead(intent.path, intent.first, min(end, intent.last) if intent.last else end)
-
-
-def _split_pipeline_stages(words: list):
-    """The commands of a pipeline, each as its words; None when the line is more than
-    one pipeline: a second command, a redirection or a subshell."""
-    stages, stage = [], []
-    for word in words:
-        if word == "|":
-            stages.append(stage)
-            stage = []
-        elif _OPERATOR.match(word):
-            return None
-        else:
-            stage.append(word)
-    stages.append(stage)
-    while stages[0] and _ENV_PREFIX.match(stages[0][0]):
-        stages[0].pop(0)  # VAR=value before the command
-    return stages if all(stages) else None
-
-
 def _classify_bash_command(tool_input: dict, cwd: str):
     words = _split_command(str(tool_input.get("command") or ""))
-    if not words:
+    if not words or any(_OPERATOR.match(word) for word in words):
         return None
-    if len(words) > 3 and words[0] == "cd" and words[2] == "&&":
-        if not _is_plain_path(words[1]) or _OPERATOR.match(words[1]):
-            return None
-        cwd, words = resolve_path(words[1], cwd), words[3:]
-    stages = _split_pipeline_stages(words)
-    if not stages:
-        return None
-    program, arguments = stages[0][0], stages[0][1:]
+    program, arguments = words[0], words[1:]
     if program in SEARCH_FLAGS:
         intent = _classify_search_command(program, arguments, cwd)
     elif program in _COMMANDS:
@@ -488,9 +443,7 @@ def _classify_bash_command(tool_input: dict, cwd: str):
         return None
     if isinstance(intent, (Search, Layout)):
         intent = intent._replace(program="ls -R" if program == "ls" else program)
-    if intent is None:
-        return None
-    return _narrow_intent_by_pipes(intent, [(stage[0], stage[1:]) for stage in stages[1:]])
+    return intent
 
 
 _TOOLS = {

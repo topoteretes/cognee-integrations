@@ -27,8 +27,6 @@ def _bash(intent, command: str, cwd: str):
 FILE_READS = {
     "cat queue.py": (1, 0, True),
     "cat -n queue.py": (1, 0, True),
-    "cat ./queue.py | head -50": (1, 50, False),
-    "FORCE_COLOR=0 cat queue.py": (1, 0, True),
     "head queue.py": (1, 10, False),
     "head -40 queue.py": (1, 40, False),
     "head -n 40 queue.py": (1, 40, False),
@@ -39,11 +37,6 @@ FILE_READS = {
     "sed -n '10,20p' queue.py": (10, 20, False),
     "sed -n 12p queue.py": (12, 12, False),
     "sed -n '100,$p' queue.py": (100, 0, False),
-    "sed -n '10,200p' queue.py | head -20": (10, 29, False),
-    "sed -n '10,20p' queue.py | head -50": (10, 20, False),
-    "cat queue.py | tail -5": (0, 0, False),
-    "cat queue.py | head -5 | tail -2": (0, 0, False),
-    "cat queue.py 2>/dev/null": (1, 0, True),
 }
 
 
@@ -58,7 +51,6 @@ def test_a_bash_line_that_reads_one_file_is_a_file_read(intent, cwd, command):
 SEARCHES = {
     "grep -rn send_batch .": ("send_batch", ".", "send_batch", True),
     "grep -rn send_batch": ("send_batch", ".", "send_batch", True),
-    "grep -rnw send_batch . 2>/dev/null | head -20": ("send_batch", ".", "send_batch", True),
     "rg send_batch": ("send_batch", ".", "send_batch", True),
     "rg -n -m5 send_batch": ("send_batch", ".", "send_batch", True),
     "rg -e send_batch": ("send_batch", ".", "send_batch", True),
@@ -106,7 +98,6 @@ def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
         ("find . -mindepth 1 -type f", "."),
         ("find .", "."),
         ("find . -type f", "."),
-        ("find . -type f -not -path './.git/*' | head -100", "."),
     ],
 )
 def test_a_bash_line_that_lists_every_file_is_a_layout(intent, cwd, command, path):
@@ -123,16 +114,21 @@ def test_git_log_and_blame_are_history(intent, cwd):
     assert _bash(intent, "git log main", cwd) == intent.GitHistory("log", "")
 
 
-def test_a_leading_cd_sets_the_folder_of_the_read(intent, cwd):
-    expected = intent.FileRead(os.path.join(cwd, "src", "queue.py"), 1, 0, True)
-    assert _bash(intent, "cd src && cat queue.py", cwd) == expected
-    found = _bash(intent, "cd src && rg send_batch", cwd)
-    assert found.path == os.path.join(cwd, "src") and found.whole_tree
-
-
 @pytest.mark.parametrize(
     "command",
     [
+        # Shell compositions pass through.
+        "cat ./queue.py | head -50",
+        "FORCE_COLOR=0 cat queue.py",
+        "sed -n '10,200p' queue.py | head -20",
+        "sed -n '10,20p' queue.py | head -50",
+        "cat queue.py | tail -5",
+        "cat queue.py | head -5 | tail -2",
+        "cat queue.py 2>/dev/null",
+        "grep -rnw send_batch . 2>/dev/null | head -20",
+        "find . -type f -not -path './.git/*' | head -100",
+        "cd src && cat queue.py",
+        "cd src && rg send_batch",
         # not a read
         "git status",
         "pytest -q",
