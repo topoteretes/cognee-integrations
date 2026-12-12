@@ -56,6 +56,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import heapq
+import hmac
 import json
 import os
 import re
@@ -65,7 +66,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from operator import itemgetter
 from pathlib import Path
@@ -292,6 +295,27 @@ def _mask(value):
     """
     os.environ.pop("COGNEE_CAPTURE_REDACT", None)
     return sanitize(value)
+
+
+# The key of the opaque value that names a session to the page, new on each
+# start: the page can choose a session without being given its id.
+_SESSION_SECRET = os.urandom(16)
+
+
+@lru_cache(maxsize=4096)
+def _session_token(session: str) -> str:
+    """The value the page sends back to choose ``session`` (the picker's value,
+    a row's ``session_key``): it says nothing about the session's id, which a
+    masking pattern may hide. The same session gets the same value until the
+    inspector restarts."""
+    digest = hmac.new(_SESSION_SECRET, session.encode("utf-8", "replace"), hashlib.sha256)
+    return "s" + digest.hexdigest()[:16]
+
+
+def _session_label(session: str, masked: str) -> str:
+    """How the page names a session: its first 8 characters, or all of its
+    masked form when masking changed it."""
+    return masked[:8] if masked == session else masked
 
 
 def check_redact_patterns() -> None:
@@ -1393,15 +1417,26 @@ class _Index:
         self._nest_runs()
         self._link_improves()
 
-    def recent_sessions(self) -> list[tuple[str, str]]:
-        """The 40 sessions seen last, with when: in the logs, and in the runs of
-        the current key. A dropped run takes its sessions with it."""
+    def session_choices(self) -> list[list[str]]:
+        """The picker: the 40 sessions seen last (in the logs, and in the runs of
+        the current key; a dropped run takes its sessions with it), each as
+        ``[opaque value, masked label, last seen]``. Two sessions whose labels
+        coincide once masked get a short suffix from their values."""
         seen = dict(self.sessions)
         for run in self.runs.values():
             for session in run["_sessions"]:
                 if run["ts"] > seen.get(session, ""):
                     seen[session] = run["ts"]
-        return sorted(seen.items(), key=lambda item: item[1], reverse=True)[:40]
+        recent = sorted(seen.items(), key=lambda item: item[1], reverse=True)[:40]
+        labels = [_session_label(session, _mask(session)) for session, _ts in recent]
+        repeated = Counter(labels)
+        choices = []
+        for (session, ts), label in zip(recent, labels):
+            value = _session_token(session)
+            if repeated[label] > 1:
+                label = f"{label} #{value[-4:]}"
+            choices.append([value, label, _mask(ts)])
+        return choices
 
     def _nest_runs(self) -> None:
         """Show each run started inside another one as a stage of the outermost
@@ -1479,18 +1514,29 @@ class _Index:
         return row["session"]
 
     def shown(self, row: dict, raw: str | None = None) -> dict:
-        """A row as the page gets it: its detail read back, masked."""
+        """A row as the page gets it: its detail read back, masked.
+
+        Its session also comes as ``session_key``, the value that chooses it in
+        the session filter, and ``session_label``, how the page names it. Both
+        are made here, not read from a log, and are added after masking, which
+        must not change them.
+        """
         out = {key: value for key, value in row.items() if key != "order" and key[0] != "_"}
+        session = self._session(row)
         if "_ref" in row:
             event = _json_of(self.plugin.line(row["_ref"]) if raw is None else raw) or {}
             detail = event.get("detail")
-            out["session"] = self._session(row)
+            out["session"] = session
             if row["source"] == "hook":
                 out["detail"] = detail if isinstance(detail, dict) else {}
             else:
                 out["detail"] = detail
                 out["lessons"] = _lessons_of(detail)
-        return _mask(out)
+        out = _mask(out)
+        if session:
+            out["session_key"] = _session_token(session)
+            out["session_label"] = _session_label(session, out["session"])
+        return out
 
     def _plain(self, row: dict, f: dict) -> bool:
         """The filters that need no text: source, session, hook, errors, enola
@@ -1511,9 +1557,8 @@ class _Index:
             return False
         if not f["session"]:
             return True
-        if "_sessions" in row:
-            return f["session"] in row["_sessions"]
-        return self._session(row) == f["session"]
+        sessions = row["_sessions"] if "_sessions" in row else [self._session(row)]
+        return any(_session_token(session) == f["session"] for session in sessions if session)
 
     def _text(self, row: dict, q: str) -> dict | None:
         """The row as shown, if it contains ``q`` once masked; else None."""
@@ -1590,7 +1635,8 @@ _INDEX = _Index()
 
 def filters(query: dict) -> dict:
     """The page's filters from a request's query: ``src`` (sources shown,
-    comma-separated), ``session``, ``hook``, ``errors``, ``enola`` (enola failures
+    comma-separated), ``session`` (a session's opaque value: the picker's value,
+    a row's ``session_key``), ``hook``, ``errors``, ``enola`` (enola failures
     only), ``late`` (code-graph questions that missed the time limit only),
     ``quiet``, ``cg`` (the code-graph logger's lines other than errors, which
     are left out unless asked for), ``q``."""
@@ -1786,14 +1832,15 @@ def events(before=None, query: dict | None = None) -> dict:
     with _INDEX.lock:
         _INDEX.refresh()
         rows, cursors = _INDEX.page(before, f)
-        sessions = _INDEX.recent_sessions()
+        sessions = _INDEX.session_choices()
         hooks = sorted(_INDEX.hooks)
     payload = _header()
     payload.update(
         {
             "events": rows,
             "page": cursors,
-            "sessions": _mask(sessions),
+            # Masked already, with their opaque values added after masking.
+            "sessions": sessions,
             "hooks": _mask(hooks),
         }
     )

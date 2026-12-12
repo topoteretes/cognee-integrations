@@ -1053,7 +1053,9 @@ def test_filters_are_applied_before_the_page_is_cut(inspector, monkeypatch):
     )
     assert _titles(inspector.events(query={"src": ["plugin"], "quiet": ["1"]})) == ["prompt_stored"]
     # The session filter takes the session a process named for its unnamed events.
-    found = inspector.events(query={"src": ["plugin"], "session": [SESSION]})
+    # The page sends a session's opaque value, not its id.
+    chosen = inspector._session_token(SESSION)
+    found = inspector.events(query={"src": ["plugin"], "session": [chosen]})
     assert _titles(found) == ["prompt_stored", "store_session_key"]
 
 
@@ -1728,7 +1730,8 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
             assert status == 200
             page, pages = json.loads(body), pages + 1
         assert pages > 1
-        for query in ("errors=1", f"session={SESSION}", "late=1", "q=boom", "src=run"):
+        chosen = inspector._session_token(SESSION)
+        for query in ("errors=1", f"session={chosen}", "late=1", "q=boom", "src=run"):
             assert fetch(f"/api/events?{query}")[0] == 200
         # The page answers nothing but GET.
         assert fetch("/api/events", "POST")[0] == 501
@@ -1894,25 +1897,25 @@ def test_runs_of_another_key_leave_the_page_with_their_sessions(inspector, monke
 
     def page():
         found = inspector.events(query={"src": ["run"]})
-        sessions = [session for session, _ts in found["sessions"]]
+        sessions = [label for _value, label, _ts in found["sessions"]]
         return _titles(found), sessions, found["runs_generation"], found["runs_error"]
 
     monkeypatch.setattr(inspector, "_open_with_key", fake_open)
     use_key("key-a")
-    assert page() == (["improve: succeeded"], [SESSION], 0, "")
+    assert page() == (["improve: succeeded"], [SESSION[:8]], 0, "")
     answers["key-a"] = TimeoutError("timed out")
-    assert page() == (["improve: succeeded"], [SESSION], 0, "TimeoutError: timed out")
+    assert page() == (["improve: succeeded"], [SESSION[:8]], 0, "TimeoutError: timed out")
     # Another user's key on the same server, whose first answer is empty.
     use_key("key-b")
     assert page() == ([], [], 1, "")
     answers["key-a"] = [improve]
     use_key("key-a")
-    assert page() == (["improve: succeeded"], [SESSION], 2, "")
+    assert page() == (["improve: succeeded"], [SESSION[:8]], 2, "")
     inspector.KEY_FILE.unlink()
     titles, sessions, generation, error = page()
     assert (titles, sessions, generation) == ([], [], 3) and error
     use_key("key-a")
-    assert page()[:3] == (["improve: succeeded"], [SESSION], 4)
+    assert page()[:3] == (["improve: succeeded"], [SESSION[:8]], 4)
     answers["key-a"] = urllib.error.HTTPError("url", 401, "Unauthorized", {}, None)
     for _refresh in range(2):  # counted once, not on every refresh
         assert page() == ([], [], 5, "HTTPError: HTTP Error 401: Unauthorized")
@@ -2001,14 +2004,12 @@ def test_a_run_of_two_sessions_is_found_under_each(inspector, monkeypatch):
     ]
     _serve_runs(inspector, monkeypatch, runs)
     for session in (SESSION, other):
-        assert _titles(inspector.events(query={"session": [session]})) == ["improve: succeeded"]
-    assert (
-        inspector.events(query={"session": ["0c0c0c0c-1111-4222-8333-444444444444"]})["events"]
-        == []
-    )
-    assert sorted(session for session, _ts in inspector.events()["sessions"]) == sorted(
-        [SESSION, other]
-    )
+        chosen = inspector._session_token(session)
+        assert _titles(inspector.events(query={"session": [chosen]})) == ["improve: succeeded"]
+    elsewhere = inspector._session_token("0c0c0c0c-1111-4222-8333-444444444444")
+    assert inspector.events(query={"session": [elsewhere]})["events"] == []
+    choices = inspector.events()["sessions"]
+    assert sorted(label for _value, label, _ts in choices) == sorted([SESSION[:8], other[:8]])
 
 
 def test_clearing_every_source_shows_no_rows(inspector):
@@ -2038,3 +2039,38 @@ def test_clearing_every_source_shows_no_rows(inspector):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_session_a_masking_rule_hides_is_hidden_everywhere_and_still_selectable(
+    inspector, monkeypatch
+):
+    """A custom masking rule can hide session ids. The picker sent its sessions
+    as tuples, which the sanitizer returns unchanged, and the page chose a
+    session by its id. Now the picker's labels are masked, a session is chosen
+    by an opaque value, and two sessions that mask alike get a suffix from it."""
+    other = "0b0b0b0b-1111-4222-8333-444444444444"
+    monkeypatch.setenv("COGNEE_CAPTURE_REDACT_PATTERNS", '["[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]+"]')
+    later = "2026-11-28T13:12:36+00:00"
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("store_session_key", {"value": SESSION}, pid=1),
+                _hook("prompt_stored", {}, pid=1),
+                _hook("store_session_key", {"value": other}, pid=2, ts=later),
+                _hook("prompt_stored", {}, pid=2, ts=later),
+            ]
+        )
+        + "\n"
+    )
+    page = inspector.events()
+    response = json.dumps(page)
+    assert SESSION[:8] not in response and other[:8] not in response
+    labels = [label for _value, label, _ts in page["sessions"]]
+    assert len(set(labels)) == 2
+    assert all(label.startswith("[redacted:custom] #") for label in labels)
+    for value, _label, _ts in page["sessions"]:
+        rows = inspector.events(query={"session": [value]})["events"]
+        assert [row["title"] for row in rows] == ["prompt_stored", "store_session_key"]
+        assert {(row["session"], row["session_key"]) for row in rows} == {
+            ("[redacted:custom]", value)
+        }
