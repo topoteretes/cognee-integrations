@@ -6,6 +6,10 @@ call or add text before it runs. For ``Read`` the same decision runs inside
 ``file-context.py``, so that each call has one hook that decides. It runs before every
 Bash command, so a command that is not a read loads ``_read_intent`` and nothing else.
 Silent unless it refuses or adds something.
+
+In coding memory (SDK-2026a) it also notes, before a Bash command, whose run of a
+check script this is, and with the edits area on which files of the checkout are
+changed.
 """
 
 from __future__ import annotations
@@ -35,6 +39,33 @@ def main() -> None:
     decision = _read_gate.decide_read(payload)
     if decision:
         print(json.dumps(_read_gate.build_hook_output(decision)))
+    _prepare_for_command(payload)
+
+
+def _prepare_for_command(payload: dict) -> None:
+    """Before a Bash command, in coding memory: what the hooks after it need to know.
+
+    In this hook, which runs before every Bash command anyway, so that neither step
+    starts a process of its own for one.
+    """
+    import _edit_area
+
+    if payload.get("tool_name") != "Bash" or not _edit_area.is_coding_memory_on():
+        return
+    tool_input = payload.get("tool_input")
+    command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+    if "cognee-" in command:
+        # Whose run of a check script, or of cognee-enola, this is: for the manifest
+        # the reviewers read, whether or not the edits area is on.
+        import _run_notes
+
+        _run_notes.leave_run_notes(payload)
+    if _edit_area.is_area_on():
+        # The checkout's changed files, so that the hook after the command can tell
+        # which files it changed (``_command_edits``).
+        import _command_edits
+
+        _command_edits.save_changed_files_before_command(payload)
 
 
 if __name__ == "__main__":

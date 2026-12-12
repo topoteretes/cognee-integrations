@@ -1606,8 +1606,9 @@ REVIEWED_INFO_EVENTS = frozenset(
     trace_store_noresult trace_stored update_check warmup_drain_backoff
     warmup_drain_budget_exceeded warmup_drain_skipped_locked warmup_drained
     warmup_verify_unavailable
-    code_index_confirm_started late line passed project_tag_chosen
-    read_without_lines refused summary unavailable
+    classified code_index_confirm_started held late line passed project_tag_chosen
+    released
+    read_without_lines refused stopped summary unavailable
     coding_start_lessons coding_prompt_lessons coding_file_lessons
     coding_cross_project_lessons coding_lessons_used coding_lessons_unsupported
     coding_lesson_learned coding_learning_signal coding_learning_started

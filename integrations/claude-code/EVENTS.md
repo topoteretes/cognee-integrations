@@ -33,6 +33,12 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_read_gate:passed` | `read.passed` |
 | `_read_gate:failed` | `read.failed` |
 | `_enola:unavailable` | `enola.unavailable` |
+| `_edits:classified` | `edit.classified` |
+| `_edits:failed` | `edit.failed` |
+| `_edits:stopped` | `edit.stopped` |
+| `_hold:held` | `hold.held` |
+| `_hold:released` | `hold.released` |
+| `_hold:failed` | `hold.failed` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -606,3 +612,31 @@ with its own `server_reason`) or `http_error` (a server without these routes, or
 that is down, with `error`). After it, that checkout's server is not asked again for
 five minutes. A late answer is `server.late`. Nothing is logged with Cognee Cloud, where
 the code index is off as a state.
+
+`edit.classified`: an edit of the turn was recorded with its verdict (`_edits.py`). Its
+`detail`: `path` (relative to the checkout), `tool` (the edit tool, `Bash` for a file a
+command changed, or `diff` when the
+verdict was made at the end of the turn from the file's whole diff), `verdict`
+(`trivial`, `nontrivial`, `unknown`), the number of `users` (other files that use what
+changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for an
+unknown verdict its `reason`: `index_behind` (the code index holds neither the file
+before the edit nor after it), `enola_no_answer` (no answer in the time limit),
+`enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
+file, or does not read its language), `outside_symbols` (the change is outside every function and class),
+`too_many_symbols`, `no_diff` (the file's text was not kept: too large, not text, or a
+sensitive path), `failed` (the verdict itself failed, with an `edit.failed` beside it),
+`not_kept` (the hook before the edit kept nothing of the
+file), and for a file a command changed `deleted` (removed), `restored` (put back as
+the last commit has it) or `too_many_files` (the command changed more code files than
+are asked about). A trivial verdict for a file that is not code has the
+reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
+an edit failed, with `step` and `error`; the edit itself is never affected.
+`edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
+how many were `classified` and how many are `left` unknown: the code index did not
+hold them as they are now, or the time was over.
+
+`hold.held`: the plugin stopped Claude once in this turn (`_hold.py`), with `key` (what
+was held: `review` is the end of the turn) and `prompt_id`. It happens at most once per
+turn and key. `hold.released`: how that hold ended, with `key`, `prompt_id` and
+`outcome`, the caller's word (for `review`: `reviewed`, `incomplete`, `no_review`).
+`hold.failed`: the record could not be read or changed, with `error`; nothing was held.

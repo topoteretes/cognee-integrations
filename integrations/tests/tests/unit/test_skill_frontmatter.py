@@ -26,6 +26,12 @@ import pytest
 PLUGIN = Path(__file__).resolve().parents[3] / "claude-code"
 SKILLS = sorted(path.name for path in (PLUGIN / "skills").iterdir() if path.is_dir())
 EVALS = PLUGIN / "evals"
+#: Skills no user request is routed to: the plugin's own subagents preload them through
+#: the ``skills:`` field of their definition (SDK-2026a). They have no routing evals
+#: and quote no example requests; ``test_a_subagent_skill_is_kept_away_from_users``
+#: holds what they must say in their place.
+SUBAGENT_SKILLS = ("cognee-subagent-rules",)
+ROUTED_SKILLS = [name for name in SKILLS if name not in SUBAGENT_SKILLS]
 
 #: Claude Code cuts description + when_to_use at 1,536 characters. The listing
 #: is sent on every session, so the limits below stay far under that cap.
@@ -186,7 +192,16 @@ def test_memory_writers_leave_claude_code_memory_files_alone(skill):
     assert not missing, f"{skill} must leave {missing} to Claude Code"
 
 
-@pytest.mark.parametrize("skill", SKILLS)
+@pytest.mark.parametrize("skill", SUBAGENT_SKILLS)
+def test_a_subagent_skill_is_kept_away_from_users(skill):
+    fields = frontmatter(skill)
+    assert fields["user-invocable"] == "false", "not in the list of commands a user types"
+    assert "Only inside a subagent" in fields["when_to_use"]
+    assert "Not for a request a user types" in fields["when_to_use"]
+    assert not eval_cases(skill), "no request is routed to it, so there is nothing to grade"
+
+
+@pytest.mark.parametrize("skill", ROUTED_SKILLS)
 def test_no_bare_generic_trigger(skill):
     phrases = re.findall(r'"([^"]+)"', frontmatter(skill)["when_to_use"])
     assert phrases, "when_to_use quotes no example requests"
@@ -229,7 +244,7 @@ def skill_call(skill: str, *, namespaced: bool = True, compact: bool = False) ->
     return json.dumps({"skill": name}, separators=(",", ":") if compact else None)
 
 
-@pytest.mark.parametrize("skill", SKILLS)
+@pytest.mark.parametrize("skill", ROUTED_SKILLS)
 def test_every_skill_has_two_routing_evals_that_match_only_it(skill):
     cases = eval_cases(skill)
     assert [case.name.startswith(f"{skill}-") for case in cases] == [True, True]
@@ -270,7 +285,7 @@ def test_the_isolation_scaffold_is_one_script_that_never_replaces_a_real_config(
     """The harness passes no COGNEE_* variable from the shell and runs only a
     scaffold inside the case directory, hence one identical copy per case."""
     scripts = {(case / "isolate.sh").read_text(encoding="utf-8") for case in ALL_CASES}
-    assert len(ALL_CASES) == 2 * len(SKILLS) + 4 and len(scripts) == 1
+    assert len(ALL_CASES) == 2 * len(ROUTED_SKILLS) + 4 and len(scripts) == 1
     (script,) = scripts
     for setting in (
         "COGNEE_CAPTURE=false",

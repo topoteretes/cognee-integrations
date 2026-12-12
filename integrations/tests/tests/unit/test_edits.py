@@ -1,0 +1,747 @@
+"""The edits of a turn and their verdicts (SDK-2026a), Claude Code only.
+
+Each test drives the real hook script, ``edit-track.py``, before and after an edit as
+Claude Code runs it, against a fake server that gives enola's recorded answers.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+from pathlib import Path
+
+import pytest
+from utils.coding_memory import git
+from utils.hooklog import hook_events
+from utils.suites import state_dir
+
+SESSION, PROMPT, AGENT = "session-edits-1", "prompt-0001", "ad83236d7eb2244bf"
+CODING = {"COGNEE_CODING_MEMORY": "true", "COGNEE_HOOK_SERVER_WAIT": "20"}
+CALL, REFRESH = "/api/v1/enola/call", "/api/v1/enola/refresh"
+FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "enola_edit_answers.json"
+SMALL = "Cognee · small edit to queue.py: nothing outside it uses _send"
+INFO, DEBUG = 'logger.info("sending', 'logger.debug("sending'
+#: app/queue.py of the repository enola's answers were recorded over.
+QUEUE = '''"""A small upload queue."""
+
+from app.log import get_logger
+
+logger = get_logger(__name__)
+MAX_BATCH = 50
+
+
+class UploadQueue:
+    """Holds items until they are sent."""
+
+    def __init__(self):
+        self.items = []
+
+    def add(self, item):
+        self.items.append(item)
+
+    def drain(self):
+        sent = send_batch(self.items)
+        self.items = []
+        return sent
+
+
+def send_batch(items):
+    """Send the items in batches of MAX_BATCH and return how many were sent."""
+    if not items:
+        return 0
+    sent = 0
+    for start in range(0, len(items), MAX_BATCH):
+        sent += _send(items[start : start + MAX_BATCH])
+    return sent
+
+
+def _send(batch):
+    logger.info("sending %d", len(batch))
+    return len(batch)
+
+
+def run():
+    return UploadQueue().drain()
+
+
+def _backoff(attempt):
+    return min(2**attempt, 60)
+'''
+
+
+@pytest.fixture(scope="module")
+def recorded():
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def claude(suite):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the edits area is a Claude Code feature")
+    return suite
+
+
+def _hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class Session:
+    """One Claude Code session in an indexed checkout: edits go through the hooks."""
+
+    def __init__(self, suite, run_hook, root, server, recorded):
+        self.suite, self.run_hook, self.root, self.server = suite, run_hook, root, server
+        self.recorded, self.env, self.calls = recorded, dict(CODING), 0
+        self.queue, self.cwd = root / "app" / "queue.py", root
+
+    def serve(self, case: str, side: str = "old", **answers) -> None:
+        """Give enola's recorded answers for one recorded edit, and for every symbol's users."""
+        served = {
+            "impact_analysis:" + key[len("impact:") :]: value
+            for key, value in self.recorded.items()
+            if key.startswith("impact:")
+        }
+        served["locate:" + side] = self.recorded[f"locate:{side}:{case}"]
+        self.server.set_enola_answers({**served, **answers})
+
+    def index(self, *paths: Path) -> None:
+        """The code index holds these files as they are on disk now."""
+        held = {path.relative_to(self.root).as_posix(): _hash(path) for path in paths}
+        self.server.set_enola_index(held)
+
+    def _hook(self, event, tool, tool_input, prompt, script="edit-track.py", **more) -> dict:
+        payload = {
+            "hook_event_name": event,
+            "session_id": SESSION,
+            "prompt_id": prompt,
+            "cwd": str(self.cwd),
+            "tool_name": tool,
+            "tool_input": tool_input,
+            "tool_use_id": f"toolu_{self.calls:04d}",
+            **more,
+        }
+        result = self.run_hook(
+            self.suite, script, stdin=payload, env=self.env, service_url=self.server.url
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout) if result.stdout.strip() else {}
+
+    def edit(self, path: Path, old: str, new: str, tool="Edit", prompt=PROMPT, **more) -> dict:
+        """One edit as Claude Code runs it: the hook before, the change, the hook after."""
+        self.calls += 1
+        tool_input = {"file_path": str(path), "old_string": old, "new_string": new}
+        before = self._hook("PreToolUse", tool, tool_input, prompt, **more)
+        assert before == {}, "an edit is never refused or changed here"
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.replace(old, new) if old else new, encoding="utf-8")
+        return self._hook("PostToolUse", tool, tool_input, prompt, **more)
+
+    def bash(self, command: str, change=None, indexed=(), **more) -> dict:
+        """A Bash command as Claude Code runs it, between the two hooks that are there
+        for every command. ``change`` is what the command does to the checkout;
+        ``indexed`` are files the code index holds as the command leaves them."""
+        self.calls += 1
+        # The command's own id: an edit made while it runs has another.
+        more = {"tool_use_id": f"toolu_{self.calls:04d}", **more}
+        tool_input = {"command": command}
+        before = self._hook("PreToolUse", "Bash", tool_input, PROMPT, "read-gate.py", **more)
+        assert "permissionDecision" not in json.dumps(before)
+        if change:
+            change()
+        if indexed:
+            self.index(*indexed)
+        response = {"stdout": "", "stderr": "", "interrupted": False}
+        return self._hook(
+            "PostToolUse",
+            "Bash",
+            tool_input,
+            PROMPT,
+            "context-record.py",
+            tool_response=response,
+            **more,
+        )
+
+    def replace(self, path: Path, old: str, new: str) -> None:
+        path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+    def edits(self, home, prompt=PROMPT) -> list:
+        path = state_dir(self.suite, home) / "sessions" / SESSION / "edits.json"
+        if not path.exists():
+            return []
+        return json.loads(path.read_text(encoding="utf-8"))["turns"][prompt]["edits"]
+
+    def asked(self) -> list:
+        calls = [call["json"] for call in self.server.calls if call["path"] == CALL]
+        return [(call["tool"], call["arguments"].get("target", "")) for call in calls]
+
+
+@pytest.fixture
+def session(claude, isolated_modules, run_hook, repo, mock_server, recorded):
+    root = repo.resolve()
+    (root / "app").mkdir()
+    (root / "app" / "queue.py").write_text(QUEUE, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "queue")
+    graph = isolated_modules(claude, "_code_graph")
+    graph.save_repo_state(
+        {
+            "repo_root": str(root),
+            "spec": str(root),
+            "spec_kind": "path",
+            "server": graph.server_identity(mock_server.url),
+        }
+    )
+    hooks = Session(claude, run_hook, root, mock_server, recorded)
+    hooks.index(hooks.queue)
+    return hooks
+
+
+def _classified(suite, home) -> list:
+    return [detail for event, detail in hook_events(suite, home) if event == "classified"]
+
+
+def test_an_edit_nothing_outside_its_file_uses_shows_the_small_edit_line_once(
+    session, claude, temp_home, recorded
+):
+    session.serve("one_symbol")
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["users"], edit["reason"]) == ("trivial", [], "")
+    assert (edit["path"], edit["tool"], edit["lines"]) == (str(session.queue), "Edit", 2)
+    assert edit["after_hash"] == _hash(session.queue) != edit["before_hash"]
+    # enola was asked about the real change, on the side its index holds, and then
+    # for a new index, so that later questions see the edit.
+    locate = next(c["json"] for c in session.server.calls if c["json"].get("tool") == "locate")
+    assert locate["arguments"] == {"diff": recorded["diff:one_symbol"], "side": "old"}
+    assert session.asked() == [("locate", ""), ("impact_analysis", "app/queue._send")]
+    assert session.server.calls[-1]["path"] == REFRESH
+    [logged] = _classified(claude, temp_home)
+    assert (logged["path"], logged["verdict"], logged["symbols"]) == ("app/queue.py", "trivial", 1)
+    assert DEBUG not in json.dumps(logged), "the content of an edit is never logged"
+    # A second small edit to the file in the turn is recorded, and shows no second line.
+    session.index(session.queue)
+    assert session.edit(session.queue, DEBUG, INFO) == {}
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial", "trivial"]
+    # The next turn shows it again.
+    session.index(session.queue)
+    assert session.edit(session.queue, INFO, DEBUG, prompt="prompt-0002") == {
+        "systemMessage": SMALL
+    }
+
+
+def test_an_edit_to_code_other_files_use_is_recorded_with_them_and_goes_ahead(
+    session, claude, temp_home
+):
+    session.serve("two_symbols")
+    output = session.edit(session.queue, "    if not items:\n", "    if items is None:\n")
+    assert output == {}, "nothing is shown, and nothing is stopped"
+    [edit] = session.edits(temp_home)
+    assert edit["verdict"] == "nontrivial"
+    assert edit["users"] == ["app/cli.py", "app/worker.py", "tests/test_queue.py"]
+    assert _classified(claude, temp_home)[0]["users"] == 3
+
+
+def test_a_subagents_edit_counts_and_a_reviewers_write_does_not(session, temp_home):
+    session.serve("one_symbol")
+    general = {"agent_id": AGENT, "agent_type": "general-purpose"}
+    session.edit(session.queue, INFO, DEBUG, **general)
+    reviewer = {
+        "agent_id": "ab11111111111111a",
+        "agent_type": "cognee-memory:cognee-review-behaviour",
+    }
+    session.edit(session.queue, DEBUG, INFO, **reviewer)
+    # A check script is not an edit of the turn, whoever writes it.
+    session.edit(session.root / ".cognee" / "adhoc" / "check.py", "", "print(1)\n", tool="Write")
+    [edit] = session.edits(temp_home)
+    assert (edit["agent_id"], edit["verdict"]) == (AGENT, "trivial")
+
+
+def test_a_file_that_is_not_code_is_trivial_and_enola_is_not_asked(session, claude, temp_home):
+    session.server.set_enola_answers({})
+    assert session.edit(session.root / "README.md", "hello", "hello there") == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("trivial", "not_code")
+    assert session.server.calls == []
+
+
+def test_code_in_a_language_enola_does_not_read_is_unknown_and_not_asked_about(
+    session, claude, temp_home
+):
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    assert session.edit(script, "", "deploy() {\n  echo ok\n}\n", tool="Write") == {}
+    [edit] = session.edits(temp_home)
+    # Not trivial: nobody checked whether something uses it.
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "not_indexed")
+    assert session.server.calls == []
+    edits = importlib.import_module("_edits")
+    assert not edits.ENOLA_READ_EXTENSIONS & edits.ENOLA_UNREAD_EXTENSIONS
+    assert {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".vue"} <= edits.ENOLA_READ_EXTENSIONS
+    assert not {".md", ".json", ".yaml", ".toml"} & (
+        edits.ENOLA_READ_EXTENSIONS | edits.ENOLA_UNREAD_EXTENSIONS
+    )
+
+
+def test_an_edit_the_index_is_behind_for_is_unknown_until_the_index_has_it(
+    session, claude, temp_home, monkeypatch
+):
+    session.serve("one_symbol")
+    session.edit(session.queue, INFO, DEBUG)
+    # A second edit a moment later: the index still holds the file from before the
+    # first one, so the lines of this change cannot be placed. Unknown, never a guess.
+    asked = len(session.asked())
+    assert session.edit(session.queue, "return len(batch)", "return len(batch) or 0") == {}
+    second = session.edits(temp_home)[1]
+    assert (second["verdict"], second["reason"]) == ("unknown", "index_behind")
+    assert len(session.asked()) == asked, "enola is not asked about lines it would misplace"
+    assert session.server.calls[-1]["path"] == REFRESH
+    # At the end of the turn the index has caught up, and the review settles it
+    # from the file's whole diff, on the new side.
+    session.index(session.queue)
+    session.serve("one_symbol", side="new")
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "20")
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(session.queue)])
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial", "trivial"]
+    locate = [c["json"] for c in session.server.calls if c["json"].get("tool") == "locate"][-1]
+    assert locate["arguments"]["side"] == "new"
+    assert locate["arguments"]["diff"].startswith("diff --git a/app/queue.py b/app/queue.py")
+    assert _classified(claude, temp_home)[-1]["tool"] == "diff"
+
+
+def test_a_new_file_is_placed_only_once_the_index_has_it(session, temp_home, recorded):
+    retry = session.root / "app" / "retry.py"
+    content = "".join(line[1:] for line in recorded["diff:new_file"].splitlines(True)[3:])
+    session.serve("new_file", side="new")
+    session.edit(retry, "", content, tool="Write")
+    [edit] = session.edits(temp_home)
+    assert (edit["before_hash"], edit["verdict"], edit["reason"]) == (
+        None,
+        "unknown",
+        "index_behind",
+    )
+    assert session.asked() == []
+
+
+def test_a_server_that_cannot_answer_leaves_the_edit_unknown_with_the_reason(
+    session, claude, temp_home
+):
+    session.server.set_enola_index(None)  # a server from before the route
+    assert session.edit(session.queue, INFO, DEBUG) == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "enola_unavailable")
+    assert _classified(claude, temp_home)[0]["reason"] == "enola_unavailable"
+
+
+@pytest.mark.parametrize(
+    "env", [{"COGNEE_CODING_MEMORY": "false"}, {"COGNEE_CODING_EDITS": "false"}]
+)
+def test_the_area_is_off_without_coding_memory_or_with_its_switch(session, claude, temp_home, env):
+    session.env.update(env)
+    session.serve("one_symbol")
+    assert session.edit(session.queue, INFO, DEBUG) == {}
+    assert session.edits(temp_home) == [] and session.server.calls == []
+    assert _classified(claude, temp_home) == []
+
+
+def test_an_edit_outside_an_indexed_checkout_is_not_recorded(session, claude, temp_home, tmp_path):
+    session.serve("one_symbol")
+    session.cwd = tmp_path  # a folder the server has no index of
+    other = tmp_path / "elsewhere.py"
+    other.write_text("x = 1\n", encoding="utf-8")
+    assert session.edit(other, "x = 1", "x = 2") == {}
+    # And a file outside the checkout, edited from inside it.
+    session.cwd = session.root
+    assert session.edit(other, "x = 2", "x = 3") == {}
+    assert session.edits(temp_home) == [] and session.server.calls == []
+
+
+def test_the_hook_does_nothing_inside_the_servers_own_claude_process(session, temp_home):
+    # As read-gate.py: a hook that asked the server there would wait on itself.
+    session.serve("one_symbol")
+    session.env["COGNEE_OBSERVER_CHILD"] = "1"
+    assert session.edit(session.queue, INFO, DEBUG) == {}
+    assert session.edits(temp_home) == [] and session.server.calls == []
+    hook = importlib.import_module("edit-track")
+    assert hook.OBSERVER_CHILD_ENV == importlib.import_module("_plugin_common").OBSERVER_CHILD_ENV
+
+
+@pytest.mark.parametrize("memory", ["", "true", "1", "ON", " yes ", "false", "0", "maybe"])
+@pytest.mark.parametrize("area", [None, "", "false", "0", "OFF", " no ", "true", "maybe"])
+def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
+    claude, isolated_modules, monkeypatch, memory, area
+):
+    # The hooks decide from the environment alone, before they load the plugin: a
+    # session without coding memory pays for the start of the process only.
+    light = isolated_modules(claude, "_edit_area")
+    config = importlib.import_module("config")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", memory)
+    monkeypatch.delenv("COGNEE_CODING_EDITS", raising=False)
+    if area is not None:
+        monkeypatch.setenv("COGNEE_CODING_EDITS", area)
+    settings = config.coding_memory_enabled() and config.coding_area_enabled("edits")
+    assert light.is_area_on() == settings
+    assert light.is_coding_memory_on() == config.coding_memory_enabled()
+
+
+# -- Files a Bash command changed --------------------------------------------------------------
+
+SED = "sed -i s/info/debug/ app/queue.py"
+
+
+def test_a_file_a_command_changed_is_an_edit_of_the_turn(session, claude, temp_home):
+    session.serve("one_symbol", side="new")
+    output = session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
+    assert output == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["path"], edit["tool"]) == (str(session.queue), "Bash")
+    # The index still holds the file from before the command, and a command gives no
+    # diff of its own to place there: unknown, and a new index is asked for.
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert (edit["before_hash"], edit["after_hash"]) == (None, _hash(session.queue))
+    assert session.asked() == [] and session.server.calls[-1]["path"] == REFRESH
+    assert _classified(claude, temp_home)[0]["tool"] == "Bash"
+
+
+def test_a_command_is_classified_when_the_index_already_has_its_change(session, temp_home):
+    session.serve("one_symbol", side="new")
+    change = lambda: session.replace(session.queue, INFO, DEBUG)  # noqa: E731
+    assert session.bash(SED, change, indexed=[session.queue]) == {"systemMessage": SMALL}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("trivial", "")
+    locate = next(c["json"] for c in session.server.calls if c["json"].get("tool") == "locate")
+    assert locate["arguments"]["side"] == "new"
+    assert locate["arguments"]["diff"].startswith("diff --git a/app/queue.py b/app/queue.py")
+
+
+def test_only_what_the_command_itself_changed_is_recorded(session, temp_home):
+    session.server.set_enola_answers({})
+    readme, notes = session.root / "README.md", session.root / "notes.txt"
+    script, gone = session.root / "run.sh", session.root / "src" / "old.py"
+    # Changed before the command, and left alone by it: not this command's edit.
+    session.replace(readme, "hello", "hello there")
+    (session.root / ".cognee" / "adhoc").mkdir(parents=True)
+
+    def change():
+        notes.write_text("a new file\n", encoding="utf-8")
+        script.write_text("echo ok\n", encoding="utf-8")
+        gone.unlink()
+        (session.root / ".cognee" / "adhoc" / "check.py").write_text("print(1)\n")
+
+    assert session.bash("make build", change) == {}
+    found = {Path(edit["path"]).name: edit for edit in session.edits(temp_home)}
+    assert {name: (e["verdict"], e["reason"]) for name, e in found.items()} == {
+        "notes.txt": ("trivial", "not_code"),
+        "run.sh": ("unknown", "not_indexed"),
+        "old.py": ("unknown", "deleted"),  # who used it cannot be asked any more
+    }
+    assert found["old.py"]["after_hash"] is None
+    # A second command changes the file that was already changed: now it counts.
+    session.bash("make docs", lambda: session.replace(readme, "there", "again"))
+    assert Path(session.edits(temp_home)[-1]["path"]).name == "README.md"
+    # A commit makes every file clean: nothing changed, so nothing is recorded.
+    count = len(session.edits(temp_home))
+    session.bash("git commit -qam more", lambda: git(session.root, "commit", "-qam", "more"))
+    assert len(session.edits(temp_home)) == count
+
+
+def test_a_command_that_only_reads_or_a_reviewers_command_is_not_compared(
+    session, claude, temp_home
+):
+    pending = state_dir(claude, temp_home) / "sessions" / SESSION / "edits-pending"
+    change = lambda: session.replace(session.queue, INFO, DEBUG)  # noqa: E731
+    # git is not started for a read: nothing is kept before it.
+    session.bash("cat app/queue.py", change)
+    session.bash("grep -rn send_batch .", change)
+    reviewer = {
+        "agent_id": "ab11111111111111a",
+        "agent_type": "cognee-memory:cognee-review-behaviour",
+    }
+    session.bash("pytest -q", change, **reviewer)
+    assert session.edits(temp_home) == []
+    assert not pending.exists() or list(pending.iterdir()) == []
+    # With the area off the two hooks do their own work and nothing of this.
+    session.env["COGNEE_CODING_EDITS"] = "false"
+    session.bash(SED, lambda: session.replace(session.queue, DEBUG, INFO))
+    assert session.edits(temp_home) == []
+
+
+def test_the_indexed_checkout_is_looked_up_once_per_folder_and_remembered(
+    session, claude, temp_home, isolated_modules
+):
+    # Looking it up loads the plugin's largest modules: too much before every command.
+    session.server.set_enola_answers({})
+    session.bash("make build", lambda: (session.root / "a.txt").write_text("a\n"))
+    known = state_dir(claude, temp_home) / "sessions" / SESSION / "edits-checkout.json"
+    assert json.loads(known.read_text(encoding="utf-8"))[str(session.root)][0] == str(session.root)
+    # The index of the checkout goes away: the session still has the answer for a while.
+    graph = isolated_modules(claude, "_code_graph")
+    for state in graph.load_repo_states():
+        graph.save_repo_state({**state, "spec_kind": "url"})
+    session.bash("make more", lambda: (session.root / "b.txt").write_text("b\n"))
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["a.txt", "b.txt"]
+
+
+# -- After the review of the pull request ------------------------------------------------------
+
+STATUS = "/api/v1/enola/refresh/status"
+
+
+def test_an_unknown_first_edit_does_not_spend_the_files_line(session, temp_home):
+    session.serve("one_symbol")
+    session.server.set_enola_index({"app/queue.py": "0" * 64})  # behind: unknown, no line
+    assert session.edit(session.queue, "return len(batch)", "return len(batch) or 0") == {}
+    session.index(session.queue)
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["unknown", "trivial"]
+
+
+def test_an_edit_whose_before_was_not_kept_is_recorded_as_unknown(session, claude, temp_home):
+    # The hook before the tool failed, or its note was too old: no record would read
+    # as "no edit", which says less than unknown.
+    session.serve("one_symbol")
+    session.replace(session.queue, INFO, DEBUG)
+    tool_input = {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG}
+    assert session._hook("PostToolUse", "Edit", tool_input, PROMPT) == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"], edit["before_hash"]) == ("unknown", "not_kept", None)
+    assert session.asked() == []
+
+
+def test_a_command_that_changes_many_files_asks_the_server_once(session, temp_home, monkeypatch):
+    session.server.set_enola_answers({})
+    files = [session.root / "app" / f"m{n}.py" for n in range(4)]
+
+    def change():
+        for path in files:
+            path.write_text("def f():\n    return 1\n", encoding="utf-8")
+
+    session.bash("ruff format .", change)
+    paths = [call["path"] for call in session.server.calls]
+    assert (paths.count(STATUS), paths.count(REFRESH)) == (1, 1)
+    asked = next(call["json"] for call in session.server.calls if call["path"] == STATUS)
+    assert asked["files"] == [f"app/m{n}.py" for n in range(4)]
+    edits = session.edits(temp_home)
+    assert [(Path(e["path"]).name, e["reason"]) for e in edits] == [
+        (f"m{n}.py", "index_behind") for n in range(4)
+    ]
+
+
+def test_more_code_files_than_are_asked_about_are_recorded_without_a_question(
+    session, claude, temp_home
+):
+    session.server.set_enola_answers({})
+    limit = importlib.import_module("_command_edits").MAX_FILES_ASKED
+
+    def change():
+        for n in range(limit + 1):
+            (session.root / "app" / f"g{n:03d}.py").write_text("x = 1\n", encoding="utf-8")
+
+    session.bash("python codemod.py", change)
+    edits = session.edits(temp_home)
+    assert len(edits) == limit + 1
+    assert {(e["verdict"], e["reason"]) for e in edits} == {("unknown", "too_many_files")}
+    assert STATUS not in [call["path"] for call in session.server.calls]
+
+
+def test_an_edit_made_while_a_command_ran_is_not_the_commands(session, temp_home):
+    # A subagent edits with its own hooks while the main conversation's test run goes on.
+    session.serve("one_symbol")
+
+    def change():
+        session.edit(session.queue, INFO, DEBUG, agent_id=AGENT, agent_type="general-purpose")
+        (session.root / "report.txt").write_text("done\n", encoding="utf-8")
+
+    session.bash("pytest -q", change)
+    edits = session.edits(temp_home)
+    assert [(Path(e["path"]).name, e["tool"], e["agent_id"]) for e in edits] == [
+        ("queue.py", "Edit", AGENT),
+        ("report.txt", "Bash", ""),
+    ]
+
+
+def test_a_command_that_puts_a_file_back_changed_it(session, temp_home):
+    session.server.set_enola_answers({})
+    session.replace(session.queue, INFO, DEBUG)  # changed before the command
+    restore = lambda: git(session.root, "checkout", "--", "app/queue.py")  # noqa: E731
+    session.bash("git checkout -- app/queue.py", restore)
+    [edit] = session.edits(temp_home)
+    assert (Path(edit["path"]).name, edit["verdict"], edit["reason"]) == (
+        "queue.py",
+        "unknown",
+        "restored",
+    )
+
+
+def test_the_verdicts_at_the_end_of_a_turn_share_one_time_limit(
+    session, claude, temp_home, monkeypatch
+):
+    session.serve("one_symbol", side="new")
+    session.server.set_enola_index({"app/queue.py": "0" * 64})
+    session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
+    other = session.root / "app" / "other.py"
+    session.bash("touch app/other.py", lambda: other.write_text("def g():\n    return 2\n"))
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    paths = [str(session.queue), str(other)]
+    # No time at all: nothing is asked, both stay unknown, and the log says so.
+    del session.server.calls[:]
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths, seconds=0)
+    assert session.server.calls == []
+    assert [each["reason"] for each in session.edits(temp_home)] == ["index_behind"] * 2
+    stopped = [detail for event, detail in hook_events(claude, temp_home) if event == "stopped"]
+    assert [(each["classified"], each["left"]) for each in stopped] == [(0, 2)]
+    # With time, as the review calls it: both get a verdict.
+    session.index(session.queue, other)
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
+    assert "unknown" not in [each["verdict"] for each in session.edits(temp_home)]
+
+
+# -- After the second review -------------------------------------------------------------------
+
+
+@pytest.fixture
+def subfolder(session, claude, isolated_modules):
+    """The same session with only ``app/`` indexed, not the whole repository."""
+    graph = isolated_modules(claude, "_code_graph")
+    for state in graph.load_repo_states():
+        graph.save_repo_state({**state, "spec_kind": "url"})  # the whole checkout: no more
+    scope = session.root / "app"
+    graph.save_repo_state(
+        {
+            "repo_root": str(scope),
+            "spec": str(scope),
+            "spec_kind": "path",
+            "server": graph.server_identity(session.server.url),
+        }
+    )
+    session.cwd = scope
+    return session
+
+
+def test_an_indexed_subfolder_records_its_own_files_under_their_real_paths(
+    subfolder, temp_home, recorded
+):
+    session = subfolder
+    session.serve("one_symbol")
+    readme, new = session.root / "README.md", session.root / "app" / "new.py"
+
+    def change():
+        new.write_text("def f():\n    return 1\n", encoding="utf-8")
+        session.replace(readme, "hello", "hello there")  # outside the indexed folder
+
+    session.bash("make build", change)
+    [edit] = session.edits(temp_home)
+    assert (edit["path"], edit["reason"]) == (str(new), "index_behind")
+    # enola is asked about the git checkout, with paths from its root: the same index
+    # the reads area and cognee-enola ask.
+    asked = next(c["json"] for c in session.server.calls if c["path"] == STATUS)
+    assert asked == {"checkout": str(session.root), "files": ["app/new.py"]}
+    # An edit tool, too: the file under the folder counts, the one outside does not.
+    assert session.edit(readme, "there", "again") == {}
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    assert [Path(e["path"]).name for e in session.edits(temp_home)] == ["new.py", "queue.py"]
+    locate = next(c["json"] for c in session.server.calls if c["json"].get("tool") == "locate")
+    assert locate["checkout"] == str(session.root)
+    assert locate["arguments"]["diff"] == recorded["diff:one_symbol"]
+
+
+def test_an_edit_whose_text_could_not_be_kept_is_recorded_as_unknown(session, temp_home):
+    session.server.set_enola_answers({})
+    big = session.root / "app" / "big.py"
+    big.write_text("x = 1\n" * 200_000, encoding="utf-8")  # above 1 MB: not kept
+    binary = session.root / "app" / "data.py"
+    binary.write_bytes(b"\xff\xfe not text")
+    assert session.edit(big, "x = 1\n", "x = 2\n") == {}
+    binary_input = {"file_path": str(binary)}
+    session.calls += 1
+    session._hook("PreToolUse", "Write", binary_input, PROMPT)
+    binary.write_bytes(b"\xff\xfe other")
+    session._hook("PostToolUse", "Write", binary_input, PROMPT)
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found == {"big.py": ("unknown", "no_diff"), "data.py": ("unknown", "no_diff")}
+
+
+def test_an_edit_is_recorded_before_the_new_index_is_asked_for(session, temp_home):
+    # The request for a new index is the last thing the hook does: a server that
+    # fails it, or takes all the time the hook has left, does not cost the record.
+    session.serve("one_symbol")
+    session.server.force_response("POST", REFRESH, 500, {"detail": "boom"})
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial"]
+    paths = [call["path"] for call in session.server.calls]
+    assert paths[-1] == REFRESH and paths.count(REFRESH) == 1
+
+
+def test_the_second_small_edit_of_a_turn_is_counted_and_not_shown(
+    session, claude, run_hook, temp_home
+):
+    # "small edit" is a routine line: a turn shows the first, and counts the others in
+    # its summary. Two edits of one file are one small edit.
+    session.serve("one_symbol")
+    other = session.root / "app" / "other.py"
+    other.write_text("def g():\n    return 2\n", encoding="utf-8")
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    session.index(session.queue, other)
+    assert session.edit(session.queue, DEBUG, INFO) == {}
+    session.serve(
+        "one_symbol",
+        **{"impact_analysis:app/queue._send": session.recorded["impact:app/queue._backoff"]},
+    )
+    assert session.edit(other, "return 2", "return 3") == {}
+    lines = [d for event, d in hook_events(claude, temp_home) if event == "line"]
+    assert [(d["kind"], d["decision"]) for d in lines] == [
+        ("small_edit", "shown"),
+        ("small_edit", "repeated"),
+    ]
+
+
+def test_a_folder_without_an_index_is_asked_about_again_after_seconds(
+    claude, isolated_modules, tmp_path
+):
+    checkout = isolated_modules(claude, "_edit_checkout")
+    import time as clock
+
+    path, now = tmp_path / "edits-checkout.json", clock.time()
+    remembered = {
+        "/indexed": ["/indexed", "/indexed", now - 200],
+        "/indexed-long-ago": ["/indexed", "/indexed", now - 400],
+        "/none": ["", "", now - 5],
+        "/none-a-while-ago": ["", "", now - 11],
+    }
+    path.write_text(json.dumps(remembered), encoding="utf-8")
+    read = checkout._read_remembered_checkout
+    assert read(path, "/indexed") == (True, checkout.TrackedCheckout("/indexed", "/indexed"))
+    assert read(path, "/indexed-long-ago") == (False, None)
+    # "Not indexed" is believed for seconds only: a folder indexed during a session
+    # has its edits recorded at once.
+    assert read(path, "/none") == (True, None)
+    assert read(path, "/none-a-while-ago") == (False, None)
+    assert read(path, "/never-asked") == (False, None)
+    assert checkout.is_under("/work/app", "/work/app/a.py")
+    assert not checkout.is_under("/work/app", "/work/app-old/a.py")
+
+
+def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
+    claude, isolated_modules, monkeypatch, tmp_path
+):
+    # It runs around every command: it must not hold the lock of git's index while
+    # the command's own `git add` or `git commit` wants it.
+    commands = isolated_modules(claude, "_command_edits")
+    enola, asked = importlib.import_module("_enola"), []
+
+    def run_git(folder, seconds, *args):
+        asked.append((folder, args))
+        return " M app/a.py\0R  app/new.py\0app/old.py\0?? app/.cognee/adhoc/x.py\0"
+
+    monkeypatch.setattr(enola, "run_git", run_git)
+    root = str(tmp_path)
+    tracked = importlib.import_module("_edit_checkout").TrackedCheckout(root + "/app", root)
+    files = commands._list_changed_files_with_stamps(tracked)
+    [(folder, args)] = asked
+    assert folder == root and args[:2] == ("--no-optional-locks", "status")
+    assert args[-2:] == ("--", "app")
+    # A rename lists its new path; the check-script folder is never a change.
+    assert sorted(files) == [root + "/app/a.py", root + "/app/new.py"]

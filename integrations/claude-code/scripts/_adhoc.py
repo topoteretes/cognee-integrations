@@ -1,6 +1,6 @@
 """Check scripts: throwaway scripts that test a change, run from ``.cognee/adhoc/``.
 
-No part of the plugin writes one yet. The folder is kept out of git through
+Cognee's subagents write them. The folder is kept out of git through
 ``info/exclude``. ``cognee-adhoc`` runs one script with a time limit, through a
 launcher at a fixed path: the plugin's own path changes with each version, and a
 permission rule names the exact command. ``cognee-adhoc --allow`` adds the rules that
@@ -23,12 +23,16 @@ EXCLUDE_LINE = "/.cognee/adhoc/"
 SETTINGS_EXCLUDE_LINE = "/.claude/settings.local.json"
 
 
-def _state_dir() -> Path:
+def state_dir() -> Path:
     return Path.home() / ".cognee-plugin" / "claude-code"
 
 
-def launcher() -> Path:
-    return _state_dir() / "bin" / "cognee-adhoc"
+#: The plugin's commands that have a launcher at a fixed path.
+ADHOC_COMMAND, ENOLA_COMMAND = "cognee-adhoc", "cognee-enola"
+
+
+def launcher(command: str = ADHOC_COMMAND) -> Path:
+    return state_dir() / "bin" / command
 
 
 def _git(root: str, *args: str) -> str:
@@ -73,12 +77,12 @@ def exclude_adhoc_from_git(root: str, line: str = EXCLUDE_LINE) -> None:
         stream.write(("\n" if text and not text.endswith("\n") else "") + line + "\n")
 
 
-def install_launcher(script: str) -> Path:
-    """Point the fixed launcher at this plugin's ``cognee-adhoc.py``; rewrite only on change."""
-    path = launcher()
+def install_launcher(script: str, command: str = ADHOC_COMMAND) -> Path:
+    """Point the fixed launcher of ``command`` at this plugin's script; rewrite only on change."""
+    path = launcher(command)
     body = (
         "#!/bin/sh\n"
-        "# Written by the Cognee plugin at session start: runs this version's cognee-adhoc.\n"
+        f"# Written by the Cognee plugin at session start: runs this version's {command}.\n"
         f"S={shlex.quote(script)}\n"
         'command -v python3 >/dev/null 2>&1 && exec python3 "$S" "$@"\n'
         'exec python "$S" "$@"\n'
@@ -91,9 +95,13 @@ def install_launcher(script: str) -> Path:
 
 
 def allow_rules(root: str) -> list:
-    """Run the launcher, and write files under the checkout's ``.cognee/adhoc/``."""
+    """Run the two launchers, and write files under the checkout's ``.cognee/adhoc/``."""
     folder = Path(root, ADHOC).as_posix()
-    return [f"Bash({launcher()} *)", f"Edit(/{folder}/**)"]  # "//" = absolute path
+    return [
+        f"Bash({launcher()} *)",
+        f"Edit(/{folder}/**)",  # "//" = absolute path
+        f"Bash({launcher(ENOLA_COMMAND)} *)",
+    ]
 
 
 def add_allow_rules(root: str) -> Path:
@@ -121,7 +129,7 @@ def add_allow_rules(root: str) -> Path:
 
 def _decision_path(root: str) -> Path:
     digest = hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16]
-    return _state_dir() / "adhoc" / f"{digest}.json"
+    return state_dir() / "adhoc" / f"{digest}.json"
 
 
 def read_allow_decision(root: str) -> str:
@@ -137,3 +145,32 @@ def record_allow_decision(root: str, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     path.write_text(json.dumps({"root": root, "decision": value, "at": stamp}), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# The manifest of a session's runs (SDK-2026a)
+# ---------------------------------------------------------------------------
+
+
+def manifest_path(session_id: str) -> Path:
+    """The session's record of its ``cognee-adhoc`` runs, one JSON object per line."""
+    from _injection_ledger import session_dir
+
+    return session_dir(session_id) / "adhoc-runs.jsonl"
+
+
+def record_run(whose: dict, run: dict) -> None:
+    """Append one run to its session's manifest. The script's output is never kept."""
+    from _file_lock import file_lock
+
+    if not whose:
+        return  # run by hand, or with the plugin's hooks off: no session to record it in
+    try:
+        path = manifest_path(str(whose["session_id"]))
+        ids = {key: whose.get(key, "") for key in ("session_id", "prompt_id", "agent_id")}
+        with file_lock(path.with_name(path.name + ".lock"), timeout=2.0) as acquired:
+            if acquired:
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({**run, **ids}) + "\n")
+    except Exception:
+        pass  # the manifest is a record: it never costs a run its exit code

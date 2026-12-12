@@ -6,7 +6,9 @@ most ``_server_wait``'s 2 s. ``EnolaQuestions`` is a hook's several questions ab
 one checkout under one limit. ``request_enola_refresh`` asks for a new index of a
 checkout, which the server builds in the background; a session asks at its start, so
 that the first question does not wait for the checkout to load, and a read hook asks
-when it finds the index older than the files.
+when it finds the index older than the files. ``index_state`` says which content of
+given files the index holds, by hash (SDK-2026a): an edit is classified only against
+the file the index really has.
 
 enola cannot answer when the server does not read this disk (Cognee Cloud), when it
 does not accept local paths (``ACCEPT_LOCAL_FILE_PATH``), or when it predates these
@@ -40,6 +42,7 @@ _PAUSES = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 UNAVAILABLE_SECONDS = 300
 CALL_PATH = "/api/v1/enola/call"
 REFRESH_PATH = "/api/v1/enola/refresh"
+STATUS_PATH = "/api/v1/enola/refresh/status"
 
 
 class EnolaAnswer(NamedTuple):
@@ -62,9 +65,23 @@ class EnolaAnswer(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def _find_pause_marker(checkout: str) -> Path:
-    """The file whose change time says when ``checkout``'s server last could not answer."""
-    return _PAUSES / hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
+#: The pause of one route only: a server can have enola and not this route yet.
+_STATUS_ROUTE = "refresh_status"
+
+
+def _find_pause_marker(checkout: str, route: str = "") -> Path:
+    """The file whose change time says when ``checkout``'s server last could not answer:
+    any enola question, or with ``route`` the questions of that one route."""
+    name = hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
+    return _PAUSES / (name + "-" + route if route else name)
+
+
+def _pause(checkout: str, route: str = "") -> None:
+    try:
+        _PAUSES.mkdir(parents=True, exist_ok=True)
+        _find_pause_marker(checkout, route).touch()
+    except OSError:
+        pass  # without the marker the server is asked again: slower, not wrong
 
 
 def log_and_pause_unavailable(
@@ -77,13 +94,8 @@ def log_and_pause_unavailable(
     (``pause`` false) may only be starting, as at the start of a session.
     """
     append_event(_HOOK_LOG, "_enola", "unavailable", tool=tool, reason=reason, **detail)
-    if not pause:
-        return
-    try:
-        _PAUSES.mkdir(parents=True, exist_ok=True)
-        _find_pause_marker(checkout).touch()
-    except OSError:
-        pass  # without the marker the server is asked again: slower, not wrong
+    if pause:
+        _pause(checkout)
 
 
 def _log_request_error(checkout: str, tool: str, error: Exception) -> None:
@@ -91,9 +103,9 @@ def _log_request_error(checkout: str, tool: str, error: Exception) -> None:
     log_and_pause_unavailable(checkout, tool, "http_error", pause=answered, error=str(error)[:200])
 
 
-def was_unavailable_lately(checkout: str) -> bool:
+def was_unavailable_lately(checkout: str, route: str = "") -> bool:
     try:
-        paused_at = _find_pause_marker(checkout).stat().st_mtime
+        paused_at = _find_pause_marker(checkout, route).stat().st_mtime
     except OSError:
         return False
     return time.time() - paused_at < UNAVAILABLE_SECONDS
@@ -157,6 +169,26 @@ def ask_enola(
     return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or ""))
 
 
+def ask_enola_for_command_line(checkout: str, tool: str, arguments: dict, seconds: float):
+    """One enola ``tool`` call for a command line, which may wait longer than a hook.
+
+    ``(EnolaAnswer, reason)``: the reason says why enola is not available. No late
+    line and no pause: a person or a subagent reads the answer of this one call.
+    """
+    common = _server_wait.load_plugin_common_without_reexec()
+    if not _does_server_read_this_disk(common):
+        return EnolaAnswer(), "this server does not read the checkout from this disk"
+    request = {"checkout": checkout, "tool": tool, "arguments": arguments}
+    try:
+        body = common._json_http_request(CALL_PATH, request, timeout=seconds)
+    except Exception as exc:
+        return EnolaAnswer(), str(exc)[:200] or "the server did not answer"
+    if not (isinstance(body, dict) and body.get("available")):
+        reason = str(body.get("reason") or "") if isinstance(body, dict) else ""
+        return EnolaAnswer(), reason[:200] or "the code index is not available"
+    return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or "")), ""
+
+
 class EnolaQuestions:
     """The questions one hook asks about one checkout, under one time limit.
 
@@ -209,6 +241,72 @@ def request_enola_refresh(checkout: str) -> bool:
         log_and_pause_unavailable(checkout, "refresh", "available_false", server_reason=reason)
         return False
     return True
+
+
+def _name_file_for_index(checkout: str, path: str) -> str:
+    """``path`` as enola lists a file: relative to ``checkout``, with forward slashes."""
+    if os.path.isabs(path):
+        try:
+            path = os.path.relpath(path, checkout)
+        except ValueError:  # another drive on Windows: not in this checkout
+            pass
+    return path.replace(os.sep, "/")
+
+
+def _describe_unknown_index(files: list, error: str) -> dict:
+    """The state of an index that could not be asked: no hash, and why."""
+    return {
+        "hashes": dict.fromkeys(files),
+        "refreshing": False,
+        "last_error": error or "the code index is not available",
+    }
+
+
+def index_state(checkout: str, files, seconds: float | None = None) -> dict:
+    """Which content of each of ``files`` the index of ``checkout`` holds (SDK-2026a).
+
+    ``{"hashes": {path: sha256 or None}, "refreshing": bool, "last_error": str or None}``.
+    ``hashes`` has every path as it was given, absolute or relative to the checkout:
+    the SHA-256 of the file's content as indexed, or None for a file the index does
+    not have. A file is in the index as it is on disk when the two hashes are equal;
+    an edit is only classified then. ``refreshing`` says a new index is being built
+    or was asked for.
+
+    When the server cannot say (it does not read this disk, has no such route, or
+    did not answer in ``seconds``), every hash is None and ``last_error`` says why,
+    so that a caller waiting for the index stops waiting.
+    """
+    files = [str(each) for each in files]
+    common = _server_wait.load_plugin_common_without_reexec()
+    if not _does_server_read_this_disk(common) or was_unavailable_lately(checkout):
+        return _describe_unknown_index(files, "")
+    if was_unavailable_lately(checkout, _STATUS_ROUTE):
+        return _describe_unknown_index(files, "this server cannot say what its index holds")
+    named = {each: _name_file_for_index(checkout, each) for each in files}
+    request = {"checkout": checkout, "files": sorted(set(named.values()))}
+    limit = _server_wait.wait_seconds() if seconds is None else max(seconds, 0.05)
+    try:
+        body = common._json_http_request(STATUS_PATH, request, timeout=limit)
+    except Exception as exc:
+        # A server with enola and without this route answers 404. Only this question
+        # is left alone then: the pause of every enola question would switch off the
+        # answers the reads area gets from the same server.
+        error = str(exc)[:200]
+        log_and_pause_unavailable(checkout, _STATUS_ROUTE, "http_error", pause=False, error=error)
+        if isinstance(exc, urllib.error.HTTPError):
+            _pause(checkout, _STATUS_ROUTE)
+        return _describe_unknown_index(files, error)
+    if not (isinstance(body, dict) and body.get("available")):
+        # The server cannot serve this checkout at all: true of every enola question.
+        reason = str(body.get("reason") or "")[:200] if isinstance(body, dict) else ""
+        log_and_pause_unavailable(checkout, _STATUS_ROUTE, "available_false", server_reason=reason)
+        return _describe_unknown_index(files, reason)
+    held = body.get("hashes") if isinstance(body.get("hashes"), dict) else {}
+    return {
+        "hashes": {each: held.get(named[each]) or None for each in files},
+        "refreshing": bool(body.get("refreshing")),
+        "last_error": str(body.get("last_error") or "")[:200] or None,
+    }
 
 
 # ---------------------------------------------------------------------------
