@@ -8,9 +8,11 @@ before the next one.
 from __future__ import annotations
 
 import importlib
+import io
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -156,6 +158,23 @@ def test_a_range_inside_the_lines_already_read_is_refused_once(session):
     # Lines the context has not seen, and a full read of a file read in part.
     assert session.read("queue.py", 190, 30) == {}
     assert session.read("queue.py") == {}
+
+
+def test_a_print_during_the_decision_does_not_reach_the_hooks_output(
+    claude, hook_module, monkeypatch, capsys
+):
+    gate_hook = hook_module(claude, "read-gate.py")
+    import _read_gate
+
+    monkeypatch.setattr(_read_gate, "decide_read", lambda payload: print("noise"))
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})),
+    )
+    gate_hook.main()
+    captured = capsys.readouterr()
+    assert captured.out == "" and "noise" in captured.err
 
 
 def test_a_cat_is_not_recorded(session):
