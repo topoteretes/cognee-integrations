@@ -498,7 +498,7 @@ def test_a_search_is_looked_up_where_the_plugin_has_its_own_python(session, mock
 
 SEARCH_LINE = (
     "Cognee · answered grep send_batch from the code index: "
-    "defined in queue.py:24, 5 uses in 4 files"
+    "defined in queue.py:24, used in 5 places in 4 files"
 )
 
 

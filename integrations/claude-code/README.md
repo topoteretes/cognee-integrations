@@ -1026,7 +1026,8 @@ analyser, three reads get the index's answer in place of the call, once each per
 - A search of the whole checkout for a name the index knows in exactly one place
   (`grep -rn send_batch .`, `rg send_batch`): where it is defined, how many places use
   it, and for each the file and the line where the code that uses it starts. `Cognee ·
-  answered grep send_batch from the code index: defined in queue.py:24, 5 uses in 4 files`.
+  answered grep send_batch from the code index: defined in queue.py:24, used in 5
+  places in 4 files`.
 - The first listing of every file (`ls -R`, `find .`, `tree`, a `Glob` over everything):
   the repository's modules and the scripts it declares in `pyproject.toml` or
   `package.json`. A repository with many modules gets as many as fit in 6 KB, and the

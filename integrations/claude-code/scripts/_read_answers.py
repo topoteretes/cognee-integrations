@@ -266,8 +266,8 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         "This comes from the code index and covers uses in code, not mentions in comments, "
         "strings or documents. If you need those, repeat the search and it goes through."
     )
-    summary = "defined in {}:{}, {}{}".format(
-        os.path.basename(definition.file), definition.line, _count_noun(total, "use"), in_files
+    summary = "defined in {}:{}, used in {}{}".format(
+        os.path.basename(definition.file), definition.line, _count_noun(total, "place"), in_files
     )
     line = _messages.line("answered {} {} from the code index: {}".format(program, name, summary))
     return Refusal("\n".join(lines), line)

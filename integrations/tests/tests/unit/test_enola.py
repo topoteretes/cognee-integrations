@@ -244,7 +244,8 @@ def test_a_name_with_200_users_is_answered_with_its_total(answers, tmp_path):
         f"- app/m1.py:3 {user}" for user in users
     ]
     assert answer.line == (
-        "Cognee · answered grep send_batch from the code index: defined in queue.py:24, 200 uses"
+        "Cognee · answered grep send_batch from the code index: "
+        "defined in queue.py:24, used in 200 places"
     )
 
 
@@ -268,7 +269,8 @@ def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_p
     (tmp_path / "tests" / "test_queue.py").write_text("", encoding="utf-8")
     answer = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
     assert answer.line == (
-        "Cognee · answered grep send_batch from the code index: defined in queue.py:24, 5 uses"
+        "Cognee · answered grep send_batch from the code index: "
+        "defined in queue.py:24, used in 5 places"
     )
     assert "It is used in 5 places. Each line" in answer.reason
     assert "- (place not known) app/cli.main" in answer.reason
