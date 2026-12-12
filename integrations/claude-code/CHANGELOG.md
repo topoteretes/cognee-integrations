@@ -19,8 +19,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   range (at least 50 lines) until the file changes. This includes `cat`, `head` and
   `sed -n`. Repeating the call lets it through. A local server with enola can answer a
   checkout-wide name search, the first listing of every file, and the first full read
-  of a file of at least 32 KB. A stale index triggers at most one refresh per checkout
-  in 30 seconds. An unknown index age lets the read through. Session start loads only
+  of a code file of at least 32 KB. A stale index triggers at most one refresh per
+  checkout in 30 seconds. An unknown index age lets the read through. Session start loads only
   git checkouts, and `COGNEE_CODE_AUTOINDEX=off` disables index answers. Cognee Cloud
   and servers without enola routes (releases through 1.6.12) skip index answers. A
   server that refuses local file paths at startup is reported in one line. A late
