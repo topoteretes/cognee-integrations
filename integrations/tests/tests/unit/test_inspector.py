@@ -2140,3 +2140,53 @@ def test_a_failure_inside_the_inspector_is_an_answer_the_page_can_show(inspector
         server.server_close()
     assert status == 500
     assert body == {"error": "RuntimeError: cannot read [redacted:vendor-key]"}
+
+
+def test_a_run_whose_session_list_is_not_a_list_breaks_no_request(inspector, monkeypatch):
+    """A run whose ``session_ids`` is not a list gets no session, and its detail
+    shows what the server sent. Linking improves to what started them read that
+    raw value: an improve with a number there raised TypeError on every request
+    until the inspector restarted. It now reads the run's checked sessions."""
+    runs = [
+        {
+            "id": "broken",
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": "2026-11-28T13:17:00",
+            "session_ids": 5,
+        },
+        {
+            "id": "named",
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": "2026-11-28T13:10:00",
+            "session_ids": [f"claude_{SESSION}"],
+        },
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    fired = {"session": f"claude_{SESSION}", "trigger": "final", "ok": True}
+    inspector.HOOK_LOG.write_text(
+        _hook("improve_fired", fired, ts="2026-11-28T13:18:00+00:00") + "\n"
+    )
+    for _refresh in range(2):
+        rows = inspector.events(query={"src": ["run"]})["events"]
+        by_id = {row["detail"]["id"]: row for row in rows}
+        assert by_id["broken"]["session"] == ""
+        assert by_id["broken"]["detail"]["session_ids"] == 5
+        assert "started_by" not in by_id["broken"]["detail"]
+        assert by_id["named"]["detail"]["started_by"] == "final"
+
+
+def test_a_failure_in_the_poller_is_printed(inspector, monkeypatch, capsys):
+    """The thread that asks the server dropped any exception of the inspector's
+    own without a word, so a request that then failed gave no clue why. It now
+    prints the traceback, as a failed request does, and tries again next round."""
+
+    def broken():
+        inspector._POLLER.stopped.set()  # one round only
+        raise RuntimeError("a fault of the inspector's own")
+
+    monkeypatch.setattr(inspector, "poll_server", broken)
+    inspector._POLLER.wanted.set()
+    inspector._POLLER._loop()
+    assert "RuntimeError: a fault of the inspector's own" in capsys.readouterr().err

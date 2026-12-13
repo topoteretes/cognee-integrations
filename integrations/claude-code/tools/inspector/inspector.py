@@ -1236,8 +1236,9 @@ class _Index:
         sessions_of = {}
         for run in improves:
             run["detail"].pop("started_by", None)
-            named = run["detail"].get("session_ids") or []
-            sessions_of[id(run)] = {str(name).replace("claude_", "") for name in named}
+            # The run's checked sessions: its detail keeps what the server sent,
+            # which may not be a list.
+            sessions_of[id(run)] = set(run["_sessions"])
         if not improves:
             return
         for event in sorted(self.improves_fired, key=_order):
@@ -1812,7 +1813,9 @@ class _Poller:
             try:
                 poll_server()
             except Exception:
-                pass  # the next round tries again; server_runs reports its own errors
+                # A failure of the server's requests is kept as runs_error; this
+                # is one of the inspector's own. The next round tries again.
+                traceback.print_exc()
             self.stopped.wait(POLL_GAP)
 
 
