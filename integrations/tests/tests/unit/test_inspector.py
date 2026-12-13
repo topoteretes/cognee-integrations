@@ -2190,3 +2190,37 @@ def test_a_failure_in_the_poller_is_printed(inspector, monkeypatch, capsys):
     inspector._POLLER.wanted.set()
     inspector._POLLER._loop()
     assert "RuntimeError: a fault of the inspector's own" in capsys.readouterr().err
+
+
+def test_the_paging_cursor_carries_no_run_id_or_session_id(inspector, monkeypatch):
+    """A page's ``older`` cursor is a row's order, which the page sends back
+    unchanged, so it is not masked. A run's order ended with the run's id, or,
+    for a run without one, with a string that held its session ids: a masking
+    rule that hides ids did not hide them in the cursor. The order now ends with
+    a digest of the run's identity, and paging still reaches every run once."""
+    monkeypatch.setenv("COGNEE_CAPTURE_REDACT_PATTERNS", '["[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]+"]')
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 2)
+    run_ids = [f"7e57000{i}-0000-4000-8000-00000000000{i}" for i in range(4)]
+    runs = [
+        {
+            # The first page's cursor stops on the run without an id, the
+            # second page's on a run with one.
+            "id": "" if i == 2 else run_ids[i],
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": f"2026-11-28T13:17:0{i}",
+            "dataset_name": f"set{i}",
+            "session_ids": [f"claude_{SESSION}"],
+        }
+        for i in range(4)
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    pages = _walk_older(inspector, src=["run"])
+    assert [_titles(page) for page in pages] == [
+        ["improve: succeeded (set3)", "improve: succeeded (set2)"],
+        ["improve: succeeded (set1)", "improve: succeeded (set0)"],
+        [],
+    ]
+    response = json.dumps(pages)
+    assert SESSION[:8] not in response
+    assert not [run_id for run_id in run_ids if run_id[:8] in response]

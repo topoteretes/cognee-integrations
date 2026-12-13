@@ -926,6 +926,9 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> Runs:
             run.get("id")
             or f"{ts}.{fraction}|{name}|{run.get('dataset_name')}|{','.join(map(str, sessions))}"
         )
+        # The row's order ends with a digest of that identity, not the identity
+        # itself: the page's paging cursor is a row's order, and is not masked.
+        digest = hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:16]
         detail = {
             key: run.get(key)
             for key in (
@@ -953,7 +956,7 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> Runs:
         rows.append(
             {
                 "ts": ts,
-                "order": (ts, fraction, 3, ("run", identity)),
+                "order": (ts, fraction, 3, ("run", digest)),
                 "source": "run",
                 "_operation": str(name),
                 "level": "error" if re.search(r"error|fail", status, re.IGNORECASE) else "info",
