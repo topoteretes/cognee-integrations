@@ -2224,3 +2224,30 @@ def test_the_paging_cursor_carries_no_run_id_or_session_id(inspector, monkeypatc
     response = json.dumps(pages)
     assert SESSION[:8] not in response
     assert not [run_id for run_id in run_ids if run_id[:8] in response]
+
+
+def test_the_header_says_when_the_inspector_restarted(inspector, tmp_path, monkeypatch):
+    """The page chooses a session by a value made with a key drawn at each start.
+    After a restart the session chosen before matched no row, and the page showed
+    an empty list without saying why. The header now carries ``start_id``, drawn
+    at each start too: when it changes, the page drops the chosen session."""
+    log = _hook("store_session_key", {"value": SESSION}) + "\n" + _hook("prompt_stored", {})
+    inspector.HOOK_LOG.write_text(log + "\n")
+    page = inspector.events()
+    [[value, _label, _ts]] = page["sessions"]
+    assert len(inspector.events(query={"session": [value]})["events"]) == 2
+    start_id = page["start_id"]
+    assert start_id and inspector.status()["start_id"] == start_id
+    assert inspector.events()["start_id"] == start_id
+
+    restarted = _load(monkeypatch, tmp_path, "cognee_inspector_after_restart")
+    restarted.HOOK_LOG = inspector.HOOK_LOG
+    restarted.SERVER_LOG = inspector.SERVER_LOG
+    restarted.KEY_FILE = inspector.KEY_FILE
+    restarted.capture_backlog = inspector.capture_backlog
+    restarted.server_health = inspector.server_health
+    page = restarted.events()
+    assert page["start_id"] != start_id
+    assert restarted.events(query={"session": [value]})["events"] == []
+    [[new_value, _label, _ts]] = page["sessions"]
+    assert len(restarted.events(query={"session": [new_value]})["events"]) == 2

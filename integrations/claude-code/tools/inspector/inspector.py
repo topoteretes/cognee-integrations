@@ -305,6 +305,10 @@ def _mask(value):
 # The key of the opaque value that names a session to the page, new on each
 # start: the page can choose a session without being given its id.
 _SESSION_SECRET = os.urandom(16)
+# Drawn at the same time, and sent in the page header: when it changes, the
+# inspector restarted, and the page drops the session it had chosen, whose
+# value no session has any more.
+_START_ID = os.urandom(8).hex()
 
 
 @lru_cache(maxsize=4096)
@@ -1829,7 +1833,9 @@ def _header() -> dict:
     """The page header: the server, its health, the error that kept its runs
     away (if any) and the capture backlog. ``runs_generation`` counts the times
     the runs were dropped for another key or server (it carries nothing of the
-    key): when it changes, the page goes back to the newest rows."""
+    key): when it changes, the page goes back to the newest rows. ``start_id``
+    is new on each start of the inspector (it carries nothing of the key that
+    makes session values): when it changes, the page drops its chosen session."""
     header = _mask(
         {
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
@@ -1840,6 +1846,7 @@ def _header() -> dict:
         }
     )
     header["runs_generation"] = _INDEX.runs_generation
+    header["start_id"] = _START_ID
     return header
 
 

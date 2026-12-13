@@ -235,7 +235,8 @@ with a message naming it and where it was set.
 The session picker is masked too. The page chooses a session by an opaque value that
 the inspector makes (new on each start), never by the session's id, so a pattern that
 hides session ids hides them everywhere; two sessions that look alike once masked get a
-short suffix from that value.
+short suffix from that value. After a restart of the inspector, a page left open drops
+the session it had chosen and shows the newest rows of all sessions.
 It uses the Python standard library, the plugin's own sanitizer and the plugin's parser
 of its config file only.
 

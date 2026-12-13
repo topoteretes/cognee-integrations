@@ -384,6 +384,21 @@ function runsChanged(body) {
   return changed;
 }
 
+// A value the inspector draws at each start (``start_id``). Session values are
+// made with a key drawn at the same time, so after a restart the chosen session
+// matches no row: it is dropped, and true is returned so that the page asks
+// again without it. The new process counts ``runs_generation`` from 0 again.
+let started = null;
+function restarted(body) {
+  const changed = started !== null && body.start_id !== started;
+  started = body.start_id;
+  if (!changed) return false;
+  generation = null;
+  if (!chosenSession) return false;
+  chooseSession("");
+  return true;
+}
+
 // What the list last showed: its page, rows and cursors. A refresh that brings
 // the same leaves the list alone, so a text selection in it survives (rebuilding
 // the list clears it). The header's time and the backlog's age change on every
@@ -391,6 +406,8 @@ function runsChanged(body) {
 let listed = "";
 
 function show(body) {
+  // These rows were asked for with the session value of the process before.
+  if (restarted(body)) { listed = ""; newest(); return; }
   if (runsChanged(body)) {
     listed = "";
     // Off the live page, start again from the newest rows.
@@ -459,7 +476,7 @@ async function walkTo(target) {
 async function header() {
   try {
     const body = await ask("/api/status");
-    if (runsChanged(body)) { newest(); return; }
+    if (restarted(body) || runsChanged(body)) { newest(); return; }
     Object.assign(data, body);
     $("status").innerHTML = statusLine(data.health || {});
   } catch (error) {
