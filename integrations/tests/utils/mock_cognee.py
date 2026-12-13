@@ -77,6 +77,9 @@ class MockCogneeServer:
             {"id": DEFAULT_DATA_ID, "name": "session_doc", "datasetId": DEFAULT_DATASET_ID}
         ]
         self._raw_content = "Session ID: test_session\n\nraw stored text"
+        # None: a server from before the enola routes (404). A dict gives the answers
+        # of POST /api/v1/enola/call by "<tool>:<focus>", or by "<tool>" alone.
+        self._enola_answers: dict | None = None
         # (method, path) -> (status, body): short-circuits the normal handler.
         self._forced: dict[tuple[str, str], tuple[int, Any]] = {}
         self.calls: list[dict[str, Any]] = []
@@ -260,6 +263,11 @@ class MockCogneeServer:
         route("/api/v1/agents/unregister", "POST", self._agents_unregister)
         route("/api/v1/agents/connections/me", "GET", self._agents_connections_me)
 
+        # enola for hooks (cognee SDK-2021). Not found by default, as on a server
+        # from before these routes; a test gives the answer with force_response.
+        route("/api/v1/enola/call", "POST", self._enola_call)
+        route("/api/v1/enola/refresh", "POST", self._enola_refresh)
+
         # plugin identity provisioning (per-plugin agent sub-user + key).
         route(
             re.compile(r"^/api/v1/integrations/plugins/[^/]+/keys/[^/]+$"),
@@ -338,6 +346,32 @@ class MockCogneeServer:
         route("/api/v1/billing/credits/overview", "GET", self._credits)
 
     # -- handlers ----------------------------------------------------------
+    def set_enola_answers(self, answers: dict | None) -> None:
+        """Serve the enola routes: ``{"explore:send_batch": {"is_error": ..., "text": ...}}``.
+
+        A question with no entry gets enola's own "no" (``is_error``). None goes back
+        to a server from before these routes.
+        """
+        self._enola_answers = None if answers is None else dict(answers)
+
+    def _enola_call(self, req: Request) -> Response:
+        self._record(req)
+        if self._enola_answers is None:
+            return _json(404, {"detail": "Not Found"})
+        body = req.get_json(silent=True) or {}
+        tool = str(body.get("tool") or "")
+        focus = str((body.get("arguments") or {}).get("focus") or "")
+        answer = self._enola_answers.get(f"{tool}:{focus}") or self._enola_answers.get(tool)
+        if answer is None:
+            answer = {"is_error": True, "text": f'No facts matching focus "{focus}".'}
+        return _json(200, {"available": True, **answer})
+
+    def _enola_refresh(self, req: Request) -> Response:
+        self._record(req)
+        if self._enola_answers is None:
+            return _json(404, {"detail": "Not Found"})
+        return _json(200, {"available": True})
+
     def _health(self, req: Request) -> Response:
         self._record(req)
         status = self._health_status

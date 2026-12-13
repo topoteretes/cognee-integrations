@@ -13,6 +13,36 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Repeated reads are refused once, and three reads can be answered from the code
+  index (SDK-2025).** After a `Read`, the main conversation or a subagent can receive
+  one refusal for a repeated whole-file read (at least 4 KB) and one for a repeated
+  range (at least 50 lines) until the file changes. This includes `cat`, `head` and
+  `sed -n`. Repeating the call lets it through. A local server with enola can answer a
+  checkout-wide name search, the first listing of every file, and the first full read
+  of a code file of at least 32 KB. A stale index triggers at most one refresh per
+  checkout in 30 seconds. An unknown index age lets the read through. Session start loads only
+  git checkouts, and `COGNEE_CODE_AUTOINDEX=off` disables index answers. Cognee Cloud
+  and servers without enola routes (releases through 1.6.12) skip index answers. A
+  server that refuses local file paths at startup is reported in one line. A late
+  index answer pauses further index requests for that checkout for 60 seconds.
+  One synchronous hook, `read-gate.py`, runs before Bash. `context-record.py` runs
+  after `Read` only. See [Reads in the README](README.md#reads).
+- **A search can get matching notes from project memory (SDK-2025).** With
+  `COGNEE_FILE_CONTEXT_SCOPES=code,graph`, the setting that also adds memory before the
+  first read of a file, a `grep`, `rg`, `Grep` with `output_mode: content`,
+  `git log -- <file>` or `git blame <file>` can receive up to three matching notes. The
+  setting is off by default, because each lookup costs a round trip to the server. The
+  call goes through. A late recall pauses
+  memory lookups for 60 seconds. `COGNEE_HOOK_SERVER_WAIT` sets the wait for index
+  and memory requests (2 seconds by default). `COGNEE_CODING_READS=false` turns the
+  reads area off, with or without coding memory.
+- **A line from a subagent in the background is shown (SDK-2025).** A Cognee line sent
+  from inside a subagent waited for the end of its turn. A subagent in the background
+  runs on after that turn has ended, so its line was never shown. Such lines are now
+  kept for the session and shown the next time the main conversation ends a turn,
+  within that turn's four lines. `_server_wait.read_within_limit` takes the `agent_id`
+  for the same reason, and a `TimeoutError` raised by the request itself is no longer
+  taken for a late answer.
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
@@ -129,6 +159,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every
   prompt; the key is now left out when there is no session.
+- **Two hooks that open a new lock file at once no longer fail on Windows (SDK-2025).** On
+  Windows, `_file_lock.py` writes one byte into a new lock file and then locks that byte. When
+  two processes opened the new file at the same time, Windows refused the second write,
+  because the first process had already locked the byte, and Python raised `PermissionError`.
+  The second process now skips the write and waits for the lock.
 
 ## [1.8.13]
 

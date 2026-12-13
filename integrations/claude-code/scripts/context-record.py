@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Keep the record of what each context has read (``_context_record``).
 
-PostToolUse ``Read``, synchronous so the record is current for the next hook: the
-lines the tool returned, for the main conversation or the subagent named by
-``agent_id``. SessionStart ``clear``/``compact``: empty the record of the context
-the event names, the main conversation's unless it carries an ``agent_id``. Coding
-memory only; silent, and a failure only reaches hook.log.
+After each Read the hook records the lines returned to the main conversation or
+the subagent named by ``agent_id``. It stores one path per file so the gate can
+recognize a later Bash read of the same file. Only Read updates this record.
+SessionStart
+``clear``/``compact``: empty the record of the context the event names, the main
+conversation's unless it carries an ``agent_id``. It runs for every session: the reads
+area uses the record with and without coding memory. Only when both are off is there
+nothing to keep it for. Silent, and a failure only reaches hook.log.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import sys
 from pathlib import Path
 
 from _logfiles import append_event
-from config import coding_memory_enabled
+from config import coding_area_enabled, coding_memory_enabled
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
@@ -33,6 +36,7 @@ def _context(payload: dict) -> str:
 def _record_read(payload: dict) -> None:
     """PostToolUse ``Read``: add the lines the tool returned to the context's record."""
     import _context_record as record
+    from _read_intent import resolve_path
 
     path = str((payload.get("tool_input") or {}).get("file_path") or "")
     response = payload.get("tool_response")
@@ -46,8 +50,15 @@ def _record_read(payload: dict) -> None:
             fields = sorted(map(str, info))[:10] if isinstance(info, dict) else []
             _log("read_without_lines", fields=fields)
     if path:
+        path = resolve_path(path, str(payload.get("cwd") or ""))
         record.record_lines_read(
-            str(payload["session_id"]), _context(payload), path, first, first + count - 1
+            str(payload["session_id"]),
+            _context(payload),
+            path,
+            first,
+            first + count - 1,
+            stamp=record.read_file_stamp(path),
+            whole=count > 0 and count == info.get("totalLines"),
         )
 
 
@@ -59,7 +70,7 @@ def _clear_after_compaction(payload: dict) -> None:
 
 
 def main() -> None:
-    if not coding_memory_enabled():
+    if not (coding_memory_enabled() or coding_area_enabled("reads")):
         return
     try:
         payload = json.loads(sys.stdin.read() or "{}")

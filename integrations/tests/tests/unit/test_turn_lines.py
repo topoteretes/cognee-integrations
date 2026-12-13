@@ -20,6 +20,17 @@ ROUTINE = (
 INFO = ("lessons_given", "search_answered", "map_sent", "change_handed", "review_passed")
 
 
+def test_every_kind_of_line_has_a_group_and_its_words_for_the_summary(turn):
+    groups = {kind: group for kind, (group, _one, _many) in turn.LINE_KINDS.items()}
+    assert {kind for kind, group in groups.items() if group == "routine"} == set(ROUTINE)
+    # A search that got memory is information Cognee gave Claude (SDK-2025).
+    assert {kind for kind, group in groups.items() if group == "info"} == {
+        *INFO,
+        "lesson_applied",
+        "memory_added",
+    }
+
+
 @pytest.fixture
 def turn(suite, isolated_modules):
     if suite.name != "claude-code":
@@ -102,6 +113,41 @@ def test_lines_from_a_subagent_wait_for_the_end_of_the_turn(suite, turn, temp_ho
     decisions = [(line["kind"], line["decision"]) for line in _lines(suite, temp_home)]
     assert decisions[:2] == [("problem", "waiting"), ("check_approved", "waiting")]
     assert decisions[-2:] == [("problem", "shown"), ("check_approved", "held")]
+
+
+def test_a_line_from_a_background_subagent_is_shown_at_the_next_stop(suite, turn, temp_home):
+    # A subagent in the background runs on after the turn that started it has ended,
+    # and its hooks still carry that turn's prompt_id. The next Stop of the main
+    # conversation ends another turn: the line is shown there.
+    assert _admit(turn, "small_edit")
+    assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == []
+    late = "Cognee · skipped a repeated read of queue.py"
+    assert _admit(turn, "read_skipped", late, agent_id=AGENT) == ""
+    assert _admit(turn, "problem", "Cognee · check found 1 problem", agent_id=AGENT) == ""
+
+    assert turn.close_turn_and_collect_lines(SESSION, "prompt-0002") == [
+        late,
+        "Cognee · check found 1 problem",
+    ]
+    assert turn.close_turn_and_collect_lines(SESSION, "prompt-0002") == [], "shown once"
+    released = [line for line in _lines(suite, temp_home) if line.get("released")]
+    assert [line["prompt_id"] for line in released] == ["prompt-0002", "prompt-0002"]
+
+
+def test_waiting_lines_count_in_the_turn_that_shows_them(turn):
+    # The turn that ends has used its two routine places: the waiting line is held
+    # and the summary counts it.
+    for kind in ("small_edit", "check_approved"):
+        assert turn.admit_chat_line(SESSION, "prompt-0002", kind, f"Cognee · {kind}")
+    assert _admit(turn, "read_skipped", agent_id=AGENT) == ""
+    assert turn.close_turn_and_collect_lines(SESSION, "prompt-0002") == [
+        "Cognee · this turn: 1 small edit, 1 check approved, 1 repeated read skipped"
+    ]
+    # A Stop that comes again for the same turn tells only of what arrived since.
+    assert _admit(turn, "problem", "Cognee · check found 1 problem", agent_id=AGENT) == ""
+    assert turn.close_turn_and_collect_lines(SESSION, "prompt-0002") == [
+        "Cognee · check found 1 problem"
+    ]
 
 
 def test_the_summary_names_an_applied_lesson_that_was_not_shown_first(turn):

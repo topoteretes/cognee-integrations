@@ -596,8 +596,9 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
-| `PreToolUse` (`Read`) | [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
-| `PostToolUse` | async trace write; in [coding memory](#coding-memory-opt-in), `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
+| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
+| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and, with the `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES`, adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
+| `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
@@ -732,7 +733,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, one lesson block per session |
-| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops the lesson block and its warm-up at session start; the other three are the switches for the reads, edits and review features as they arrive. `READS=false` does not stop the record of what each context has read, because the lessons and edits areas use it too |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops the lesson block and its warm-up at session start; the other two are the switches for the edits and review features as they arrive. `READS=false` turns off the [reads](#reads) area, which is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 
@@ -932,7 +933,7 @@ knows.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: ask before indexing a new repository, on a local or a remote server · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: never ask and never index new repositories (indexed ones still refresh) |
+| `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: ask before indexing a new repository, on a local or a remote server · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: never ask and never index new repositories (indexed ones still refresh) · `off` also turns off the answers from the code index (see Reads) |
 | `COGNEE_CODE_SERVER_SHARES_FILES` | unset | `true`: the Cognee server is not on `localhost` but mounts this machine's files at the same paths (a container, a LAN host), so a repository is indexed by its path, as on a local server, instead of being cloned from its git remote. Without it, any server that is not on `localhost` is treated as unable to read this disk |
 
 No question is asked for a directory that is not a git repository or holds no source
@@ -966,7 +967,7 @@ Imports: base64, cognee.modules.observability.observers, cognee.root_dir, ...
 (Cognee file context — from the code graph; for callers or impact use `cognee-search.sh "<symbol>" --code`.)
 ```
 
-It is purely additive (never blocks or alters the read), deterministic (a
+The context is additive (it never alters the read), deterministic (a
 `query_facts` lookup filtered to the file — no LLM, no embedding call), and cheap: one
 request against the repo's own dataset, typically ~100 ms warm, bounded by a budget.
 Each file is served **once per session** (per `COGNEE_FILE_CONTEXT_TTL`) — the model
@@ -978,10 +979,115 @@ logged as `file_context_skipped` with its reason.
 | Variable | Default | Effect |
 |---|---|---|
 | `COGNEE_FILE_CONTEXT` | `true` | `false` turns the hook off. |
-| `COGNEE_FILE_CONTEXT_SCOPES` | `code` | Lanes to run. Add `graph` (`code,graph`) to also inject up to 3 knowledge-graph hits about the file (notes, decisions, prior-session facts) — a HYBRID_COMPLETION search over the session dataset, so it costs a graph round trip on every first read of a file. |
+| `COGNEE_FILE_CONTEXT_SCOPES` | `code` | Lanes to run. Add `graph` (`code,graph`) to also inject up to 3 knowledge-graph hits about the file (notes, decisions, prior-session facts) — a HYBRID_COMPLETION search over the session dataset, so it costs a graph round trip on every first read of a file. The same lane turns on [memory on a search](#reads). |
 | `COGNEE_FILE_CONTEXT_BUDGET` | `3.0` | Seconds for the whole hook; a lane that cannot finish inside it is dropped. |
 | `COGNEE_FILE_CONTEXT_TTL` | `1800` | Seconds before the same file is served again in the same session. |
 | `COGNEE_FILE_CONTEXT_MAX_SYMBOLS` | `40` | Cap on listed symbols (the rest is summarised as a count). |
+
+### Reads
+
+The reads area handles repeated reads, answers from the code index and memory on a
+search. The switch `COGNEE_CODING_READS` works with and without coding memory.
+
+The plugin records the paths, line ranges, sizes and change times of files returned by
+`Read`. The main conversation and each subagent have separate records. A compaction or
+`/clear` empties the record of the affected context. Only those two events empty it.
+If Claude Code drops text some other way, the plugin cannot detect it. Claude can
+repeat the read to get the text back.
+
+A later `Read`, `cat`, `head` or `sed -n` can repeat unchanged content. Only `Read`
+records lines, so reading a file with `cat` alone never makes the next read a repeat.
+Each context can receive one refusal for each kind of repeat while the file is unchanged.
+
+- A whole-file read when the context already read the whole file and it is at least 4 KB.
+- A range of at least 50 lines entirely inside the lines the context already read.
+
+Claude receives the reason for every refusal and can repeat the call to let it through.
+The user sees a line such as `Cognee · skipped a repeated read of queue.py (unchanged
+since you read it)`. This is a routine line. A turn shows it only once, and only while
+fewer than two lines have been shown in that turn; lines about problems do not count.
+Skips that are not shown are counted in the summary at the end of the turn (see
+[Logs and state](#logs-and-state)). A refusal inside a subagent is logged, and its line
+is shown the next time the main conversation ends a turn. Any failure lets the read
+through.
+
+**Memory on a search.** This part is off by default, because each lookup costs a round
+trip to the server. The `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES` (`code,graph`) turns
+it on, together with memory before the first read of a file (see
+[File context on Read](#file-context-on-read)). A text search (`grep`, `rg`, or the
+`Grep` tool with `output_mode: content`), `git log -- <file>` or `git blame <file>` goes
+through. With the lane on, the first time a context asks about the text or file, Claude
+can also receive up to three matching passages under
+`## Cognee · memory about "<text>"`. The first memory addition of the turn can show
+`Cognee · added 2 notes from memory about "send_batch"`. Later additions count toward
+the turn summary.
+
+Memory is asked only about plain text, including dotted names. Patterns containing
+operators such as `|`, `*` or `?`, and text that the capture policy would change, are skipped. A note must mention the text or
+file. An empty answer adds nothing. The default wait is 2 seconds
+(`COGNEE_HOOK_SERVER_WAIT`). A late recall pauses further memory queries for 60 seconds.
+
+The Bash hook recognises single commands in the forms described here. Pipelines, `;`,
+`&&`, redirects such as `2>&1` or `> file`, a leading `cd` or `VAR=value`, `git -C`,
+and options such as `rg -l`, `rg -C` and `grep -A` pass through unchanged.
+
+**Answers from the code index.** With a local Cognee server that has enola, the code
+analyser, three reads get the index's answer in place of the call, once each per context:
+
+- A search of the whole checkout for a name the index knows in exactly one place
+  (`grep -rn send_batch .`, `rg send_batch`): where it is defined, how many places use
+  it, and the calling functions' files and start lines. When enola lists only the first
+  20 callers, the answer gives the total and the number omitted. `Cognee ·
+  answered grep send_batch from the code index: defined in queue.py:24, used in 5
+  places in 4 files`.
+- The first listing of every file (`ls -R`, `find .`, `tree`, a `Glob` over everything):
+  the repository's modules and the scripts it declares in `pyproject.toml` or
+  `package.json`. A repository with many modules gets as many as fit in 6,000 characters,
+  plus the number omitted. `Cognee · sent the repository overview instead of ls -R: 1 entry
+  point, 12 modules`. A listing with a depth limit (`find -maxdepth 1`, `tree -L 1`) is a
+  look at the top level and goes through. So does a listing of folders only
+  (`find -type d`, `tree -d`).
+- The first full read of a code file of 32 KB or more: its classes and functions with the
+  line each starts at. A list that fits within 6,000 characters also includes methods.
+  A longer list shows classes and functions and reports any that were omitted. `Cognee · sent the map of uploader.py instead of the full file
+  (48 KB, 31 classes and functions)`. A large file that is not code (a lockfile, a
+  Markdown or CSV file) goes through, and so does a read whose text this context already
+  holds.
+
+The `Grep` tool counts only when it returns matching lines (`output_mode: content`).
+Its default file-list mode, counts, multiline searches and searches with context
+lines pass through, as do `grep -l`, `grep -c`, `grep -A`, `rg -l` and `rg -C`.
+
+Each answer explains its coverage. Repeating the call gets the tool's full result.
+An unknown or ambiguous name, a narrowed search, or an incomplete lookup lets the call
+through. A late index answer pauses index queries for the same checkout for 60 seconds.
+
+The index date is the later of two times: the date on enola's receipt, and the time
+when the server's latest build of the index started. enola keeps the date of its receipt
+when a new build finds the same content, for example after `git add`.
+For a file map, the plugin compares the index date with that file's modification time.
+For a checkout-wide answer, it checks the files git lists as changed, deleted or new,
+and git's own index file. Operations such as `git add`, `git restore`, `git commit`,
+`git checkout`, `git stash` and `git reset` can update that file. A stale index lets the
+read through and triggers at most one refresh per checkout in 30 seconds. When the age
+is unknown, for example outside git or without a date from enola, the read goes through
+without requesting a new index.
+
+Session start asks the server to load a git checkout. `COGNEE_CODE_AUTOINDEX=off`
+disables both this request and index answers. These answers require a server with
+enola routes and access to the checkout. The default Cognee Cloud service and releases
+through 1.6.12 lack this capability.
+
+If the server refuses local file paths at startup, the plugin shows one line that explains
+how to enable them: set `ACCEPT_LOCAL_FILE_PATH=true` in the server's environment and
+restart the server. With this setting, any client of that server can name a path on this
+disk for the server to read. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits the folders that
+clients can name. The plugin sets neither variable. After a server refusal, the plugin
+pauses index requests for that checkout for five minutes.
+
+`COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
+memory. Each refusal is logged as `read.refused`, and each search that was looked up as
+`read.passed` (see `EVENTS.md`).
 
 ## Forget (delete) behavior
 
@@ -1536,7 +1642,8 @@ lines in chat, plus one summary line at the end when more happened, such as
 always shown and does not count. A line about something Cognee gave Claude, or a change
 it made to Claude's work, may use all four places; a routine line only the first two.
 Each kind of line shows once per turn, and a repetition is only counted. A line sent
-from inside a subagent, which chat would not show, waits for the end of the turn. Every
+from inside a subagent, which chat would not show, waits for the next time the main
+conversation ends a turn: a subagent in the background runs on after its own turn. Every
 line, shown or not, is in `hook.log` as `turn.line`
 ([`EVENTS.md`](EVENTS.md#turn-lines)).
 
@@ -1765,6 +1872,7 @@ Each operation has its own client timeout, tunable independently (all in seconds
 | `COGNEE_REMEMBER_TIMEOUT` | `120` | Client timeout for the explicit remember submit POST; with `COGNEE_REMEMBER_BACKGROUND` on (the default) it returns once the work is queued |
 | `COGNEE_REGISTER_TIMEOUT` | `15` | Client timeout for the session register call (session start and dataset switch) |
 | `COGNEE_REACHABLE_TIMEOUT` | `2` | Client timeout for the `/health` probe that gates a session sync; raise it for a backend whose `/health` is slow, or every sync is skipped as unreachable |
+| `COGNEE_HOOK_SERVER_WAIT` | `2` | Seconds shared by index requests and memory recall within a tool call. Use a finite value greater than 0 and at most 60. Other values use the default. A late answer lets the call through. The first late answer in a session can show a line. Further requests to the same checkout index, or to memory after a late recall, pause for 60 seconds. |
 
 ### Capture retry receipts
 
