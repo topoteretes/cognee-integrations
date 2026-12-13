@@ -28,7 +28,8 @@ Its filters are applied here, so a page holds 300 rows that match.
 
 The server's newest runs and its health are fetched by a thread of their own
 while a page is open (``_Poller``); a page answers from what it last brought,
-so a server that does not answer does not hold up the rows from the logs.
+so a server that does not answer does not hold up the live page's rows from
+the logs. Older runs are still asked for inside a request (``_older_runs``).
 
 An event that names lessons by id (the lists a session start and a prompt are
 given) is shown with their text, read from the plugin's lesson cache.

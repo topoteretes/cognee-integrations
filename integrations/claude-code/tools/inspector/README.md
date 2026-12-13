@@ -137,12 +137,15 @@ row can be copied.
   "Older" searches on from there.
 - **Server runs** are asked for newest first. A thread of the inspector's own asks for
   the newest 100 and checks the server's health while a page is open, at most every
-  2 seconds, and a page answers from what it last brought: a server that accepts
-  connections but does not answer (busy with a long cognify or enola run) does not
-  hold up the rows from the logs, and the header shows its error a refresh or two
-  later. Right after the inspector starts, the header says the server is
-  "checking". Older runs are asked for only when a page reaches back past them, and
-  not while the request for the newest ones fails.
+  2 seconds, and a page answers from what it last brought: on the live page, a
+  server that accepts connections but does not answer (busy with a long cognify or
+  enola run) does not hold up the rows from the logs. The header shows its error
+  once the thread gives up, after 3 seconds for the health check and 8 for the runs:
+  about 11 to 15 seconds after the server stopped answering. Right after the inspector
+  starts, the header says the server is "checking". Older runs are asked for only
+  when a page reaches back past them, and not while the request for the newest ones
+  fails. Until the thread gives up, an "Older" press that needs older runs can wait
+  up to 8 seconds for them, and live refreshes in other tabs wait with it.
 
 ## Hook runs
 
