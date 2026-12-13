@@ -304,10 +304,11 @@ function backlogOf(b) {
 // Older from there. cursors[i] is the cursor that opened page i + 1 (the row it
 // starts after), so the pages do not shift while new rows arrive. The URL keeps
 // N only: a reload presses Older N times again, from the newest rows then.
-// Older, Newer and a reload change pageNo and cursors only once the page they
-// lead to is shown, so a request that fails leaves the label and the rows in
-// step; ``navigating`` is set while one of them waits for its page.
-let pageNo = 0, cursors = [], request = 0, navigating = false;
+// Older, Newer, Newest and a reload change pageNo and cursors only once the page
+// they lead to is shown, so a request that fails leaves the label and the rows
+// in step; ``navigating`` is set while one of them waits for its page.
+// ``wantLive``: the newest rows were asked for and are not shown yet.
+let pageNo = 0, cursors = [], request = 0, navigating = false, wantLive = false;
 
 function filterQuery() {
   const p = new URLSearchParams();
@@ -423,18 +424,24 @@ function show(body) {
 }
 
 // Show page ``target``, opened by the cursors in ``path``; true once it is shown.
-// pageNo and cursors become the page's own only then.
-async function go(target, path) {
+// pageNo and cursors become the page's own only then. With ``wait`` (Older,
+// Newer, Newest), Older and Newer are disabled until this request, or one made
+// after it, has its answer.
+async function go(target, path, wait = false) {
   const mine = ++request;
+  if (wait) { navigating = true; showPlace(); }
   try {
     const body = await fetchPage(path[target - 1]);
     if (mine !== request) return false;  // a later request was made meanwhile
-    pageNo = target; cursors = path;
+    pageNo = target; cursors = path; wantLive = false;
     show(body);
     return true;
   } catch (error) {
     if (mine === request) failed(error);
     return false;
+  } finally {
+    // The latest request ends the wait, whichever press started it.
+    if (mine === request && navigating) { navigating = false; showPlace(); }
   }
 }
 
@@ -443,10 +450,7 @@ function load() { return go(pageNo, cursors); }
 // Older and Newer: wait for the page asked for before taking another press.
 async function navigate(target, path) {
   if (navigating) return;
-  navigating = true; showPlace();
-  let shown = false;
-  try { shown = await go(target, path); } finally { navigating = false; showPlace(); }
-  if (shown) window.scrollTo(0, 0);
+  if (await go(target, path, true)) window.scrollTo(0, 0);
 }
 
 // Page ``target``: from the newest rows, press Older that many times (fewer
@@ -463,12 +467,13 @@ async function walkTo(target) {
       body = await fetchPage(body.page.older);
     }
     if (mine !== request) return;
-    pageNo = path.length; cursors = path;
+    pageNo = path.length; cursors = path; wantLive = false;
     show(body);
   } catch (error) {
     if (mine === request) failed(error);
   } finally {
-    navigating = false; showPlace();
+    // A request made meanwhile (a filter change) ends the wait itself.
+    if (mine === request) { navigating = false; showPlace(); }
   }
 }
 
@@ -484,9 +489,15 @@ async function header() {
   }
 }
 
-// The live page needs no cursor: go there at once, and a refresh retries it if
-// this request fails.
-function newest() { pageNo = 0; cursors = []; paused = false; $("pause").textContent = "Pause"; load(); window.scrollTo(0, 0); }
+// The newest rows: Newest, Newer from page 2, a filter change, a restart of the
+// inspector or a change of key. Like Older and Newer, it changes pageNo only once
+// the rows are shown, and Older and Newer wait meanwhile; unlike them, it replaces
+// a request still waiting. If it fails, the page stays where it was, and each
+// refresh asks for the newest rows again until they are shown.
+async function newest() {
+  wantLive = true; paused = false; $("pause").textContent = "Pause";
+  if (await go(0, [], true)) window.scrollTo(0, 0);
+}
 
 $("list").addEventListener("click", ev => {
   if (window.getSelection().toString()) return;
@@ -522,8 +533,9 @@ $("older").addEventListener("click", () => {
 // still waiting: with requests on a fixed beat, a slow answer was always
 // overtaken by a newer request and thrown away, and the page stood still. A
 // hidden tab is not refreshed; it is again as soon as it is shown. Off the live
-// page the rows stay put; only the header refreshes. Nothing is refreshed while
-// Older, Newer or a reload waits for its page: the refresh would replace it.
+// page the rows stay put and only the header refreshes, unless a request for the
+// newest rows failed: the refresh asks for them again. Nothing is refreshed while
+// Older, Newer, Newest or a reload waits for its page: the refresh would replace it.
 let timer, ticking = false;
 async function tick() {
   if (ticking) return;  // one refresh at a time; it schedules the next itself
@@ -531,7 +543,9 @@ async function tick() {
   clearTimeout(timer);
   try {
     if (!document.hidden && !navigating) {
-      if (pageNo) await header(); else if (!paused) await load();
+      if (wantLive && pageNo) await newest();
+      else if (pageNo) await header();
+      else if (!paused) await load();
     }
   } finally {
     ticking = false;

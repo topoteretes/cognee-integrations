@@ -106,11 +106,13 @@ The page shows 300 rows at a time. "Newest (live)" is the newest rows, refreshed
 seconds after each answer and not while the tab is hidden; "Older" moves one page back and "Newer" one page forward (from the first
 older page, back to the live one). Off the live page the rows stay put and only the
 header refreshes. The URL keeps how many times Older was pressed (`#page=5`): a
-reload presses it that many times again, from the newest rows at that moment. Older and
-Newer wait for the page they asked for, and the page number changes only once its rows
-are shown: a second press meanwhile does nothing, and a request that fails leaves the
-page where it was (a reload, on the live page), with the header saying what failed: the
+reload presses it that many times again, from the newest rows at that moment. Older,
+Newer, Newest and a filter change wait for the page they asked for, and the page number
+changes only once its rows are shown. A second press of Older or Newer meanwhile does
+nothing; a filter change replaces the request. A request that fails leaves the page
+where it was (a reload, on the live page), with the header saying what failed: the
 HTTP status and the inspector's message, or that the inspector cannot be reached. A
+request for the newest rows that fails is made again on each refresh. A
 refresh that brings the same rows leaves the list alone, so text selected in an expanded
 row can be copied.
 
