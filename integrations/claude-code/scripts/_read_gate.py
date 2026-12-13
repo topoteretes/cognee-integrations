@@ -12,8 +12,9 @@ about the call, or None when the call goes through untouched:
   map, for a first full read of ``LARGE_FILE_BYTES`` or more. The index must have an
   answer and be newer than the files it describes. Otherwise the call goes through.
 - a ``ContextAddition`` for any other text search, ``git log`` or ``git blame``
-  (``_read_memory``): the call goes through, and Claude also gets what memory holds
-  about that text or file, with one line for the user.
+  (``_read_memory``), when the ``graph`` lane of ``COGNEE_FILE_CONTEXT_SCOPES`` is on:
+  the call goes through, and Claude also gets what memory holds about that text or
+  file, with one line for the user.
 
 All server requests for one call share the wait from ``_server_wait.wait_seconds()``.
 A late answer adds no context. The gate answers each target once per context

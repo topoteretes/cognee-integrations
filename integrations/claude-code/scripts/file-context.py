@@ -32,7 +32,8 @@ Lanes (``COGNEE_FILE_CONTEXT_SCOPES``, default ``code``):
 * ``graph`` — a HYBRID_COMPLETION recall over the session dataset with the
   path as the query: notes, decisions and prior-session facts about the file.
   Off by default: it is an LLM-free vector+graph search, but it costs a graph
-  round trip on every first read of a file.
+  round trip on every first read of a file. The same lane adds memory to a
+  search, ``git log`` and ``git blame`` (``_read_memory``).
 
 Output: ``{"hookSpecificOutput": {"hookEventName": "PreToolUse",
 "additionalContext": ...}}`` — the documented PreToolUse shape.
@@ -66,10 +67,9 @@ from _plugin_common import (  # noqa: E402
     server_known_bad,
     set_session_key,
 )
-from config import coding_memory_enabled
+from config import coding_memory_enabled, file_context_lanes
 
 ENV_ENABLED = "COGNEE_FILE_CONTEXT"
-ENV_SCOPES = "COGNEE_FILE_CONTEXT_SCOPES"
 ENV_BUDGET = "COGNEE_FILE_CONTEXT_BUDGET"
 ENV_TTL = "COGNEE_FILE_CONTEXT_TTL"
 ENV_MAX_SYMBOLS = "COGNEE_FILE_CONTEXT_MAX_SYMBOLS"
@@ -97,14 +97,6 @@ _SEEN_MAX_ENTRIES = 2000
 
 def enabled() -> bool:
     return os.environ.get(ENV_ENABLED, "true").strip().lower() not in ("0", "false", "no", "off")
-
-
-def scopes() -> list[str]:
-    """The lanes to run: a subset of {"code", "graph"}, ``["code"]`` by default."""
-    raw = os.environ.get(ENV_SCOPES, "code")
-    wanted = [p.strip().lower() for p in raw.split(",") if p.strip()]
-    out = [s for s in ("code", "graph") if s in wanted]
-    return out or ["code"]
 
 
 def file_path_from(payload: dict) -> str:
@@ -407,7 +399,7 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
     """
     stats: dict = {"code": 0, "graph": 0, "lanes": [], "answered": False}
     sections: list[dict] = []
-    lanes = scopes()
+    lanes = file_context_lanes()
     session_id = str(resolved.get("session_id") or "")
 
     if "code" in lanes and lane:
@@ -547,7 +539,7 @@ def run(payload: dict) -> str:
         hook_log("file_context_skipped", {"reason": bad})
         return ""
 
-    lanes = scopes()
+    lanes = file_context_lanes()
     # Resolved once: the graph lane reuses it for its query, and each call
     # re-reads every repo index state from disk.
     lane = code_lane_for(file_path)

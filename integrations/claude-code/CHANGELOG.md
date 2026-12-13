@@ -27,9 +27,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   index answer pauses further index requests for that checkout for 60 seconds.
   One synchronous hook, `read-gate.py`, runs before Bash. `context-record.py` runs
   after `Read` only. See [Reads in the README](README.md#reads).
-- **A search gets matching notes from project memory (SDK-2025).** A `grep`, `rg`,
-  `Grep` with `output_mode: content`, `git log -- <file>` or `git blame <file>` can
-  receive up to three matching notes. The call goes through. A late recall pauses
+- **A search can get matching notes from project memory (SDK-2025).** With
+  `COGNEE_FILE_CONTEXT_SCOPES=code,graph`, the setting that also adds memory before the
+  first read of a file, a `grep`, `rg`, `Grep` with `output_mode: content`,
+  `git log -- <file>` or `git blame <file>` can receive up to three matching notes. The
+  setting is off by default, because each lookup costs a round trip to the server. The
+  call goes through. A late recall pauses
   memory lookups for 60 seconds. `COGNEE_HOOK_SERVER_WAIT` sets the wait for index
   and memory requests (2 seconds by default). `COGNEE_CODING_READS=false` turns the
   reads area off, with or without coding memory.

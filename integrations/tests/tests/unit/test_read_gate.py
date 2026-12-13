@@ -23,6 +23,8 @@ from utils.suites import state_dir
 
 SESSION, PROMPT, AGENT = "session-reads-1", "prompt-1", "ad83236d7eb2244bf"
 CODING = {"COGNEE_CODING_MEMORY": "true"}
+# Memory on a search runs only with the graph lane, as memory before a Read does.
+MEMORY = {"COGNEE_FILE_CONTEXT_SCOPES": "code,graph"}
 LINE = "Cognee · skipped a repeated read of queue.py (unchanged since you read it)"
 
 
@@ -109,7 +111,7 @@ def _gate_events(suite, home, name: str) -> list[dict]:
 @pytest.fixture
 def session(claude, run_hook, repo, closed_port_url):
     # A limit a loaded machine can keep: the tests of a late answer set their own.
-    hooks = Session(claude, run_hook, repo, {**CODING, "COGNEE_HOOK_SERVER_WAIT": "20"})
+    hooks = Session(claude, run_hook, repo, {**CODING, **MEMORY, "COGNEE_HOOK_SERVER_WAIT": "20"})
     # Without a server of its own a test's hooks would reach the default local one,
     # which on a developer's machine can be a real Cognee server.
     hooks.service_url = closed_port_url
@@ -322,6 +324,15 @@ def test_a_failure_lets_the_read_through(claude, run_hook, repo, temp_home):
 # --- memory on a search, git log or git blame ---------------------------------------
 
 
+def _turn_on_memory(monkeypatch) -> None:
+    """The graph lane for a decision that a test runs in its own process.
+
+    Call it after loading the plugin's modules: loading clears every ``COGNEE_`` variable.
+    """
+    for name, value in MEMORY.items():
+        monkeypatch.setenv(name, value)
+
+
 def _recall_item(question: str, *passages: str, earlier: str = "") -> list:
     """One recall item as cognee 1.6.0 and later send it: the server's whole prompt.
 
@@ -408,6 +419,7 @@ def project_memory_search(claude, isolated_modules, monkeypatch, tmp_path, repo)
     monkeypatch.setattr(common, "_PLUGIN_DIR", tmp_path)
     monkeypatch.setenv("COGNEE_BASE_URL", "https://tenant")
     monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", "project-fixed")
+    _turn_on_memory(monkeypatch)
     monkeypatch.setattr(common, "read_connection_state", lambda: {})
     monkeypatch.setattr(
         common,
@@ -548,6 +560,7 @@ def test_a_late_answer_pauses_the_memory_for_a_minute(
     # search goes through with nothing added, and the session's first late answer
     # is one line for the user.
     gate = isolated_modules(claude, "_read_gate")
+    _turn_on_memory(monkeypatch)
     common = importlib.import_module("_plugin_common")
     # A limit with room for the hook's own work on a slow machine: it counts from the
     # start of the decision, and only the first answer below is later than it.
@@ -601,6 +614,7 @@ def test_a_search_whose_limit_is_used_up_does_not_ask_memory_or_pause_it(
     # The code index used the whole limit before memory's turn. Memory was never asked,
     # so it is not slow: no pause, no late line, and the search goes through.
     gate = isolated_modules(claude, "_read_gate")
+    _turn_on_memory(monkeypatch)
     common = importlib.import_module("_plugin_common")
     server_wait = importlib.import_module("_server_wait")
     monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
@@ -702,6 +716,7 @@ def test_a_hook_that_loses_the_claim_adds_and_refuses_nothing(
     claude, isolated_modules, monkeypatch, repo, temp_home
 ):
     gate = isolated_modules(claude, "_read_gate")
+    _turn_on_memory(monkeypatch)
     record = importlib.import_module("_context_record")
     memory = importlib.import_module("_read_memory")
     server_wait = importlib.import_module("_server_wait")
@@ -772,6 +787,16 @@ def test_the_switch_also_turns_the_memory_off(session, mock_server):
     mock_server.set_recall_results(HITS)
     off = _search(session, "rg send_batch", mock_server.url, COGNEE_CODING_READS="false")
     assert off == {} and mock_server.calls == []
+
+
+@pytest.mark.parametrize("lanes", ["", "code"])
+def test_memory_is_asked_only_with_the_graph_lane(session, mock_server, lanes):
+    # Each question costs a round trip to the server, so a search asks memory only when
+    # the user has turned on the lane that also asks memory before a Read.
+    mock_server.set_recall_results(HITS)
+    for command in ("rg send_batch", "git log -- queue.py", "git blame queue.py"):
+        assert _search(session, command, mock_server.url, COGNEE_FILE_CONTEXT_SCOPES=lanes) == {}
+    assert _recalls(mock_server) == 0
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in interpreter is a shell script")

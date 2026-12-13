@@ -597,7 +597,7 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
 | `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
 | `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
-| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
+| `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and, with the `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES`, adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
@@ -979,7 +979,7 @@ logged as `file_context_skipped` with its reason.
 | Variable | Default | Effect |
 |---|---|---|
 | `COGNEE_FILE_CONTEXT` | `true` | `false` turns the hook off. |
-| `COGNEE_FILE_CONTEXT_SCOPES` | `code` | Lanes to run. Add `graph` (`code,graph`) to also inject up to 3 knowledge-graph hits about the file (notes, decisions, prior-session facts) — a HYBRID_COMPLETION search over the session dataset, so it costs a graph round trip on every first read of a file. |
+| `COGNEE_FILE_CONTEXT_SCOPES` | `code` | Lanes to run. Add `graph` (`code,graph`) to also inject up to 3 knowledge-graph hits about the file (notes, decisions, prior-session facts) — a HYBRID_COMPLETION search over the session dataset, so it costs a graph round trip on every first read of a file. The same lane turns on [memory on a search](#reads). |
 | `COGNEE_FILE_CONTEXT_BUDGET` | `3.0` | Seconds for the whole hook; a lane that cannot finish inside it is dropped. |
 | `COGNEE_FILE_CONTEXT_TTL` | `1800` | Seconds before the same file is served again in the same session. |
 | `COGNEE_FILE_CONTEXT_MAX_SYMBOLS` | `40` | Cap on listed symbols (the rest is summarised as a count). |
@@ -1011,12 +1011,16 @@ Skips that are not shown are counted in the summary at the end of the turn (see
 is shown the next time the main conversation ends a turn. Any failure lets the read
 through.
 
-**Memory on a search.** A text search (`grep`, `rg`, or the `Grep` tool with
-`output_mode: content`), `git log -- <file>` or `git blame <file>` goes through. The
-first time a context asks about the text or file, Claude can also receive up to three
-matching passages under `## Cognee · memory about "<text>"`. The first memory addition
-of the turn can show `Cognee · added 2 notes from memory about "send_batch"`. Later
-additions count toward the turn summary.
+**Memory on a search.** This part is off by default, because each lookup costs a round
+trip to the server. The `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES` (`code,graph`) turns
+it on, together with memory before the first read of a file (see
+[File context on Read](#file-context-on-read)). A text search (`grep`, `rg`, or the
+`Grep` tool with `output_mode: content`), `git log -- <file>` or `git blame <file>` goes
+through. With the lane on, the first time a context asks about the text or file, Claude
+can also receive up to three matching passages under
+`## Cognee · memory about "<text>"`. The first memory addition of the turn can show
+`Cognee · added 2 notes from memory about "send_batch"`. Later additions count toward
+the turn summary.
 
 Memory is asked only about plain text, including dotted names. Patterns containing
 operators such as `|`, `*` or `?`, and text that the capture policy would change, are skipped. A note must mention the text or

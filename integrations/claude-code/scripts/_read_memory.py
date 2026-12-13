@@ -1,10 +1,11 @@
 """What memory holds about a search text or a file (SDK-2025).
 
-A text search, ``git log`` and ``git blame`` go through as they are. The first time a
-context asks about a text or a file, ``build_memory_addition`` gives Claude up to ``MEMORY_HITS``
-passages memory holds about it, and the user one line. Recall uses the remaining
-``_server_wait.wait_seconds()`` budget. A late answer adds no context and pauses
-recall for 60 s. Calls during the pause do not wait. Nothing is added or shown
+A text search, ``git log`` and ``git blame`` go through as they are. When the ``graph``
+lane of ``COGNEE_FILE_CONTEXT_SCOPES`` is on (``config.file_context_lanes``), the first
+time a context asks about a text or a file, ``build_memory_addition`` gives Claude up to
+``MEMORY_HITS`` passages memory holds about it, and the user one line. Recall uses the
+remaining ``_server_wait.wait_seconds()`` budget. A late answer adds no context and
+pauses recall for 60 s. Calls during the pause do not wait. Nothing is added or shown
 when memory holds nothing.
 """
 
@@ -128,13 +129,16 @@ def _admit_memory_line(query: str, hits: int, call: ReadCall) -> str:
 
 def build_memory_addition(intent, call: ReadCall):
     """A ``ContextAddition`` with what memory holds about a search or a file, the first time
-    this context asks; None when there is nothing to add."""
+    this context asks; None when there is nothing to add or the ``graph`` lane is off."""
     import urllib.error
 
     import _context_record as record
     import _messages
     import _server_wait
+    from config import file_context_lanes
 
+    if "graph" not in file_context_lanes():
+        return None
     query = choose_memory_query(intent, call.cwd)
     if len(query) < MIN_MEMORY_QUERY:
         return None
