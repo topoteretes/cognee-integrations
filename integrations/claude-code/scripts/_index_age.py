@@ -73,8 +73,10 @@ def _find_git_index_file(checkout: str) -> str:
 def _list_paths_that_may_postdate_index(checkout: str, seconds: float) -> list:
     """What may differ from an index of ``checkout``: files git sees as changed, deleted
     or new, and the path of git's own index file."""
-    # Leave out .enola/: enola rewrites its snapshot there each time it builds the index,
-    # so a checkout that does not ignore the folder would always look newer than its index.
+    # Leave out .enola/: `enola --generate` rewrites its snapshot there on each run, for
+    # example when the code graph indexes the checkout (_code_graph). In a checkout that does
+    # not ignore the folder, each run would make the code look newer than the index. The
+    # enola process that the Cognee server runs for these answers writes outside the checkout.
     listed = run_git_or_raise(
         checkout,
         seconds,
