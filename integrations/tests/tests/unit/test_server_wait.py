@@ -38,6 +38,41 @@ def test_the_limit_is_two_seconds_unless_the_setting_says_otherwise(
     assert sw.wait_seconds() == seconds
 
 
+def test_a_late_answer_pauses_its_key_for_a_minute(suite, sw, temp_home):
+    calls = []
+    first = sw.read_within_limit(_slow(), session_id=SESSION, slow_key="a", seconds=0.05, **LATE)
+    assert first.late
+    again = sw.read_within_limit(
+        lambda: calls.append("a"), session_id=SESSION, slow_key="a", **LATE
+    )
+    assert again == sw.Answer(late=True) and calls == []
+    other = sw.read_within_limit(lambda: "ok", session_id=SESSION, slow_key="b", **LATE)
+    assert other == sw.Answer(value="ok")
+    assert len([event for event, _ in hook_events(suite, temp_home) if event == "late"]) == 1
+
+
+@pytest.mark.parametrize("seconds", [0, 0.01])
+def test_a_request_with_no_time_left_is_not_sent_and_not_counted_as_late(
+    suite, sw, temp_home, seconds
+):
+    calls = []
+    answer = sw.read_within_limit(
+        lambda: calls.append("sent"),
+        session_id=SESSION,
+        prompt_id=PROMPT,
+        slow_key="a",
+        seconds=seconds,
+        **LATE,
+    )
+    assert answer == sw.Answer(late=True, line="") and calls == []
+    assert not sw.is_marker_recent("a", 60)
+    events = hook_events(suite, temp_home)
+    assert [event for event, _ in events] == ["skipped"]
+    assert events[0][1]["reason"] == "no_time_left"
+    # The session's one late line is still free for a request that really is late.
+    assert sw.read_within_limit(_slow(), session_id=SESSION, seconds=0.05, **LATE).line
+
+
 def test_an_answer_in_time_is_handed_back(sw):
     answer = sw.read_within_limit(lambda: {"hits": 2}, session_id=SESSION, prompt_id=PROMPT, **LATE)
     assert answer == sw.Answer(value={"hits": 2}, late=False, line="")

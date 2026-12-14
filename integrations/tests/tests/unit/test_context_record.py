@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import tempfile
+import threading
 
 import pytest
 from utils.hooklog import hook_events
@@ -118,6 +120,32 @@ def test_lessons_are_kept_per_context_in_the_order_given(claude, isolated_module
     assert record.lessons(SESSION, record.context_name(AGENT)) == []
 
 
+def test_an_update_that_changes_nothing_does_not_write_the_record(
+    claude, isolated_modules, monkeypatch, repo
+):
+    record = isolated_modules(claude, "_context_record")
+    atomic_json = record.atomic_json
+    writes = []
+
+    def counted(path, data):
+        writes.append(path)
+        atomic_json(path, data)
+
+    monkeypatch.setattr(record, "atomic_json", counted)
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:x")
+    assert len(writes) == 1
+    assert not record.mark_target_answered(SESSION, record.MAIN, "search:x")
+    assert len(writes) == 1
+    path = str(repo / "src" / "queue.py")
+    stamp = record.read_file_stamp(path)
+    record.record_lines_read(SESSION, record.MAIN, path, 1, 10, stamp=stamp)
+    assert len(writes) == 2
+    record.record_lines_read(SESSION, record.MAIN, path, 1, 10, stamp=stamp)
+    assert len(writes) == 2
+    record.record_lines_read(SESSION, record.MAIN, path, 11, 12, stamp=stamp)
+    assert len(writes) == 3
+
+
 def test_a_failure_is_logged_with_the_pid_of_its_hook_run(claude, run_hook, temp_home):
     # An unsafe session id cannot name a record: the hook logs the failure, and the
     # pid ties that line to the hook_run record of the same process (SDK-2024).
@@ -138,17 +166,6 @@ def _record(suite, home, context: str = "main") -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _bash(command: str, cwd, stdout: str, **response) -> dict:
-    return {
-        "hook_event_name": "PostToolUse",
-        "session_id": SESSION,
-        "cwd": str(cwd),
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-        "tool_response": {"stdout": stdout, "stderr": "", "interrupted": False, **response},
-    }
-
-
 @pytest.fixture
 def repo(tmp_path):
     """A folder with ``src/queue.py`` of 40 lines, by its real path."""
@@ -159,71 +176,18 @@ def repo(tmp_path):
     return root
 
 
-def test_a_cat_and_a_read_of_one_file_are_two_reads_of_it(claude, run_hook, temp_home, repo):
-    queue = str(repo / "src" / "queue.py")
-    read = {**_read("src/../src/queue.py", 21, 10), "cwd": str(repo)}
-    for payload in (_bash("head -20 src/queue.py", repo, "line\n" * 20), read):
-        run_hook(claude, "context-record.py", stdin=payload, env=CODING)
-    record = _record(claude, temp_home)
-    assert record["reads"] == {queue: [[1, 30]]}
-    assert record["stamps"][queue]["size"] == 200 and not record["stamps"][queue]["whole"]
-
-
-@pytest.mark.parametrize(
-    "command, lines, expected, whole",
-    [
-        ("cat src/queue.py", 40, [[1, 40]], True),
-        ("cat -n src/queue.py | head -5", 5, [[1, 5]], False),
-        ("sed -n '10,20p' src/queue.py", 11, [[10, 20]], False),
-        ("head -100 src/queue.py", 40, [[1, 40]], False),  # the file ends at line 40
-        ("sed -n '30,$p' src/queue.py", 11, [[30, 40]], False),
-        ("tail -5 src/queue.py", 5, [], False),  # which lines these are is not known
-    ],
-)
-def test_a_bash_read_records_the_lines_that_came_back(
-    claude, run_hook, temp_home, repo, command, lines, expected, whole
-):
-    run_hook(claude, "context-record.py", stdin=_bash(command, repo, "line\n" * lines), env=CODING)
-    queue = str(repo / "src" / "queue.py")
-    record = _record(claude, temp_home)
-    assert record["reads"] == {queue: expected}
-    assert record["stamps"][queue]["whole"] is whole
-
-
-def test_a_bash_line_that_is_not_one_read_or_returned_nothing_is_not_recorded(
-    claude, run_hook, temp_home, repo
-):
-    payloads = [
-        _bash("pytest -q", repo, "40 passed"),
-        _bash("cat src/queue.py && ls", repo, "line\n"),
-        _bash("cat src/missing.py", repo, ""),
-        _bash("cat src/queue.py", repo, "line\n", interrupted=True),
-        _bash("cat .env", repo, "TOKEN=1\n"),
-    ]
-    for payload in payloads:
-        result = run_hook(claude, "context-record.py", stdin=payload, env=CODING)
-        assert result.returncode == 0, result.stderr
+def test_a_bash_payload_records_nothing(claude, run_hook, temp_home, repo):
+    payload = {
+        "hook_event_name": "PostToolUse",
+        "session_id": SESSION,
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat src/queue.py"},
+        "tool_response": {"stdout": "line\n" * 40},
+    }
+    result = run_hook(claude, "context-record.py", stdin=payload, env=CODING)
+    assert result.returncode == 0, result.stderr
     assert not (state_dir(claude, temp_home) / "sessions" / SESSION).exists()
-
-
-@pytest.mark.parametrize(
-    "command, lines",
-    [
-        ("cat src/queue.py", 25),  # the file has 40 lines
-        ("cat -n src/queue.py", 26),
-        ("sed -n '10,30p' src/queue.py", 12),
-        ("head -30 src/queue.py", 31),
-    ],
-)
-def test_an_output_that_was_cut_records_the_file_without_lines(
-    claude, run_hook, temp_home, repo, command, lines
-):
-    # Claude Code cuts a long output: fewer lines come back than the file holds in
-    # the range, or other lines, and which ones Claude got is not known.
-    run_hook(claude, "context-record.py", stdin=_bash(command, repo, "line\n" * lines), env=CODING)
-    queue = str(repo / "src" / "queue.py")
-    record = _record(claude, temp_home)
-    assert record["reads"] == {queue: []} and not record["stamps"][queue]["whole"]
 
 
 def test_the_whole_file_is_read_when_the_tool_returned_every_line(
@@ -251,26 +215,52 @@ def test_a_changed_file_drops_the_lines_recorded_before(claude, isolated_modules
         stamp = record.read_file_stamp(path)
         record.record_lines_read(SESSION, record.MAIN, path, first, last, stamp=stamp, whole=whole)
 
+    def repeated(whole, first=0, last=0):
+        description, _ = record.describe_repeated_lines(
+            SESSION,
+            record.MAIN,
+            path,
+            whole=whole,
+            first=first,
+            last=last,
+            min_whole_bytes=1,
+            min_range_lines=1,
+        )
+        return description
+
     read(1, 40, whole=True)
+    assert repeated(whole=True) == "the whole file"
     read(50, 60)
     assert record.reads(SESSION, record.MAIN) == {path: [[1, 40], [50, 60]]}
     queue.write_text("changed\n" * 45, encoding="utf-8")
     read(10, 12)
     assert record.reads(SESSION, record.MAIN) == {path: [[10, 12]]}
-    assert record.stamps(SESSION, record.MAIN)[path] == {
-        **record.read_file_stamp(path),
-        "whole": False,
-    }
+    assert repeated(whole=True) == ""
+    assert repeated(whole=False, first=10, last=12) == "lines 10 to 12"
     assert record.read_file_stamp(str(repo / "missing.py")) is None
 
 
 def test_a_target_is_handled_once_per_context_until_the_record_is_cleared(claude, isolated_modules):
     record = isolated_modules(claude, "_context_record")
     agent = record.context_name(AGENT)
-    assert not record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
-    record.record_handled_target(SESSION, record.MAIN, "search:send_batch")
-    assert record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
-    assert not record.was_target_handled(SESSION, record.MAIN, "overview")
-    assert not record.was_target_handled(SESSION, agent, "search:send_batch")
+    assert not record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:send_batch") is True
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:send_batch") is False
+    assert record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
+    assert not record.was_target_answered(SESSION, record.MAIN, "overview")
+    assert not record.was_target_answered(SESSION, agent, "search:send_batch")
     record.clear_record(SESSION, record.MAIN)
-    assert not record.was_target_handled(SESSION, record.MAIN, "search:send_batch")
+    assert not record.was_target_answered(SESSION, record.MAIN, "search:send_batch")
+    assert record.mark_target_answered(SESSION, record.MAIN, "search:send_batch") is True
+
+
+def test_only_one_of_several_simultaneous_claims_wins(claude, isolated_modules):
+    record = isolated_modules(claude, "_context_record")
+    start = threading.Barrier(4)
+
+    def claim(_):
+        start.wait()
+        return record.mark_target_answered(SESSION, record.MAIN, "search:send_batch")
+
+    with concurrent.futures.ThreadPoolExecutor(4) as executor:
+        assert sorted(executor.map(claim, range(4))) == [False, False, False, True]

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -27,6 +30,13 @@ def enola(suite, isolated_modules, monkeypatch, mock_server):
     return module
 
 
+@pytest.fixture
+def index_age(suite, isolated_modules):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the reads area is a Claude Code feature")
+    return isolated_modules(suite, "_index_age")
+
+
 def _unavailable(suite, home) -> list[dict]:
     return [detail for event, detail in hook_events(suite, home) if event == "unavailable"]
 
@@ -47,6 +57,32 @@ def test_enolas_own_no_is_an_answer(enola, mock_server):
     mock_server.force_response("POST", CALL, 200, {"available": True, "is_error": True, "text": no})
     answer = enola.ask_enola(CHECKOUT, "explore", {"focus": "nope"}, **ASK)
     assert answer == enola.EnolaAnswer(available=True, is_error=True, text=no)
+
+
+@pytest.mark.parametrize(
+    "is_error, text, settled",
+    [
+        (True, "enola: the snapshot is loading", False),
+        (True, 'No facts matching focus "nope".', True),
+        (False, TEXT, True),
+    ],
+)
+def test_an_error_of_enola_is_not_an_answer_but_its_no_is(
+    enola, mock_server, is_error, text, settled
+):
+    mock_server.force_response(
+        "POST", CALL, 200, {"available": True, "is_error": is_error, "text": text}
+    )
+    questions = enola.EnolaCheckoutClient(
+        CHECKOUT, agent_id="", deadline=time.monotonic() + 5, **ASK
+    )
+    questions.ask("explore", {"focus": "send_batch"})
+    assert questions.all_answered is settled
+
+
+def test_the_no_of_enola_starts_as_the_plugin_expects(answers, recorded):
+    enola = importlib.import_module("_enola")
+    assert recorded["explore:no_such_name_anywhere"]["text"].startswith(enola._NO_FACTS)
 
 
 @pytest.mark.parametrize(
@@ -79,8 +115,44 @@ def test_a_server_that_does_not_read_this_disk_is_not_asked(
     # Cognee Cloud cannot read the checkout. That is a state, not an event per call.
     monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
     assert enola.ask_enola(CHECKOUT, "explore", {"focus": "."}, **ASK) == enola.EnolaAnswer()
-    assert not enola.request_enola_refresh(CHECKOUT)
+    assert enola.request_enola_refresh(CHECKOUT) == enola.RefreshResult(False)
     assert mock_server.calls == [] and _unavailable(suite, temp_home) == []
+
+
+def test_can_ask_enola_follows_the_server_and_the_setting(enola, mock_server, monkeypatch):
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
+    assert not enola.can_ask_enola()
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", "off")
+    assert not enola.can_ask_enola()
+    monkeypatch.delenv("COGNEE_CODE_AUTOINDEX")
+    assert enola.can_ask_enola()
+
+
+def test_a_server_declared_to_share_its_files_is_asked(enola, monkeypatch):
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.setenv("COGNEE_BASE_URL", "https://cloud.example")
+    calls = []
+
+    def request(path, payload=None, **kwargs):
+        calls.append(path)
+        return {"available": True, "text": TEXT}
+
+    monkeypatch.setattr(common, "_json_http_request", request)
+    monkeypatch.setenv("COGNEE_CODE_SERVER_SHARES_FILES", "true")
+    assert enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK).available
+    monkeypatch.delenv("COGNEE_CODE_SERVER_SHARES_FILES")
+    assert not enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK).available
+    assert calls == [CALL]
+
+
+def test_the_checkout_is_the_root_of_the_repository_as_a_real_path(enola, tmp_path):
+    repo = tmp_path / "checkout"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    assert enola.find_checkout(str(sub), time.monotonic() + 5) == str(repo.resolve())
+    assert enola.find_checkout(str(tmp_path)) == ""
 
 
 def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
@@ -89,34 +161,65 @@ def test_a_late_answer_is_not_available_and_shows_one_line_per_session(
     monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
     common = importlib.import_module("_plugin_common")
 
+    calls = []
+
     def slow(path, payload=None, **kwargs):
+        calls.append(path)
         time.sleep(0.5)
         return {"available": True, "is_error": False, "text": TEXT}
 
     monkeypatch.setattr(common, "_json_http_request", slow)
     first = enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK)
     assert not first.available and first.text == ""
-    assert first.line == (
+    assert first.late_line == (
         "Cognee · the code index did not answer in 0.05 s; this search went through unchanged"
     )
     assert enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK) == (
         enola.EnolaAnswer()
     )
-    assert _unavailable(suite, temp_home) == [], "a late answer is server.late, logged once each"
+    assert len(calls) == 1
+    old = time.time() - 61
+    for marker in (temp_home / ".cognee-plugin" / "claude-code" / "markers").iterdir():
+        os.utime(marker, (old, old))
+    enola.ask_enola(CHECKOUT, "explore", {"focus": "send_batch"}, **ASK)
+    assert len(calls) == 2
+    assert _unavailable(suite, temp_home) == []
 
 
 def test_a_refresh_request_says_whether_the_server_took_it(enola, mock_server):
     mock_server.force_response("POST", REFRESH, 200, {"available": False, "reason": "not a folder"})
-    assert not enola.request_enola_refresh("/work/gone")
+    assert enola.request_enola_refresh("/work/gone") == enola.RefreshResult(False, "not a folder")
     mock_server.force_response("POST", REFRESH, 200, {"available": True})
-    assert enola.request_enola_refresh(CHECKOUT)
-    mock_server.assert_called("POST", REFRESH, checkout=CHECKOUT)
+    assert enola.request_enola_refresh(CHECKOUT).took
+    assert enola.request_enola_refresh(CHECKOUT) == enola.RefreshResult(False)
+    calls = [
+        call
+        for call in mock_server.calls
+        if call["path"] == REFRESH and call["json"]["checkout"] == CHECKOUT
+    ]
+    assert len(calls) == 1
 
 
-def test_the_receipt_dates_the_index(enola, recorded):
+def test_the_git_index_file_is_found_without_git_also_in_a_worktree(index_age, tmp_path):
+    # git is not started for it: on a slow machine each start takes part of the limit.
+    main = tmp_path / "app"
+    (main / ".git" / "worktrees" / "fix").mkdir(parents=True)
+    assert index_age._find_git_index_file(str(main)) == str(main / ".git" / "index")
+    # A worktree's .git is a file that names its folder in the main checkout.
+    worktree = tmp_path / "app-fix"
+    worktree.mkdir()
+    named = main / ".git" / "worktrees" / "fix"
+    (worktree / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+    assert index_age._find_git_index_file(str(worktree)) == str(named / "index")
+    (worktree / ".git").write_text("something else", encoding="utf-8")
+    with pytest.raises(OSError):
+        index_age._find_git_index_file(str(worktree))
+
+
+def test_the_receipt_dates_the_index(index_age, recorded):
     # 2026-12-11T13:47:05Z, to the second: what an answer of enola is as old as.
-    assert enola.parse_snapshot_time(recorded["snapshot_receipt"]["text"]) == 1796996825.0
-    assert enola.parse_snapshot_time("no receipt here") == 0
+    assert index_age.parse_snapshot_time(recorded["snapshot_receipt"]["text"]) == 1796996825.0
+    assert index_age.parse_snapshot_time("no receipt here") == 0
 
 
 def test_a_server_that_could_not_answer_is_left_alone_for_a_while(
@@ -126,7 +229,7 @@ def test_a_server_that_could_not_answer_is_left_alone_for_a_while(
     # that out; the next ones, for that checkout, are not sent or logged.
     for _ in range(3):
         assert enola.ask_enola(CHECKOUT, "explore", {"focus": "."}, **ASK) == enola.EnolaAnswer()
-    assert not enola.request_enola_refresh(CHECKOUT)
+    assert enola.request_enola_refresh(CHECKOUT) == enola.RefreshResult(False)
     assert len(mock_server.calls) == 1 and len(_unavailable(suite, temp_home)) == 1
 
     # Another checkout is asked, and so is this one once the pause is over.
@@ -146,26 +249,116 @@ def answers(suite, isolated_modules):
     return isolated_modules(suite, "_read_answers")
 
 
+def _explore_text(symbols, users=(), more=0):
+    blocks = [f"# Symbol: {symbols[0].rsplit('.', 1)[-1]}"]
+    for index, qualified in enumerate(symbols):
+        module, _ = qualified.rsplit(".", 1)
+        line = 24 if index == 0 else 30 + index
+        lines = [f"## {qualified}", f"- File: {module}.py", f"- Line: {line}", "- Kind: function"]
+        if index == 0:
+            lines += ["", "### Referenced By", ""]
+            lines += [f"- {user} (calls)" for user in users]
+            if more:
+                lines.append(f"- ... and {more} more")
+        if index < len(symbols) - 1:
+            lines += ["", "---"]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + "\n"
+
+
+def test_a_name_with_200_users_is_answered_with_its_total(answers, tmp_path):
+    enola = importlib.import_module("_enola")
+    users = [f"app/m{index}.caller" for index in range(20)]
+
+    def ask(tool, arguments):
+        if tool == "explore":
+            text = _explore_text(["app/queue.send_batch"], users=users, more=180)
+        else:
+            assert tool == "locate" and arguments == {"names": users}
+            text = json.dumps(
+                {
+                    "names": [
+                        {
+                            "name": user,
+                            "match": "one",
+                            "symbols": [{"file": "app/m1.py", "line": 3}],
+                        }
+                        for user in users
+                    ]
+                }
+            )
+        return enola.EnolaAnswer(True, False, text)
+
+    reason, summary = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
+    assert "It is used in 200 places." in reason
+    assert "- … and 180 more" in reason
+    assert [line for line in reason.splitlines() if line.startswith("- app/m1.py:3 ")] == [
+        f"- app/m1.py:3 {user}" for user in users
+    ]
+    assert summary == (
+        "Cognee · answered grep send_batch from the code index: "
+        "defined in queue.py:24, used in 200 places"
+    )
+
+
+def test_a_name_without_uses_is_answered_without_a_count(answers, tmp_path):
+    enola = importlib.import_module("_enola")
+
+    def ask(tool, arguments):
+        assert tool == "explore"
+        return enola.EnolaAnswer(True, False, _explore_text(["app/queue.make_batch"]))
+
+    reason, summary = answers.answer_name_search(ask, "make_batch", "grep", str(tmp_path))
+    assert "The code index knows no use of it." in reason
+    assert summary == (
+        "Cognee · answered grep make_batch from the code index: "
+        "defined in queue.py:24, no known uses"
+    )
+
+
 def test_a_use_without_a_place_is_not_counted_as_a_file(answers, recorded, tmp_path):
-    # When locate does not answer, a symbol's name still looks like a path
+    # When locate cannot place a symbol, its name still looks like a path
     # (app/queue.UploadQueue.drain). It is not a file, and the number of files is not given.
     enola = importlib.import_module("_enola")
 
     def ask(tool, arguments):
         if tool == "locate":
-            return enola.EnolaAnswer()
+            locations = json.loads(recorded["locate:referencers_of_send_batch"]["text"])
+            for index, entry in enumerate(locations["names"]):
+                if entry["name"] == "app/cli.main":
+                    locations["names"][index] = {"name": "app/cli.main", "match": "none"}
+                    break
+            return enola.EnolaAnswer(True, False, json.dumps(locations))
         found = recorded["explore:send_batch"]
         return enola.EnolaAnswer(True, found["is_error"], found["text"])
 
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_queue.py").write_text("", encoding="utf-8")
-    answer = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
-    assert answer.line == (
-        "Cognee · answered grep send_batch from the code index: defined in queue.py:24, 5 uses"
+    reason, summary = answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path))
+    assert summary == (
+        "Cognee · answered grep send_batch from the code index: "
+        "defined in queue.py:24, used in 5 places"
     )
-    assert "It is used in 5 places. Each line" in answer.reason
-    assert "- (place not known) app/cli.main" in answer.reason
-    assert "- tests/test_queue.py\n" in answer.reason, "this one is a file of the checkout"
+    assert "It is used in 5 places. Each line" in reason
+    assert "- (place not known) app/cli.main" in reason
+    assert "- tests/test_queue.py\n" in reason, "this one is a file of the checkout"
+
+
+@pytest.mark.parametrize(
+    "available, is_error, text", [(False, False, ""), (True, True, "enola: boom")]
+)
+def test_a_search_is_not_answered_when_locate_does_not_answer(
+    answers, recorded, tmp_path, available, is_error, text
+):
+    enola = importlib.import_module("_enola")
+
+    def ask(tool, arguments):
+        if tool == "locate":
+            return enola.EnolaAnswer(available, is_error, text)
+        found = recorded["explore:send_batch"]
+        return enola.EnolaAnswer(True, found["is_error"], found["text"])
+
+    assert answers.answer_name_search(ask, "send_batch", "grep", str(tmp_path)) is None
 
 
 @pytest.fixture(scope="module")
@@ -189,6 +382,33 @@ def test_a_name_defined_once_gives_its_definition_and_who_uses_it(answers, recor
             "tests/test_queue.py",
         ),
     )
+
+
+def test_a_name_with_more_users_than_enola_lists_has_the_count_of_the_rest(answers):
+    symbols = ["app/queue.send_batch"]
+    users = [f"app/m{index}.caller" for index in range(20)]
+    [found] = answers.parse_definitions(_explore_text(symbols, users, 180), "send_batch")
+    assert found.used_by == tuple(users)
+    assert found.more_users == 180
+    [found] = answers.parse_definitions(_explore_text(symbols, users), "send_batch")
+    assert found.more_users == 0
+
+
+def test_a_name_enola_may_have_cut_off_is_not_answered(answers, tmp_path):
+    enola = importlib.import_module("_enola")
+    symbols = ["app/queue.run", *(f"app/queue.run_helper_{index}" for index in range(9))]
+    calls = []
+
+    def ask(tool, arguments):
+        calls.append(tool)
+        return enola.EnolaAnswer(True, False, _explore_text(symbols))
+
+    assert answers.answer_name_search(ask, "run", "grep", str(tmp_path)) is None
+    assert calls == ["explore"]
+
+    symbols.pop()
+    reason, _ = answers.answer_name_search(ask, "run", "grep", str(tmp_path))
+    assert "`run` is defined in" in reason
 
 
 def test_a_name_defined_twice_is_two_definitions(answers, recorded):
@@ -229,14 +449,53 @@ def test_a_file_gives_its_symbols_with_their_lines(answers, recorded):
     ]
     large = answers.parse_file_symbols(recorded["explore:app/uploader.py"]["text"])
     assert len(large) == 380
+    assert [s.line for s in large] == sorted(s.line for s in large)
     assert sum(s.kind == "class" for s in large) == 40
     assert large[-1] == answers.Symbol("app/uploader.step_259", "function", 2478)
+
+
+def test_a_map_that_does_not_fit_says_what_it_leaves_out(answers, recorded):
+    enola = importlib.import_module("_enola")
+
+    def ask(tool, arguments):
+        text = recorded[f"{tool}:{arguments['focus']}"]["text"]
+        return enola.EnolaAnswer(True, False, text)
+
+    reason, _ = answers.answer_file_map(ask, "app/uploader.py", 46 * 1024)
+    assert len(reason) < 7000
+    assert "Their methods are not listed" in reason
+    assert "- … and 47 more symbols after line 2102" in reason
+    assert not any(" method " in line for line in reason.splitlines() if line.startswith("- "))
+
+    reason, _ = answers.answer_file_map(ask, "app/queue.py", 46 * 1024)
+    assert "with their methods" in reason
+    assert "- 12 method UploadQueue.__init__" in reason
+    assert "more symbols" not in reason
 
 
 def test_the_overview_gives_the_modules_and_the_number_of_files(answers, recorded):
     # Not enola's "key symbols": it lists the first thirty by name, whatever they are.
     overview = answers.parse_overview(recorded["explore:."]["text"])
     assert overview == answers.Overview(modules=("app",), files=9)
+
+
+def test_the_overview_of_a_large_repository_is_cut(answers):
+    enola = importlib.import_module("_enola")
+    text = (
+        "## Summary\n\n- Files: 9000\n\n## Modules (2000)\n\n"
+        + "\n".join(f"- package/module_{index}" for index in range(2000))
+        + "\n\n## Key Symbols (showing up to 30)\n"
+    )
+    reason, summary = answers.answer_overview(
+        lambda tool, arguments: enola.EnolaAnswer(True, False, text),
+        "/no/such/checkout",
+        "ls -R",
+    )
+    assert len(reason) < answers.MAX_ANSWER_CHARS + 1000
+    assert "Modules (2000):\n- package/module_0\n" in reason
+    omitted = re.search(r"^- … and (\d+) more modules$", reason, re.MULTILINE)
+    assert omitted and int(omitted.group(1)) + reason.count("- package/module_") == 2000
+    assert summary.endswith("2000 modules")
 
 
 def test_one_malformed_entry_does_not_cost_the_others(answers):

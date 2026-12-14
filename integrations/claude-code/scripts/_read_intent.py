@@ -3,8 +3,8 @@
 ``classify_read_intent`` turns a ``Read``, ``Grep``, ``Glob`` or ``Bash`` call into one
 intent: a file read, a search, a layout listing or a history lookup. It returns
 ``None`` for every call it is not sure about, and such a call goes through untouched.
-So a Bash line is a read only when the whole line is one read: one command, at most
-piped into ``head`` or ``tail``, and written with the flags listed here.
+Only single commands with the flags listed here are classified. Pipes, redirects,
+a leading ``cd`` and variable prefixes pass through.
 
 Standard library only, and it never opens a file: ``resolve_path`` follows symbolic
 links, and that is all it asks the file system.
@@ -17,7 +17,7 @@ import re
 import shlex
 from typing import NamedTuple
 
-from _capture_policy import is_sensitive_path
+from _capture_policy import _sensitive_path
 
 
 class FileRead(NamedTuple):
@@ -32,7 +32,7 @@ class FileRead(NamedTuple):
     whole: bool = False
 
 
-class Search(NamedTuple):
+class TextSearch(NamedTuple):
     """A text search.
 
     ``path`` is the one file or folder searched, ``""`` when there are several.
@@ -49,7 +49,7 @@ class Search(NamedTuple):
     program: str = ""
 
 
-class Layout(NamedTuple):
+class FullListing(NamedTuple):
     """A listing of every file under ``path``, with no name filter and no depth limit.
 
     ``program`` is how the call is named to the user: ``ls -R``, ``find``, ``tree``.
@@ -67,13 +67,10 @@ class GitHistory(NamedTuple):
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_ENV_PREFIX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _OPERATOR = re.compile(r"[();<>|&]+\Z")
 _COUNT = re.compile(r"\d+\Z")
 #: ``sed -n`` scripts that print a range: ``12p``, ``12,40p``, ``12,$p``.
 _SED_PRINT = re.compile(r"(\d+)(?:,(\d+|\$))?p\Z")
-#: Errors sent to nowhere change nothing about what the command reads.
-_ERRORS_DROPPED = re.compile(r"(?<=\s)2>\s?/dev/null(?=\s|\Z)")
 #: Not text, so there are no lines to record or to refuse.
 _NOT_TEXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".ipynb")
 _EXPANDED = set("*?[]{}$")
@@ -83,40 +80,39 @@ _HEAD_DEFAULT = 10
 # things (``-r`` is "recursive" in grep and "replace" in rg). A flag that is in neither
 # table, such as -c, -l, -v or -A, changes what the search returns or is not known
 # here, and the call is not classified.
-PLAIN = "plain"  # leaves the question unchanged
-VALUE = "value"  # takes a value, which only cuts or colours the output
-OPTIONAL = "optional"  # may carry a value after "=", never as the next word
-NARROWING = "narrowing"  # takes a value that narrows the search to some files
-ANY_CASE = "any case"  # matches without the case of the pattern
-PATTERN = "pattern"  # takes the pattern as its value
-RECURSIVE = "recursive"  # searches the folders it is given
+FLAG_PLAIN = "plain"  # leaves the question unchanged
+FLAG_VALUE = "value"  # takes a value, which only cuts or colours the output
+FLAG_NARROWING = "narrowing"  # takes a value that narrows the search to some files
+FLAG_ANY_CASE = "any case"  # matches without the case of the pattern
+FLAG_PATTERN = "pattern"  # takes the pattern as its value
+FLAG_RECURSIVE = "recursive"  # searches the folders it is given
 
 GREP_FLAGS = {
-    **dict.fromkeys(("n", "H", "h", "I", "s", "E", "F", "P", "w"), PLAIN),
-    **dict.fromkeys(("--line-number", "--with-filename", "--no-filename"), PLAIN),
-    **dict.fromkeys(("--no-messages", "--word-regexp", "--fixed-strings"), PLAIN),
-    **dict.fromkeys(("--extended-regexp", "--perl-regexp"), PLAIN),
-    **dict.fromkeys(("r", "R", "--recursive"), RECURSIVE),
-    **dict.fromkeys(("i", "--ignore-case"), ANY_CASE),
-    **dict.fromkeys(("e", "--regexp"), PATTERN),
-    **dict.fromkeys(("m", "--max-count"), VALUE),
-    **dict.fromkeys(("--color", "--colour"), OPTIONAL),
-    **dict.fromkeys(("--include", "--exclude", "--exclude-dir"), NARROWING),
+    **dict.fromkeys(("n", "H", "h", "I", "s", "E", "F", "P", "w"), FLAG_PLAIN),
+    **dict.fromkeys(("--line-number", "--with-filename", "--no-filename"), FLAG_PLAIN),
+    **dict.fromkeys(("--no-messages", "--word-regexp", "--fixed-strings"), FLAG_PLAIN),
+    **dict.fromkeys(("--extended-regexp", "--perl-regexp"), FLAG_PLAIN),
+    **dict.fromkeys(("r", "R", "--recursive"), FLAG_RECURSIVE),
+    **dict.fromkeys(("i", "--ignore-case"), FLAG_ANY_CASE),
+    **dict.fromkeys(("e", "--regexp"), FLAG_PATTERN),
+    **dict.fromkeys(("m", "--max-count"), FLAG_VALUE),
+    **dict.fromkeys(("--color", "--colour"), FLAG_PLAIN),
+    **dict.fromkeys(("--include", "--exclude", "--exclude-dir"), FLAG_NARROWING),
 }
 RG_FLAGS = {
-    **dict.fromkeys(("n", "N", "H", "I", "s", "F", "P", "w"), PLAIN),
-    **dict.fromkeys(("--line-number", "--with-filename", "--no-filename"), PLAIN),
-    **dict.fromkeys(("--no-heading", "--heading", "--hidden", "--no-messages"), PLAIN),
-    **dict.fromkeys(("--word-regexp", "--fixed-strings", "--no-ignore"), PLAIN),
-    **dict.fromkeys(("--case-sensitive",), PLAIN),
-    **dict.fromkeys(("i", "S", "--ignore-case", "--smart-case"), ANY_CASE),
-    **dict.fromkeys(("e", "--regexp"), PATTERN),
-    **dict.fromkeys(("m", "--max-count", "--max-columns", "--color", "--colour"), VALUE),
-    **dict.fromkeys(("g", "t", "T", "--glob", "--iglob", "--type", "--type-not"), NARROWING),
-    **dict.fromkeys(("--max-depth",), NARROWING),
+    **dict.fromkeys(("n", "N", "H", "I", "s", "F", "P", "w"), FLAG_PLAIN),
+    **dict.fromkeys(("--line-number", "--with-filename", "--no-filename"), FLAG_PLAIN),
+    **dict.fromkeys(("--no-heading", "--heading", "--hidden", "--no-messages"), FLAG_PLAIN),
+    **dict.fromkeys(("--word-regexp", "--fixed-strings", "--no-ignore"), FLAG_PLAIN),
+    **dict.fromkeys(("--case-sensitive",), FLAG_PLAIN),
+    **dict.fromkeys(("i", "S", "--ignore-case", "--smart-case"), FLAG_ANY_CASE),
+    **dict.fromkeys(("e", "--regexp"), FLAG_PATTERN),
+    **dict.fromkeys(("m", "--max-count", "--max-columns", "--color", "--colour"), FLAG_VALUE),
+    **dict.fromkeys(("g", "t", "T", "--glob", "--iglob", "--type", "--type-not"), FLAG_NARROWING),
+    **dict.fromkeys(("--max-depth",), FLAG_NARROWING),
 }
 SEARCH_FLAGS = {"grep": GREP_FLAGS, "egrep": GREP_FLAGS, "fgrep": GREP_FLAGS, "rg": RG_FLAGS}
-_TAKES_VALUE = (VALUE, NARROWING, PATTERN)
+_TAKES_VALUE = (FLAG_VALUE, FLAG_NARROWING, FLAG_PATTERN)
 
 
 def resolve_path(path: str, cwd: str) -> str:
@@ -130,7 +126,7 @@ def _is_plain_path(word: str) -> bool:
 
 
 def _is_readable_text(path: str) -> bool:
-    return not path.lower().endswith(_NOT_TEXT) and not is_sensitive_path(path)
+    return not path.lower().endswith(_NOT_TEXT) and not _sensitive_path(path)
 
 
 def _build_file_read(path: str, cwd: str, first: int = 0, last: int = 0, whole: bool = False):
@@ -141,7 +137,7 @@ def _build_file_read(path: str, cwd: str, first: int = 0, last: int = 0, whole: 
 
 
 def _build_search(pattern: str, paths: list, cwd: str, *, any_case: bool, narrowed: bool):
-    if not pattern or any(is_sensitive_path(path) for path in paths):
+    if not pattern or any(_sensitive_path(path) for path in paths):
         return None
     here = resolve_path(".", cwd)
     if not paths:
@@ -152,7 +148,7 @@ def _build_search(pattern: str, paths: list, cwd: str, *, any_case: bool, narrow
         path = ""
     whole_tree = not narrowed and path == here
     name = pattern if _IDENTIFIER.match(pattern) and not any_case else ""
-    return Search(pattern, path, name, whole_tree)
+    return TextSearch(pattern, path, name, whole_tree)
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +194,7 @@ def _classify_grep_tool_call(tool_input: dict, cwd: str):
 def _classify_glob_tool_call(tool_input: dict, cwd: str):
     if str(tool_input.get("pattern") or "") not in ("**", "**/*"):
         return None  # a pattern with a name in it looks for files, it does not list them all
-    return Layout(resolve_path(str(tool_input.get("path") or "."), cwd), "Glob")
+    return FullListing(resolve_path(str(tool_input.get("path") or "."), cwd), "Glob")
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +206,7 @@ def _split_command(command: str):
     """The words of ``command`` and the operators between them, or None."""
     if "`" in command or "$(" in command or "\n" in command.strip():
         return None
-    lexer = shlex.shlex(_ERRORS_DROPPED.sub("", command), posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
@@ -219,7 +215,7 @@ def _split_command(command: str):
         return None
 
 
-def _read_line_option(word: str, following: str):
+def _parse_line_count_option(word: str, following: str):
     """One ``head``/``tail`` word as ``(value, words used)``.
 
     ``-n 40``, ``-n40``, ``--lines=40`` and ``-40`` all give ``"40"``. The value is None
@@ -247,7 +243,7 @@ def _split_line_count_options(words: list):
     """
     count, rest, index = _HEAD_DEFAULT, [], 0
     while index < len(words):
-        value, used = _read_line_option(words[index], "".join(words[index + 1 : index + 2]))
+        value, used = _parse_line_count_option(words[index], "".join(words[index + 1 : index + 2]))
         if not used:
             rest.append(words[index])
         elif value is None:
@@ -344,16 +340,18 @@ def _classify_search_command(program: str, words: list, cwd: str):
     meanings = [table.get(name) for name, _ in flags]
     if None in meanings:
         return None  # a flag that changes what the search returns, or one not known here
-    patterns = [value for name, value in flags if table[name] == PATTERN]
+    patterns = [value for name, value in flags if table[name] == FLAG_PATTERN]
     if not patterns and paths:
         patterns = [paths.pop(0)]
     if len(patterns) != 1:
         return None  # no pattern, or several: several patterns are several questions
-    recursive = program == "rg" or RECURSIVE in meanings
+    recursive = program == "rg" or FLAG_RECURSIVE in meanings
     if not recursive and not paths:
         return None  # grep without a file reads its input, which is not a file here
-    narrowed = not recursive or NARROWING in meanings or not all(map(_is_plain_path, paths))
-    return _build_search(patterns[0], paths, cwd, any_case=ANY_CASE in meanings, narrowed=narrowed)
+    narrowed = not recursive or FLAG_NARROWING in meanings or not all(map(_is_plain_path, paths))
+    return _build_search(
+        patterns[0], paths, cwd, any_case=FLAG_ANY_CASE in meanings, narrowed=narrowed
+    )
 
 
 def _classify_ls_command(words: list, cwd: str):
@@ -373,8 +371,8 @@ def _classify_tree_command(words: list, cwd: str):
         index += 1
         if word == "-I":
             index += 1
-        elif word in ("-L", "-P", "--prune", "-o") or word.startswith("--"):
-            return None  # a depth limit or a name filter: not a listing of every file
+        elif word.startswith("--") or (word.startswith("-") and set(word[1:]) & set("dLPo")):
+            return None  # a filter or a write cannot be replaced with a listing of every file
         elif not word.startswith("-"):
             paths.append(word)
     return _build_layout(paths, cwd) if len(paths) <= 1 else None
@@ -387,7 +385,9 @@ def _classify_find_command(words: list, cwd: str):
         index += 1
     while index < len(words):
         word = words[index]
-        if word in ("-type", "-mindepth") and index + 1 < len(words):
+        if word == "-type" and words[index + 1 : index + 2] == ["f"]:
+            index += 2
+        elif word == "-mindepth" and index + 1 < len(words):
             index += 2
         elif word in ("-not", "!") and words[index + 1 : index + 2] == ["-path"]:
             index += 3
@@ -402,22 +402,28 @@ def _classify_find_command(words: list, cwd: str):
 
 def _build_layout(paths: list, cwd: str):
     path = paths[0] if paths else "."
-    return Layout(resolve_path(path, cwd)) if _is_plain_path(path) else None
+    return FullListing(resolve_path(path, cwd)) if _is_plain_path(path) else None
 
 
 def _classify_git_command(words: list, cwd: str):
     if not words or words[0] not in ("log", "blame"):
         return None
     kind, rest = words[0], words[1:]
+    if any(word.startswith("--output") for word in rest):
+        return None  # the command writes a file
     if "--" in rest:
         named = rest[rest.index("--") + 1 :]
     elif kind == "blame":
-        named = [word for word in rest if not word.startswith("-")][-1:]
+        named = [
+            word
+            for position, word in enumerate(rest)
+            if not word.startswith("-") and rest[position - 1 : position] != ["-L"]
+        ][-1:]
     else:
         named = []  # without ``--`` a word after ``git log`` can be a branch
     if len(named) > 1 or (kind == "blame" and not named):
         return None
-    if named and (not _is_plain_path(named[0]) or is_sensitive_path(named[0])):
+    if named and (not _is_plain_path(named[0]) or _sensitive_path(named[0])):
         return None
     return GitHistory(kind, resolve_path(named[0], cwd) if named else "")
 
@@ -434,63 +440,20 @@ _COMMANDS = {
 }
 
 
-def _narrow_intent_by_pipes(intent, pipes: list):
-    """``intent`` after ``| head`` or ``| tail``: the same question, with fewer lines."""
-    for program, words in pipes:
-        count, files = _split_line_count_options(words)
-        if program not in ("head", "tail") or count is None or files:
-            return None
-    if not pipes or not isinstance(intent, FileRead):
-        return intent
-    program, words = pipes[0]
-    count = _split_line_count_options(words)[0]
-    if len(pipes) > 1 or program == "tail" or not count or not intent.first:
-        return FileRead(intent.path)  # which lines are left is not known here
-    end = intent.first + count - 1
-    return FileRead(intent.path, intent.first, min(end, intent.last) if intent.last else end)
-
-
-def _split_pipeline_stages(words: list):
-    """The commands of a pipeline, each as its words; None when the line is more than
-    one pipeline: a second command, a redirection or a subshell."""
-    stages, stage = [], []
-    for word in words:
-        if word == "|":
-            stages.append(stage)
-            stage = []
-        elif _OPERATOR.match(word):
-            return None
-        else:
-            stage.append(word)
-    stages.append(stage)
-    while stages[0] and _ENV_PREFIX.match(stages[0][0]):
-        stages[0].pop(0)  # VAR=value before the command
-    return stages if all(stages) else None
-
-
 def _classify_bash_command(tool_input: dict, cwd: str):
     words = _split_command(str(tool_input.get("command") or ""))
-    if not words:
+    if not words or any(_OPERATOR.match(word) for word in words):
         return None
-    if len(words) > 3 and words[0] == "cd" and words[2] == "&&":
-        if not _is_plain_path(words[1]) or _OPERATOR.match(words[1]):
-            return None
-        cwd, words = resolve_path(words[1], cwd), words[3:]
-    stages = _split_pipeline_stages(words)
-    if not stages:
-        return None
-    program, arguments = stages[0][0], stages[0][1:]
+    program, arguments = words[0], words[1:]
     if program in SEARCH_FLAGS:
         intent = _classify_search_command(program, arguments, cwd)
     elif program in _COMMANDS:
         intent = _COMMANDS[program](arguments, cwd)
     else:
         return None
-    if isinstance(intent, (Search, Layout)):
+    if isinstance(intent, (TextSearch, FullListing)):
         intent = intent._replace(program="ls -R" if program == "ls" else program)
-    if intent is None:
-        return None
-    return _narrow_intent_by_pipes(intent, [(stage[0], stage[1:]) for stage in stages[1:]])
+    return intent
 
 
 _TOOLS = {
