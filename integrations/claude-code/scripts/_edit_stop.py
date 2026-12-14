@@ -124,7 +124,7 @@ def _ask_verdict_before_edit(call, root: str, kept: dict, after_text: str):
     state = _enola.index_state(root, [call.path], _server_wait.seconds_left(deadline))
     if verdicts.find_side_index_holds(state, call.path, kept["before_hash"], None) != "old":
         return None, ""
-    questions = _enola.EnolaQuestions(
+    questions = _enola.EnolaCheckoutClient(
         root,
         session_id=call.session_id,
         prompt_id=call.prompt_id,
@@ -141,10 +141,10 @@ def _build_refusal(call, root: str, verdict: Verdict):
     """The refusal of one edit: what Claude is told to do, and the user's line."""
     import _messages
     import _turn_lines
-    from _read_answers import shorten_qualified_name
-    from _read_gate import Refusal
+    from _read_answers import _get_unqualified_name
+    from _read_decision import Denial
 
-    names = [shorten_qualified_name(name) for name in verdict.symbols]
+    names = [_get_unqualified_name(name) for name in verdict.symbols]
     what = " and ".join(names) if len(names) <= 2 else "{} symbols".format(len(names))
     are = "is" if len(names) == 1 else "are"
     files = len(verdict.users)
@@ -173,7 +173,7 @@ def _build_refusal(call, root: str, verdict: Verdict):
     shown = _turn_lines.admit_chat_line(
         call.session_id, call.prompt_id, "edit_stopped", line, agent_id=call.agent_id
     )
-    return Refusal(reason, shown)
+    return Denial(reason, shown)
 
 
 def _find_edit_that_may_be_stopped(payload: dict, kept):

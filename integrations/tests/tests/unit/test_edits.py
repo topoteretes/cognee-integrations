@@ -1124,17 +1124,44 @@ def test_a_verdict_that_could_not_be_made_before_the_edit_is_asked_again_after_i
     assert [each["verdict"] for each in session.edits(temp_home)] == ["trivial"]
 
 
-def test_the_sessions_late_line_is_shown_by_the_hook_before_an_edit(session, temp_home):
-    # With no time for enola, the first question of the session is late, and the one
-    # line that says so is not lost because it happened before an edit.
+def test_the_sessions_late_line_is_shown_by_the_hook_before_an_edit(
+    session, claude, isolated_modules, mock_server, monkeypatch
+):
+    # The index holds the file, and then enola answers the first question of the
+    # session later than the limit. The one line that says so is not lost because it
+    # happened before an edit. (A request with almost no time left is not sent at
+    # all, so the limit has room for the first one.)
+    import time as clock
+
     session.serve("one_symbol")
-    session.env["COGNEE_HOOK_SERVER_WAIT"] = "0.001"
-    session.calls += 1
-    tool_input = {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG}
-    before = session._hook("PreToolUse", "Edit", tool_input, PROMPT)
-    assert before["systemMessage"].startswith("Cognee · the code index did not answer in")
-    assert before["systemMessage"].endswith("this edit was not checked")
-    assert "hookSpecificOutput" not in before, "the edit is not stopped"
+    stop = isolated_modules(claude, "_edit_stop")
+    edits = importlib.import_module("_edits")
+    common = importlib.import_module("_plugin_common")
+    for name, value in {**CODING, "COGNEE_HOOK_SERVER_WAIT": "0.5"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    send = common._json_http_request
+
+    def answer_questions_late(path, payload=None, **kwargs):
+        if path.endswith("/call"):
+            clock.sleep(1.5)
+        return send(path, payload, **kwargs)
+
+    monkeypatch.setattr(common, "_json_http_request", answer_questions_late)
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(session.cwd),
+        "tool_name": "Edit",
+        "tool_use_id": "toolu_late",
+        "tool_input": {"file_path": str(session.queue), "old_string": INFO, "new_string": DEBUG},
+    }
+    decision = stop.decide_whether_to_stop_edit(payload, edits.save_file_before_edit(payload))
+    assert decision.refusal is None, "the edit is not stopped"
+    assert decision.line == (
+        "Cognee · the code index did not answer in 0.5 s; this edit was not checked"
+    )
 
 
 def test_a_comparison_is_not_asked_and_not_forgotten_with_too_little_time_left(

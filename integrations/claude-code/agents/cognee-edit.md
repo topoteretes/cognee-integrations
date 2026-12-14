@@ -12,10 +12,10 @@ You make one change to code that other files use. Claude gives you a to-do item,
 
 ## What to do
 
-1. Read the file to change, and in each file that uses the code, the lines that use it. Ask the code index who else uses it: `cognee-enola impact_analysis '{"target": "<symbol>", "max_depth": 1}'`. Claude's list may be incomplete.
+1. Read the file to change, and in each file that uses the code, the lines that use it. Ask the code index who else uses it: `~/.cognee-plugin/claude-code/bin/cognee-enola impact_analysis '{"target": "<symbol>", "max_depth": 1}'`. Claude's list may be incomplete.
 2. Decide the whole change before you edit: the code itself, and each user that has to follow it. Change what a function takes or gives only when the item asks for it.
 3. Make the change, in the file and in the users that need it. Nothing else: do not tidy, rename or reformat what the item does not ask for.
-4. Test it: run the project's tests that reach the change, and for what they do not cover, write a check script under `.cognee/adhoc/` and run it with `cognee-adhoc <script>`.
+4. Test it: run the project's tests that reach the change, and for what they do not cover, write a check script under `.cognee/adhoc/` and run it with `~/.cognee-plugin/claude-code/bin/cognee-adhoc <script>`.
 
 ## How you work
 
