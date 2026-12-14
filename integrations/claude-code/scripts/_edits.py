@@ -197,9 +197,9 @@ def _find_counted_edit_path(payload: dict) -> str:
 def _read_text_to_keep(path: str, content: bytes):
     """The file's text when it may be kept for a diff, else None: not for a path the
     plugin treats as sensitive, nor a large file, nor one that is not text."""
-    from _capture_policy import is_sensitive_path
+    from _capture_policy import _sensitive_path
 
-    if len(content) > _MAX_KEPT_BYTES or is_sensitive_path(path):
+    if len(content) > _MAX_KEPT_BYTES or _sensitive_path(path):
         return None
     try:
         return content.decode("utf-8")
@@ -281,7 +281,7 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
     side = verdicts.find_side_index_holds(state, call.path, kept["before_hash"], after_hash)
     if not side:
         return Classified(verdicts.explain_missing_side(state), diff)
-    questions = _enola.EnolaQuestions(
+    questions = _enola.EnolaCheckoutClient(
         root,
         session_id=call.session_id,
         prompt_id=call.prompt_id,
@@ -343,9 +343,9 @@ def _admit_small_edit_line(call: EditCall, rel_path: str, symbols) -> str:
     """The line of a small edit as the turn shows it now, or "" when it only counts it."""
     import _messages
     import _turn_lines
-    from _read_answers import shorten_qualified_name
+    from _read_answers import _get_unqualified_name
 
-    names = [shorten_qualified_name(name) for name in symbols]
+    names = [_get_unqualified_name(name) for name in symbols]
     what = " or ".join(names) if len(names) <= 2 else "its {} changed symbols".format(len(names))
     small = "small edit to " + os.path.basename(rel_path)
     line = _messages.line("{}: nothing outside it uses {}".format(small, what))
@@ -384,7 +384,7 @@ def request_new_index(root: str) -> None:
     try:
         import _enola
 
-        _enola.request_enola_refresh(root)
+        _enola.request_enola_refresh(root, after_change=True)
     except Exception as exc:
         log_edit_failure("refresh", exc)
 
@@ -424,9 +424,9 @@ def track_edit(payload: dict) -> str:
 
 def _build_diff_from_git(root: str, rel_path: str, seconds: float) -> str:
     """Everything that differs in the file from the last commit, as a unified diff."""
-    import _enola
+    import _index_age
 
-    diff = _enola.run_git(root, seconds, "diff", "HEAD", "--", rel_path)
+    diff = _index_age.run_git_or_raise(root, seconds, "diff", "HEAD", "--", rel_path)
     if diff.strip():
         return diff
     content = read_file_bytes(os.path.join(root, rel_path))  # a file git does not track yet
@@ -451,7 +451,7 @@ def classify_file_against_git_diff(call: EditCall, root: str, deadline: float | 
         diff = ""
     if not diff:
         return Verdict(UNKNOWN, "no_diff")
-    questions = _enola.EnolaQuestions(
+    questions = _enola.EnolaCheckoutClient(
         root,
         session_id=call.session_id,
         prompt_id=call.prompt_id,
@@ -499,7 +499,7 @@ def classify_from_diff(
         end = time.monotonic() + (FROM_DIFF_SECONDS if seconds is None else max(seconds, 0.0))
         root = _enola.find_checkout(checkout)
         left = _server_wait.seconds_left(end)
-        held = _find_files_index_holds(root, files, left) if files and left > 0 else []
+        held = _find_files_index_holds(root, files, left) if root and files and left > 0 else []
         found = {}
         for path in held:
             if _server_wait.seconds_left(end) <= 0:

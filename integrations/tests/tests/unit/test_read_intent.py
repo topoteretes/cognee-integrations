@@ -27,8 +27,6 @@ def _bash(intent, command: str, cwd: str):
 FILE_READS = {
     "cat queue.py": (1, 0, True),
     "cat -n queue.py": (1, 0, True),
-    "cat ./queue.py | head -50": (1, 50, False),
-    "FORCE_COLOR=0 cat queue.py": (1, 0, True),
     "head queue.py": (1, 10, False),
     "head -40 queue.py": (1, 40, False),
     "head -n 40 queue.py": (1, 40, False),
@@ -39,11 +37,6 @@ FILE_READS = {
     "sed -n '10,20p' queue.py": (10, 20, False),
     "sed -n 12p queue.py": (12, 12, False),
     "sed -n '100,$p' queue.py": (100, 0, False),
-    "sed -n '10,200p' queue.py | head -20": (10, 29, False),
-    "sed -n '10,20p' queue.py | head -50": (10, 20, False),
-    "cat queue.py | tail -5": (0, 0, False),
-    "cat queue.py | head -5 | tail -2": (0, 0, False),
-    "cat queue.py 2>/dev/null": (1, 0, True),
 }
 
 
@@ -58,7 +51,6 @@ def test_a_bash_line_that_reads_one_file_is_a_file_read(intent, cwd, command):
 SEARCHES = {
     "grep -rn send_batch .": ("send_batch", ".", "send_batch", True),
     "grep -rn send_batch": ("send_batch", ".", "send_batch", True),
-    "grep -rnw send_batch . 2>/dev/null | head -20": ("send_batch", ".", "send_batch", True),
     "rg send_batch": ("send_batch", ".", "send_batch", True),
     "rg -n -m5 send_batch": ("send_batch", ".", "send_batch", True),
     "rg -e send_batch": ("send_batch", ".", "send_batch", True),
@@ -93,7 +85,9 @@ def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
     where = "" if path is None else os.path.normpath(os.path.join(cwd, path))
     # The search also carries its program, for the line the user sees.
     program = command.split()[0]
-    assert _bash(intent, command, cwd) == intent.Search(pattern, where, name, whole_tree, program)
+    assert _bash(intent, command, cwd) == intent.TextSearch(
+        pattern, where, name, whole_tree, program
+    )
 
 
 @pytest.mark.parametrize(
@@ -106,12 +100,11 @@ def test_a_bash_line_that_searches_is_a_search(intent, cwd, command):
         ("find . -mindepth 1 -type f", "."),
         ("find .", "."),
         ("find . -type f", "."),
-        ("find . -type f -not -path './.git/*' | head -100", "."),
     ],
 )
 def test_a_bash_line_that_lists_every_file_is_a_layout(intent, cwd, command, path):
     program = "ls -R" if command.startswith("ls") else command.split()[0]
-    expected = intent.Layout(os.path.normpath(os.path.join(cwd, path)), program)
+    expected = intent.FullListing(os.path.normpath(os.path.join(cwd, path)), program)
     assert _bash(intent, command, cwd) == expected
 
 
@@ -119,20 +112,27 @@ def test_git_log_and_blame_are_history(intent, cwd):
     queue = os.path.join(cwd, "queue.py")
     assert _bash(intent, "git log --oneline -5 -- queue.py", cwd) == intent.GitHistory("log", queue)
     assert _bash(intent, "git blame -L 10,20 queue.py", cwd) == intent.GitHistory("blame", queue)
+    assert _bash(intent, "git blame queue.py -L 10,20", cwd) == intent.GitHistory("blame", queue)
+    assert _bash(intent, "git blame -L10,20 queue.py", cwd) == intent.GitHistory("blame", queue)
     # Without ``--`` the word can be a branch, so no path is claimed.
     assert _bash(intent, "git log main", cwd) == intent.GitHistory("log", "")
-
-
-def test_a_leading_cd_sets_the_folder_of_the_read(intent, cwd):
-    expected = intent.FileRead(os.path.join(cwd, "src", "queue.py"), 1, 0, True)
-    assert _bash(intent, "cd src && cat queue.py", cwd) == expected
-    found = _bash(intent, "cd src && rg send_batch", cwd)
-    assert found.path == os.path.join(cwd, "src") and found.whole_tree
 
 
 @pytest.mark.parametrize(
     "command",
     [
+        # Shell compositions pass through.
+        "cat ./queue.py | head -50",
+        "FORCE_COLOR=0 cat queue.py",
+        "sed -n '10,200p' queue.py | head -20",
+        "sed -n '10,20p' queue.py | head -50",
+        "cat queue.py | tail -5",
+        "cat queue.py | head -5 | tail -2",
+        "cat queue.py 2>/dev/null",
+        "grep -rnw send_batch . 2>/dev/null | head -20",
+        "find . -type f -not -path './.git/*' | head -100",
+        "cd src && cat queue.py",
+        "cd src && rg send_batch",
         # not a read
         "git status",
         "pytest -q",
@@ -168,10 +168,16 @@ def test_a_leading_cd_sets_the_folder_of_the_read(intent, cwd):
         "find . -type f -delete",
         "find . -name '*.py' -exec rm {} +",
         "find . -type f | xargs rm",
+        "git log --output=out.txt -- a.py",
+        "git log --output out.txt -- a.py",
         # a filter on names is a search for files, not a layout
         "find . -name '*.py'",
         "tree -P '*.py'",
-        # a look at the top level is not a listing of every file
+        # a listing of folders or the top level does not list every file
+        "find . -type d",
+        "tree -d",
+        "tree -ad",
+        "tree -dL 2",
         "find . -maxdepth 1",
         "find . -maxdepth 2 -type d",
         "tree -L 1",
@@ -223,7 +229,7 @@ def test_the_read_tool_is_a_file_read_with_the_lines_it_asks_for(intent, cwd):
 def test_the_grep_and_glob_tools(intent, cwd):
     classify = intent.classify_read_intent
     lines = {"pattern": "send_batch", "output_mode": "content"}
-    found = intent.Search("send_batch", cwd, "send_batch", True, "grep")
+    found = intent.TextSearch("send_batch", cwd, "send_batch", True, "grep")
     assert classify("Grep", lines, cwd) == found
     assert not classify("Grep", {**lines, "glob": "*.py"}, cwd).whole_tree
     assert not classify("Grep", {**lines, "path": "src"}, cwd).whole_tree
@@ -239,7 +245,7 @@ def test_the_grep_and_glob_tools(intent, cwd):
     ):
         assert classify("Grep", other, cwd) is None
 
-    assert classify("Glob", {"pattern": "**/*"}, cwd) == intent.Layout(cwd, "Glob")
+    assert classify("Glob", {"pattern": "**/*"}, cwd) == intent.FullListing(cwd, "Glob")
     assert classify("Glob", {"pattern": "**/*.py"}, cwd) is None
 
 

@@ -881,12 +881,6 @@ def _ensure_local_server_running(
         # pick the user the plugin logs in as; a non-default user must already exist.
         server_env.setdefault("DEFAULT_USER_EMAIL", _LOCAL_DEFAULT_USER_EMAIL)
         server_env.setdefault("DEFAULT_USER_PASSWORD", _LOCAL_DEFAULT_USER_PASSWORD)
-        # Coding memory sends the checkout's path with every lessons request and
-        # improve, so the server can judge and stamp lessons against the code. A
-        # server refuses a path from an API request unless this is set (cognee
-        # #6639); it binds localhost only. setdefault: an operator's value wins.
-        if coding_memory_enabled():
-            server_env.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
         # The server's console output must not inherit this worker's stdio
         # (bootstrap.log — that is how it reached gigabytes: every line the
         # server printed for as long as it ran), but it must not vanish either:
@@ -3394,7 +3388,7 @@ def _record_code_index(payload: dict | None, coding: bool = False) -> None:
         hook_log("code_index_status_failed", {"error": str(exc)[:200]})
 
 
-def _request_code_index_refresh(payload: dict | None) -> None:
+def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
     """Ask the server to load this checkout into enola, for the reads area (SDK-2025).
 
     The server answers at once and builds the index in the background, so the first
@@ -3406,13 +3400,37 @@ def _request_code_index_refresh(payload: dict | None) -> None:
         from config import coding_area_enabled
 
         if not coding_area_enabled("reads"):
-            return
+            return output
         import _enola
 
+        if not _enola.can_ask_enola():
+            return output
         cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
-        _enola.request_enola_refresh(_enola.find_checkout(cwd))
+        checkout = _enola.find_checkout(cwd)
+        if not checkout:
+            return output
+        result = _enola.request_enola_refresh(checkout)
+        if (payload or {}).get("source") != "startup":
+            return output
+        if "does not accept local file paths" not in result.reason.lower():
+            return output
+
+        message = _messages.problem(
+            "code index answers are off: this Cognee server does not accept local file paths",
+            "set ACCEPT_LOCAL_FILE_PATH=true in the server's environment and restart it; "
+            "see the plugin README",
+        )
+        output = dict(output or {})
+        hso = dict(output.get("hookSpecificOutput") or {})
+        hso.setdefault("hookEventName", "SessionStart")
+        existing = str(hso.get("systemMessage") or "").strip()
+        hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+        output["hookSpecificOutput"] = hso
+        top = str(output.get("systemMessage") or "").strip()
+        output["systemMessage"] = f"{top}\n\n{message}" if top else message
     except Exception as exc:
-        hook_log("code_index_refresh_failed", {"error": str(exc)[:200]})
+        hook_log("enola_refresh_failed", {"error": str(exc)[:200]})
+    return output
 
 
 def _prepare_check_scripts(payload: dict | None = None) -> None:
@@ -3560,7 +3578,7 @@ def main():
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
     _record_code_index(payload, coding)
-    _request_code_index_refresh(payload)
+    output = _request_enola_refresh_at_start(output, payload)
     output = _apply_telemetry_notice(output)
     print(json.dumps(output or {}))
     _send_session_started(payload)

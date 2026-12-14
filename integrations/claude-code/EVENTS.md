@@ -29,6 +29,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_turn_lines:failed` | `turn.failed` |
 | `turn-summary:failed` | `turn.summary_failed` |
 | `_server_wait:late` | `server.late` |
+| `_server_wait:skipped` | `server.skipped` |
 | `_read_gate:refused` | `read.refused` |
 | `_read_gate:passed` | `read.passed` |
 | `_read_gate:failed` | `read.failed` |
@@ -39,6 +40,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_hold:held` | `hold.held` |
 | `_hold:released` | `hold.released` |
 | `_hold:failed` | `hold.failed` |
+| `hook:enola_refresh_failed` | `enola.refresh_failed` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -104,7 +106,6 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_index_confirm_started` | `code.index_confirm_started` |
 | `hook:code_index_offered` | `code.index_offered` |
 | `hook:code_index_status_failed` | `code.index_status_failed` |
-| `hook:code_index_refresh_failed` | `code.index_refresh_failed` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
@@ -569,7 +570,16 @@ written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
 2 s, or `COGNEE_HOOK_SERVER_WAIT`) and went on without the answer. Its `detail`: `what`
 did not answer, `waited_s`, `limit_s`, `prompt_id`, `agent_id` inside a subagent, and
 `first` (the session's first late answer, the only one shown in chat). A `TimeoutError`
-that the request itself raises is not a late answer: it goes to the caller.
+that the request itself raises goes to the caller. After a late answer, queries for the
+same checkout, memory lookups or requests for lessons pause for 60 s. Skipped calls
+produce no `server.late` event. A skipped memory lookup records `read.passed` with `reason: late`.
+
+`server.skipped`: a hook did not ask the server because less than 0.05 s of its limit was
+left (other questions of the same hook had used it up). Its `detail`: `reason`
+(`no_time_left`), `what` (who would have been asked), `limit_s` (the time that was left),
+`prompt_id`, and `agent_id` inside a subagent. This is not a late answer: nothing is
+paused, no line is shown to the user, and the tool call goes through unchanged. A memory
+lookup that is skipped this way also records `read.passed` with `reason: late`.
 
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
@@ -577,9 +587,10 @@ be read or written (the line was shown anyway), or the Stop hook failed.
 
 ## Reads
 
-Written by `_read_gate.py` and `_read_memory.py`, which run before `Read` (inside
-`file-context.py`) and before `Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is
-logged for a call that is not a read.
+Written by `_read_gate.py` and `_read_memory.py` through `log_read_event` in
+`_read_decision.py`. The hooks run before `Read` (`file-context.py`) and before
+`Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is logged for a call that is not
+a read.
 
 `read.refused`: a read was refused once. Its `detail`: `tool`, `target` and `rule`:
 
@@ -597,11 +608,23 @@ logged for a call that is not a read.
 - `handled_before`: it was refused once already for this content (with `target`);
 - `memory`: a search, `git log` or `git blame` was looked up in memory, with
   `memory_hits`, the number of things added for Claude (0 when memory held nothing);
-- `late`: memory did not answer within the limit (see `server.late`);
+- `late`: memory did not answer within the limit (see `server.late`), or the hook
+  skipped recall during the 60 s pause after a timeout or HTTP error, or because none
+  of the limit was left to ask (see `server.skipped`);
 - `server_down`, `no_dataset`: memory was not asked;
+- `recall_failed`: the call went through after an HTTP error other than 404, a refused
+  connection, or a project routing error (with `error`). After an HTTP error, recall
+  pauses for 60 s;
 - `stale_index`: the code index is older than the code it would answer about (a file
-  changed, deleted or new, a commit, a branch switch), or its age could not be told. A
-  new index was asked for, and the call went through (with `target`).
+  changed, deleted, new, staged or restored, a commit, a branch switch). The call
+  went through (with `target`). A new index is asked for at most once in 30 s for a
+  checkout;
+- `index_age_unknown`: the age of the code index could not be told (no time in the
+  receipt or git failed during the age check). No new index was asked for, and
+  the call went through (with `target`).
+
+`rule` in `read.refused` identifies the rule that refused the call.
+`reason` in `read.passed` explains why the call went through or what the hook added.
 
 `read.failed`: the decision failed and the read went through, with `error`.
 
@@ -612,6 +635,9 @@ with its own `server_reason`) or `http_error` (a server without these routes, or
 that is down, with `error`). After it, that checkout's server is not asked again for
 five minutes. A late answer is `server.late`. Nothing is logged with Cognee Cloud, where
 the code index is off as a state.
+
+`enola.refresh_failed` records an error when the session-start hook tries to request
+a new index for the checkout. The event includes `error` and the session goes on.
 
 `edit.classified`: an edit of the turn was recorded with its verdict (`_edits.py`). Its
 `detail`: `path` (relative to the checkout), `tool` (the edit tool, `Bash` for a file a

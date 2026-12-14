@@ -120,19 +120,28 @@ def _explain_missing_answer(questions) -> Verdict:
     return Verdict(UNKNOWN, "enola_unavailable" if paused else "enola_no_answer")
 
 
+#: ``_ask_who_uses``'s result when enola gave no answer at all: late, or unavailable.
+_NO_ANSWER = object()
+
+
 def _ask_who_uses(questions, name: str):
-    """A symbol's direct users, None when enola's answer is not a list of them."""
+    """A symbol's direct users; None when enola's answer is not a list of them, and
+    ``_NO_ANSWER`` when enola gave no answer."""
     answer = questions.ask(
         "impact_analysis",
         {"target": name, "max_depth": 1, "max_nodes": _MAX_USERS, "output_mode": "compact"},
     )
     if not answer.available:
-        return answer
+        return _NO_ANSWER
     return None if answer.is_error else parse_direct_users(answer.text)
 
 
 def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict:
-    """The verdict for the changed symbols ``names`` of the file ``rel_path``."""
+    """The verdict for the changed symbols ``names`` of the file ``rel_path``.
+
+    Whether enola answered is told from the answers themselves. An error enola
+    returns is an answer, which is not a list of users (``enola_unparseable``).
+    """
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
     listed = [answer for answer in answers if isinstance(answer, DirectUsers)]
@@ -141,7 +150,7 @@ def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict
     )
     if users:
         return Verdict(NONTRIVIAL, "", users, names)
-    if not questions.all_answered:
+    if any(answer is _NO_ANSWER for answer in answers):
         return _explain_missing_answer(questions)._replace(symbols=names)
     if len(listed) < len(names) or not all(answer.complete for answer in listed):
         return Verdict(UNKNOWN, "enola_unparseable", symbols=names)

@@ -38,15 +38,16 @@ class TrackedCheckout(NamedTuple):
 def _look_up_checkout(cwd: str):
     # Both are heavy, and needed only here: loaded when the session has no answer yet.
     import _enola
-    import _server_wait
+    import _plugin_loader
     from _code_graph import find_indexed_repo
 
-    common = _server_wait.load_plugin_common_without_reexec()
+    common = _plugin_loader.load_plugin_common_without_reexec()
     state = find_indexed_repo(cwd, service_url=common._local_api_url())
     scope = str(state.get("repo_root") or "")
     if state.get("spec_kind") != "path" or not scope:
         return None  # a graph a remote server built from its own clone is not this disk
-    return TrackedCheckout(scope, _enola.find_checkout(scope))
+    root = _enola.find_checkout(scope)
+    return TrackedCheckout(scope, root) if root else None  # outside git: nothing to compare
 
 
 def _read_remembered_checkout(path: Path, cwd: str):

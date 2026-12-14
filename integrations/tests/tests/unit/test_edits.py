@@ -730,13 +730,13 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
     # It runs around every command: it must not hold the lock of git's index while
     # the command's own `git add` or `git commit` wants it.
     commands = isolated_modules(claude, "_command_edits")
-    enola, asked = importlib.import_module("_enola"), []
+    index_age, asked = importlib.import_module("_index_age"), []
 
     def run_git(folder, seconds, *args):
         asked.append((folder, args))
         return " M app/a.py\0R  app/new.py\0app/old.py\0?? app/.cognee/adhoc/x.py\0"
 
-    monkeypatch.setattr(enola, "run_git", run_git)
+    monkeypatch.setattr(index_age, "run_git_or_raise", run_git)
     root = str(tmp_path)
     tracked = importlib.import_module("_edit_checkout").TrackedCheckout(root + "/app", root)
     files = commands._list_changed_files_with_stamps(tracked)

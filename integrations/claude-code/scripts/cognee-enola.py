@@ -98,6 +98,12 @@ def main(argv: list) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     checkout = _enola.find_checkout(os.getcwd())
+    if not checkout:
+        print(
+            "cognee-enola: the code index cannot be asked: not inside a git checkout",
+            file=sys.stderr,
+        )
+        return 3
     limit = _read_seconds("COGNEE_ENOLA_INDEX_WAIT", DEFAULT_INDEX_WAIT_SECONDS)
     index_is_current = wait_for_index(checkout, _list_files_of_this_turn(checkout), limit)
     answer, reason = _enola.ask_enola_for_command_line(checkout, argv[0], arguments, ANSWER_SECONDS)
