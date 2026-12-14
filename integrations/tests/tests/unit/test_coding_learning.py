@@ -204,6 +204,9 @@ def test_signals_can_be_logged_only_or_switched_off(
 # -- What the run stored ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(
+    not hasattr(time, "tzset"), reason="time.tzset() switches the time zone on POSIX only"
+)
 @pytest.mark.parametrize("zone", ["Europe/Belgrade", "America/Los_Angeles", "UTC"])
 def test_a_run_time_without_an_offset_is_read_as_utc(learning, monkeypatch, zone):
     # A local server on SQLite sends ``started_at`` in UTC without an offset.
