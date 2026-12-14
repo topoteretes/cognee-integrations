@@ -5,7 +5,9 @@ the main conversation, ``agent-<agent_id>.json`` for each subagent, holding
 ``{"reads": {path: [[first, last], ...]}, "lessons": [id, ...]}``. With the reads
 area (SDK-2025) it also holds ``stamps``, the size and change time each file had when
 it was read and whether it was read whole, and ``handled``, the stored name of targets a read hook
-has already answered once. Paths, numbers and ids only, never content.
+has already answered once. With lessons (SDK-2027) it also holds ``asked``, the files whose
+lessons the server has answered for in this context. Paths, numbers and ids only, never
+content.
 """
 
 from __future__ import annotations
@@ -181,6 +183,22 @@ def record_lessons_received(session_id: str, context: str, lesson_ids) -> None:
                 given.append(lesson_id)
 
     _update(session_id, context, change)
+
+
+def note_asked(session_id: str, context: str, path: str) -> None:
+    """Record that the server answered for ``path``'s lessons in ``context``."""
+
+    def change(data: dict) -> None:
+        asked = data.setdefault("asked", [])
+        if path not in asked:
+            asked.append(path)
+
+    _update(session_id, context, change)
+
+
+def asked(session_id: str, context: str) -> list:
+    """The files whose lessons the server answered for in ``context``."""
+    return list(_load(_path(session_id, context)).get("asked") or [])
 
 
 def lessons(session_id: str, context: str) -> list:

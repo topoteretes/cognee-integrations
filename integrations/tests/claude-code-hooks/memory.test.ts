@@ -271,7 +271,8 @@ test('an empty list from a reachable server is authoritative', async ($, on) => 
 
   const shown = resultText(await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'nothing here' }))
   expect(shown.isError).toBe(false)
-  expect(shown.text).toContain('No memories matched.')
+  // One line in the plugin's voice, saying where it looked.
+  expect(shown.text).toBe('Cognee · found 0 results in memory')
 })
 
 test('the remember tool maps the category to its node set and reports the write', async ($, on) => {

@@ -196,7 +196,7 @@ def test_a_late_line_and_the_graph_context_come_out_as_one_output(
     monkeypatch.setattr(
         fc._read_gate,
         "choose_read_response",
-        lambda payload: fc._read_gate.ContextAddition(line=LATE_LINE),
+        lambda payload, deadline=None: fc._read_gate.ContextAddition(line=LATE_LINE),
     )
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     out = json.loads(capsys.readouterr().out)
@@ -210,8 +210,11 @@ def test_a_late_line_is_shown_without_coding_memory_context(fc, repo, wire, caps
     monkeypatch.setattr(
         fc._read_gate,
         "choose_read_response",
-        lambda payload: fc._read_gate.ContextAddition(line=LATE_LINE),
+        lambda payload, deadline=None: fc._read_gate.ContextAddition(line=LATE_LINE),
     )
+    # A file without lessons: no request leaves the test (a server on the
+    # default port would otherwise answer, or be late).
+    monkeypatch.setattr(fc, "_coding_lessons_for", lambda payload, deadline=None: ("", ""))
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     assert json.loads(capsys.readouterr().out) == {"systemMessage": LATE_LINE}
     assert wire == []
@@ -219,11 +222,62 @@ def test_a_late_line_is_shown_without_coding_memory_context(fc, repo, wire, caps
 
 def test_a_refusal_still_ends_the_hook(fc, repo, wire, capsys, monkeypatch):
     refusal = fc._read_gate.Denial("already read", "Cognee · skipped a repeated read of mod.py")
-    monkeypatch.setattr(fc._read_gate, "choose_read_response", lambda payload: refusal)
+    monkeypatch.setattr(
+        fc._read_gate, "choose_read_response", lambda payload, deadline=None: refusal
+    )
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and "additionalContext" not in out
     assert wire == []
+
+
+LESSONS = "## Cognee · lessons for mod.py\n- [L-000001] Retry three times."
+LESSON_LINE = 'Cognee · 1 lesson for mod.py: "Retry three times."'
+
+
+def test_coding_memory_gives_a_late_line_and_lessons_in_one_output(
+    fc, repo, wire, capsys, monkeypatch
+):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
+    deadlines = []
+
+    def decide(payload, deadline=None):
+        deadlines.append(deadline)
+        return fc._read_gate.ContextAddition(line=LATE_LINE)
+
+    def lessons(payload, deadline):
+        deadlines.append(deadline)
+        return LESSONS, LESSON_LINE
+
+    monkeypatch.setattr(fc._read_gate, "choose_read_response", decide)
+    monkeypatch.setattr(fc, "_coding_lessons_for", lessons)
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    # One JSON document: Claude Code reads nothing from a hook that prints two.
+    assert json.loads(capsys.readouterr().out) == {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": LESSONS},
+        "systemMessage": f"{LATE_LINE}\n{LESSON_LINE}",
+    }
+    # The read gate and the lessons share one limit for the server.
+    assert len(deadlines) == 2 and deadlines[0] is not None and deadlines[0] == deadlines[1]
+    assert wire == []
+
+
+def test_a_refused_read_in_coding_memory_carries_the_files_lessons(
+    fc, repo, wire, capsys, monkeypatch
+):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
+    refusal = fc._read_gate.Denial("The map of mod.py: ...", "Cognee · mod.py from the code index")
+    monkeypatch.setattr(
+        fc._read_gate, "choose_read_response", lambda payload, deadline=None: refusal
+    )
+    monkeypatch.setattr(fc, "_coding_lessons_for", lambda payload, deadline: (LESSONS, LESSON_LINE))
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == (
+        f"The map of mod.py: ...\n\n{LESSONS}"
+    )
+    assert out["systemMessage"] == f"Cognee · mod.py from the code index\n{LESSON_LINE}"
 
 
 def test_no_file_context_when_all_content_exceeds_budget(fc, repo, wire, capsys, monkeypatch):

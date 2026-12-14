@@ -260,8 +260,8 @@ def main():
     if is_observer_child():
         return
     if coding_memory_enabled():
-        # Coding memory (SDK-1336): no anchor and no improve here; the memory block is
-        # given again after the compaction (session-start.py, source compact).
+        # Coding memory (SDK-1336): no anchor and no improve here; the start lessons
+        # are given again after the compaction (session-start.py, source compact).
         return
     # Read the PreCompact payload to recover the host session id, which lets the
     # session resolver map back to this launch's Cognee session id (the body is

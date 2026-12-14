@@ -390,32 +390,6 @@ async def _store_tool_call(payload: dict) -> None:
         hook_log("trace_store_noresult", {"tool": tool_name})
 
 
-def _check_memory_credit(payload: dict) -> None:
-    """Check whether the answer credits the memory this turn injected (SDK-1071).
-
-    The recall hook records the turn it injected memory on with the credit
-    instruction; an answer on that turn that ends with the credit line is a
-    credit. The result goes to the log, which measures how reliably agents
-    credit memory (a credit on a turn that injected nothing is logged too, and
-    not counted), and the first credit switches off the longer first-credit
-    wording for the rest of the session. Local only: nothing is sent anywhere.
-    """
-    import _plugin_common
-    from _recall_text import check_credits, credit_enabled, injected_this_turn, record_credit
-
-    if not credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT):
-        return
-    msg = str(payload.get("assistant_message") or payload.get("last_assistant_message") or "")
-    if not msg or msg == "null":
-        return
-    key = get_session_key()
-    result = check_credits(msg, injected_this_turn(_plugin_common._PLUGIN_DIR, key))
-    if not result["credited"] and not result["injected"]:
-        return  # nothing injected, nothing credited: not a turn that could credit
-    record_credit(_plugin_common._PLUGIN_DIR, key, result, ts=str(int(time.time())))
-    hook_log("memory_credit", result)
-
-
 async def _store_assistant_stop(payload: dict) -> None:
     """Write a Stop-hook payload (final assistant message) as a QAEntry."""
     from _capture_policy import capture_enabled, sanitize
@@ -617,10 +591,6 @@ def main():
     try:
         with quiet_hook_output("store-to-session"):
             if is_stop:
-                try:
-                    _check_memory_credit(payload)
-                except Exception as exc:
-                    hook_log("memory_credit_failed", {"error": str(exc)[:200]})
                 asyncio.run(_store_assistant_stop(payload))
                 # End-of-turn code-graph freshness: independent of whether an
                 # assistant message was stored (edits happen either way).

@@ -136,6 +136,11 @@ class Suite:
     #: text added for the model, come from ``_messages`` and start with
     #: ``Cognee · ``. Antigravity and Cursor keep their own wording.
     has_message_module: bool
+    #: Behaviour: the recall hook asks the agent to end its answer with a credit
+    #: line, and the Stop hook checks for it. Claude Code stopped asking with
+    #: SDK-2027 (lessons carry a tag the agent cites instead); it still marks each
+    #: recalled item with its dataset.
+    asks_for_memory_credit: bool = True
 
     @property
     def memory_heading(self) -> str:
@@ -168,6 +173,7 @@ CLAUDE = Suite(
     has_cloud_worker=True,
     asks_before_code_index=True,
     has_message_module=True,
+    asks_for_memory_credit=False,
 )
 
 CODEX = Suite(
