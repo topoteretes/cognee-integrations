@@ -1207,9 +1207,12 @@ def test_the_sessions_late_line_is_shown_by_the_hook_before_an_edit(
     send = common._json_http_request
 
     def answer_questions_late(path, payload=None, **kwargs):
-        if path.endswith("/call"):
-            clock.sleep(1.5)
-        return send(path, payload, **kwargs)
+        if not path.endswith("/call"):
+            return send(path, payload, **kwargs)
+        # Nothing is sent after the wait: the hook has given up by then, and a request
+        # that reached the server later would be counted by the test that runs next.
+        clock.sleep(1.5)
+        return {"available": True, "is_error": False, "text": "late"}
 
     monkeypatch.setattr(common, "_json_http_request", answer_questions_late)
     payload = {
