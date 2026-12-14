@@ -13,6 +13,26 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Every edit of a turn is recorded, with whether it is trivial (SDK-2026a).** With
+  coding memory on, in a checkout the local server has indexed, each change Claude makes
+  with an edit tool or through a Bash command gets a verdict: trivial (not code, or no
+  other file uses what changed), non-trivial (another file does, recorded with those
+  files) or unknown, with the reason. The first trivial edit to code of a turn shows
+  `Cognee · small edit to queue.py: nothing outside it uses _backoff`; the others are
+  counted in the turn's summary. Nothing is
+  stopped: the record is for the review at the end of a turn. An edit is classified only
+  against the content the code index really holds, by hash, and is unknown otherwise;
+  that needs a route no cognee release has yet, so until one does every edit to code is
+  unknown. `COGNEE_CODING_EDITS=false` turns the area off.
+- **`cognee-enola`, the code index from a command line (SDK-2026a).** For the subagents
+  the plugin starts: `cognee-enola <tool> [json-arguments]` prints enola's answer for
+  the checkout, and right after an edit waits up to 20 seconds for the index to have it.
+  Each `cognee-adhoc` run a session starts is now in that session's manifest, and the
+  skill `cognee-subagent-rules` gives those subagents their two rules and the format of
+  the conclusion list they end with. The skill names both commands by their full path,
+  `~/.cognee-plugin/claude-code/bin/<command>`, because that folder is not on `PATH`.
+  `cognee-adhoc --allow` adds a rule for that spelling of each command, because Claude
+  Code does not expand `~` when it compares a command with a rule.
 - **Repeated reads are refused once, and three reads can be answered from the code
   index (SDK-2025).** After a `Read`, the main conversation or a subagent can receive
   one refusal for a repeated whole-file read (at least 4 KB) and one for a repeated
@@ -25,8 +45,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and servers without enola routes (releases through 1.6.12) skip index answers. A
   server that refuses local file paths at startup is reported in one line. A late
   index answer pauses further index requests for that checkout for 60 seconds.
-  One synchronous hook, `read-gate.py`, runs before Bash. `context-record.py` runs
-  after `Read` only. See [Reads in the README](README.md#reads).
+  One synchronous hook, `read-gate.py`, runs before Bash. `context-record.py` records
+  lines after `Read` only. See [Reads in the README](README.md#reads).
 - **A search can get matching notes from project memory (SDK-2025).** With
   `COGNEE_FILE_CONTEXT_SCOPES=code,graph`, the setting that also adds memory before the
   first read of a file, a `grep`, `rg`, `Grep` with `output_mode: content`,

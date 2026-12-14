@@ -641,11 +641,14 @@ came with the repository, so nobody in this checkout wrote it. It also refuses w
 say, for example with a damaged index. No part of the plugin writes a
 check script yet; the edit and review features will, and the question that offers the rules
 below comes with them. Until then nothing is asked, and each script asks for permission as usual.
-`cognee-adhoc --allow` adds two allow rules to the
-repository's `.claude/settings.local.json` (run that command; write files under `.cognee/adhoc/`;
-when the plugin creates that file it also adds it to `.git/info/exclude`),
-which let Claude and its subagents write and run any script there without asking. The rules stay
-after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --decline` records a no.
+`cognee-adhoc --allow` adds allow rules to the
+repository's `.claude/settings.local.json` (run `cognee-adhoc` and `cognee-enola`; write files under
+`.cognee/adhoc/`; when the plugin creates that file it also adds it to `.git/info/exclude`),
+which let Claude and its subagents write and run any script there without asking. Each command
+has two rules: one with its path from `~`, as the subagents type it, and one with its path from
+the root folder. Claude Code compares a command with a rule as text and does not expand `~`, so
+each spelling needs its own rule. The rules stay after the plugin is removed; remove them to undo
+it. `cognee-adhoc --decline` records a no.
 
 ## Hooks
 
@@ -656,6 +659,7 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 | `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext`. In [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) stamped on the file instead, also with a refusal or a map |
 | `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and, with the `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES`, adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
+| `PreToolUse` and `PostToolUse` (`Edit`, `Write`, `NotebookEdit`, `MultiEdit`) | [edits](#edits-of-a-turn): `edit-track.py` keeps the file before an edit and records the change with its verdict after it (Claude Code waits for both). For Bash the same is done inside `read-gate.py` and `context-record.py`, so that a command starts no third hook |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
@@ -1130,6 +1134,63 @@ pauses index requests for that checkout for five minutes.
 `COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
 memory. Each refusal is logged as `read.refused`, and each search that was looked up as
 `read.passed` (see `EVENTS.md`).
+
+### Edits of a turn
+
+With [coding memory](#coding-memory-opt-in) on, in a folder the local server has
+indexed (a whole checkout, or one subfolder of it), the plugin records every change
+Claude makes there in a turn and says whether it is trivial. It stops nothing. The record is what the review at the end of a turn reads.
+
+| Claude changes | Verdict | The user sees |
+|---|---|---|
+| code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff` for the first of a turn; the others are counted in the turn's summary |
+| code that another file uses | non-trivial, with those files | nothing |
+| a file that is not code (a README, a configuration file) | trivial | nothing |
+| code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
+| anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
+
+- **What counts.** `Edit`, `Write`, `NotebookEdit` and `MultiEdit`, and the files a Bash
+  command changed (`sed -i`, a `>` redirect, a formatter), found by comparing what git
+  sees as changed before and after the command. A command that only reads is not
+  compared. Every subagent's changes count, except those of Cognee's reviewers, and
+  nothing under `.cognee/adhoc/` does. Files git ignores are not seen. Whatever else
+  writes in the checkout while a command runs (your editor during a long test run, a
+  server that generates files) is taken for the command's change; only an edit that
+  an edit tool made meanwhile is told apart. A command started in the background is
+  compared when it starts, so what it writes later is not seen.
+- **Unknown is never trivial.** enola places a change in the index it holds. So the
+  plugin first asks which content of the file the index has, by hash, and asks who
+  uses the changed code only when that is the file just before the edit or just after
+  it. Otherwise the edit is unknown, a new index is asked for, and the end of the turn
+  settles it. An edit that happened is always recorded: when anything about its
+  verdict fails, as unknown. A change outside every function and class (an import, a constant) is
+  unknown too: enola does not say who uses those lines.
+- **What is kept.** For the moment between the two hooks of an edit, the file's text
+  from before it, in the session's folder under `~/.cognee-plugin/claude-code/`, removed
+  as soon as the change is recorded; not for a path the plugin treats as sensitive, nor
+  for a file above 1 MB. The record itself, `sessions/<id>/edits.json`, holds paths,
+  hashes, verdicts and the files that use the changed code, for the last 8 turns. Never
+  the content of an edit, which is not logged either.
+
+Two commands come with it, for the subagents the plugin starts. Both are installed at
+session start beside each other in `~/.cognee-plugin/claude-code/bin/`. That folder is not on
+`PATH`, so the skill `cognee-subagent-rules` gives the subagents the full path of each command:
+
+- `cognee-adhoc <script>` runs a check script, as before. Each run a session starts is
+  now added to that session's manifest, `sessions/<id>/adhoc-runs.jsonl`: script,
+  arguments, exit code, duration and turn, never the output.
+- `cognee-enola <tool> [json-arguments]` asks the code index from a command line and
+  prints the answer. Right after an edit it waits until the index has the session's
+  changes of that turn, up to 20 seconds (`COGNEE_ENOLA_INDEX_WAIT`), and otherwise says
+  on stderr that the answer may be older.
+
+None of this happens with Cognee Cloud, in a checkout that is not indexed, or without
+coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is logged as
+`edit.classified` (see `EVENTS.md`).
+
+The verdict depends on a route of the server that says which content its index holds
+(`POST /api/v1/enola/refresh/status`). No cognee release has it yet: until one does,
+every edit to code is unknown.
 
 ## Forget (delete) behavior
 

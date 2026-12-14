@@ -110,18 +110,36 @@ def test_the_reads_area_is_wired_before_and_after_the_tools_that_read(suite, man
 
     ``Read`` is decided inside ``file-context.py``; ``read-gate.py`` has the other three.
     Only a synchronous hook can refuse a call, and the record has to be current for the
-    next call, so both hooks are synchronous and short.
+    next call, so both hooks are synchronous and short. ``context-record.py`` records
+    lines only after ``Read``; it also runs after ``Bash`` because the edits area
+    (SDK-2026a) records there the files a command changed, so that a command starts no
+    third hook.
     """
     if suite.name != "claude-code":
         pytest.skip(f"{suite.name}: the reads area is a Claude Code feature")
     [gate] = _groups_running(manifest, "PreToolUse", "read-gate.py")
     assert gate["matcher"] == "Bash|Grep|Glob"
     [record] = _groups_running(manifest, "PostToolUse", "context-record.py")
-    assert record["matcher"] == "Read"
+    assert record["matcher"] == "Read|Bash"
     for group, script in ((gate, "read-gate.py"), (record, "context-record.py")):
         [hook] = [h for h in group["hooks"] if script in h["command"]]
         assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
         assert "statusMessage" not in hook, "it runs on every Bash command: no spinner text"
+
+
+def test_the_edits_area_runs_before_and_after_every_edit_tool(suite, manifest):
+    """Claude Code only (SDK-2026a): ``edit-track.py`` keeps the file before an edit
+    tool runs and records the change after it. Both are synchronous: the file has to
+    be kept before the tool changes it, and the line of a small edit can only be
+    shown by the hook of the call it is about."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the edits area is a Claude Code feature")
+    for event in ("PreToolUse", "PostToolUse"):
+        [group] = _groups_running(manifest, event, "edit-track.py")
+        assert group["matcher"] == "Edit|Write|NotebookEdit|MultiEdit"
+        [hook] = group["hooks"]
+        assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
+        assert "statusMessage" not in hook
 
 
 def test_every_python_hook_falls_back_to_python(suite, manifest):

@@ -1,0 +1,255 @@
+{
+ "_about": "Answers of enola 0.5.4 (the version cognee pins) recorded on 2026-12-11 over the scratch repository of enola_answers.json, with a function `_backoff` nothing uses added at the end of app/queue.py. `diff:<case>` is the unified diff of one edit; `locate:old:<case>` is enola's answer for it from the index of the file before the edit, `locate:new:<case>` from the index after it, and `locate:new_before_refresh:<case>` / `locate:old_after_refresh:<case>` are the answers of the index that does NOT hold that side: they name other symbols or none, which is why an edit is classified only against the content the index holds. `hash:<case>` is the index's entry for the file after the edit and the SHA-256 of the file on disk. `impact:<name>` is impact_analysis at depth 1, compact.",
+ "impact:app/queue._backoff": {
+  "is_error": false,
+  "text": "# Impact: app/queue._backoff\n\nNo dependents found.\n\n_Stats: 1 visited, max depth 0._\n"
+ },
+ "impact:app/queue._send": {
+  "is_error": false,
+  "text": "# Impact: app/queue._send\n\n1 total dependents \u2014 depth 1: 1 symbol\n\n## Depth 1 (1)\n\n- app/queue.send_batch (symbol) \u2014 app/queue.py:24\n\n_Stats: 2 visited, max depth 1._\n"
+ },
+ "impact:app/queue.send_batch": {
+  "is_error": false,
+  "text": "# Impact: app/queue.send_batch\n\n5 total dependents \u2014 depth 1: 4 symbols, 1 test_ref\n\n## Depth 1 (5)\n\n- app/cli.main (symbol) \u2014 app/cli.py:9\n- app/queue.UploadQueue (symbol) \u2014 app/queue.py:9\n- app/queue.UploadQueue.drain (symbol) \u2014 app/queue.py:18\n- app/worker.flush (symbol) \u2014 app/worker.py:13\n- tests/test_queue.py (test_ref) \u2014 tests/test_queue.py\n\n_Stats: 6 visited, max depth 1._\n"
+ },
+ "impact:app/queue.UploadQueue.drain": {
+  "is_error": false,
+  "text": "# Impact: app/queue.UploadQueue.drain\n\n2 total dependents \u2014 depth 1: 2 symbols\n\n## Depth 1 (2)\n\n- app/queue.UploadQueue (symbol) \u2014 app/queue.py:9\n- app/worker.process (symbol) \u2014 app/worker.py:6\n\n_Stats: 3 visited, max depth 1._\n"
+ },
+ "impact:app/queue.run": {
+  "is_error": false,
+  "text": "# Impact: app/queue.run\n\nNo dependents found.\n\n_Stats: 1 visited, max depth 0._\n"
+ },
+ "impact:app/queue.nope": {
+  "is_error": true,
+  "text": "no facts matching \"app/queue.nope\"; did you mean: app/queue.py, app/queue.run, app/queue._send, app/queue._backoff, tests/test_queue.py (tip: scope with repo:/kind:/file:)"
+ },
+ "impact:max_nodes": {
+  "is_error": false,
+  "text": "# Impact: app/queue.send_batch\n\n5 total dependents (showing 1) \u2014 depth 1: 4 symbols, 1 test_ref\n\n## Depth 1 (1)\n\n- app/cli.main (symbol) \u2014 app/cli.py:9\n\n_Stats: 6 visited, max depth 1, truncated \u2014 use max_nodes to widen or output_mode=full for the raw graph._\n"
+ },
+ "diff:one_symbol": "--- a/app/queue.py\n+++ b/app/queue.py\n@@ -32,7 +32,7 @@\n \n \n def _send(batch):\n-    logger.info(\"sending %d\", len(batch))\n+    logger.debug(\"sending %d\", len(batch))\n     return len(batch)\n \n \n",
+ "locate:old:one_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"e9a8c65d8b65a76a\",\n            \"inner_hash\": \"538a4e8c9f32589c\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:new_before_refresh:one_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"e9a8c65d8b65a76a\",\n            \"inner_hash\": \"538a4e8c9f32589c\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:new:one_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"8d4fdf90d953d480\",\n            \"inner_hash\": \"0bbbb6c96e1aae2f\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:old_after_refresh:one_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"8d4fdf90d953d480\",\n            \"inner_hash\": \"0bbbb6c96e1aae2f\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "hash:one_symbol": {
+  "index": [
+   {
+    "path": "app/queue.py",
+    "hash": "a1421e853549f2ae7be8506284e17183898ca2d5658730369584947022414668",
+    "mod_time": "",
+    "size": 843
+   }
+  ],
+  "disk_sha256": "a1421e853549f2ae7be8506284e17183898ca2d5658730369584947022414668"
+ },
+ "diff:two_symbols": "--- a/app/queue.py\n+++ b/app/queue.py\n@@ -23,7 +23,7 @@\n \n def send_batch(items):\n     \"\"\"Send the items in batches of MAX_BATCH and return how many were sent.\"\"\"\n-    if not items:\n+    if items is None or not items:\n         return 0\n     sent = 0\n     for start in range(0, len(items), MAX_BATCH):\n@@ -32,7 +32,7 @@\n \n \n def _send(batch):\n-    logger.info(\"sending %d\", len(batch))\n+    logger.debug(\"sending %d\", len(batch))\n     return len(batch)\n \n \n",
+ "locate:old:two_symbols": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"617d1283de22cbab07ecacdf10d5aebf\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.send_batch\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 24,\n            \"end_line\": 31,\n            \"body_hash\": \"2bbc0b8a03abb716\",\n            \"inner_hash\": \"3fad4f7db1bdc40c\",\n            \"lines\": 1\n          },\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"e9a8c65d8b65a76a\",\n            \"inner_hash\": \"538a4e8c9f32589c\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 2\n  }\n}"
+ },
+ "locate:new_before_refresh:two_symbols": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"617d1283de22cbab07ecacdf10d5aebf\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.send_batch\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 24,\n            \"end_line\": 31,\n            \"body_hash\": \"2bbc0b8a03abb716\",\n            \"inner_hash\": \"3fad4f7db1bdc40c\",\n            \"lines\": 1\n          },\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"e9a8c65d8b65a76a\",\n            \"inner_hash\": \"538a4e8c9f32589c\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 2\n  }\n}"
+ },
+ "locate:new:two_symbols": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"617d1283de22cbab07ecacdf10d5aebf\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.send_batch\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 24,\n            \"end_line\": 31,\n            \"body_hash\": \"02af77e2bd3e1d46\",\n            \"inner_hash\": \"c10b5216b249189c\",\n            \"lines\": 1\n          },\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"8d4fdf90d953d480\",\n            \"inner_hash\": \"0bbbb6c96e1aae2f\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 2\n  }\n}"
+ },
+ "locate:old_after_refresh:two_symbols": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"617d1283de22cbab07ecacdf10d5aebf\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.send_batch\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 24,\n            \"end_line\": 31,\n            \"body_hash\": \"02af77e2bd3e1d46\",\n            \"inner_hash\": \"c10b5216b249189c\",\n            \"lines\": 1\n          },\n          {\n            \"id\": \"285bdc0317735e639e355a0d6b44ca2c\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._send\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 34,\n            \"end_line\": 36,\n            \"body_hash\": \"8d4fdf90d953d480\",\n            \"inner_hash\": \"0bbbb6c96e1aae2f\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 2\n  }\n}"
+ },
+ "hash:two_symbols": {
+  "index": [
+   {
+    "path": "app/queue.py",
+    "hash": "ecc9a36667190348f2dfac15dd5c0f2a95273ce40a6ca3215f648bcccc8da806",
+    "mod_time": "",
+    "size": 860
+   }
+  ],
+  "disk_sha256": "ecc9a36667190348f2dfac15dd5c0f2a95273ce40a6ca3215f648bcccc8da806"
+ },
+ "diff:module_level": "--- a/app/queue.py\n+++ b/app/queue.py\n@@ -3,7 +3,7 @@\n from app.log import get_logger\n \n logger = get_logger(__name__)\n-MAX_BATCH = 50\n+MAX_BATCH = 100\n \n \n class UploadQueue:\n",
+ "locate:old:module_level": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 1\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new_before_refresh:module_level": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 1\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new:module_level": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 1\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:old_after_refresh:module_level": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 1\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "hash:module_level": {
+  "index": [
+   {
+    "path": "app/queue.py",
+    "hash": "cc97a08dd9a7edd8a9fbf962add3f7d01e6125dbbe2b209c8946a5894dec80ef",
+    "mod_time": "",
+    "size": 843
+   }
+  ],
+  "disk_sha256": "cc97a08dd9a7edd8a9fbf962add3f7d01e6125dbbe2b209c8946a5894dec80ef"
+ },
+ "diff:method": "--- a/app/queue.py\n+++ b/app/queue.py\n@@ -17,7 +17,7 @@\n \n     def drain(self):\n         sent = send_batch(self.items)\n-        self.items = []\n+        self.items.clear()\n         return sent\n \n \n",
+ "locate:old:method": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"e7ab203db764448c022edde1f25470de\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.UploadQueue.drain\",\n            \"symbol_kind\": \"method\",\n            \"file\": \"app/queue.py\",\n            \"line\": 18,\n            \"end_line\": 21,\n            \"body_hash\": \"a441aff1eaab9b3f\",\n            \"inner_hash\": \"35171c7f0ff919d0\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:new_before_refresh:method": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"e7ab203db764448c022edde1f25470de\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.UploadQueue.drain\",\n            \"symbol_kind\": \"method\",\n            \"file\": \"app/queue.py\",\n            \"line\": 18,\n            \"end_line\": 21,\n            \"body_hash\": \"a441aff1eaab9b3f\",\n            \"inner_hash\": \"35171c7f0ff919d0\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:new:method": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"e7ab203db764448c022edde1f25470de\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.UploadQueue.drain\",\n            \"symbol_kind\": \"method\",\n            \"file\": \"app/queue.py\",\n            \"line\": 18,\n            \"end_line\": 21,\n            \"body_hash\": \"0ba0794c0281bc87\",\n            \"inner_hash\": \"8d8d4028330fd442\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:old_after_refresh:method": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"e7ab203db764448c022edde1f25470de\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.UploadQueue.drain\",\n            \"symbol_kind\": \"method\",\n            \"file\": \"app/queue.py\",\n            \"line\": 18,\n            \"end_line\": 21,\n            \"body_hash\": \"0ba0794c0281bc87\",\n            \"inner_hash\": \"8d8d4028330fd442\",\n            \"lines\": 1\n          }\n        ]\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "hash:method": {
+  "index": [
+   {
+    "path": "app/queue.py",
+    "hash": "d8cbe2dc95eabea1e43757c5efe6e5b19334e44d9165a32184844567cc9978b3",
+    "mod_time": "",
+    "size": 845
+   }
+  ],
+  "disk_sha256": "d8cbe2dc95eabea1e43757c5efe6e5b19334e44d9165a32184844567cc9978b3"
+ },
+ "diff:deleted_symbol": "--- a/app/queue.py\n+++ b/app/queue.py\n@@ -36,9 +36,6 @@\n     return len(batch)\n \n \n-def run():\n-    return UploadQueue().drain()\n-\n \n def _backoff(attempt):\n     return min(2**attempt, 60)\n",
+ "locate:old:deleted_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"ebd1364c0e4369fd6877a10ab31ee25a\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue.run\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 39,\n            \"end_line\": 40,\n            \"body_hash\": \"43fcc9e8cd16f3fa\",\n            \"inner_hash\": \"fbdde24373a0a7b8\",\n            \"lines\": 2\n          }\n        ],\n        \"outside\": 1\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:new_before_refresh:deleted_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 3\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new:deleted_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 3\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:old_after_refresh:deleted_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"5585bc4ffff1501f60bc0930b39a4c92\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._backoff\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 40,\n            \"end_line\": 41,\n            \"body_hash\": \"30dec66129d4ba70\",\n            \"inner_hash\": \"a343fdecb500c6ad\",\n            \"lines\": 2\n          }\n        ],\n        \"outside\": 1\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "hash:deleted_symbol": {
+  "index": [
+   {
+    "path": "app/queue.py",
+    "hash": "87ee81b2c8e6c4161ad0cde541cd1389b67e0bf1abd4b6d932ce2d22f87d8c9b",
+    "mod_time": "",
+    "size": 797
+   }
+  ],
+  "disk_sha256": "87ee81b2c8e6c4161ad0cde541cd1389b67e0bf1abd4b6d932ce2d22f87d8c9b"
+ },
+ "diff:added_symbol": "--- a/app/queue.py\n+++ b/app/queue.py\n@@ -42,3 +42,7 @@\n \n def _backoff(attempt):\n     return min(2**attempt, 60)\n+\n+\n+def _jitter(attempt):\n+    return attempt % 3\n",
+ "locate:old:added_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 4\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new_before_refresh:added_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 4\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new:added_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"1945794c57d6011e90158f4ce060ddce\",\n            \"repo\": \"repo\",\n            \"name\": \"app/queue._jitter\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/queue.py\",\n            \"line\": 47,\n            \"end_line\": 48,\n            \"body_hash\": \"eb5a4c7ee283c6f9\",\n            \"inner_hash\": \"ca642ebd075c91d8\",\n            \"lines\": 2\n          }\n        ],\n        \"outside\": 2\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:old_after_refresh:added_symbol": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"app/queue.py\",\n        \"file\": \"app/queue.py\",\n        \"match\": \"none\",\n        \"outside\": 4\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "hash:added_symbol": {
+  "index": [
+   {
+    "path": "app/queue.py",
+    "hash": "d32bc49014fd6d2f8d7898c2056c7e3e69c7f80de2af23809440724b2a116dc3",
+    "mod_time": "",
+    "size": 889
+   }
+  ],
+  "disk_sha256": "d32bc49014fd6d2f8d7898c2056c7e3e69c7f80de2af23809440724b2a116dc3"
+ },
+ "diff:new_file": "--- /dev/null\n+++ b/app/retry.py\n@@ -0,0 +1,6 @@\n+\"\"\"Retries.\"\"\"\n+\n+\n+def retry(call, times=3):\n+    for _ in range(times):\n+        call()\n",
+ "locate:old:new_file": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": null,\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new_before_refresh:new_file": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/retry.py\",\n        \"match\": \"no_file\"\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new:new_file": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"app/retry.py\",\n        \"file\": \"app/retry.py\",\n        \"match\": \"span\",\n        \"symbols\": [\n          {\n            \"id\": \"d1ca0a02d2717eb19f8a7a380008439f\",\n            \"repo\": \"repo\",\n            \"name\": \"app/retry.retry\",\n            \"symbol_kind\": \"function\",\n            \"file\": \"app/retry.py\",\n            \"line\": 4,\n            \"end_line\": 6,\n            \"body_hash\": \"4a13ab30041cf794\",\n            \"inner_hash\": \"8ba78968fc7a630a\",\n            \"lines\": 3\n          }\n        ],\n        \"outside\": 3\n      }\n    ],\n    \"symbols\": 1\n  }\n}"
+ },
+ "locate:old_after_refresh:new_file": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": null,\n    \"symbols\": 0\n  }\n}"
+ },
+ "hash:new_file": {
+  "index": [
+   {
+    "path": "app/retry.py",
+    "hash": "099ef8e6cb1e9dcd7448cbade6de1d6e4c4d266dc58663dea1ae55e31bdcd554",
+    "mod_time": "",
+    "size": 85
+   }
+  ],
+  "disk_sha256": "099ef8e6cb1e9dcd7448cbade6de1d6e4c4d266dc58663dea1ae55e31bdcd554"
+ },
+ "diff:not_code": "--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -4,3 +4,5 @@\n \n [project.scripts]\n demo = \"app.cli:main\"\n+\n+# a comment\n",
+ "locate:old:not_code": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"pyproject.toml\",\n        \"match\": \"no_file\"\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new_before_refresh:not_code": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"pyproject.toml\",\n        \"match\": \"no_file\"\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:new:not_code": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"new\",\n    \"files\": [\n      {\n        \"path\": \"pyproject.toml\",\n        \"match\": \"no_file\"\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "locate:old_after_refresh:not_code": {
+  "is_error": false,
+  "text": "{\n  \"diff\": {\n    \"side\": \"old\",\n    \"files\": [\n      {\n        \"path\": \"pyproject.toml\",\n        \"match\": \"no_file\"\n      }\n    ],\n    \"symbols\": 0\n  }\n}"
+ },
+ "hash:not_code": {
+  "index": [
+   {
+    "path": "pyproject.toml",
+    "hash": "15ae58fb72fe589caf669fad7d20ee3402c313859b25a2bed59eaa686e18a7e8",
+    "mod_time": "",
+    "size": 96
+   }
+  ],
+  "disk_sha256": "15ae58fb72fe589caf669fad7d20ee3402c313859b25a2bed59eaa686e18a7e8"
+ }
+}
