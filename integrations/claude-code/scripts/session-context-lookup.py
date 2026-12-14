@@ -1390,7 +1390,7 @@ def _coding_prompt(payload: dict) -> dict | None:
     context, lines = "", []
     try:
         with quiet_hook_output("session-context-lookup"):
-            _coding_memory.begin_turn(key, prompt, cwd)
+            _coding_memory.begin_turn(key, prompt, cwd, prompt_id=prompt_id)
             if _coding_lessons.enabled() and _coding_memory.server_supported():
                 from _capture_policy import sanitize
 

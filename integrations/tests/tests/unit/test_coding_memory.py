@@ -163,6 +163,21 @@ def test_capture_sends_every_call_including_failures_and_reads(
     assert context["transcript_path"] == str(path) and context["cwd"] == str(repo)
 
 
+def test_the_start_commit_is_found_by_its_own_prompt_only(cm, repo):
+    first = git(repo, "rev-parse", "HEAD")
+    cm.begin_turn(SESSION_KEY, "first", str(repo), prompt_id="p-1")
+    (repo / "src" / "app.py").write_text("x = 2\n")
+    git(repo, "commit", "-qam", "second")
+    cm.begin_turn(SESSION_KEY, "second", str(repo), prompt_id="p-2")
+    cm.begin_turn(SESSION_KEY, "no id", str(repo))  # a host that names no prompt
+
+    assert cm.start_commit_of(SESSION_KEY, "p-1") == first
+    assert cm.start_commit_of(SESSION_KEY, "p-2") == git(repo, "rev-parse", "HEAD") != first
+    assert cm.start_commit_of(SESSION_KEY, "p-3") == ""
+    assert cm.start_commit_of(SESSION_KEY, "") == ""
+    assert "prompt_id" not in cm.read_state(SESSION_KEY)["turns"][-1]
+
+
 def test_subagent_calls_are_read_from_their_own_files(cm, sent, tmp_path, repo):
     path = claude_transcript(
         tmp_path / "s.jsonl", [("t1", "Agent", {"prompt": "look"}, "ok", False)]

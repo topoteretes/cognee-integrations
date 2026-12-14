@@ -400,7 +400,7 @@ def _session() -> tuple[str, str]:
 # -- Request start (UserPromptSubmit) ------------------------------------------------
 
 
-def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
+def begin_turn(session_key: str, prompt: str, cwd: str, prompt_id: str = "") -> None:
     """Record the request's git context: start commit, branch, cwd and time.
 
     Runs in the synchronous prompt hook, so it is on disk before the agent starts.
@@ -408,7 +408,9 @@ def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
     capture pairs each request with the entry whose ``prompt_time`` is closest to
     the request's transcript time. Entries are kept in a short list (not one
     slot), so a Stop that runs after the next prompt still finds its own entry.
-    The sanitized prompt is kept for :func:`last_request`.
+    The sanitized prompt is kept for :func:`last_request`. A host that names its
+    prompts passes ``prompt_id``, and the entry keeps it: the review of the whole
+    change finds the start commit of its own prompt by it (:func:`start_commit_of`).
     """
     from _capture_policy import sanitize
 
@@ -421,6 +423,8 @@ def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
         "branch": git_branch(cwd),
         "cwd": cwd,
     }
+    if prompt_id:
+        turn["prompt_id"] = prompt_id
     with _SessionState(session_key) as state:
         if not state.acquired:
             hook_log("coding_state_locked", {"op": "begin_turn"})
@@ -431,6 +435,20 @@ def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
         state.data.pop("turn", None)  # the single slot of earlier versions
         state.data.setdefault("started_at", time.time())
         state.save()
+
+
+def start_commit_of(session_key: str, prompt_id: str) -> str:
+    """The start commit :func:`begin_turn` recorded for ``prompt_id``; "" when none was.
+
+    Only the entry of that exact prompt counts: another prompt's commit would make
+    a diff that holds that prompt's work too, or misses part of this one's.
+    """
+    if not (session_key and prompt_id):
+        return ""
+    for turn in reversed(read_state(session_key).get("turns") or []):
+        if isinstance(turn, dict) and turn.get("prompt_id") == prompt_id:
+            return str(turn.get("start_commit") or "")
+    return ""
 
 
 def _parse_time(stamp: str) -> float | None:
