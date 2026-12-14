@@ -233,6 +233,10 @@ def collect_structure_finding(payload: dict, waited, hook_end: float):
     to be done (``time.monotonic``): the comparison is extra work, and never takes the
     time of the record. Never raises.
 
+    Only for the main conversation. A subagent that received the finding would be
+    told to fix what it may not edit, and the finding is given once: Claude would never
+    see it. A subagent's hook leaves the files waited for.
+
     Nothing is asked, and nothing forgotten, while no file is waited for, while the
     index does not hold one, or with too little time left. A comparison enola was
     given time for and did not answer is not asked again: with a slow enola, every
@@ -242,7 +246,9 @@ def collect_structure_finding(payload: dict, waited, hook_end: float):
         import _server_wait
 
         session_id = str(payload.get("session_id") or "")
-        if not (session_id and waited) or hook_end - time.monotonic() < MIN_COMPARE_SECONDS:
+        if payload.get("agent_id") or not (session_id and waited):
+            return None
+        if hook_end - time.monotonic() < MIN_COMPARE_SECONDS:
             return None
         root, files = waited
         seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())

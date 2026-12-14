@@ -1236,10 +1236,12 @@ since it can only act when the call returns.
 
 Some damage is not in the lines an edit changed: an import that closes a dependency
 cycle. Once the code index has an edit, the plugin asks enola what the new index added
-to the structure of the code. A finding goes to Claude with its next tool result, and
-the user sees `Cognee · the edit to queue.py added a dependency cycle: app → tools → app
-(sent to Claude)`. enola finds cycles between packages, not between two files of one
-package.
+to the structure of the code. A finding goes to Claude with the next result of an edit
+or a command in the main conversation, and the user sees `Cognee · the edit to queue.py
+added a dependency cycle: app → tools → app (sent to Claude)`. A subagent is not given
+it: it may not be able to edit, and a finding is given once. A turn that ends before
+that next edit or command leaves the finding for a later one. enola finds cycles between
+packages, not between two files of one package.
 
 ## Forget (delete) behavior
 

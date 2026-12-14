@@ -1205,3 +1205,25 @@ def test_the_check_subagent_cannot_leave_its_folder_through_it(session, temp_hom
     stop = importlib.import_module("_edit_stop")
     script = importlib.import_module("edit-handover")
     assert set(script._AGENTS) == {stop.EDIT_AGENT, stop.CHECK_AGENT}
+
+
+def test_a_structure_finding_is_kept_for_the_main_conversation(
+    claude, isolated_modules, mock_server, monkeypatch, recorded
+):
+    import time as clock
+
+    structure = isolated_modules(claude, "_edit_structure")
+    monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    mock_server.set_enola_answers({"diff_snapshot": recorded["diff_snapshot:cycle"]})
+    mock_server.set_enola_index({"app/queue.py": "hash"})
+    structure.wait_for_index_of_changed_code(SESSION, "/work", {"/work/app/queue.py": "hash"})
+    waited = structure.read_waited_files(SESSION)
+    payload = {"session_id": SESSION, "prompt_id": PROMPT}
+    # A subagent runs the next command. It may not be able to edit, and a finding is
+    # given once: it is not asked for here, and the files stay waited for.
+    checker = {**payload, "agent_id": AGENT, "agent_type": "cognee-memory:cognee-check"}
+    assert structure.collect_structure_finding(checker, waited, clock.monotonic() + 4) is None
+    assert mock_server.calls == [] and structure.read_waited_files(SESSION) == waited
+    # The main conversation's next hook gets it.
+    finding = structure.collect_structure_finding(payload, waited, clock.monotonic() + 4)
+    assert "added a dependency cycle: app → tools → app" in finding.line
