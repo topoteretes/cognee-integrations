@@ -72,10 +72,21 @@ def build_check_hold_key(path: str) -> str:
     return _CHECK_KEY + path
 
 
+#: The plugin's name (``.claude-plugin/plugin.json``): Claude Code names a plugin's
+#: agent ``<plugin>:<agent>``.
+PLUGIN = "cognee-memory"
+
+
 def find_handover_agent_name(agent_type) -> str:
-    """``cognee-edit`` or ``cognee-check`` for the plugin's agent of that name, else ""."""
-    name = str(agent_type or "").rsplit(":", 1)[-1]
-    return name if name in (EDIT_AGENT, CHECK_AGENT) else ""
+    """``cognee-edit`` or ``cognee-check`` for the plugin's agent of that name, else "".
+
+    The plugin's agent is ``cognee-memory:cognee-edit``, or the name alone, as the
+    plugin's own messages write it. Another plugin's agent of the same name is not
+    ours: it is not put in the foreground, its edits settle no stop, and nothing is
+    asked when it returns.
+    """
+    plugin, _, name = str(agent_type or "").rpartition(":")
+    return name if plugin in ("", PLUGIN) and name in (EDIT_AGENT, CHECK_AGENT) else ""
 
 
 def predict_text_after_edit(tool: str, tool_input: dict, before: str):

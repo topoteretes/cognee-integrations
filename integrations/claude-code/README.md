@@ -1221,8 +1221,10 @@ subagent makes the change with the files that use the code in view, and tests it
 
 A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,
 the plugin asks Claude to start it, and names the files that changed and those that use the changed code and that nobody has
-opened in the session. Its definition tells it never to change the project, and its
-edit tools are refused outside `.cognee/adhoc/`; a command it runs is not held back.
+opened in the session. It is not meant to change the project. The plugin enforces that
+for its edit tools, which are refused outside `.cognee/adhoc/`. It does not for a
+command the subagent runs (`sed -i`, a formatter, `git checkout`): there the rule is
+only in the subagent's instructions.
 After an edit Claude sent again and made itself, nothing is asked: Claude repeats an
 edit it judges harmless, and the review of the whole change at the end of the turn
 tests it. Where that review is off (`COGNEE_CODING_REVIEW=false`), or has already
@@ -1232,7 +1234,9 @@ When Claude starts the edit subagent, the user sees `Cognee · handed a change t
 code to the edit subagent`.
 
 Both subagents run in the foreground: the plugin sets that on Claude's `Agent` call,
-since it can only act when the call returns.
+since it can only act when the call returns. Only the plugin's own two agents are
+treated this way (`cognee-memory:cognee-edit`, or the name alone): another plugin's
+agent of the same name is left alone.
 
 #### What an edit did to the structure
 

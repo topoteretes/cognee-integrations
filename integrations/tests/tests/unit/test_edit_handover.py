@@ -247,3 +247,23 @@ def test_what_a_subagents_edits_did_to_the_structure_is_told_when_it_returns(
     checked = _response(_answer(("ok", "passed")), CHECKER)
     after = agent_call("PostToolUse", "cognee-memory:cognee-check", tool_response=checked)
     assert "dependency cycle" not in after["systemMessage"]
+
+
+def test_only_the_plugins_own_agents_are_the_two_subagents(agent_call, claude):
+    stop = importlib.import_module("_edit_stop")
+    find = stop.find_handover_agent_name
+    # Claude Code names a plugin's agent "<plugin>:<agent>"; the plugin's own
+    # messages write the name alone.
+    assert find("cognee-memory:cognee-edit") == find("cognee-edit") == "cognee-edit"
+    assert find("cognee-memory:cognee-check") == "cognee-check"
+    manifest = claude.scripts_dir.parent / ".claude-plugin" / "plugin.json"
+    plugin = json.loads(manifest.read_text(encoding="utf-8"))
+    assert stop.PLUGIN == plugin["name"]
+    # Another plugin's agent of the same name is not ours.
+    assert find("other-plugin:cognee-edit") == find("x:y:cognee-check") == ""
+    assert find("cognee-memory:general-purpose") == find(None) == find("") == ""
+    # It is not put in the foreground, and nothing is asked when it returns.
+    foreign = "other-plugin:cognee-edit"
+    assert agent_call("PreToolUse", foreign) == {}
+    done = _response(_answer(("changed", "passed")), EDITOR)
+    assert agent_call("PostToolUse", foreign, tool_response=done) == {}
