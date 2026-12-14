@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -981,3 +982,17 @@ def test_each_reviewer_is_defined_with_its_limits(claude, name):
     # beforehand whose instruction it is (experiment R0).
     assert "starts with `Cognee ·` and says the review's time is over" in text
     assert "unchecked" in text
+
+
+def test_no_agent_names_a_launcher_without_its_path(claude):
+    # The two commands live in ~/.cognee-plugin/claude-code/bin/, which is not on PATH:
+    # a subagent that runs one by its bare name gets "command not found".
+    agents = sorted((claude.scripts_dir.parent / "agents").glob("*.md"))
+    assert agents
+    for agent in agents:
+        text = agent.read_text(encoding="utf-8")
+        for match in re.finditer(r"cognee-(adhoc|enola)\b", text):
+            before = text[: match.start()]
+            assert before.endswith("~/.cognee-plugin/claude-code/bin/"), (
+                f"{agent.name}: {text[max(0, match.start() - 40) : match.end()]!r}"
+            )
