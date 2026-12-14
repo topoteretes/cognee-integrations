@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -134,7 +135,8 @@ class Session:
         assert before == {}, "an edit is never refused or changed here"
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.replace(old, new) if old else new, encoding="utf-8")
+        # "\n" on every system: the diffs the tests expect have no "\r".
+        path.write_text(text.replace(old, new) if old else new, encoding="utf-8", newline="\n")
         return self._hook("PostToolUse", tool, tool_input, prompt, **more)
 
     def bash(self, command: str, change=None, indexed=(), **more) -> dict:
@@ -163,7 +165,8 @@ class Session:
         )
 
     def replace(self, path: Path, old: str, new: str) -> None:
-        path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        text = path.read_text(encoding="utf-8").replace(old, new)
+        path.write_text(text, encoding="utf-8", newline="\n")
 
     def edits(self, home, prompt=PROMPT) -> list:
         path = state_dir(self.suite, home) / "sessions" / SESSION / "edits.json"
@@ -180,7 +183,7 @@ class Session:
 def session(claude, isolated_modules, run_hook, repo, mock_server, recorded):
     root = repo.resolve()
     (root / "app").mkdir()
-    (root / "app" / "queue.py").write_text(QUEUE, encoding="utf-8")
+    (root / "app" / "queue.py").write_text(QUEUE, encoding="utf-8", newline="\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "queue")
     graph = isolated_modules(claude, "_code_graph")
@@ -744,4 +747,5 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
     assert folder == root and args[:2] == ("--no-optional-locks", "status")
     assert args[-2:] == ("--", "app")
     # A rename lists its new path; the check-script folder is never a change.
-    assert sorted(files) == [root + "/app/a.py", root + "/app/new.py"]
+    # In the form of this system, as an edit tool names a path: "\" on Windows.
+    assert sorted(files) == [os.path.join(root, "app", "a.py"), os.path.join(root, "app", "new.py")]

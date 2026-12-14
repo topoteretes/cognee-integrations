@@ -105,7 +105,12 @@ def _list_changed_files_with_stamps(checkout: TrackedCheckout) -> dict:
         "--",
         scope,
     )
-    paths = [os.path.join(checkout.root, name) for name in _read_names_from_git_status(listed)]
+    # git names a path with "/" on every system: normalized, a path on Windows matches
+    # the one an edit tool names, so one file is not recorded under two paths.
+    paths = [
+        os.path.normpath(os.path.join(checkout.root, name))
+        for name in _read_names_from_git_status(listed)
+    ]
     return {path: _read_stamp(path) for path in paths if not _edits.is_adhoc_path(path)}
 
 

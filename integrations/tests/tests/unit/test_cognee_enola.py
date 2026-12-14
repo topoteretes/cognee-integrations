@@ -19,6 +19,9 @@ CALL, REFRESH, STATUS = (
 TEXT = "# Symbol: send_batch\n\n## app/queue.send_batch\n"
 EXPLORE = '{"focus": "send_batch"}'
 OLDER = "cognee-enola: the code index may not include this session's latest edits"
+#: The warning the plugin's HTTP module writes where it loads no certificates, as on
+#: the Windows runner without certifi: not cognee-enola's own output.
+NO_CERTS = "[cognee-search] SSL: no system cert bundle loaded"
 
 
 @pytest.fixture
@@ -42,9 +45,12 @@ def cli(claude, run_hook, repo, mock_server):
     mock_server.set_enola_answers({"explore:send_batch": {"is_error": False, "text": TEXT}})
 
     def run(*args, **env):
-        return run_hook(
+        result = run_hook(
             claude, "cognee-enola.py", *args, cwd=repo, service_url=mock_server.url, env=env
         )
+        lines = result.stderr.splitlines(keepends=True)
+        result.stderr = "".join(line for line in lines if not line.startswith(NO_CERTS))
+        return result
 
     return run
 

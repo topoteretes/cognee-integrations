@@ -273,7 +273,10 @@ def test_a_run_a_session_started_is_in_its_manifest_with_its_turn(
 ):
     _script(repo, "probe.py", "import sys\nprint('secret output')\nsys.exit(3)\n")
     launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
-    _bash(claude, run_hook, repo, f"{launcher} --timeout 30 probe.py --fast", agent_id=AGENT)
+    # With "/", as a Bash command names it on Windows too: the hook splits the command
+    # as a POSIX shell does, which drops a "\".
+    command = f"{launcher.as_posix()} --timeout 30 probe.py --fast"
+    _bash(claude, run_hook, repo, command, agent_id=AGENT)
     result = run_hook(claude, "cognee-adhoc.py", "--timeout", "30", "probe.py", "--fast", cwd=repo)
     assert result.returncode == 3
     [run] = _manifest(claude, temp_home)
@@ -294,15 +297,15 @@ def test_a_run_a_session_started_is_in_its_manifest_with_its_turn(
 
 def test_a_stopped_script_and_a_second_run_are_both_recorded(claude, run_hook, repo, temp_home):
     _script(repo, "slow.py", "import time\ntime.sleep(30)\n")
-    _script(repo, "ok.sh", "exit 0\n")
+    _script(repo, "ok.py", "")
     _bash(claude, run_hook, repo, "cognee-adhoc --timeout 0.3 slow.py")
     assert run_hook(claude, "cognee-adhoc.py", "--timeout", "0.3", "slow.py", cwd=repo).returncode
-    _bash(claude, run_hook, repo, "cd . && cognee-adhoc ok.sh")
-    assert run_hook(claude, "cognee-adhoc.py", "ok.sh", cwd=repo).returncode == 0
+    _bash(claude, run_hook, repo, "cd . && cognee-adhoc ok.py")
+    assert run_hook(claude, "cognee-adhoc.py", "ok.py", cwd=repo).returncode == 0
     runs = _manifest(claude, temp_home)
     assert [(run["script"], run["exit_code"]) for run in runs] == [
         (".cognee/adhoc/slow.py", 124),
-        (".cognee/adhoc/ok.sh", 0),
+        (".cognee/adhoc/ok.py", 0),
     ]
 
 
@@ -316,14 +319,14 @@ def test_a_command_that_runs_no_check_script_announces_nothing(claude, run_hook,
 def test_the_manifest_does_not_depend_on_the_edits_area(claude, run_hook, repo, temp_home):
     # It is for the reviewers, who run with the edits area on or off. Without coding
     # memory nobody reads it, and nothing is noted.
-    _script(repo, "ok.sh", "exit 0\n")
+    _script(repo, "ok.py", "")
     _bash(
-        claude, run_hook, repo, "cognee-adhoc ok.sh", env={**CODING, "COGNEE_CODING_EDITS": "false"}
+        claude, run_hook, repo, "cognee-adhoc ok.py", env={**CODING, "COGNEE_CODING_EDITS": "false"}
     )
-    assert run_hook(claude, "cognee-adhoc.py", "ok.sh", cwd=repo).returncode == 0
+    assert run_hook(claude, "cognee-adhoc.py", "ok.py", cwd=repo).returncode == 0
     assert len(_manifest(claude, temp_home)) == 1
-    _bash(claude, run_hook, repo, "cognee-adhoc ok.sh", env={"COGNEE_CODING_MEMORY": "false"})
-    assert run_hook(claude, "cognee-adhoc.py", "ok.sh", cwd=repo).returncode == 0
+    _bash(claude, run_hook, repo, "cognee-adhoc ok.py", env={"COGNEE_CODING_MEMORY": "false"})
+    assert run_hook(claude, "cognee-adhoc.py", "ok.py", cwd=repo).returncode == 0
     assert len(_manifest(claude, temp_home)) == 1
 
 
