@@ -123,6 +123,19 @@ def add_agent_return(session_id: str, prompt_id: str, entry: dict) -> None:
     _change_record(session_id, change)
 
 
+def add_stopped_edit(session_id: str, prompt_id: str, path: str) -> None:
+    """Keep that an edit to ``path`` was stopped in the turn: for the turn's numbers.
+
+    One entry for each stopped edit. The hold that stops an edit is one for a file,
+    and two edits to one file can be stopped in a turn.
+    """
+
+    def change(record: dict) -> None:
+        _find_or_start_turn(record, prompt_id).setdefault("stops", []).append(path)
+
+    _change_record(session_id, change)
+
+
 def claim_turn_numbers(session_id: str, prompt_id: str, numbers: dict) -> bool:
     """True when ``numbers`` differ from those last logged for the turn, which they replace."""
 

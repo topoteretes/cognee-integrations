@@ -29,8 +29,8 @@ from _edit_stop import (
     EDIT_AGENT,
     HANDED,
     REPEATED,
+    build_hold_key,
     find_handover_agent_name,
-    is_edit_hold_key,
 )
 from _logfiles import append_event
 
@@ -193,17 +193,23 @@ def _count_turn_numbers(session_id: str, prompt_id: str) -> dict:
     """The numbers of one turn: what was stopped, how it ended, and what the subagents cost."""
     import _hold
 
-    holds = _hold.list_holds_of_turn(session_id, prompt_id)
-    stops = [outcome for key, outcome in holds.items() if is_edit_hold_key(key)]
     turn = _edit_record.read_turn_edits(session_id, prompt_id)
+    stops = [str(path) for path in turn.get("stops") or []]
+    holds = _hold.list_holds_of_turn(session_id, prompt_id)
+    # How the stops of each file ended. Handed: the edit subagent made the change,
+    # whatever the number of edits stopped for it. Repeated: Claude sent one of them
+    # again; the others to that file were neither handed nor repeated.
+    ended = {path: holds.get(build_hold_key(path)) for path in set(stops)}
+    handed = sum(1 for path in stops if ended[path] == HANDED)
+    repeated = sum(1 for outcome in ended.values() if outcome == REPEATED)
     agents = [a for a in turn.get("agents") or [] if isinstance(a, dict)]
     checks = [a for a in agents if a.get("agent") == CHECK_AGENT]
     with_problems = sum(1 for a in checks if a.get("problem"))
     approved = sum(1 for a in checks if not a.get("problem") and a.get("passed"))
     return {
         "stopped": len(stops),
-        "handed": stops.count(HANDED),
-        "repeated": stops.count(REPEATED),
+        "handed": handed,
+        "repeated": repeated,
         "edit_runs": sum(1 for a in agents if a.get("agent") == EDIT_AGENT),
         "check_runs": len(checks),
         "checks_approved": approved,

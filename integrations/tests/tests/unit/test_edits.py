@@ -1103,6 +1103,9 @@ def test_a_repeat_is_the_same_edit_and_another_edit_of_the_message_is_not_one(
     before, _after = session.try_edit(session.queue, *SHARED)
     assert before == {}
     assert _holds(claude, temp_home)[:2] == [("held", ""), ("released", "repeated")]
+    # Each stopped edit is counted for the turn's numbers, though the file has one hold.
+    record = importlib.import_module("_edit_record")
+    assert record.read_turn_edits(SESSION, PROMPT)["stops"] == [str(session.queue)] * 3
 
 
 def test_a_verdict_that_could_not_be_made_before_the_edit_is_asked_again_after_it(

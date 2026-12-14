@@ -173,11 +173,16 @@ def test_the_end_of_a_turn_logs_what_its_stopped_edits_cost(
 ):
     hold = importlib.import_module("_hold")
     record = importlib.import_module("_edit_record")
-    # Two edits were stopped: one went to the edit subagent, one Claude made itself.
+    # Four edits were stopped. Two to queue.py, which went to the edit subagent: a
+    # file has one hold, and each of its stopped edits counts (seen in a real session,
+    # where two stops of one file were logged as one). Two to cli.py: Claude sent one
+    # of them again, and the other was neither handed nor repeated.
     for name, outcome in (("queue.py", "handed"), ("cli.py", "repeated")):
-        key = "edit:" + str(root / "src" / name)
-        assert hold.hold(SESSION, PROMPT, key)
-        hold.release(SESSION, PROMPT, key, outcome)
+        path = str(root / "src" / name)
+        assert hold.hold(SESSION, PROMPT, "edit:" + path)
+        hold.release(SESSION, PROMPT, "edit:" + path, outcome)
+        record.add_stopped_edit(SESSION, PROMPT, path)
+        record.add_stopped_edit(SESSION, PROMPT, path)
     hold.hold(SESSION, PROMPT, "review")  # another hold of the turn: not an edit
     edit = {"path": str(root / "src" / "queue.py"), "agent_id": EDITOR, "users": ["src/cli.py"]}
     record.add_edits(SESSION, PROMPT, [edit], [False])
@@ -203,8 +208,8 @@ def test_the_end_of_a_turn_logs_what_its_stopped_edits_cost(
     [numbers] = stop()
     assert numbers == {
         "prompt_id": PROMPT,
-        "stopped": 2,
-        "handed": 1,
+        "stopped": 4,
+        "handed": 2,
         "repeated": 1,
         "edit_runs": 1,
         "check_runs": 2,

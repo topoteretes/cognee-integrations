@@ -37,6 +37,7 @@ import os
 from typing import NamedTuple
 
 import _edit_area
+import _edit_record
 import _edits
 from _edit_checkout import find_tracked_checkout, is_under, name_file_in_checkout
 from _edit_verdict import NONTRIVIAL, TRIVIAL, Verdict
@@ -69,10 +70,6 @@ def build_hold_key(path: str) -> str:
 def build_check_hold_key(path: str) -> str:
     """What is asked once per turn: the check of the change to one file."""
     return _CHECK_KEY + path
-
-
-def is_edit_hold_key(key: str) -> bool:
-    return key.startswith(_EDIT_KEY)
 
 
 def find_handover_agent_name(agent_type) -> str:
@@ -265,6 +262,7 @@ def decide_whether_to_stop_edit(payload: dict, kept) -> StopDecision:
         if verdict.verdict != NONTRIVIAL or not _claim_stop(call, digest):
             return StopDecision(line=late_line)
         _edits.delete_kept_file(call.session_id, call_id)  # the edit will not run
+        _edit_record.add_stopped_edit(call.session_id, call.prompt_id, call.path)
         _edits.log_refused_edit(name_file_in_checkout(checkout.root, call.path), call, verdict)
         refusal = _build_refusal(call, checkout.root, verdict)
         both = "\n".join(text for text in (refusal.line, late_line) if text)

@@ -678,8 +678,8 @@ subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step fail
 `step` and `error`; the call went through unchanged.
 
 `handover.turn_numbers`: at the end of a turn that had an edit stopped or a subagent of
-a handed change, its numbers: edits `stopped`, of which `handed` to the edit subagent
-and `repeated` by Claude; `edit_runs` and `check_runs`; `checks_approved`,
+a handed change, its numbers: edits `stopped` (each one, also two to one file), of which
+`handed` to the edit subagent and `repeated` by Claude; `edit_runs` and `check_runs`; `checks_approved`,
 `checks_with_problems` and `checks_without_result`; `agent_tokens` and `agent_ms`, the
 sum of what those subagents cost. Not the main conversation's own tokens. Logged again
 when a turn ends more than once with other numbers: the last event of a `prompt_id`
