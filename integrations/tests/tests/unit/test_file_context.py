@@ -91,9 +91,6 @@ def _payload(path, cwd=""):
 @pytest.fixture
 def wire(fc, repo, monkeypatch, isolated_modules, suite):
     """Fake the indexed repo + server; return (calls, run) where calls records recalls."""
-    # Each isolated_modules() call pops every isolated module first, so the one
-    # the hook imports lazily (_code_graph) must be loaded LAST to stay patched.
-    pc = isolated_modules(suite, "_plugin_common")
     code_graph = isolated_modules(suite, "_code_graph")
     calls: list[dict] = []
     state = {"repo_root": str(repo), "dataset": "codebase-repo-1234"}
@@ -110,13 +107,13 @@ def wire(fc, repo, monkeypatch, isolated_modules, suite):
         return [{"source": "graph", "text": "We decided Widget.run must stay idempotent."}]
 
     monkeypatch.setattr(fc, "recall_via_http", fake_recall)
+    monkeypatch.setitem(fc.recall_graph.__globals__, "recall_via_http", fake_recall)
     monkeypatch.setattr(
         fc,
         "load_resolved",
         lambda *a, **k: {"session_id": "cognee-sess", "dataset": "agent_sessions"},
     )
-    monkeypatch.setattr(fc, "read_connection_state", lambda: {})
-    monkeypatch.setattr(pc, "read_connection_state", lambda: {})
+    monkeypatch.setitem(fc.server_known_bad.__globals__, "read_connection_state", lambda: {})
     return calls
 
 
@@ -188,6 +185,45 @@ def test_read_in_indexed_repo_injects_code_context(fc, repo, wire, capsys, monke
         "file": "pkg/mod.py",
         "limit": fc.CODE_LIMIT,
     }
+
+
+LATE_LINE = "Cognee · the code index did not answer in 2 s; this read went through unchanged"
+
+
+def test_a_late_line_and_the_graph_context_come_out_as_one_output(
+    fc, repo, wire, capsys, monkeypatch
+):
+    monkeypatch.setattr(
+        fc._read_gate,
+        "choose_read_response",
+        lambda payload: fc._read_gate.ContextAddition(line=LATE_LINE),
+    )
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)
+    assert out["systemMessage"] == LATE_LINE
+    assert "Widget:10" in out["hookSpecificOutput"]["additionalContext"]
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+
+
+def test_a_late_line_is_shown_without_coding_memory_context(fc, repo, wire, capsys, monkeypatch):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
+    monkeypatch.setattr(
+        fc._read_gate,
+        "choose_read_response",
+        lambda payload: fc._read_gate.ContextAddition(line=LATE_LINE),
+    )
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    assert json.loads(capsys.readouterr().out) == {"systemMessage": LATE_LINE}
+    assert wire == []
+
+
+def test_a_refusal_still_ends_the_hook(fc, repo, wire, capsys, monkeypatch):
+    refusal = fc._read_gate.Denial("already read", "Cognee · skipped a repeated read of mod.py")
+    monkeypatch.setattr(fc._read_gate, "choose_read_response", lambda payload: refusal)
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny" and "additionalContext" not in out
+    assert wire == []
 
 
 def test_no_file_context_when_all_content_exceeds_budget(fc, repo, wire, capsys, monkeypatch):
@@ -324,7 +360,7 @@ def test_file_outside_indexed_repo_has_no_lane(fc, tmp_path, wire, capsys, monke
 
 
 def test_known_down_server_is_not_asked(fc, repo, wire, monkeypatch, capsys):
-    monkeypatch.setattr(fc, "read_connection_state", lambda: {"state": "unreachable"})
+    monkeypatch.setattr(fc, "server_known_bad", lambda: "unreachable")
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     assert capsys.readouterr().out == ""
     assert wire == []

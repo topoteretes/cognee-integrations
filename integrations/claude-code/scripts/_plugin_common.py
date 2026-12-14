@@ -5027,6 +5027,42 @@ def unregister_agent_via_http(
         return False, 0
 
 
+def server_known_bad() -> str:
+    """ "unreachable"/"breaker_open"/... when a call would only add latency, else ""."""
+    try:
+        state = str(read_connection_state().get("state") or "")
+        if state in DEFINITIVE_FAILURE_STATES:
+            return state
+    except Exception:
+        pass
+    try:
+        from _cognee_client import breaker_open
+
+        is_open, _retry = breaker_open()
+        if is_open:
+            return "breaker_open"
+    except Exception:
+        pass
+    return ""
+
+
+def recall_graph(query: str, resolved: dict, *, top_k: int, timeout: float) -> list:
+    """Recall from the graph with the Cognee session id to scope it to the project node set.
+
+    The reply can include earlier turns alongside the retrieved context.
+    """
+    return recall_via_http(
+        query,
+        session_id=str(resolved.get("session_id") or ""),
+        top_k=top_k,
+        scope=["graph"],
+        search_type="HYBRID_COMPLETION",
+        dataset=str(resolved.get("dataset") or ""),
+        dataset_ids=list(resolved.get("dataset_ids") or []),
+        timeout=timeout,
+    )
+
+
 def recall_via_http(
     query: str,
     *,

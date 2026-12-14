@@ -101,7 +101,6 @@ EVENT_NAMES = {
     "hook:code_index_confirm_started": "code.index_confirm_started",
     "hook:code_index_offered": "code.index_offered",
     "hook:code_index_status_failed": "code.index_status_failed",
-    "hook:code_index_refresh_failed": "code.index_refresh_failed",
     "hook:code_lane_armed": "code.lane_armed",
     "hook:code_lane_gate_error": "code.lane_gate_error",
     "hook:code_reingest_error": "code.reingest_error",
@@ -436,10 +435,12 @@ EVENT_NAMES = {
     "_turn_lines:failed": "turn.failed",
     "turn-summary:failed": "turn.summary_failed",
     "_server_wait:late": "server.late",
+    "_server_wait:skipped": "server.skipped",
     "_read_gate:refused": "read.refused",
     "_read_gate:passed": "read.passed",
     "_read_gate:failed": "read.failed",
     "_enola:unavailable": "enola.unavailable",
+    "hook:enola_refresh_failed": "enola.refresh_failed",
     "hook:adhoc_setup_failed": "adhoc.setup_failed",
 }
 

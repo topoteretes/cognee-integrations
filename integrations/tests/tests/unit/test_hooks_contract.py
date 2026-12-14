@@ -117,7 +117,7 @@ def test_the_reads_area_is_wired_before_and_after_the_tools_that_read(suite, man
     [gate] = _groups_running(manifest, "PreToolUse", "read-gate.py")
     assert gate["matcher"] == "Bash|Grep|Glob"
     [record] = _groups_running(manifest, "PostToolUse", "context-record.py")
-    assert record["matcher"] == "Read|Bash"
+    assert record["matcher"] == "Read"
     for group, script in ((gate, "read-gate.py"), (record, "context-record.py")):
         [hook] = [h for h in group["hooks"] if script in h["command"]]
         assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5

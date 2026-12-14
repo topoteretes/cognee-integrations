@@ -11,7 +11,8 @@ tool call it was about to make:
   full read of a large file.
 
 Each takes ``ask``, a function ``(tool, arguments) -> _enola.EnolaAnswer`` that the
-caller binds to the checkout and to its time limit, and returns a ``Refusal`` or None.
+caller binds to the checkout and its time limit. Each returns a reason and a summary
+line, or None.
 None means the index has nothing to put in place of the call: enola could not be
 asked, did not know the name, or knew it in several places. The call then goes
 through. Nothing here decides whether to refuse; ``_read_gate`` does.
@@ -31,11 +32,14 @@ from pathlib import Path
 from typing import NamedTuple
 
 import _messages
-from _read_gate import Refusal
 
-#: Uses of a name listed in a search answer; the total is always given.
+#: Uses of a name listed in a search answer. enola 0.5.4 gives at most 20 in explore.
+#: The total includes uses that explore leaves out.
 MAX_USES = 50
-#: About how long a file's map may be, in characters.
+#: enola 0.5.4 exploreSymbol returns up to 10 symbols for a name, shortest qualified names first.
+EXPLORE_SYMBOL_LIMIT = 10
+#: About how long an answer that lists many lines may be, in characters (a file's map,
+#: the modules of an overview).
 MAX_ANSWER_CHARS = 6000
 
 
@@ -52,6 +56,7 @@ class Definition(NamedTuple):
     line: int
     kind: str
     used_by: tuple = ()
+    more_users: int = 0
 
 
 class Symbol(NamedTuple):
@@ -72,12 +77,13 @@ class Overview(NamedTuple):
 _BLOCK = re.compile(r"^## (?P<name>\S+)\s*$", re.MULTILINE)
 _FIELD = re.compile(r"^- (File|Line|Kind): (.+)$", re.MULTILINE)
 _USED_BY = re.compile(r"^- (?P<name>\S+) \(", re.MULTILINE)
+_MORE_USERS = re.compile(r"^- \.\.\. and (?P<count>\d+) more\s*$", re.MULTILINE)
 _FILE_SYMBOL = re.compile(
     r"^- \*\*(?P<name>[^*]+)\*\* \(line (?P<line>\d+)\) \[(?P<kind>[^\]]+)\]", re.MULTILINE
 )
 
 
-def _read_section(text: str, heading: str) -> str:
+def _find_section_text(text: str, heading: str) -> str:
     """The text under a ``heading`` (``### Referenced By``), up to the next heading or rule."""
     start = text.find(heading)
     if start < 0:
@@ -87,12 +93,12 @@ def _read_section(text: str, heading: str) -> str:
     return body[: end.start()] if end else body
 
 
-def shorten_qualified_name(qualified: str) -> str:
+def _get_unqualified_name(qualified: str) -> str:
     """``send_batch`` of ``app/queue.send_batch``; ``drain`` of ``app/queue.UploadQueue.drain``."""
     return qualified.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
 
 
-def _strip_module_from_name(qualified: str) -> str:
+def _drop_module_prefix(qualified: str) -> str:
     """``UploadQueue.drain`` of ``app/queue.UploadQueue.drain``: the name without its module."""
     module_and_name = qualified.rsplit("/", 1)[-1]
     return module_and_name.split(".", 1)[-1] if "." in module_and_name else module_and_name
@@ -110,10 +116,12 @@ def parse_definitions(text: str, name: str) -> list:
         end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
         block = text[match.start() : end]
         fields = dict(_FIELD.findall(block))
-        is_this_name = shorten_qualified_name(match.group("name")) == name
+        is_this_name = _get_unqualified_name(match.group("name")) == name
         if not is_this_name or not fields.get("Line", "").isdigit():
             continue
-        users = _USED_BY.finditer(_read_section(block, "### Referenced By"))
+        section = _find_section_text(block, "### Referenced By")
+        users = _USED_BY.finditer(section)
+        more = _MORE_USERS.search(section)
         found.append(
             Definition(
                 match.group("name"),
@@ -121,6 +129,7 @@ def parse_definitions(text: str, name: str) -> list:
                 int(fields["Line"]),
                 fields.get("Kind", ""),
                 tuple(user.group("name") for user in users),
+                more_users=int(more.group("count")) if more else 0,
             )
         )
     return found
@@ -146,8 +155,8 @@ def parse_locations(text: str) -> dict:
 
 
 def parse_file_symbols(text: str) -> list:
-    """The symbols of one file, in the order of ``explore <file>``: classes, methods, functions."""
-    listed = _read_section(text, "## Symbols")
+    """The symbols of one file, in the order of the lines of the file."""
+    listed = _find_section_text(text, "## Symbols")
     return [
         Symbol(m.group("name"), m.group("kind"), int(m.group("line")))
         for m in _FILE_SYMBOL.finditer(listed)
@@ -160,7 +169,7 @@ def parse_overview(text: str) -> Overview:
     Its "Key Symbols" are left out: enola lists the first thirty by name, which in a
     real repository are the ones that start with "a".
     """
-    listed = _read_section(text, "## Modules").splitlines()
+    listed = _find_section_text(text, "## Modules").splitlines()
     modules = tuple(line[2:].strip() for line in listed if line.startswith("- "))
     files = re.search(r"^- Files: (\d+)$", text, re.MULTILINE)
     return Overview(modules, int(files.group(1)) if files else 0)
@@ -171,12 +180,12 @@ def parse_overview(text: str) -> Overview:
 # ---------------------------------------------------------------------------
 
 
-def _count_noun(number: int, one: str, many: str = "") -> str:
+def format_count_with_noun(number: int, one: str, many: str = "") -> str:
     """``1 use``, ``5 uses``; ``many`` for a plural that is not ``one`` plus "s"."""
     return "{} {}".format(number, one if number == 1 else many or one + "s")
 
 
-def _fit_lines_to_limit(lines: list, limit: int, what: str) -> list:
+def _fit_lines_to_limit(lines: list, limit: int) -> tuple[list, int]:
     """As many of ``lines`` as fit in ``limit`` characters, then how many were left out."""
     kept, used = [], 0
     for line in lines:
@@ -185,7 +194,7 @@ def _fit_lines_to_limit(lines: list, limit: int, what: str) -> list:
         kept.append(line)
         used += len(line) + 1
     left = len(lines) - len(kept)
-    return kept + (["- … and {} more {}".format(left, what)] if left else [])
+    return kept, left
 
 
 # ---------------------------------------------------------------------------
@@ -193,8 +202,8 @@ def _fit_lines_to_limit(lines: list, limit: int, what: str) -> list:
 # ---------------------------------------------------------------------------
 
 
-def _locate_uses(ask, used_by: tuple, checkout: str) -> list:
-    """``(file, line, name)`` for each use.
+def _locate_uses(ask, used_by: tuple, checkout: str) -> list | None:
+    """``(file, line, name)`` for each use, or None when locate did not answer.
 
     Line 0 for a file that uses the name as a whole (enola names a test file so). The
     file is ``""`` for a symbol ``locate`` did not place: its name looks like a path
@@ -204,8 +213,9 @@ def _locate_uses(ask, used_by: tuple, checkout: str) -> list:
     located = {}
     if listed:
         answer = ask("locate", {"names": listed})
-        if answer.available and not answer.is_error:
-            located = parse_locations(answer.text)
+        if not answer.available or answer.is_error:
+            return None
+        located = parse_locations(answer.text)
     uses = []
     for name in listed:
         is_file = name not in located and os.path.isfile(os.path.join(checkout, name))
@@ -215,20 +225,24 @@ def _locate_uses(ask, used_by: tuple, checkout: str) -> list:
 
 
 def answer_name_search(ask, name: str, program: str, checkout: str):
-    """The definition of ``name`` and its uses, when enola knows it in exactly one place."""
+    """The definition and uses when explore gives a complete answer with one exact match."""
     answer = ask("explore", {"focus": name})
     if not answer.available or answer.is_error:
+        return None
+    if len(_BLOCK.findall(answer.text)) >= EXPLORE_SYMBOL_LIMIT:
         return None
     definitions = parse_definitions(answer.text, name)
     if len(definitions) != 1:
         return None  # unknown here, or defined in several places: a text search is the better tool
     definition = definitions[0]
     uses = _locate_uses(ask, definition.used_by, checkout)
-    total = len(definition.used_by)
+    if uses is None:
+        return None
+    total = len(definition.used_by) + definition.more_users
     files = {file for file, _line, _name in uses if file}
     # The number of files is given only when every use listed has its place.
     all_placed = total == len(uses) and all(file for file, _line, _name in uses)
-    in_files = " in {}".format(_count_noun(len(files), "file")) if all_placed else ""
+    in_files = format_count_with_noun(len(files), "file") if all_placed else ""
     where = "{}:{}".format(definition.file, definition.line)
     lines = [
         _messages.header("code index: " + name),
@@ -238,7 +252,7 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         lines.append(
             "It is used in {}{}. Each line is where the code that uses it starts, "
             "not the line of the call:".format(
-                _count_noun(total, "place"), in_files.replace(" in", ", in")
+                format_count_with_noun(total, "place"), ", in " + in_files if in_files else ""
             )
         )
         for file, line, used_by in uses:
@@ -252,11 +266,17 @@ def answer_name_search(ask, name: str, program: str, checkout: str):
         "This comes from the code index and covers uses in code, not mentions in comments, "
         "strings or documents. If you need those, repeat the search and it goes through."
     )
-    summary = "defined in {}:{}, {}{}".format(
-        os.path.basename(definition.file), definition.line, _count_noun(total, "use"), in_files
+    if total:
+        uses_summary = "used in {}{}".format(
+            format_count_with_noun(total, "place"), " in " + in_files if in_files else ""
+        )
+    else:
+        uses_summary = "no known uses"
+    summary = "defined in {}:{}, {}".format(
+        os.path.basename(definition.file), definition.line, uses_summary
     )
     line = _messages.line("answered {} {} from the code index: {}".format(program, name, summary))
-    return Refusal("\n".join(lines), line)
+    return "\n".join(lines), line
 
 
 # ---------------------------------------------------------------------------
@@ -304,8 +324,14 @@ def answer_overview(ask, checkout: str, program: str):
     scripts = read_declared_scripts(checkout)
     lines = [_messages.header("repository overview")]
     if overview.files:
-        lines.append("{} of code.".format(_count_noun(overview.files, "file")))
-    lines.append("Modules ({}): {}".format(len(overview.modules), ", ".join(overview.modules)))
+        lines.append("{} of code.".format(format_count_with_noun(overview.files, "file")))
+    lines.append("Modules ({}):".format(len(overview.modules)))
+    modules, left = _fit_lines_to_limit(
+        ["- " + module for module in overview.modules], MAX_ANSWER_CHARS
+    )
+    lines += modules
+    if left:
+        lines.append("- … and {} more modules".format(left))
     if scripts:
         lines.append("Entry points the project declares: " + "; ".join(scripts))
     lines.append(
@@ -313,12 +339,12 @@ def answer_overview(ask, checkout: str, program: str):
         "module holds, list its folder; if you need every file, repeat the command and it "
         "goes through."
     )
-    counts = [_count_noun(len(scripts), "entry point")] if scripts else []
-    counts.append(_count_noun(len(overview.modules), "module"))
+    counts = [format_count_with_noun(len(scripts), "entry point")] if scripts else []
+    counts.append(format_count_with_noun(len(overview.modules), "module"))
     line = _messages.line(
         "sent the repository overview instead of {}: {}".format(program, ", ".join(counts))
     )
-    return Refusal("\n".join(lines), line)
+    return "\n".join(lines), line
 
 
 # ---------------------------------------------------------------------------
@@ -336,18 +362,32 @@ def answer_file_map(ask, rel_path: str, size: int):
         return None
     top = [symbol for symbol in symbols if symbol.kind != "method"]
     kb = max(1, size // 1024)
-    how_many = _count_noun(len(top), "class or function", "classes and functions")
-    lines = [
-        _messages.header("map of " + rel_path),
-        "{} is {} KB. Its {} with the line each starts at:".format(rel_path, kb, how_many),
-    ]
-    # Methods are listed with their classes when everything fits; else the top level only.
-    listed = symbols if sum(len(s.name) + 20 for s in symbols) < MAX_ANSWER_CHARS else top
-    entries = [
-        "- {} {} {}".format(symbol.line, symbol.kind, _strip_module_from_name(symbol.name))
-        for symbol in listed
-    ]
-    lines += _fit_lines_to_limit(entries, MAX_ANSWER_CHARS, "symbols")
+    how_many = format_count_with_noun(len(top), "class or function", "classes and functions")
+
+    def entry(symbol):
+        return "- {} {} {}".format(symbol.line, symbol.kind, _drop_module_prefix(symbol.name))
+
+    everything = [entry(symbol) for symbol in symbols]
+    with_methods = sum(len(line) + 1 for line in everything) <= MAX_ANSWER_CHARS
+    listed = symbols if with_methods else top
+    if with_methods:
+        heading = "{} is {} KB. Its {}, with their methods, and the line each starts at:"
+    else:
+        heading = (
+            "{} is {} KB. Its {} with the line each starts at. Their methods are not listed; "
+            "read the lines of a class to see them:"
+        )
+    lines = [_messages.header("map of " + rel_path), heading.format(rel_path, kb, how_many)]
+    entries = everything if with_methods else [entry(symbol) for symbol in top]
+    kept, left = _fit_lines_to_limit(entries, MAX_ANSWER_CHARS)
+    lines += kept
+    if left:
+        after = " after line {}".format(listed[len(kept) - 1].line) if kept else ""
+        lines.append(
+            "- … and {} more symbols{}. To find one of them, search the file for its name.".format(
+                left, after
+            )
+        )
     lines.append(
         "Read the lines you need with offset and limit. If you need the whole file, "
         "repeat this read and it goes through."
@@ -356,4 +396,4 @@ def answer_file_map(ask, rel_path: str, size: int):
         "sent the map of {} instead of the full file".format(os.path.basename(rel_path)),
         reason="{} KB, {}".format(kb, how_many),
     )
-    return Refusal("\n".join(lines), line)
+    return "\n".join(lines), line
