@@ -74,6 +74,41 @@ def test_a_symbol_another_file_uses_is_nontrivial_with_those_files(verdicts, moc
     assert verdict.symbols == ("app/queue.send_batch",)
 
 
+def test_a_check_script_that_calls_the_code_is_not_one_of_its_users(
+    verdicts, mock_server, recorded
+):
+    # Seen with a real server: the subagents' check scripts are in the index, and the
+    # stop said "send_batch is used in 8 other files: .cognee/adhoc/c.py, ...".
+    scripts = (
+        "- .cognee/adhoc/c.py (file_ref) — .cognee/adhoc/c.py\n"
+        "- .cognee/adhoc/chk.run (symbol) — .cognee/adhoc/chk.py:3\n"
+    )
+
+    def with_scripts(key: str) -> dict:
+        text = recorded[key]["text"].replace("No dependents found.\n", "## Depth 1 (2)\n\n")
+        return {"is_error": False, "text": text.replace("\n_Stats", scripts + "\n_Stats")}
+
+    shared = with_scripts("impact:app/queue.send_batch")
+    verdict = _classify(
+        verdicts,
+        mock_server,
+        recorded,
+        "two_symbols",
+        **{"impact_analysis:app/queue.send_batch": shared},
+    )
+    assert verdict.users == ("app/cli.py", "app/worker.py", "tests/test_queue.py")
+    # Code that only a check script calls is still used by nothing outside its file.
+    private = with_scripts("impact:app/queue._send")
+    verdict = _classify(
+        verdicts,
+        mock_server,
+        recorded,
+        "one_symbol",
+        **{"impact_analysis:app/queue._send": private},
+    )
+    assert (verdict.verdict, verdict.users) == ("trivial", ())
+
+
 def test_the_index_after_the_edit_is_asked_with_the_new_side(verdicts, mock_server, recorded):
     verdict = _classify(verdicts, mock_server, recorded, "method", side="new")
     assert verdict.verdict == "nontrivial" and verdict.users == ("app/worker.py",)

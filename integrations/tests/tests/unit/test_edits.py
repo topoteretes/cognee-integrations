@@ -139,7 +139,8 @@ class Session:
             return before, None  # Claude Code does not run a refused tool
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.replace(old, new) if old else new, encoding="utf-8", newline="\n")
+        # As bytes, so "\n" on every system (and ``newline=`` needs Python 3.10).
+        path.write_bytes((text.replace(old, new) if old else new).encode("utf-8"))
         return before, self._hook("PostToolUse", tool, tool_input, prompt, **more)
 
     def edit(self, path: Path, old: str, new: str, tool="Edit", prompt=PROMPT, **more) -> dict:
