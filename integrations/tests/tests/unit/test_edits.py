@@ -795,6 +795,9 @@ def _holds(claude, home) -> list:
 def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
     session, claude, temp_home
 ):
+    # Without the review of the whole change (SDK-2028): with it on, the check of a
+    # change Claude made itself is left to that review (test_edit_check.py).
+    session.env["COGNEE_CODING_REVIEW"] = "false"
     session.serve("two_symbols")
     before, after = session.try_edit(session.queue, *SHARED)
     reason = _denied(before)
@@ -1028,6 +1031,8 @@ def test_a_later_edit_by_claude_does_not_turn_a_handed_change_into_a_repeated_on
 def test_the_check_after_a_repeated_edit_is_asked_for_a_path_written_another_way(
     session, temp_home
 ):
+    # Without the review of the whole change (SDK-2028), which would take the check over.
+    session.env["COGNEE_CODING_REVIEW"] = "false"
     # Claude names the file through a folder and back: the stop, the record and the
     # request must all mean the same file.
     session.serve("two_symbols")

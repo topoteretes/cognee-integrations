@@ -106,6 +106,33 @@ project adheres to [Semantic Versioning](https://semver.org/).
   server reads a path from a request only when it runs with `ACCEPT_LOCAL_FILE_PATH=true`,
   which the plugin does not set; session start says so when a server cannot read the
   checkout.
+- **Review of the whole change before Claude answers (SDK-2028).** In a turn with a
+  non-trivial edit (one that changes code other files use) the Stop hook holds the end of
+  the turn once and tells Claude to start reviewers, three new subagents in `agents/`:
+  behaviour (does the change do what was asked), cross-system (data other components read
+  or write) and security (asked for only when the diff touches permissions, which user
+  sees which data, file or network access, or deletion). They test with check scripts and
+  the project's tests, and run in the foreground. Their Write tool is limited to
+  `.cognee/adhoc/`, and a Bash command that changes the project as its words show (a git
+  command that changes the working tree or git state, `sed -i`, a redirect into a project
+  file) is refused. They have 5 minutes (`COGNEE_REVIEW_LIMIT`): each Bash call is stopped
+  when that time is over, after it each of their tool calls is refused, and they report
+  what they did not test as unchecked. Claude is told to fix each proved problem or say
+  why not; the turn is not held twice. One line when the review starts and one for its
+  result, naming each reviewer's outcome when one did not finish; the status row says
+  which reviewer is working, and `hook.log` gets `review.*` events (`EVENTS.md`). A review
+  whose turn the user interrupts is closed at the next prompt. Off with
+  `COGNEE_CODING_REVIEW=false`, with Cognee Cloud and in a checkout that is not indexed;
+  it reads the record of the turn's edits and verdicts (SDK-2026a). A problem
+  a reviewer proved is a signal for a learning run, like a fixed command
+  (`Cognee · learning from this turn (a review proved a problem)`), and the inspector
+  shows each reviewer's run as one row with its problems first. The reviewers get one
+  record of the turn, written once at the hold (`sessions/<id>/review-inputs/`): the
+  commit the turn started from, which the prompt hook now records with the prompt's id,
+  every changed file and the turn's own check-script runs. They and the security check
+  compare with that commit, so a commit in the turn stays part of the change. A review in
+  which no conclusion was tested is incomplete, never passed
+  (`Cognee · review incomplete · no conclusions tested`).
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they

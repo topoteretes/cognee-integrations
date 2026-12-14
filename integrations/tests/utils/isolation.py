@@ -78,6 +78,7 @@ ISOLATED_MODULES = (
     "_server_wait",
     "_plugin_loader",
     "_adhoc",
+    "_review",
     "_messages",
     "_evidence",
     "_auto_memory",

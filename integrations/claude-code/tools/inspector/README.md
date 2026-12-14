@@ -68,6 +68,15 @@ late question, with the time waited as its duration. Memory recall logs the same
 for "Cognee memory", which is not a code-graph question and stays a plugin event. A
 read-gate question that was answered logs no time yet, and has no row of its own.
 
+A reviewer's run (the review of the whole change before Claude answers) is one row, the
+`reviewer_returned` event its return logs: the problems the reviewer proved with a test are
+listed first under the row, in its own words, then how many conclusions passed and how many
+it left unchecked. The row carries a badge with the number of problems, "no list" when the
+answer ended without a conclusion list that could be read, and "after the turn" when the
+reviewer returned after its turn had ended. The duration column shows how long the
+reviewer ran. The other `review.*` events (the hold, a refused or rewritten tool call, the
+result) are plain plugin events.
+
 An improve run shows what started it ("started by final", or "auto" with its reason)
 from the plugin's `improve_fired` event. The run and the event share no id: an event
 goes to the latest improve run of its session that started at or before it, so two
