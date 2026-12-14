@@ -10,7 +10,9 @@ instead of scrolling, and it knows which other files the read one leans on.
 The context is additive: it never modifies the read, never raises, and prints
 nothing when there is nothing to say. Before it, the reads area (``_read_gate``,
 SDK-2025) decides whether the read runs at all: a read it refuses gets no context,
-and the refusal is the hook's whole output. Bounded by
+and the refusal is the hook's whole output. With coding memory on, the hook gives
+the lessons stamped on the file instead of this context (``_coding_lessons.for_file``,
+SDK-2027), and a refused read carries them in the refusal. Bounded by
 ``COGNEE_FILE_CONTEXT_BUDGET`` (seconds) so a slow server cannot stall the
 read; a Read the model does dozens of times per turn cannot afford more.
 
@@ -32,7 +34,8 @@ Lanes (``COGNEE_FILE_CONTEXT_SCOPES``, default ``code``):
 * ``graph`` — a HYBRID_COMPLETION recall over the session dataset with the
   path as the query: notes, decisions and prior-session facts about the file.
   Off by default: it is an LLM-free vector+graph search, but it costs a graph
-  round trip on every first read of a file.
+  round trip on every first read of a file. The same lane adds memory to a
+  search, ``git log`` and ``git blame`` (``_read_memory``).
 
 Output: ``{"hookSpecificOutput": {"hookEventName": "PreToolUse",
 "additionalContext": ...}}`` — the documented PreToolUse shape.
@@ -51,7 +54,6 @@ import _messages
 import _read_gate
 from _injection_budget import fit_sections, injection_limit
 from _plugin_common import (  # noqa: E402
-    DEFINITIVE_FAILURE_STATES,
     _float_env,
     _local_api_url,
     _session_key_path_safe,
@@ -61,15 +63,15 @@ from _plugin_common import (  # noqa: E402
     is_observer_child,
     load_resolved,
     quiet_hook_output,
-    read_connection_state,
+    recall_graph,
     recall_via_http,
     resolve_session_key_from_payload,
+    server_known_bad,
     set_session_key,
 )
-from config import coding_memory_enabled
+from config import coding_memory_enabled, file_context_lanes
 
 ENV_ENABLED = "COGNEE_FILE_CONTEXT"
-ENV_SCOPES = "COGNEE_FILE_CONTEXT_SCOPES"
 ENV_BUDGET = "COGNEE_FILE_CONTEXT_BUDGET"
 ENV_TTL = "COGNEE_FILE_CONTEXT_TTL"
 ENV_MAX_SYMBOLS = "COGNEE_FILE_CONTEXT_MAX_SYMBOLS"
@@ -99,14 +101,6 @@ def enabled() -> bool:
     return os.environ.get(ENV_ENABLED, "true").strip().lower() not in ("0", "false", "no", "off")
 
 
-def scopes() -> list[str]:
-    """The lanes to run: a subset of {"code", "graph"}, ``["code"]`` by default."""
-    raw = os.environ.get(ENV_SCOPES, "code")
-    wanted = [p.strip().lower() for p in raw.split(",") if p.strip()]
-    out = [s for s in ("code", "graph") if s in wanted]
-    return out or ["code"]
-
-
 def file_path_from(payload: dict) -> str:
     """The absolute path ``Read`` is about to open, or "" when there is none."""
     tool_input = payload.get("tool_input")
@@ -127,25 +121,6 @@ def sensitive(path: str) -> bool:
         return bool(_sensitive_path(path))
     except Exception:
         return False
-
-
-def server_known_bad() -> str:
-    """ "unreachable"/"breaker_open"/... when a call would only add latency, else ""."""
-    try:
-        state = str(read_connection_state().get("state") or "")
-        if state in DEFINITIVE_FAILURE_STATES:
-            return state
-    except Exception:
-        pass
-    try:
-        from _cognee_client import breaker_open
-
-        is_open, _retry = breaker_open()
-        if is_open:
-            return "breaker_open"
-    except Exception:
-        pass
-    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +401,7 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
     """
     stats: dict = {"code": 0, "graph": 0, "lanes": [], "answered": False}
     sections: list[dict] = []
-    lanes = scopes()
+    lanes = file_context_lanes()
     session_id = str(resolved.get("session_id") or "")
 
     if "code" in lanes and lane:
@@ -476,16 +451,7 @@ def build_context(file_path: str, lane: dict, resolved: dict, deadline: float) -
             t0 = time.monotonic()
             try:
                 query = lane["rel"] if lane else os.path.basename(file_path)
-                results = recall_via_http(
-                    query,
-                    session_id=session_id,
-                    top_k=GRAPH_TOP_K,
-                    scope=["graph"],
-                    search_type="HYBRID_COMPLETION",
-                    dataset=str(resolved.get("dataset") or ""),
-                    dataset_ids=list(resolved.get("dataset_ids") or []),
-                    timeout=remaining,
-                )
+                results = recall_graph(query, resolved, top_k=GRAPH_TOP_K, timeout=remaining)
                 stats["answered"] = True
                 block = format_graph_hits(results)
                 stats["graph"] = block.count("\n  - ") if block else 0
@@ -536,8 +502,11 @@ def _output(context: str) -> dict:
     }
 
 
-def emit(context: str) -> None:
-    print(json.dumps(_output(context)))
+def emit(context: str, line: str = "") -> None:
+    output = _output(context) if context else {}
+    if line:
+        output["systemMessage"] = line
+    print(json.dumps(output))
 
 
 def run(payload: dict) -> str:
@@ -572,7 +541,7 @@ def run(payload: dict) -> str:
         hook_log("file_context_skipped", {"reason": bad})
         return ""
 
-    lanes = scopes()
+    lanes = file_context_lanes()
     # Resolved once: the graph lane reuses it for its query, and each call
     # re-reads every repo index state from disk.
     lane = code_lane_for(file_path)
@@ -599,33 +568,37 @@ def run(payload: dict) -> str:
     return context
 
 
-def _coding_lessons_for(payload: dict) -> None:
+def _coding_lessons_for(payload: dict, deadline: float) -> tuple[str, str]:
     """Coding memory (SDK-2027): the lessons stamped on a file a context reads for
-    the first time, as text for the model and one line for the user."""
-    context, line = "", ""
+    the first time, as text for the model and one line for the user.
+
+    ``deadline`` ends the hook's limit for the server, which the read gate shares.
+    """
     try:
         with quiet_hook_output("file-context"):
             import _coding_lessons
 
             file_path = file_path_from(payload)
-            if file_path and not sensitive(file_path):
-                candidate, _source = resolve_session_key_from_payload(payload)
-                if candidate:
-                    set_session_key(candidate)
-                context, line = _coding_lessons.for_file(
-                    str(payload.get("session_id") or ""),
-                    str(payload.get("prompt_id") or ""),
-                    str(payload.get("agent_id") or ""),
-                    file_path,
-                    str(payload.get("cwd") or "") or os.getcwd(),
-                )
+            if not file_path or sensitive(file_path):
+                return "", ""
+            candidate, _source = resolve_session_key_from_payload(payload)
+            if candidate:
+                set_session_key(candidate)
+            return _coding_lessons.for_file(
+                str(payload.get("session_id") or ""),
+                str(payload.get("prompt_id") or ""),
+                str(payload.get("agent_id") or ""),
+                file_path,
+                str(payload.get("cwd") or "") or os.getcwd(),
+                deadline=deadline,
+            )
     except Exception as exc:
         hook_log("file_context_error", {"stage": "lessons", "error": str(exc)[:200]})
-    output = _output(context) if context else {}
-    if line:
-        output["systemMessage"] = line
-    if output:
-        print(json.dumps(output))
+        return "", ""
+
+
+def _joined(*lines: str) -> str:
+    return "\n".join(line for line in lines if line)
 
 
 def main() -> None:
@@ -643,25 +616,42 @@ def main() -> None:
         return
     if str(payload.get("tool_name") or "Read") != "Read":
         return
+    import _server_wait
+
+    # One limit for every request of this hook: the read gate's and the lessons'.
+    deadline = _server_wait.start_deadline()
     with quiet_hook_output("file-context"):
-        refusal = _read_gate.decide_read({**payload, "tool_name": "Read"})
-    if refusal:
-        print(json.dumps(_read_gate.build_hook_output(refusal)))
+        decision = _read_gate.choose_read_response(
+            {**payload, "tool_name": "Read"}, deadline=deadline
+        )
+    coding = coding_memory_enabled()
+    if isinstance(decision, _read_gate.Denial):
+        if coding:
+            # The read does not run, because it repeats an earlier read or because
+            # the code index answered it with the file's map. The file's lessons come
+            # with the denial; otherwise they would wait for a read that may never come.
+            lessons, line = _coding_lessons_for(payload, deadline)
+            decision = decision._replace(
+                reason="\n\n".join(part for part in (decision.reason, lessons) if part),
+                line=_joined(decision.line, line),
+            )
+        print(json.dumps(_read_gate.build_hook_output(decision)))
         return
-    if coding_memory_enabled():
+    late_line = decision.line if decision is not None else ""
+    context, line = "", ""
+    if coding:
         # Coding memory: no file context, only the lessons stamped on the file.
-        _coding_lessons_for(payload)
-        return
-    context = ""
-    try:
-        # Everything but the final JSON line goes to the plugin log: a stray
-        # print or warning on stdout would corrupt the hook output.
-        with quiet_hook_output("file-context"):
-            context = run(payload)
-    except Exception as exc:
-        hook_log("file_context_error", {"stage": "run", "error": str(exc)[:200]})
-    if context:
-        emit(context)
+        context, line = _coding_lessons_for(payload, deadline)
+    else:
+        try:
+            with quiet_hook_output("file-context"):
+                context = run(payload)
+        except Exception as exc:
+            hook_log("file_context_error", {"stage": "run", "error": str(exc)[:200]})
+    # One JSON document: the late line of the code index and the lessons together.
+    line = _joined(late_line, line)
+    if context or line:
+        emit(context, line)
 
 
 if __name__ == "__main__":

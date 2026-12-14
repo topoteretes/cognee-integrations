@@ -22,12 +22,17 @@ A conclusion is something you say about the code: "an empty batch is sent twice"
 retry stops at three". Before you state one, run a command that shows it: a test of the
 project, or a check script of your own.
 
-- Write a check script under `.cognee/adhoc/` and run it with `cognee-adhoc <script>`.
-  That folder stays out of git, and each run is recorded with the turn.
-- Ask the code index with `cognee-enola <tool> [json-arguments]`, for example
-  `cognee-enola impact_analysis '{"target": "app/queue.send_batch", "max_depth": 1}'`.
+- Write a check script under `.cognee/adhoc/` and run it with
+  `~/.cognee-plugin/claude-code/bin/cognee-adhoc <script>`. That folder stays out of
+  git, and each run is recorded with the turn.
+- Ask the code index with `~/.cognee-plugin/claude-code/bin/cognee-enola <tool> [json-arguments]`,
+  for example
+  `~/.cognee-plugin/claude-code/bin/cognee-enola impact_analysis '{"target": "app/queue.send_batch", "max_depth": 1}'`.
   When it warns that the index may not include the latest edits, read the files
   yourself before you rely on the answer.
+- Type both commands with this exact path. Their folder is not on `PATH`, so the
+  short names `cognee-adhoc` and `cognee-enola` are not found. The rules that let
+  them run without asking the user name this spelling, starting with `~/`.
 - Keep each test small and aimed at one conclusion.
 
 Reading the code is how you find what to test. It is not a test.
@@ -56,7 +61,7 @@ JSON, and write nothing after it:
   "conclusions": [
     {
       "conclusion": "an empty batch is sent twice",
-      "command": "cognee-adhoc worker_empty.py",
+      "command": "~/.cognee-plugin/claude-code/bin/cognee-adhoc worker_empty.py",
       "output": "AssertionError: 2 != 1",
       "verdict": "problem"
     },

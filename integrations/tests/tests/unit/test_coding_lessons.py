@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import time
 import uuid
 
@@ -324,18 +325,38 @@ def test_a_server_that_cannot_read_the_checkout_says_so_at_start(cl, server, mon
     _context, message = cl.at_start(SESSION, str(cl.root))
     assert message.splitlines()[-1] == (
         "Cognee · lessons are not checked against your code (the Cognee server cannot "
-        "read this checkout; set ACCEPT_LOCAL_FILE_PATH=true on it)"
+        "read this checkout)"
     )
 
 
+def _end_the_pause(cl) -> None:
+    """Date the lessons' pause marker a minute back, as if the pause were over."""
+    server_wait = __import__("_server_wait")
+    then = time.time() - server_wait.SLOW_SECONDS - 1
+    os.utime(server_wait._marker_path(cl.SLOW_KEY), (then, then))
+
+
 def test_a_late_server_costs_the_prompt_nothing_but_one_line(cl, server, monkeypatch):
-    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.2")
     server.rows[DATASET] = [lesson(1, "A lesson.", distance=0.1)]
     cl.at_start(SESSION, str(cl.root))
-    server.delay = 0.4
+    server.delay = 0.6
     context, line = cl.for_prompt(SESSION, PROMPT, "a question about it", str(cl.root))
     assert context == ""
-    assert line == "Cognee · Cognee's lessons did not answer in 0.05 s; this prompt got none"
+    assert line == "Cognee · Cognee's lessons did not answer in 0.2 s; this prompt got none"
+    # The late answer pauses the lessons requests: the next prompt asks nothing.
+    asked = len(server.requests)
+    assert cl.for_prompt(SESSION, "prompt-0002", "another question", str(cl.root)) == ("", "")
+    assert len(server.requests) == asked
+
+
+def test_the_prompt_hook_waits_longer_only_while_the_start_lessons_are_owed(cl, server):
+    server_wait = __import__("_server_wait")
+    owed = cl.prompt_deadline(SESSION) - time.monotonic()
+    assert server_wait.wait_seconds() < owed <= cl.START_WAIT
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    cl.at_start(SESSION, str(cl.root))
+    assert cl.prompt_deadline(SESSION) - time.monotonic() <= server_wait.wait_seconds()
 
 
 # -- Lessons of other projects ----------------------------------------------------------------
@@ -417,16 +438,48 @@ def test_the_first_read_of_a_file_gets_its_lessons_and_a_second_read_nothing(
     assert _events(suite, temp_home, "coding_file_lessons")[0]["context"] == "main"
 
 
-def test_a_late_first_answer_for_a_file_is_asked_again_on_the_next_read(cl, server, monkeypatch):
+def test_a_late_first_answer_for_a_file_is_asked_again_after_the_pause(cl, server, monkeypatch):
     queue = str(cl.root / "queue.py")
     server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
     cl.at_start(SESSION, str(cl.root))
     server.rows[DATASET].append(lesson(1, "Retry a queue job three times.", files=["queue.py"]))
-    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
-    server.delay = 0.4
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.2")
+    server.delay = 0.6
     assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))[0] == ""
     _note_read(queue)  # the read went ahead and PostToolUse recorded it
     server.delay = 0.0
+    # Inside the minute after a late answer, a read asks nothing and waits for nothing.
+    asked = len(server.requests)
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root)) == ("", "")
+    assert len(server.requests) == asked
+    _end_the_pause(cl)
+    context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert "Retry a queue job three times." in context
+
+
+def test_a_late_answer_inside_a_subagent_shows_its_line_when_the_turn_ends(cl, server, monkeypatch):
+    queue = str(cl.root / "queue.py")
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.2")
+    server.delay = 0.6
+    assert cl.for_file(SESSION, PROMPT, AGENT, queue, str(cl.root)) == ("", "")
+    turn_lines = __import__("_turn_lines")
+    assert turn_lines.close_turn_and_collect_lines(SESSION, PROMPT) == [
+        "Cognee · Cognee's lessons did not answer in 0.2 s; this read got none"
+    ]
+
+
+def test_a_read_whose_hook_has_no_time_left_asks_nothing_and_is_asked_again(cl, server):
+    queue = str(cl.root / "queue.py")
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    server.rows[DATASET].append(lesson(1, "Retry a queue job three times.", files=["queue.py"]))
+    asked = len(server.requests)
+    # The read gate of the same hook used the whole limit.
+    spent = time.monotonic()
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root), deadline=spent) == ("", "")
+    assert len(server.requests) == asked
     context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
     assert "Retry a queue job three times." in context
 
@@ -455,6 +508,7 @@ def test_a_subagent_is_its_own_context_and_its_line_waits_for_the_end_of_the_tur
         ("moved", "src/worker.py", "(moved to worker.py)"),
         ("removed", "", "(code removed)"),
         ("several_matches", "", "(several matches)"),
+        ("not_checked", "", "(code may have changed)"),
         ("unchanged", "", ""),
     ],
 )

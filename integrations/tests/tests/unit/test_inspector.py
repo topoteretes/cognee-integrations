@@ -174,7 +174,7 @@ def test_server_log_keeps_the_lines_worth_a_row(inspector):
 
 
 def test_runs_are_rows_and_an_unreachable_server_is_reported(inspector, monkeypatch):
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert rows == [] and error  # no key file, nothing listening: said, not raised
 
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:9"}))
@@ -206,7 +206,7 @@ def test_runs_are_rows_and_an_unreachable_server_is_reported(inspector, monkeypa
         return Reply()
 
     monkeypatch.setattr(inspector, "_open_with_key", fake_open)
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert error == ""
     assert seen == [("http://127.0.0.1:9/api/v1/activity/pipeline-runs?limit=100&offset=0", "k")]
     assert rows[0]["title"] == "improve: succeeded (agent_sessions)"
@@ -219,17 +219,17 @@ def test_runs_are_rows_and_an_unreachable_server_is_reported(inspector, monkeypa
         json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:8765/"})
     )
     seen.clear()
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert rows == [] and seen == []
     assert error == "the cached API key is for http://127.0.0.1:8765, not for this server"
     # Cached for this server: sent as before.
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": "http://127.0.0.1:9"}))
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert error == "" and len(rows) == 2 and seen[0][1] == "k"
     # A cache that does not say which server the key is for: not sent anywhere.
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k"}))
     seen.clear()
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert rows == [] and seen == []
     assert error == "the cached API key names no server, so it is not sent"
 
@@ -570,6 +570,12 @@ def test_an_improve_lists_the_runs_it_started_as_its_stages(inspector, monkeypat
         {"stage": "search", "status": "errored", "duration_ms": 250, "error": "SearchError"},
     ]
     assert rows[1]["stages"] is None
+    # The search failed inside a successful improve: "Errors only" keeps the
+    # improve, which names the stage and keeps its own level.
+    assert (rows[0]["stage_failed"], rows[0]["level"]) == ("search", "info")
+    assert rows[1]["stage_failed"] == ""
+    errors = inspector.events(query={"src": ["run"], "errors": ["1"]})["events"]
+    assert [row["title"] for row in errors] == ["improve: succeeded"]
 
 
 def test_an_enola_failure_shows_its_reason_and_duration(inspector, monkeypatch):
@@ -604,7 +610,7 @@ def test_an_enola_failure_shows_its_reason_and_duration(inspector, monkeypatch):
         },
     ]
     _serve_runs(inspector, monkeypatch, runs)
-    rows, error = inspector.server_runs()
+    rows, error = inspector.server_runs()[:2]
     assert error == ""
     assert [row["enola_failed"] for row in rows] == [True] * 7 + [False]
     assert [row["enola_reason"] for row in rows] == [
@@ -1033,6 +1039,24 @@ def test_pages_reach_every_row_once_newest_first(inspector, monkeypatch):
     assert all("order" not in row for page in pages for row in page["events"])
 
 
+def test_a_cursor_finds_its_place_without_the_key_argument_of_python_3_10(inspector):
+    """Python 3.9 has no ``key`` argument to ``bisect_left``; the inspector runs
+    under the hooks' ``python3``, which can be 3.9. Its own search finds the first
+    row not older than the cursor: on a row, between rows, and past either end."""
+    orders = [
+        ("a", "", 1, (1, 0)),
+        ("b", "", 1, (1, 5)),
+        ("b", "", 1, (1, 9)),
+        ("c", "", 3, ("run", "x")),
+    ]
+    rows = [{"order": order} for order in orders]
+    assert [inspector._first_not_older(rows, order) for order in orders] == [0, 1, 2, 3]
+    assert inspector._first_not_older(rows, ("0",)) == 0
+    assert inspector._first_not_older(rows, ("b", "", 1, (1, 7))) == 2
+    assert inspector._first_not_older(rows, ("d",)) == 4
+    assert inspector._first_not_older([], ("a",)) == 0
+
+
 def test_a_cursor_names_the_same_row_while_the_log_grows(inspector, monkeypatch):
     monkeypatch.setattr(inspector, "PAGE_ROWS", 2)
     inspector.HOOK_LOG.write_text(_events(4))
@@ -1079,7 +1103,9 @@ def test_filters_are_applied_before_the_page_is_cut(inspector, monkeypatch):
     )
     assert _titles(inspector.events(query={"src": ["plugin"], "quiet": ["1"]})) == ["prompt_stored"]
     # The session filter takes the session a process named for its unnamed events.
-    found = inspector.events(query={"src": ["plugin"], "session": [SESSION]})
+    # The page sends a session's opaque value, not its id.
+    chosen = inspector._session_token(SESSION)
+    found = inspector.events(query={"src": ["plugin"], "session": [chosen]})
     assert _titles(found) == ["prompt_stored", "store_session_key"]
 
 
@@ -1316,7 +1342,7 @@ def test_the_api_key_is_not_sent_past_a_redirect(inspector):
     try:
         inspector.SERVER = f"http://127.0.0.1:{redirecting.server_address[1]}"
         inspector.KEY_FILE.write_text(json.dumps({"api_key": "k-1", "base_url": inspector.SERVER}))
-        rows, error = inspector.server_runs()
+        rows, error = inspector.server_runs()[:2]
         assert rows == [] and "302" in error
         assert received == []
     finally:
@@ -1657,8 +1683,8 @@ REVIEWED_INFO_EVENTS = frozenset(
     warmup_drain_budget_exceeded warmup_drain_skipped_locked warmup_drained
     warmup_verify_unavailable
     classified code_index_confirm_started held late line passed project_tag_chosen
-    released
-    read_without_lines refused stopped summary unavailable
+    released skipped stopped
+    read_without_lines refused summary unavailable
     coding_start_lessons coding_prompt_lessons coding_file_lessons
     coding_cross_project_lessons coding_lessons_used coding_lessons_unsupported
     coding_lesson_learned coding_learning_signal coding_learning_started
@@ -1703,7 +1729,9 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
         + _hook("coding_prompt_lessons", {"lesson_ids": ["l1"]}, ts="2026-11-28T10:01:00+00:00")
         + "\n"
     )
-    inspector.SERVER_LOG.write_text("2026-11-28 10:00:05 [error] boom\n")
+    # Stamped as the server stamps its log, so it becomes a row: the error rows
+    # (and the grouping of error lines) are read on this path too.
+    inspector.SERVER_LOG.write_text("2026-11-28T10:00:05.123456 [error    ] boom\n")
     inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
     sent = []
 
@@ -1761,8 +1789,12 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
             assert status == 200
             page, pages = json.loads(body), pages + 1
         assert pages > 1
-        for query in ("errors=1", f"session={SESSION}", "late=1", "q=boom", "src=run"):
+        chosen = inspector._session_token(SESSION)
+        for query in ("errors=1", f"session={chosen}", "late=1", "q=boom", "src=run"):
             assert fetch(f"/api/events?{query}")[0] == 200
+        for query in ("errors=1", "q=boom"):
+            found = json.loads(fetch(f"/api/events?{query}")[1])["events"]
+            assert [(row["source"], row["title"]) for row in found] == [("server", "boom")]
         # The page answers nothing but GET.
         assert fetch("/api/events", "POST")[0] == 501
     finally:
@@ -1777,3 +1809,502 @@ def test_using_the_page_changes_no_file_and_only_reads_the_server(inspector, mon
         "/health",
         "/api/v1/activity/pipeline-runs",
     }
+
+
+# -- Second review (PR #687) ------------------------------------------------------
+
+
+def test_a_malformed_record_costs_its_own_row_not_every_request(inspector, tmp_path, monkeypatch):
+    """A line the inspector cannot turn into a row (here a ``pid`` that is a
+    list, which cannot key the process table) used to fail every request, and
+    each retry added the lines before it again. It is skipped now, and so are a
+    lesson file that is not UTF-8 and a bridge file whose ``pending_entries`` is
+    not a list."""
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("before_it", {}, pid=1, ts="2026-11-28T13:12:34+00:00"),
+                json.dumps({"ts": "2026-11-28T13:12:35+00:00", "pid": [], "event": "bad"}),
+                _hook("coding_prompt_lessons", {"lesson_ids": ["l1"]}, pid=2),
+            ]
+        )
+        + "\n"
+    )
+    inspector.LESSON_CACHE.mkdir()
+    (inspector.LESSON_CACHE / "l1.txt").write_bytes(b"Lesson-Type: pitfall\n\nRun \xff tests.\n")
+    for _refresh in range(3):
+        rows = inspector.events()["events"]
+        assert _titles({"events": rows}) == ["coding_prompt_lessons", "before_it"]
+    assert rows[0]["lessons"] == [{"id": "l1", "type": "pitfall", "text": "Run � tests."}]
+
+    bridge = tmp_path / ".cognee-plugin" / "claude-code" / "bridge"
+    bridge.mkdir(parents=True)
+    (bridge / "host.json").write_text(
+        json.dumps({"a": {"pending_entries": 5}, "b": {"pending_entries": [{"_buffered_at": 1}]}})
+    )
+    module = _load(monkeypatch, tmp_path, "cognee_inspector_bad_bridge")
+    assert module.capture_backlog()["pending"] == 1
+
+
+def test_a_server_that_does_not_answer_does_not_hold_up_the_page(inspector, monkeypatch):
+    """The server's newest runs and its health are fetched in a thread of their
+    own, and a page answers from what that thread last brought. A server that
+    accepts connections and does not answer used to hold every page for about
+    19 s: 8 s for its newest runs, 8 more for older ones, 3 for its health. Once
+    the newest runs failed, no older ones are asked for."""
+    import threading
+    import time
+
+    answer = threading.Event()
+    asked = []
+
+    def hung_runs(request, timeout=None):
+        asked.append(request.full_url)
+        answer.wait(10)
+        raise TimeoutError("timed out")
+
+    def hung_health():
+        answer.wait(10)
+        return {"status": "unreachable", "error": "TimeoutError"}
+
+    inspector.KEY_FILE.write_text(json.dumps({"api_key": "k", "base_url": inspector.SERVER}))
+    monkeypatch.setattr(inspector, "_open_with_key", hung_runs)
+    monkeypatch.setattr(inspector, "server_health", hung_health)
+    inspector.HOOK_LOG.write_text(_hook("prompt_stored", {}) + "\n")
+    inspector._POLLER.start()
+    try:
+        started = time.monotonic()
+        for _refresh in range(3):
+            page = inspector.events()
+            assert _titles(page) == ["prompt_stored"]
+            assert page["health"] == {"status": "checking"}
+        # Answered while the server still had not.
+        assert not answer.is_set() and time.monotonic() - started < 5
+        answer.set()
+        deadline = time.monotonic() + 10
+        while not inspector.status()["runs_error"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        page = inspector.events()
+        assert page["runs_error"] == "TimeoutError: timed out"
+        assert page["health"]["status"] == "unreachable"
+        assert _titles(page) == ["prompt_stored"]
+    finally:
+        answer.set()
+        inspector._POLLER.stop()
+    assert asked and all("offset=0" in url for url in asked)
+
+
+def test_a_live_refresh_carries_one_page_of_300_rows(inspector):
+    """A live refresh sends every row with its whole detail, the text a hook
+    added for Claude included (up to 64 KiB of it), every 2.5 s. With 8 KB added
+    per hook run, 1,500 rows made an answer of 13 MB; a page of 300 rows makes
+    about 2.6 MB."""
+    added = "context " * 1024
+    lines = [
+        _run(
+            i,
+            f"2026-11-28T10:{i // 60:02d}:{i % 60:02d}+00:00",
+            hook="UserPromptSubmit",
+            script="session-context-lookup.py",
+            duration_ms=5,
+            added_for_claude=added,
+        )
+        for i in range(400)
+    ]
+    inspector.HOOK_LOG.write_text("\n".join(lines) + "\n")
+    page = inspector.events()
+    assert inspector.PAGE_ROWS == 300
+    assert len(page["events"]) == 300 and page["page"]["older"]
+    assert len(json.dumps(page)) < 3_000_000
+
+
+def test_runs_of_another_key_leave_the_page_with_their_sessions(inspector, monkeypatch):
+    """The runs on the page are the current key's. When the key or the server
+    changes, the key is removed, or the server answers 401, the runs kept so far
+    go, with the sessions only they named, and ``runs_generation`` counts up so
+    the page drops its cursors and open rows. A timeout keeps them: a short
+    outage does not empty the page. The count carries nothing of the key."""
+    import urllib.error
+
+    improve = {
+        "id": "run-a",
+        "operation_name": "improve",
+        "outcome": "succeeded",
+        "started_at": "2026-11-28T13:17:00",
+        "session_ids": [f"claude_{SESSION}"],
+    }
+    answers = {"key-a": [improve], "key-b": []}
+
+    class Reply:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    def fake_open(request, timeout=None):
+        answer = answers[request.get_header("X-api-key")]
+        if isinstance(answer, Exception):
+            raise answer
+        return Reply(answer)
+
+    def use_key(key):
+        inspector.KEY_FILE.write_text(json.dumps({"api_key": key, "base_url": inspector.SERVER}))
+
+    def page():
+        found = inspector.events(query={"src": ["run"]})
+        sessions = [label for _value, label, _ts in found["sessions"]]
+        return _titles(found), sessions, found["runs_generation"], found["runs_error"]
+
+    monkeypatch.setattr(inspector, "_open_with_key", fake_open)
+    use_key("key-a")
+    assert page() == (["improve: succeeded"], [SESSION[:8]], 0, "")
+    answers["key-a"] = TimeoutError("timed out")
+    assert page() == (["improve: succeeded"], [SESSION[:8]], 0, "TimeoutError: timed out")
+    # Another user's key on the same server, whose first answer is empty.
+    use_key("key-b")
+    assert page() == ([], [], 1, "")
+    answers["key-a"] = [improve]
+    use_key("key-a")
+    assert page() == (["improve: succeeded"], [SESSION[:8]], 2, "")
+    inspector.KEY_FILE.unlink()
+    titles, sessions, generation, error = page()
+    assert (titles, sessions, generation) == ([], [], 3) and error
+    use_key("key-a")
+    assert page()[:3] == (["improve: succeeded"], [SESSION[:8]], 4)
+    answers["key-a"] = urllib.error.HTTPError("url", 401, "Unauthorized", {}, None)
+    for _refresh in range(2):  # counted once, not on every refresh
+        assert page() == ([], [], 5, "HTTPError: HTTP Error 401: Unauthorized")
+    assert "key-a" not in json.dumps(inspector.events())
+
+
+def test_the_read_gates_timeout_for_the_code_index_is_a_late_question(inspector, monkeypatch):
+    """The read gate asks enola's code index and waits a limited time; when the
+    wait runs out, the plugin's own ``read_within_limit`` logs ``late``
+    (``server.late`` under COGNEE_LOG_EVENT_SCHEMA=2) with ``what`` "the code
+    index". That is a late question, with the wait as its duration. Memory
+    recall logs the same event for "Cognee memory", which is not."""
+    import time
+
+    import _server_wait
+
+    monkeypatch.setattr(_server_wait, "_HOOK_LOG", inspector.HOOK_LOG)
+
+    def run_out(waited_for: str) -> None:
+        answer = _server_wait.read_within_limit(
+            lambda: time.sleep(1),
+            session_id="",
+            waited_for=waited_for,
+            instead="this read went through unchanged",
+            seconds=0.05,
+        )
+        assert answer.late
+
+    run_out("the code index")
+    monkeypatch.setenv("COGNEE_LOG_EVENT_SCHEMA", "2")
+    run_out("the code index")
+    run_out("Cognee memory")
+    rows = inspector.events()["events"]
+    assert sorted((row["title"], row["source"], bool(row.get("late"))) for row in rows) == [
+        ("late", "enola", True),
+        ("server.late", "enola", True),
+        ("server.late", "plugin", False),
+    ]
+    late = inspector.events(query={"late": ["1"]})["events"]
+    assert sorted(row["title"] for row in late) == ["late", "server.late"]
+    assert all(40 <= row["took_ms"] < 1000 for row in late)
+
+
+def test_a_fast_code_failure_is_not_late_for_the_graph_lookup_after_it(inspector, monkeypatch):
+    """The file-read hook asks the code graph, then the knowledge graph when time
+    is left (at least 0.3 s of the budget). Its outcome event gives the time of
+    both lookups together: a code question that failed in 80 ms, followed by a
+    slow graph lookup, was marked late for the graph's time."""
+    monkeypatch.delenv("COGNEE_FILE_CONTEXT_BUDGET", raising=False)
+    failed = {"stage": "code", "error": "HTTP Error 500", "elapsed_ms": 80}
+    outcome = {"reason": "empty", "code_ms": 80, "graph_ms": 2890, "elapsed_ms": 2990}
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("file_context_error", failed, pid=7, ts="2026-11-28T13:12:35.100+00:00"),
+                _hook(
+                    "file_context_skipped",
+                    dict(outcome, lanes=["code", "graph"]),
+                    pid=7,
+                    ts="2026-11-28T13:12:38.100+00:00",
+                ),
+            ]
+        )
+        + "\n"
+    )
+    rows = inspector.events()["events"]
+    assert [(row["title"], row.get("late", False)) for row in rows if row["source"] == "enola"] == [
+        ("file_context_error", False)
+    ]
+    assert inspector.events(query={"late": ["1"]})["events"] == []
+
+
+def test_a_run_of_two_sessions_is_found_under_each(inspector, monkeypatch):
+    """Cognee can improve two sessions in one run and lists both in its
+    ``session_ids``. The session filter took only the first, so the run seemed
+    never to have happened for the second."""
+    other = "0b0b0b0b-1111-4222-8333-444444444444"
+    runs = [
+        {
+            "id": "both",
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": "2026-11-28T13:17:00",
+            "session_ids": [f"claude_{SESSION}", f"claude_{other}"],
+        }
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    for session in (SESSION, other):
+        chosen = inspector._session_token(session)
+        assert _titles(inspector.events(query={"session": [chosen]})) == ["improve: succeeded"]
+    elsewhere = inspector._session_token("0c0c0c0c-1111-4222-8333-444444444444")
+    assert inspector.events(query={"session": [elsewhere]})["events"] == []
+    choices = inspector.events()["sessions"]
+    assert sorted(label for _value, label, _ts in choices) == sorted([SESSION[:8], other[:8]])
+
+
+def test_clearing_every_source_shows_no_rows(inspector):
+    """The page sends ``src=`` when every source chip is cleared. The query
+    parser dropped blank values, and a missing ``src`` means every source, so
+    every row came back. A blank ``before`` is no cursor: the newest rows."""
+    import http.client
+
+    inspector.HOOK_LOG.write_text(_hook("prompt_stored", {}) + "\n")
+    server = _serve(inspector.Handler)
+    port = server.server_address[1]
+
+    def fetch(path: str) -> dict:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request("GET", path, headers={"Host": f"127.0.0.1:{port}"})
+            response = connection.getresponse()
+            assert response.status == 200
+            return json.loads(response.read())
+        finally:
+            connection.close()
+
+    try:
+        assert _titles(fetch("/api/events")) == ["prompt_stored"]
+        assert fetch("/api/events?src=")["events"] == []
+        assert _titles(fetch("/api/events?src=plugin&before=")) == ["prompt_stored"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_session_a_masking_rule_hides_is_hidden_everywhere_and_still_selectable(
+    inspector, monkeypatch
+):
+    """A custom masking rule can hide session ids. The picker sent its sessions
+    as tuples, which the sanitizer returns unchanged, and the page chose a
+    session by its id. Now the picker's labels are masked, a session is chosen
+    by an opaque value, and two sessions that mask alike get a suffix from it."""
+    other = "0b0b0b0b-1111-4222-8333-444444444444"
+    monkeypatch.setenv("COGNEE_CAPTURE_REDACT_PATTERNS", '["[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]+"]')
+    later = "2026-11-28T13:12:36+00:00"
+    inspector.HOOK_LOG.write_text(
+        "\n".join(
+            [
+                _hook("store_session_key", {"value": SESSION}, pid=1),
+                _hook("prompt_stored", {}, pid=1),
+                _hook("store_session_key", {"value": other}, pid=2, ts=later),
+                _hook("prompt_stored", {}, pid=2, ts=later),
+            ]
+        )
+        + "\n"
+    )
+    page = inspector.events()
+    response = json.dumps(page)
+    assert SESSION[:8] not in response and other[:8] not in response
+    labels = [label for _value, label, _ts in page["sessions"]]
+    assert len(set(labels)) == 2
+    assert all(label.startswith("[redacted:custom] #") for label in labels)
+    for value, _label, _ts in page["sessions"]:
+        rows = inspector.events(query={"session": [value]})["events"]
+        assert [row["title"] for row in rows] == ["prompt_stored", "store_session_key"]
+        assert {(row["session"], row["session_key"]) for row in rows} == {
+            ("[redacted:custom]", value)
+        }
+
+
+def test_masking_rules_in_the_plugins_config_file_apply_to_the_page(
+    inspector, tmp_path, monkeypatch
+):
+    """The plugin README has users set COGNEE_CAPTURE_REDACT_PATTERNS in
+    ~/.cognee/.env, which the hooks load. The inspector read only its own
+    environment, so text that only such a rule hides reached the page. It now
+    takes the setting from that file as the hooks do: a shell export wins, and
+    an invalid pattern in the file stops it at start, naming the file."""
+    name = "COGNEE_CAPTURE_REDACT_PATTERNS"
+    # check_redact_patterns() sets it in this process: put back after the test.
+    monkeypatch.setenv(name, "")
+    monkeypatch.delenv(name)
+    env_file = tmp_path / ".cognee" / ".env"
+    env_file.parent.mkdir()
+    env_file.write_text(f'{name}=["internal-[0-9]+"]\nCOGNEE_SERVICE_URL=http://x.invalid\n')
+    before = _file_states(tmp_path / ".cognee")
+    inspector.HOOK_LOG.write_text(_hook("recall_injected", {"text": "ticket internal-4711"}) + "\n")
+
+    inspector.check_redact_patterns()
+    page = json.dumps(inspector.events())
+    assert "internal-4711" not in page and "ticket [redacted:custom]" in page
+    # Only that setting is read, and the file is not changed.
+    assert "COGNEE_SERVICE_URL" not in os.environ
+    assert _file_states(tmp_path / ".cognee") == before
+
+    monkeypatch.setenv(name, '["ticket"]')
+    inspector.check_redact_patterns()
+    assert "[redacted:custom] internal-4711" in json.dumps(inspector.events())
+
+    monkeypatch.delenv(name)
+    env_file.write_text(f'{name}=["([bad"]\n')
+    with pytest.raises(SystemExit) as stopped:
+        inspector.check_redact_patterns()
+    assert str(env_file) in str(stopped.value) and "([bad" in str(stopped.value)
+
+
+def test_a_failure_inside_the_inspector_is_an_answer_the_page_can_show(inspector, monkeypatch):
+    """An exception inside a request dropped the connection, so the page could
+    only say the inspector was not reachable. It now answers 500 with what
+    failed, masked, and the page shows that status."""
+    import http.client
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(f"cannot read {VENDOR_KEY}")
+
+    monkeypatch.setattr(inspector, "events", broken)
+    server = _serve(inspector.Handler)
+    port = server.server_address[1]
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("GET", "/api/events", headers={"Host": f"127.0.0.1:{port}"})
+        response = connection.getresponse()
+        status, body = response.status, json.loads(response.read())
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+    assert status == 500
+    assert body == {"error": "RuntimeError: cannot read [redacted:vendor-key]"}
+
+
+def test_a_run_whose_session_list_is_not_a_list_breaks_no_request(inspector, monkeypatch):
+    """A run whose ``session_ids`` is not a list gets no session, and its detail
+    shows what the server sent. Linking improves to what started them read that
+    raw value: an improve with a number there raised TypeError on every request
+    until the inspector restarted. It now reads the run's checked sessions."""
+    runs = [
+        {
+            "id": "broken",
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": "2026-11-28T13:17:00",
+            "session_ids": 5,
+        },
+        {
+            "id": "named",
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": "2026-11-28T13:10:00",
+            "session_ids": [f"claude_{SESSION}"],
+        },
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    fired = {"session": f"claude_{SESSION}", "trigger": "final", "ok": True}
+    inspector.HOOK_LOG.write_text(
+        _hook("improve_fired", fired, ts="2026-11-28T13:18:00+00:00") + "\n"
+    )
+    for _refresh in range(2):
+        rows = inspector.events(query={"src": ["run"]})["events"]
+        by_id = {row["detail"]["id"]: row for row in rows}
+        assert by_id["broken"]["session"] == ""
+        assert by_id["broken"]["detail"]["session_ids"] == 5
+        assert "started_by" not in by_id["broken"]["detail"]
+        assert by_id["named"]["detail"]["started_by"] == "final"
+
+
+def test_a_failure_in_the_poller_is_printed(inspector, monkeypatch, capsys):
+    """The thread that asks the server dropped any exception of the inspector's
+    own without a word, so a request that then failed gave no clue why. It now
+    prints the traceback, as a failed request does, and tries again next round."""
+
+    def broken():
+        inspector._POLLER.stopped.set()  # one round only
+        raise RuntimeError("a fault of the inspector's own")
+
+    monkeypatch.setattr(inspector, "poll_server", broken)
+    inspector._POLLER.wanted.set()
+    inspector._POLLER._loop()
+    assert "RuntimeError: a fault of the inspector's own" in capsys.readouterr().err
+
+
+def test_the_paging_cursor_carries_no_run_id_or_session_id(inspector, monkeypatch):
+    """A page's ``older`` cursor is a row's order, which the page sends back
+    unchanged, so it is not masked. A run's order ended with the run's id, or,
+    for a run without one, with a string that held its session ids: a masking
+    rule that hides ids did not hide them in the cursor. The order now ends with
+    a digest of the run's identity, and paging still reaches every run once."""
+    monkeypatch.setenv("COGNEE_CAPTURE_REDACT_PATTERNS", '["[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]+"]')
+    monkeypatch.setattr(inspector, "PAGE_ROWS", 2)
+    run_ids = [f"7e57000{i}-0000-4000-8000-00000000000{i}" for i in range(4)]
+    runs = [
+        {
+            # The first page's cursor stops on the run without an id, the
+            # second page's on a run with one.
+            "id": "" if i == 2 else run_ids[i],
+            "operation_name": "improve",
+            "outcome": "succeeded",
+            "started_at": f"2026-11-28T13:17:0{i}",
+            "dataset_name": f"set{i}",
+            "session_ids": [f"claude_{SESSION}"],
+        }
+        for i in range(4)
+    ]
+    _serve_runs(inspector, monkeypatch, runs)
+    pages = _walk_older(inspector, src=["run"])
+    assert [_titles(page) for page in pages] == [
+        ["improve: succeeded (set3)", "improve: succeeded (set2)"],
+        ["improve: succeeded (set1)", "improve: succeeded (set0)"],
+        [],
+    ]
+    response = json.dumps(pages)
+    assert SESSION[:8] not in response
+    assert not [run_id for run_id in run_ids if run_id[:8] in response]
+
+
+def test_the_header_says_when_the_inspector_restarted(inspector, tmp_path, monkeypatch):
+    """The page chooses a session by a value made with a key drawn at each start.
+    After a restart the session chosen before matched no row, and the page showed
+    an empty list without saying why. The header now carries ``start_id``, drawn
+    at each start too: when it changes, the page drops the chosen session."""
+    log = _hook("store_session_key", {"value": SESSION}) + "\n" + _hook("prompt_stored", {})
+    inspector.HOOK_LOG.write_text(log + "\n")
+    page = inspector.events()
+    [[value, _label, _ts]] = page["sessions"]
+    assert len(inspector.events(query={"session": [value]})["events"]) == 2
+    start_id = page["start_id"]
+    assert start_id and inspector.status()["start_id"] == start_id
+    assert inspector.events()["start_id"] == start_id
+
+    restarted = _load(monkeypatch, tmp_path, "cognee_inspector_after_restart")
+    restarted.HOOK_LOG = inspector.HOOK_LOG
+    restarted.SERVER_LOG = inspector.SERVER_LOG
+    restarted.KEY_FILE = inspector.KEY_FILE
+    restarted.capture_backlog = inspector.capture_backlog
+    restarted.server_health = inspector.server_health
+    page = restarted.events()
+    assert page["start_id"] != start_id
+    assert restarted.events(query={"session": [value]})["events"] == []
+    [[new_value, _label, _ts]] = page["sessions"]
+    assert len(restarted.events(query={"session": [new_value]})["events"]) == 2

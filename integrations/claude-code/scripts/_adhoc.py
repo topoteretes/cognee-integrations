@@ -94,13 +94,29 @@ def install_launcher(script: str, command: str = ADHOC_COMMAND) -> Path:
     return path
 
 
+def typed_launcher(command: str = ADHOC_COMMAND) -> str:
+    """The launcher as Cognee's subagents type it: ``~/.cognee-plugin/claude-code/bin/<command>``.
+
+    Its folder is not on ``PATH``, so the skill ``cognee-subagent-rules`` gives this
+    path. Claude Code compares a command with a rule as text and does not expand
+    ``~``, so this spelling needs rules of its own.
+    """
+    return "~/" + launcher(command).relative_to(Path.home()).as_posix()
+
+
 def allow_rules(root: str) -> list:
-    """Run the two launchers, and write files under the checkout's ``.cognee/adhoc/``."""
+    """Run the two launchers, and write files under the checkout's ``.cognee/adhoc/``.
+
+    Each launcher has two rules: one with the path from ``~``, as the subagents type
+    it, and one with the path from the root folder.
+    """
     folder = Path(root, ADHOC).as_posix()
     return [
         f"Bash({launcher()} *)",
         f"Edit(/{folder}/**)",  # "//" = absolute path
         f"Bash({launcher(ENOLA_COMMAND)} *)",
+        f"Bash({typed_launcher()} *)",
+        f"Bash({typed_launcher(ENOLA_COMMAND)} *)",
     ]
 
 

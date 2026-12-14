@@ -124,7 +124,7 @@
     <label class="chip server"><input type="checkbox" data-src="server" checked><span class="dot"></span>Server log</label>
     <label class="chip"><input type="checkbox" id="errors">Errors only</label>
     <label class="chip" title="Server runs that failed in enola: timeout, crash, bad path, no output, format"><input type="checkbox" id="enolafail">enola failures only</label>
-    <label class="chip" title="Code-graph questions on a file read that timed out or took the plugin's whole time limit (COGNEE_FILE_CONTEXT_BUDGET, 3 s by default)"><input type="checkbox" id="late">Late answers only</label>
+    <label class="chip" title="Code-graph questions on a file read that timed out or took the plugin's whole time limit (COGNEE_FILE_CONTEXT_BUDGET, 3 s by default), and the read gate's questions to the code index that ran out of time"><input type="checkbox" id="late">Late answers only</label>
     <label class="chip"><input type="checkbox" id="quiet" checked>Hide routine events</label>
     <label class="chip" title="The server's code-graph log lines other than errors: while a repository is indexed, a warning for every import it cannot resolve"><input type="checkbox" id="codegraph">Show code-graph warnings</label>
   </div>
@@ -219,11 +219,11 @@ function render() {
     html += `<div class="row ${e.level === "error" ? "error" : ""}" data-key="${esc(key)}">
       <span class="time">${esc(time)}</span>
       <span class="src"><span class="dot ${e.source}"></span> ${esc(e.source)}</span>
-      ${e.session
-        ? `<button class="sess" data-session="${esc(e.session)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session.slice(0, 8))}</button>`
+      ${e.session_key
+        ? `<button class="sess" data-session="${esc(e.session_key)}" data-label="${esc(e.session_label)}" title="${esc(e.session)} (click to show only this session)">${esc(e.session_label)}</button>`
         : `<span class="sess none" title="This event names no session">–</span>`}
       <span class="hookname" title="${esc(e.hook || "")}">${esc(e.hook || "")}</span>
-      <span class="title ${details.length ? "" : "wide"}">${e.late ? `<span class="badge" title="The code-graph answer missed the plugin's time limit">late</span>` : ""}${e.review && e.review.problems.length ? `<span class="badge" title="Problems this reviewer proved with a test">${e.review.problems.length} ${e.review.problems.length === 1 ? "problem" : "problems"}</span>` : ""}${e.review && e.review.no_list ? `<span class="badge" title="The reviewer's answer ended without a conclusion list that could be read">no list</span>` : ""}${e.review && e.review.late ? `<span class="badge" title="The reviewer returned after its turn had ended">after the turn</span>` : ""}${e.blocked ? `<span class="badge" title="The hook exited 2: it blocked what it was about">blocked</span>` : ""}${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${e.captures && (e.captures.held_back.trace || e.captures.held_back.answer) ? `<span class="badge" title="Captures of the turn before were buffered, not saved">held back</span>` : ""}${esc(eventOf(e))}</span>
+      <span class="title ${details.length ? "" : "wide"}">${e.late ? `<span class="badge" title="The code-graph answer missed the plugin's time limit">late</span>` : ""}${e.review && e.review.problems.length ? `<span class="badge" title="Problems this reviewer proved with a test">${e.review.problems.length} ${e.review.problems.length === 1 ? "problem" : "problems"}</span>` : ""}${e.review && e.review.no_list ? `<span class="badge" title="The reviewer's answer ended without a conclusion list that could be read">no list</span>` : ""}${e.review && e.review.late ? `<span class="badge" title="The reviewer returned after its turn had ended">after the turn</span>` : ""}${e.blocked ? `<span class="badge" title="The hook exited 2: it blocked what it was about">blocked</span>` : ""}${e.enola_failed ? `<span class="badge">${esc(e.enola_reason || "enola failed")}</span>` : ""}${e.stage_failed ? `<span class="badge" title="A run this one started failed: expand the row for its stages">stage failed: ${esc(e.stage_failed)}</span>` : ""}${e.captures && (e.captures.held_back.trace || e.captures.held_back.answer) ? `<span class="badge" title="Captures of the turn before were buffered, not saved">held back</span>` : ""}${esc(eventOf(e))}</span>
       ${details.length ? `<span class="more" title="${esc(line)}">${details.map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</span>` : ""}
       <span class="took ${took && took.ms >= 5000 ? "slow" : ""}">${took ? esc(took.text) : ""}</span>`;
     // A reviewer's run (SDK-2028): the problems it proved first, then the rest as counts.
@@ -278,15 +278,22 @@ function fillHooks() {
 
 // The session filter is kept here, not read back from the list: the list holds
 // the 40 most recent sessions, and a list without the chosen one has no value for it.
-let chosenSession = "";
+// A session comes as [value, label, last seen]: the value is opaque (the inspector
+// makes it), and the label is masked like everything else the page shows.
+let chosenSession = "", chosenLabel = "";
 function fillSessions() {
-  const current = chosenSession, seen = new Map(data.sessions || []);
-  if (current && !seen.has(current)) seen.set(current, "");
-  $("session").innerHTML = `<option value="">All sessions</option>` + [...seen].map(([id, ts]) => {
+  const current = chosenSession, listed = [...(data.sessions || [])];
+  if (current && !listed.some(([value]) => value === current)) listed.push([current, chosenLabel || "chosen session", ""]);
+  $("session").innerHTML = `<option value="">All sessions</option>` + listed.map(([value, label, ts]) => {
     const d = ts ? local(ts) : "";
-    return `<option value="${esc(id)}">${esc(id.slice(0, 8))}${d instanceof Date ? " · last " + esc(d.toLocaleString([], { hour12: false, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })) : ""}</option>`;
+    return `<option value="${esc(value)}">${esc(label)}${d instanceof Date ? " · last " + esc(d.toLocaleString([], { hour12: false, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })) : ""}</option>`;
   }).join("");
   $("session").value = current;
+}
+function chooseSession(value, label) {
+  chosenSession = value;
+  const listed = (data.sessions || []).find(([listedValue]) => listedValue === value);
+  chosenLabel = listed ? listed[1] : label || "";
 }
 
 // The plugin's capture backlog: captures not sent yet, and how old the oldest is.
@@ -304,7 +311,11 @@ function backlogOf(b) {
 // Older from there. cursors[i] is the cursor that opened page i + 1 (the row it
 // starts after), so the pages do not shift while new rows arrive. The URL keeps
 // N only: a reload presses Older N times again, from the newest rows then.
-let pageNo = 0, cursors = [], request = 0;
+// Older, Newer, Newest and a reload change pageNo and cursors only once the page
+// they lead to is shown, so a request that fails leaves the label and the rows
+// in step; ``navigating`` is set while one of them waits for its page.
+// ``wantLive``: the newest rows were asked for and are not shown yet.
+let pageNo = 0, cursors = [], request = 0, navigating = false, wantLive = false;
 
 function filterQuery() {
   const p = new URLSearchParams();
@@ -320,10 +331,12 @@ function filterQuery() {
   return p;
 }
 
+// The server is asked in the background: right after the inspector starts, its
+// health is still being checked ("checking"), which is not a failure.
 function statusLine(h) {
-  const ok = h.status === "ready";
+  const ok = h.status === "ready", waiting = h.status === "checking";
   const caps = (h.capabilities || []).includes("coding_distillation_v1") ? "coding mode on" : "coding mode not reported";
-  return `Server <b>${esc(data.server)}</b>: <b class="${ok ? "" : "bad"}">${esc(h.status || "?")}</b>` +
+  return `Server <b>${esc(data.server)}</b>: <b class="${ok || waiting ? "" : "bad"}">${esc(h.status || "?")}</b>` +
     (ok ? ` · ${esc(h.version || "")} · ${caps}` : "") +
     (data.runs_error ? ` · <span class="bad">runs not loaded: ${esc(data.runs_error)}</span>` : "") +
     backlogOf(data.backlog) + ` · updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
@@ -335,8 +348,10 @@ function showPlace() {
   const page = data.page || {}, rows = data.events, live = pageNo === 0;
   $("newest").classList.toggle("on", live);
   $("pause").disabled = !live;
-  $("newer").disabled = live;
-  $("older").disabled = !page.older;
+  // While a page is asked for, a second press would take its cursor from the
+  // page still shown, and the label would name another page than the rows.
+  $("newer").disabled = live || navigating;
+  $("older").disabled = !page.older || navigating;
   let where = live ? (paused ? "live, paused" : "live") : `page ${pageNo + 1} (${pageNo} × Older)`;
   where += ` · ${rows.length} rows`;
   if (rows.length) where += ` · ${when(rows[rows.length - 1].ts)} – ${when(rows[0].ts)}`;
@@ -345,70 +360,158 @@ function showPlace() {
   $("where").innerHTML = where;
 }
 
-// The page ``pageNo`` shows: the newest rows, or those older than its cursor.
-async function fetchPage(cursor) {
-  const query = filterQuery();
-  if (cursor) query.set("before", JSON.stringify(cursor));
-  const reply = await fetch("/api/events?" + query);
-  const body = await reply.json();
-  if (!reply.ok) throw new Error(body.error || reply.status);
+// A request to the inspector: its JSON answer, or an error that says what went
+// wrong. "Not reachable" only when no answer came; an answer that is an error
+// says its HTTP status, and the inspector's message when it sent one.
+async function ask(path) {
+  let reply;
+  try { reply = await fetch(path); } catch (error) { throw new Error("Inspector server not reachable"); }
+  const body = await reply.json().catch(() => null);
+  if (!reply.ok) throw new Error(`Inspector answered HTTP ${reply.status}${body && body.error ? ": " + body.error : ""}`);
+  if (!body) throw new Error("The inspector's answer is not JSON");
   return body;
 }
 
+function failed(error) { $("status").innerHTML = `<span class="bad">${esc(error.message)}</span>`; }
+
+// The newest rows, or those older than ``cursor``.
+function fetchPage(cursor) {
+  const query = filterQuery();
+  if (cursor) query.set("before", JSON.stringify(cursor));
+  return ask("/api/events?" + query);
+}
+
+// How many times the inspector dropped the server's runs because the API key or
+// the server changed (``runs_generation``; it carries nothing of the key). When it
+// changes, the cursors and the open rows may belong to runs that are gone.
+let generation = null;
+function runsChanged(body) {
+  const changed = generation !== null && body.runs_generation !== generation;
+  generation = body.runs_generation;
+  if (changed) open.clear();
+  return changed;
+}
+
+// A value the inspector draws at each start (``start_id``). Session values are
+// made with a key drawn at the same time, so after a restart the chosen session
+// matches no row: it is dropped, and true is returned so that the page asks
+// again without it. The new process counts ``runs_generation`` from 0 again.
+let started = null;
+function restarted(body) {
+  const changed = started !== null && body.start_id !== started;
+  started = body.start_id;
+  if (!changed) return false;
+  generation = null;
+  if (!chosenSession) return false;
+  chooseSession("");
+  return true;
+}
+
+// What the list last showed: its page, rows and cursors. A refresh that brings
+// the same leaves the list alone, so a text selection in it survives (rebuilding
+// the list clears it). The header's time and the backlog's age change on every
+// refresh, so they are not compared.
+let listed = "";
+
 function show(body) {
+  // These rows were asked for with the session value of the process before.
+  if (restarted(body)) { listed = ""; newest(); return; }
+  if (runsChanged(body)) {
+    listed = "";
+    // Off the live page, start again from the newest rows.
+    if (pageNo) { newest(); return; }
+  }
   data = body;
   history.replaceState(null, "", pageNo ? "#page=" + pageNo : location.pathname + location.search);
   $("status").innerHTML = statusLine(data.health || {});
-  fillSessions(); fillHooks(); render(); showPlace();
+  fillSessions(); fillHooks();
+  const now = JSON.stringify([pageNo, data.events, data.page]);
+  if (now !== listed) { listed = now; render(); }
+  showPlace();
 }
 
-async function load() {
+// Show page ``target``, opened by the cursors in ``path``; true once it is shown.
+// pageNo and cursors become the page's own only then. With ``wait`` (Older,
+// Newer, Newest), Older and Newer are disabled until this request, or one made
+// after it, has its answer.
+async function go(target, path, wait = false) {
   const mine = ++request;
+  if (wait) { navigating = true; showPlace(); }
   try {
-    const body = await fetchPage(cursors[pageNo - 1]);
-    if (mine === request) show(body);  // else a later request was made meanwhile
+    const body = await fetchPage(path[target - 1]);
+    if (mine !== request) return false;  // a later request was made meanwhile
+    pageNo = target; cursors = path; wantLive = false;
+    show(body);
+    return true;
   } catch (error) {
-    if (mine === request) $("status").innerHTML = `<span class="bad">Inspector server not reachable: ${esc(error.message)}</span>`;
+    if (mine === request) failed(error);
+    return false;
+  } finally {
+    // The latest request ends the wait, whichever press started it.
+    if (mine === request && navigating) { navigating = false; showPlace(); }
   }
 }
 
+function load() { return go(pageNo, cursors); }
+
+// Older and Newer: wait for the page asked for before taking another press.
+async function navigate(target, path) {
+  if (navigating) return;
+  if (await go(target, path, true)) window.scrollTo(0, 0);
+}
+
 // Page ``target``: from the newest rows, press Older that many times (fewer
-// when the oldest rows come first).
+// when the oldest rows come first). If a request fails, the page stays where it
+// was (the live page, after a reload), with the error in the header.
 async function walkTo(target) {
-  const mine = ++request;
-  pageNo = 0; cursors = [];
+  const mine = ++request, path = [];
+  navigating = true; showPlace();
   try {
     let body = await fetchPage(null);
-    while (pageNo < target && body.page.older) {
+    while (path.length < target && body.page.older) {
       if (mine !== request) return;
-      cursors.push(body.page.older);
-      pageNo += 1;
+      path.push(body.page.older);
       body = await fetchPage(body.page.older);
     }
-    if (mine === request) show(body);
+    if (mine !== request) return;
+    pageNo = path.length; cursors = path; wantLive = false;
+    show(body);
   } catch (error) {
-    if (mine === request) $("status").innerHTML = `<span class="bad">Inspector server not reachable: ${esc(error.message)}</span>`;
+    if (mine === request) failed(error);
+  } finally {
+    // A request made meanwhile (a filter change) ends the wait itself.
+    if (mine === request) { navigating = false; showPlace(); }
   }
 }
 
 // Off the live page the rows stay put; the header still refreshes.
 async function header() {
   try {
-    Object.assign(data, await (await fetch("/api/status")).json());
+    const body = await ask("/api/status");
+    if (restarted(body) || runsChanged(body)) { newest(); return; }
+    Object.assign(data, body);
     $("status").innerHTML = statusLine(data.health || {});
   } catch (error) {
-    $("status").innerHTML = `<span class="bad">Inspector server not reachable.</span>`;
+    failed(error);
   }
 }
 
-function newest() { pageNo = 0; cursors = []; paused = false; $("pause").textContent = "Pause"; load(); window.scrollTo(0, 0); }
+// The newest rows: Newest, Newer from page 2, a filter change, a restart of the
+// inspector or a change of key. Like Older and Newer, it changes pageNo only once
+// the rows are shown, and Older and Newer wait meanwhile; unlike them, it replaces
+// a request still waiting. If it fails, the page stays where it was, and each
+// refresh asks for the newest rows again until they are shown.
+async function newest() {
+  wantLive = true; paused = false; $("pause").textContent = "Pause";
+  if (await go(0, [], true)) window.scrollTo(0, 0);
+}
 
 $("list").addEventListener("click", ev => {
   if (window.getSelection().toString()) return;
   const pick = ev.target.closest("[data-session]");
   if (pick) {
     // The list holds the 40 most recent sessions: a row of an older one adds it.
-    chosenSession = chosenSession === pick.dataset.session ? "" : pick.dataset.session;
+    chooseSession(chosenSession === pick.dataset.session ? "" : pick.dataset.session, pick.dataset.label);
     fillSessions(); newest(); return;
   }
   const row = ev.target.closest(".row"); if (!row) return;
@@ -418,36 +521,38 @@ $("list").addEventListener("click", ev => {
 let typing;
 $("q").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(newest, 350); });
 ["hook", "errors", "enolafail", "late", "quiet", "codegraph"].forEach(id => $(id).addEventListener("input", newest));
-$("session").addEventListener("input", () => { chosenSession = $("session").value; newest(); });
+$("session").addEventListener("input", () => { chooseSession($("session").value); newest(); });
 document.querySelectorAll("[data-src]").forEach(c => c.addEventListener("input", newest));
 $("pause").addEventListener("click", () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; showPlace(); if (!paused) load(); });
 $("newest").addEventListener("click", newest);
 // Newer reopens the page above with the cursor that opened it; page 1 is live.
 $("newer").addEventListener("click", () => {
-  if (pageNo === 0) return;
+  if (pageNo === 0 || navigating) return;
   if (pageNo === 1) { newest(); return; }
-  pageNo -= 1; cursors.length = pageNo;
-  load(); window.scrollTo(0, 0);
+  navigate(pageNo - 1, cursors.slice(0, pageNo - 1));
 });
 $("older").addEventListener("click", () => {
   if (!data.page || !data.page.older) return;
-  cursors[pageNo] = data.page.older; cursors.length = pageNo + 1; pageNo += 1;
-  load(); window.scrollTo(0, 0);
+  navigate(pageNo + 1, [...cursors.slice(0, pageNo), data.page.older]);
 });
 
 // The next refresh is due 2.5 s after the last one answered, never while one is
 // still waiting: with requests on a fixed beat, a slow answer was always
 // overtaken by a newer request and thrown away, and the page stood still. A
 // hidden tab is not refreshed; it is again as soon as it is shown. Off the live
-// page the rows stay put; only the header refreshes.
+// page the rows stay put and only the header refreshes, unless a request for the
+// newest rows failed: the refresh asks for them again. Nothing is refreshed while
+// Older, Newer, Newest or a reload waits for its page: the refresh would replace it.
 let timer, ticking = false;
 async function tick() {
   if (ticking) return;  // one refresh at a time; it schedules the next itself
   ticking = true;
   clearTimeout(timer);
   try {
-    if (!document.hidden) {
-      if (pageNo) await header(); else if (!paused) await load();
+    if (!document.hidden && !navigating) {
+      if (wantLive && pageNo) await newest();
+      else if (pageNo) await header();
+      else if (!paused) await load();
     }
   } finally {
     ticking = false;

@@ -88,13 +88,13 @@ def _read_names_from_git_status(listed: str) -> list:
 
 def _list_changed_files_with_stamps(checkout: TrackedCheckout) -> dict:
     """``{absolute path: stamp}`` of the files under the scope git sees as changed or new."""
-    import _enola
+    import _index_age
 
     # Listed from git's root, and only below the scope: git names every path from its
     # root, wherever it is asked. Without optional locks: this runs around every
     # command, and must not hold the index's lock while the command's own git wants it.
     scope = os.path.relpath(checkout.scope, checkout.root)
-    listed = _enola.run_git(
+    listed = _index_age.run_git_or_raise(
         checkout.root,
         _GIT_SECONDS,
         "--no-optional-locks",
@@ -105,7 +105,12 @@ def _list_changed_files_with_stamps(checkout: TrackedCheckout) -> dict:
         "--",
         scope,
     )
-    paths = [os.path.join(checkout.root, name) for name in _read_names_from_git_status(listed)]
+    # git names a path with "/" on every system: normalized, a path on Windows matches
+    # the one an edit tool names, so one file is not recorded under two paths.
+    paths = [
+        os.path.normpath(os.path.join(checkout.root, name))
+        for name in _read_names_from_git_status(listed)
+    ]
     return {path: _read_stamp(path) for path in paths if not _edits.is_adhoc_path(path)}
 
 

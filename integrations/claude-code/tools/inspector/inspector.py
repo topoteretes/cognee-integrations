@@ -21,10 +21,15 @@ Settings (environment):
                            lesson cache is read from beside it (``coding/lessons``)
 
 The whole of each log is read, its rotated copy (``<name>.1``) included: once
-on the first request, then only what was appended. The page shows 1500 rows at
+on the first request, then only what was appended. The page shows 300 rows at
 a time: "Older" asks for the rows just older than the last one shown (a cursor
 on that row, ``before``), so rows arriving meanwhile do not shift the pages.
-Its filters are applied here, so a page holds 1500 rows that match.
+Its filters are applied here, so a page holds 300 rows that match.
+
+The server's newest runs and its health are fetched by a thread of their own
+while a page is open (``_Poller``); a page answers from what it last brought,
+so a server that does not answer does not hold up the live page's rows from
+the logs. Older runs are still asked for inside a request (``_older_runs``).
 
 An event that names lessons by id (the lists a session start and a prompt are
 given) is shown with their text, read from the plugin's lesson cache.
@@ -33,9 +38,11 @@ Everything the page receives goes through the plugin's own sanitizer
 (``_capture_policy.sanitize``): ``<private>`` spans are removed and secrets
 (API keys, tokens, auth headers, connection URLs, ...) are masked, in free
 text as well as under secret-named keys. The page always masks: the plugin's
-``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. An invalid
-``COGNEE_CAPTURE_REDACT_PATTERNS`` stops the inspector at start. A text filter
-matches what the page would show, after masking.
+``COGNEE_CAPTURE_REDACT`` switch does not turn it off here. Custom patterns
+(``COGNEE_CAPTURE_REDACT_PATTERNS``) are taken as the hooks take them: from the
+environment, else from the plugin's config file (``~/.cognee/.env``); an
+invalid one stops the inspector at start. A text filter matches what the page
+would show, after masking.
 
 The page header also shows the plugin's capture backlog: the entries in its
 bridge files and spool, counted here as the plugin's ``warmup_backlog`` counts
@@ -50,20 +57,26 @@ hook runner writes to the hook event log, one per run.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import heapq
+import hmac
 import json
 import os
 import re
 import sys
 import threading
 import time
+import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
-from bisect import bisect_left
+from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from operator import itemgetter
 from pathlib import Path
+from typing import NamedTuple
 
 HOME = Path.home()
 PLUGIN_DIR = HOME / ".cognee-plugin"
@@ -81,7 +94,8 @@ BRIDGE_DIR = PLUGIN_DIR / "claude-code" / "bridge"
 SPOOL_DIR = PLUGIN_DIR / "claude-code" / "spool"
 BUFFERED_AT_KEY = "_buffered_at"
 # The plugin's scripts: the sanitizer comes from there, so the page masks
-# exactly as the plugin does. ``_capture_policy`` has no import-time effects.
+# exactly as the plugin does, and so does the parser of the plugin's config
+# file. Neither ``_capture_policy`` nor ``_env_file`` has import-time effects.
 PLUGIN_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 # First on the path: the other hosts' plugins have modules of the same names.
 if str(PLUGIN_SCRIPTS) in sys.path:
@@ -90,6 +104,7 @@ sys.path.insert(0, str(PLUGIN_SCRIPTS))
 
 import _capture_policy  # noqa: E402
 from _capture_policy import _list_env, sanitize  # noqa: E402
+from _env_file import env_file_path, parse_env_file  # noqa: E402
 
 # What masking writes in place of what it hides. A text filter compares with
 # the masked row; it may look at the raw line first only for a query that
@@ -115,7 +130,7 @@ def _server_url() -> str:
 SERVER = _server_url()
 
 # Rows on one page.
-PAGE_ROWS = 1500
+PAGE_ROWS = 300
 # Rows a text filter reads and masks to answer one request. A filter that
 # matches rarely stops there, and the page says how far back it looked.
 TEXT_CHECKS = 50_000
@@ -124,6 +139,12 @@ TEXT_CHECKS = 50_000
 RUNS_NEWEST = 100
 RUNS_PAGE = 500
 RUN_FETCHES = 20
+# How long the server gets to answer a request for runs, and its health check.
+RUNS_TIMEOUT = 8
+HEALTH_TIMEOUT = 3
+# The newest runs and the health are fetched in a thread of their own, at most
+# once in this many seconds, and only while a page asks for them.
+POLL_GAP = 2.0
 # A pid names one process only for a while: pids are reused. Events of one pid
 # more than this many seconds apart are not taken as the same process.
 PID_GAP = 900
@@ -243,9 +264,32 @@ TIMED_OUT = re.compile(r"deadline exhausted|timed? ?out", re.IGNORECASE)
 # lookup's outcome (``file_context_skipped`` / ``_injected``): that event
 # repeats the failed question's time and is not a question of its own.
 QUESTION_FOLLOW_SECONDS = 30
+# The read gate asks enola's code index and waits for it at most a few seconds
+# (``_server_wait.read_within_limit``). When the wait runs out it logs ``late``
+# (``server.late``) with ``what`` naming who did not answer, the time waited
+# (``waited_s``) and the limit. Memory recall logs the same event for "Cognee
+# memory": only the code index's is a late question.
+READ_GATE_LATE = "late"
+CODE_INDEX = "the code index"
 SOURCES = ("hook", "plugin", "run", "enola", "server")
 
 _order = itemgetter("order")
+
+
+def _first_not_older(rows: list[dict], cursor) -> int:
+    """The index of the first row (sorted by order) whose order is not below ``cursor``.
+
+    ``bisect_left(rows, cursor, key=_order)`` does the same from Python 3.10 on.
+    The inspector runs under the hooks' ``python3``, which can be 3.9.
+    """
+    low, high = 0, len(rows)
+    while low < high:
+        middle = (low + high) // 2
+        if rows[middle]["order"] < cursor:
+            low = middle + 1
+        else:
+            high = middle
+    return low
 
 
 def _mask(value):
@@ -259,23 +303,65 @@ def _mask(value):
     return sanitize(value)
 
 
+# The key of the opaque value that names a session to the page, new on each
+# start: the page can choose a session without being given its id.
+_SESSION_SECRET = os.urandom(16)
+# Drawn at the same time, and sent in the page header: when it changes, the
+# inspector restarted, and the page drops the session it had chosen, whose
+# value no session has any more.
+_START_ID = os.urandom(8).hex()
+
+
+@lru_cache(maxsize=4096)
+def _session_token(session: str) -> str:
+    """The value the page sends back to choose ``session`` (the picker's value,
+    a row's ``session_key``): it says nothing about the session's id, which a
+    masking pattern may hide. The same session gets the same value until the
+    inspector restarts."""
+    digest = hmac.new(_SESSION_SECRET, session.encode("utf-8", "replace"), hashlib.sha256)
+    return "s" + digest.hexdigest()[:16]
+
+
+def _session_label(session: str, masked: str) -> str:
+    """How the page names a session: its first 8 characters, or all of its
+    masked form when masking changed it."""
+    return masked[:8] if masked == session else masked
+
+
+REDACT_PATTERNS = "COGNEE_CAPTURE_REDACT_PATTERNS"
+
+
 def check_redact_patterns() -> None:
-    """Exit with a message when ``COGNEE_CAPTURE_REDACT_PATTERNS`` cannot be used.
+    """Take the custom masking patterns as the plugin's hooks take them, and exit
+    with a message when they cannot be used.
+
+    The plugin README has users set ``COGNEE_CAPTURE_REDACT_PATTERNS`` in the
+    plugin's config file (``~/.cognee/.env``, or ``COGNEE_ENV_FILE``), and a
+    shell export wins over the file. The inspector reads that one setting from
+    the file with the plugin's own parser, which changes nothing, and puts it
+    in its environment, where the sanitizer reads it.
 
     The sanitizer compiles the patterns on every call, so a bad one would fail
     every request and the page would only say the inspector is not reachable.
     The inspector never falls back to unmasked output.
     """
-    name = "COGNEE_CAPTURE_REDACT_PATTERNS"
+    name, where = REDACT_PATTERNS, "the environment"
+    if name not in os.environ:
+        path = env_file_path()
+        value = parse_env_file(path).get(name)
+        if value:
+            os.environ[name], where = value, str(path)
     try:
         patterns = _list_env(name, separator="\n")
     except ValueError as error:
-        raise SystemExit(f"{name} cannot be read: {error}") from None
+        raise SystemExit(f"{name} in {where} cannot be read: {error}") from None
     for pattern in patterns:
         try:
             re.compile(pattern)
         except re.error as error:
-            raise SystemExit(f"{name} has an invalid pattern {pattern!r}: {error}") from None
+            raise SystemExit(
+                f"{name} in {where} has an invalid pattern {pattern!r}: {error}"
+            ) from None
 
 
 def _session_of(detail) -> str:
@@ -491,6 +577,22 @@ def _enola_question(event: dict, detail) -> int | float | None:
     return took if isinstance(took, (int, float)) and not isinstance(took, bool) else None
 
 
+def _code_index_late(legacy: str, detail) -> bool:
+    """Whether a plugin event is the read gate's record of a question to the code
+    index that ran out of time."""
+    return (
+        legacy == READ_GATE_LATE and isinstance(detail, dict) and detail.get("what") == CODE_INDEX
+    )
+
+
+def _waited_ms(detail: dict) -> int | None:
+    """How long the read gate waited before it gave up, in milliseconds."""
+    waited = detail.get("waited_s")
+    if isinstance(waited, (int, float)) and not isinstance(waited, bool):
+        return round(waited * 1000)
+    return None
+
+
 def _event_level(names, legacy: str) -> str:
     """A plugin event's level, from its names (the logged one and the legacy one)."""
     if legacy.startswith(HARMLESS_FAILURES):
@@ -549,11 +651,12 @@ def _lesson(data_id: str) -> dict:
     """One lesson an event names by id, read from the plugin's lesson cache.
 
     A cached lesson is the stored document: ``Lesson-Type:`` / ``State-Key:``
-    header lines, a ``# Session learning`` title, then the statement.
+    header lines, a ``# Session learning`` title, then the statement. Bytes that
+    are not UTF-8 are replaced, as the log readers replace them.
     """
     safe = re.sub(r"[^A-Za-z0-9-]", "", str(data_id))
     try:
-        raw = (LESSON_CACHE / f"{safe}.txt").read_text(encoding="utf-8")
+        raw = (LESSON_CACHE / f"{safe}.txt").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {"id": safe, "type": "", "text": "(not in the plugin's lesson cache)"}
     kind, body = "", []
@@ -680,29 +783,43 @@ class _Log:
                 entry[2] = self._head(path)[: min(entry[1], self.HEAD)]
 
     def _read(self, path: Path, inode: int, offset: int) -> int:
-        """Feed the complete lines from ``offset``; return where the next read starts."""
+        """Feed the complete lines from ``offset``; return where the next read starts.
+
+        The position moves past each line once it is fed, so a read that fails
+        part way does not feed the same lines again on the next refresh.
+        """
+        reached = offset
         try:
             with open(path, "rb") as handle:
                 if os.fstat(handle.fileno()).st_ino != inode:
                     return offset
                 handle.seek(offset)
-                pending, base = b"", offset
+                pending = b""
                 while True:
                     block = handle.read(READ_BLOCK)
                     if not block:
-                        return base
+                        return reached
                     data, start = pending + block, 0
                     while True:
                         end = data.find(b"\n", start)
                         if end < 0:
                             break
                         text = data[start:end].decode("utf-8", errors="replace").rstrip("\r")
-                        self.feed(text, (inode, base + start, end - start))
+                        self._feed_one(text, (inode, reached, end - start))
+                        reached += end - start + 1
                         start = end + 1
-                    base += start
                     pending = data[start:]
         except OSError:
-            return offset
+            return reached
+
+    def _feed_one(self, text: str, ref) -> None:
+        """Feed one line. A line the owner cannot turn into a row (a malformed
+        record, such as a ``pid`` that is a list) is skipped: it costs its own
+        row, not every request after it."""
+        try:
+            self.feed(text, ref)
+        except Exception:
+            pass
 
     def line(self, ref) -> str:
         """The line at ``(inode, offset, length)``, if its file is still there."""
@@ -781,29 +898,50 @@ def _run_lessons(value) -> dict | None:
     }
 
 
-def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], str]:
+class Runs(NamedTuple):
+    """What one request for the server's runs brought."""
+
+    rows: list
+    # Why there are no rows, if there are none because of a failure.
+    error: str
+    # Whose runs these are: a digest of the server and the key that was sent,
+    # kept inside the inspector to notice when either changes. "" when no key
+    # was sent.
+    account: str
+    # The server answered 401: it does not accept the key.
+    refused: bool = False
+
+
+def _account(key: str) -> str:
+    return hashlib.sha256(f"{SERVER}\n{key}".encode()).hexdigest()
+
+
+def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> Runs:
     """One page of the server's runs, newest first, as rows; and an error, if any."""
     try:
         cache = json.loads(KEY_FILE.read_text())
         key = cache["api_key"]
     except Exception as error:
-        return [], _error_text(error)
+        return Runs([], _error_text(error), "")
     # The plugin caches the key with the server it is for: it is sent nowhere
     # else, and not at all when the cache does not say which server that is.
     cached_url = str(cache.get("base_url") or "").strip().rstrip("/")
     if not cached_url:
-        return [], "the cached API key names no server, so it is not sent"
+        return Runs([], "the cached API key names no server, so it is not sent", "")
     if cached_url != SERVER:
-        return [], f"the cached API key is for {cached_url}, not for this server"
+        return Runs([], f"the cached API key is for {cached_url}, not for this server", "")
+    account = _account(key)
     try:
         request = urllib.request.Request(
             f"{SERVER}/api/v1/activity/pipeline-runs?limit={limit}&offset={offset}",
             headers={"X-Api-Key": key},
         )
-        with _open_with_key(request, timeout=8) as response:
+        with _open_with_key(request, timeout=RUNS_TIMEOUT) as response:
             data = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        return Runs([], _error_text(error), account, refused=error.code == 401)
     except Exception as error:  # the page says the server could not be asked
-        return [], _error_text(error)
+        return Runs([], _error_text(error), account)
     rows = []
     for run in data if isinstance(data, list) else []:
         if not isinstance(run, dict):
@@ -811,7 +949,7 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
         ts, fraction = _stamp(run.get("started_at") or run.get("created_at"))
         name = run.get("operation_name") or run.get("pipeline_name") or run.get("kind") or "run"
         status = str(run.get("outcome") or run.get("status") or "")
-        sessions = run.get("session_ids") or []
+        sessions = run.get("session_ids") if isinstance(run.get("session_ids"), list) else []
         enola_failed = run.get("error_class") == ENOLA_ERROR_CLASS
         # The server's error_message is scrubbed and capped at 512 characters;
         # a server older than that field sends none, and the row keeps the class.
@@ -821,6 +959,9 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
             run.get("id")
             or f"{ts}.{fraction}|{name}|{run.get('dataset_name')}|{','.join(map(str, sessions))}"
         )
+        # The row's order ends with a digest of that identity, not the identity
+        # itself: the page's paging cursor is a row's order, and is not masked.
+        digest = hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:16]
         detail = {
             key: run.get(key)
             for key in (
@@ -848,16 +989,21 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
         rows.append(
             {
                 "ts": ts,
-                "order": (ts, fraction, 3, ("run", identity)),
+                "order": (ts, fraction, 3, ("run", digest)),
                 "source": "run",
                 "_operation": str(name),
                 "level": "error" if re.search(r"error|fail", status, re.IGNORECASE) else "info",
                 "title": f"{name}: {status}"
                 + (f" ({run.get('dataset_name')})" if run.get("dataset_name") else ""),
                 "session": str(sessions[0]).replace("claude_", "") if sessions else "",
+                # Every session the run is for: an improve can learn from several,
+                # and the session filter finds it under each.
+                "_sessions": [str(name).replace("claude_", "") for name in sessions if name],
                 "detail": detail,
-                # The runs it started, set once every fetched run is known.
+                # The runs it started, set once every fetched run is known, and
+                # the first of them that failed ("" when none did).
                 "stages": None,
+                "stage_failed": "",
                 "run_lessons": lessons,
                 "enola_failed": enola_failed,
                 # Which enola failure it was, from the message; the run's
@@ -877,7 +1023,7 @@ def server_runs(offset: int = 0, limit: int = RUNS_NEWEST) -> tuple[list[dict], 
                 },
             }
         )
-    return rows, ""
+    return Runs(rows, "", account)
 
 
 def _stage_status(status: str) -> str:
@@ -917,7 +1063,18 @@ class _Index:
         # How far down the server's run list (newest first) has been fetched.
         self.runs_reached = 0
         self.runs_more = True
+        # What the last request for the newest runs brought: its error, and
+        # whether it succeeded. Older runs are asked for only after it did.
         self.runs_error = ""
+        self.newest_ok = False
+        # Whose runs ``runs`` holds (``Runs.account``; None before the first
+        # answer), and how many times runs were dropped because that changed.
+        # The page gets the count, never the account: when it changes, the page
+        # goes back to the newest rows and forgets its cursors and open rows.
+        self.runs_account: str | None = None
+        self.runs_generation = 0
+        # The server's health, as the last check found it.
+        self.health: dict = {"status": "checking"}
 
     # -- reading -------------------------------------------------------------
 
@@ -1017,7 +1174,8 @@ class _Index:
         # The legacy name: what ``event`` holds by default, ``legacy_event`` under
         # COGNEE_LOG_EVENT_SCHEMA=2. The rules below are written against it.
         legacy = names[1] or names[0]
-        question_ms = _enola_question(event, detail)
+        gate_late = _code_index_late(legacy, detail)
+        question_ms = None if gate_late else _enola_question(event, detail)
         if question_ms is not None:
             question_ms = self._question(pid, at, names, detail, question_ms)
         row = {
@@ -1025,7 +1183,7 @@ class _Index:
             # Inside the second its run started in, an event is placed after
             # that run's start (set when the run's record comes).
             "order": (ts, fraction, 1, ref[:2]),
-            "source": "plugin" if question_ms is None else "enola",
+            "source": "enola" if gate_late or question_ms is not None else "plugin",
             "level": _event_level(names, legacy),
             "title": name,
             "pid": pid,
@@ -1037,7 +1195,12 @@ class _Index:
             "_named": named,
             "_ref": ref,
         }
-        if question_ms is not None:
+        if gate_late:
+            # Late by the producer's own account; its duration is the wait.
+            row["late"] = True
+            if _waited_ms(detail) is not None:
+                row["took_ms"] = _waited_ms(detail)
+        elif question_ms is not None:
             row["took_ms"] = question_ms
             if _question_late(names, detail, question_ms):
                 row["late"] = True
@@ -1056,12 +1219,19 @@ class _Index:
         carries the same question's time: one question, one row. That outcome
         also carries the time of the whole lookup (``elapsed_ms``): when it took
         the whole budget, the failed question ran out of time and is late.
+
+        Unless the graph lookup ran after it (``lanes`` names ``graph``): the
+        hook starts that lookup only when the code question left at least 0.3 s
+        of the budget, so the code question did not run out of time, and the
+        whole lookup's time is mostly the graph's. The failed question's own
+        time then decides alone, as it did when its row was made.
         """
         if _failed_question(names, detail):
             return took_ms
         failed = self.failed_questions.pop(pid, None)
         if failed is not None and 0 <= at - failed[0] <= QUESTION_FOLLOW_SECONDS:
-            if _used_budget(detail.get("elapsed_ms")):
+            lanes = detail.get("lanes") if isinstance(detail.get("lanes"), list) else []
+            if "graph" not in lanes and _used_budget(detail.get("elapsed_ms")):
                 failed[1]["late"] = True
             return None
         return took_ms
@@ -1102,8 +1272,9 @@ class _Index:
         sessions_of = {}
         for run in improves:
             run["detail"].pop("started_by", None)
-            named = run["detail"].get("session_ids") or []
-            sessions_of[id(run)] = {str(name).replace("claude_", "") for name in named}
+            # The run's checked sessions: its detail keeps what the server sent,
+            # which may not be a list.
+            sessions_of[id(run)] = set(run["_sessions"])
         if not improves:
             return
         for event in sorted(self.improves_fired, key=_order):
@@ -1260,7 +1431,7 @@ class _Index:
         )
 
     def refresh(self) -> None:
-        """Read what the logs gained, and the server's newest runs."""
+        """Read what the logs gained. The server's runs come from ``poll_server()``."""
         if not self.plugin.consistent():
             self._clear_hooks()
         self.plugin.poll()
@@ -1269,18 +1440,62 @@ class _Index:
         self.server.poll()
         for rows in (self.hook_rows, self.plugin_rows, self.server_rows):
             rows.sort(key=_order)
-        runs, self.runs_error = server_runs(0, RUNS_NEWEST)
-        self._add_runs(runs)
-        self.runs_reached = max(self.runs_reached, len(runs))
-        if not self.runs_error and len(runs) < RUNS_NEWEST:
+        # The runs may have come before the improve_fired events that started them.
+        self._link_improves()
+
+    def store_newest(self, fetched: Runs, health: dict) -> None:
+        """Keep what one round of asking the server brought: its newest runs (or
+        the error that kept them away) and its health.
+
+        The runs kept so far go when they are no longer the current key's: the
+        key or the server changed, the key is gone, or the server answered 401.
+        A timeout or a refused connection keeps them, so a short outage does not
+        empty the page.
+        """
+        self._runs_for("" if fetched.refused else fetched.account)
+        self.health, self.runs_error = health, fetched.error
+        self.newest_ok = not fetched.error
+        self._add_runs(fetched.rows)
+        self.runs_reached = max(self.runs_reached, len(fetched.rows))
+        if not fetched.error and len(fetched.rows) < RUNS_NEWEST:
             self.runs_more = False
+
+    def _runs_for(self, account: str) -> None:
+        """Drop the runs, and how far down the server's list they reached, when
+        they were fetched for another account."""
+        if account == self.runs_account:
+            return
+        if self.runs_account is not None:
+            self.runs_generation += 1
+        self.runs_account = account
+        self.runs, self.runs_reached, self.runs_more = {}, 0, True
 
     def _add_runs(self, rows: list[dict]) -> None:
         for row in rows:
             self.runs[row["order"][3][1]] = row
-            self._seen(row["session"], row["ts"])
         self._nest_runs()
         self._link_improves()
+
+    def session_choices(self) -> list[list[str]]:
+        """The picker: the 40 sessions seen last (in the logs, and in the runs of
+        the current key; a dropped run takes its sessions with it), each as
+        ``[opaque value, masked label, last seen]``. Two sessions whose labels
+        coincide once masked get a short suffix from their values."""
+        seen = dict(self.sessions)
+        for run in self.runs.values():
+            for session in run["_sessions"]:
+                if run["ts"] > seen.get(session, ""):
+                    seen[session] = run["ts"]
+        recent = sorted(seen.items(), key=lambda item: item[1], reverse=True)[:40]
+        labels = [_session_label(session, _mask(session)) for session, _ts in recent]
+        repeated = Counter(labels)
+        choices = []
+        for (session, ts), label in zip(recent, labels):
+            value = _session_token(session)
+            if repeated[label] > 1:
+                label = f"{label} #{value[-4:]}"
+            choices.append([value, label, _mask(ts)])
+        return choices
 
     def _nest_runs(self) -> None:
         """Show each run started inside another one as a stage of the outermost
@@ -1292,7 +1507,7 @@ class _Index:
         """
         by_run_id: dict[str, list[dict]] = {}
         for row in self.runs.values():
-            row["stages"], row["_nested"] = None, False
+            row["stages"], row["stage_failed"], row["_nested"] = None, "", False
             if row["_run_id"]:
                 by_run_id.setdefault(row["_run_id"], []).append(row)
 
@@ -1318,21 +1533,31 @@ class _Index:
                 stages[top][key] = row
         for top, children in stages.items():
             listed = [child["_stage"] for child in sorted(children.values(), key=_order)]
+            failed = next((stage["stage"] for stage in listed if stage["status"] == "errored"), "")
             for parent in by_run_id[top]:
                 parent["stages"] = [
                     {key: value for key, value in stage.items() if key != "ended"}
                     for stage in listed
                 ]
+                # "Errors only" keeps a run whose stage failed, at its own level.
+                parent["stage_failed"] = failed
 
     def _older_runs(self) -> bool:
-        """Fetch the next page of older runs; False when there are none (or no server)."""
-        if not self.runs_more:
+        """Fetch the next page of older runs; False when there are none (or no server).
+
+        Nothing is asked while the last request for the newest runs failed: a
+        server that did not answer that one would hold this request as long.
+        """
+        if not self.runs_more or not self.newest_ok:
             return False
         # Runs added at the top since shift the list down: overlap a little.
         offset = max(0, self.runs_reached - min(10, RUNS_PAGE // 2))
-        rows, error = server_runs(offset, RUNS_PAGE)
-        if error:
+        fetched = server_runs(offset, RUNS_PAGE)
+        # Fetched with another key than the runs kept: the next round of
+        # poll_server() drops those, and these are not added to them.
+        if fetched.error or fetched.account != self.runs_account:
             return False
+        rows = fetched.rows
         before = len(self.runs)
         self._add_runs(rows)
         self.runs_reached = offset + len(rows)
@@ -1348,12 +1573,19 @@ class _Index:
         return row["session"]
 
     def shown(self, row: dict, raw: str | None = None) -> dict:
-        """A row as the page gets it: its detail read back, masked."""
+        """A row as the page gets it: its detail read back, masked.
+
+        Its session also comes as ``session_key``, the value that chooses it in
+        the session filter, and ``session_label``, how the page names it. Both
+        are made here, not read from a log, and are added after masking, which
+        must not change them.
+        """
         out = {key: value for key, value in row.items() if key != "order" and key[0] != "_"}
+        session = self._session(row)
         if "_ref" in row:
             event = _json_of(self.plugin.line(row["_ref"]) if raw is None else raw) or {}
             detail = event.get("detail")
-            out["session"] = self._session(row)
+            out["session"] = session
             if row["source"] == "hook":
                 out["detail"] = detail if isinstance(detail, dict) else {}
             else:
@@ -1366,7 +1598,11 @@ class _Index:
                     took = detail.get("took_s")
                     if isinstance(took, (int, float)) and not isinstance(took, bool):
                         out["took_ms"] = round(took * 1000)
-        return _mask(out)
+        out = _mask(out)
+        if session:
+            out["session_key"] = _session_token(session)
+            out["session_label"] = _session_label(session, out["session"])
+        return out
 
     def _plain(self, row: dict, f: dict) -> bool:
         """The filters that need no text: source, session, hook, errors, enola
@@ -1375,7 +1611,7 @@ class _Index:
             return False
         if f["hook"] and row.get("hook") != f["hook"]:
             return False
-        if f["errors"] and row["level"] != "error":
+        if f["errors"] and row["level"] != "error" and not row.get("stage_failed"):
             return False
         if f["enola_failed"] and not row.get("enola_failed"):
             return False
@@ -1385,7 +1621,10 @@ class _Index:
             return False
         if row.get("_code_graph") and not f["code_graph"]:
             return False
-        return not f["session"] or self._session(row) == f["session"]
+        if not f["session"]:
+            return True
+        sessions = row["_sessions"] if "_sessions" in row else [self._session(row)]
+        return any(_session_token(session) == f["session"] for session in sessions if session)
 
     def _text(self, row: dict, q: str) -> dict | None:
         """The row as shown, if it contains ``q`` once masked; else None."""
@@ -1414,7 +1653,7 @@ class _Index:
         ]
 
         def older(rows):
-            end = len(rows) if before is None else bisect_left(rows, before, key=_order)
+            end = len(rows) if before is None else _first_not_older(rows, before)
             for i in range(end - 1, -1, -1):
                 yield rows[i]
 
@@ -1462,7 +1701,8 @@ _INDEX = _Index()
 
 def filters(query: dict) -> dict:
     """The page's filters from a request's query: ``src`` (sources shown,
-    comma-separated), ``session``, ``hook``, ``errors``, ``enola`` (enola failures
+    comma-separated), ``session`` (a session's opaque value: the picker's value,
+    a row's ``session_key``), ``hook``, ``errors``, ``enola`` (enola failures
     only), ``late`` (code-graph questions that missed the time limit only),
     ``quiet``, ``cg`` (the code-graph logger's lines other than errors, which
     are left out unless asked for), ``q``."""
@@ -1498,7 +1738,7 @@ def _cursor(text: str):
 
 def server_health() -> dict:
     try:
-        with urllib.request.urlopen(f"{SERVER}/health", timeout=3) as response:
+        with urllib.request.urlopen(f"{SERVER}/health", timeout=HEALTH_TIMEOUT) as response:
             return json.loads(response.read())
     except Exception as error:
         return {"status": "unreachable", "error": f"{type(error).__name__}"}
@@ -1527,8 +1767,9 @@ def capture_backlog() -> dict | None:
 
     Counted as the plugin's ``warmup_backlog`` counts it: the ``pending_entries``
     of every session in the bridge files, and one per spool file. Read-only. A
-    file that is not a JSON object is skipped, and an entry without a usable
-    time takes its file's modification time.
+    file that is not a JSON object is skipped, and so is a ``pending_entries``
+    that is not a list. An entry without a usable time takes its file's
+    modification time.
     """
     try:
         bridges = sorted(BRIDGE_DIR.glob("*.json")) if BRIDGE_DIR.is_dir() else []
@@ -1539,9 +1780,10 @@ def capture_backlog() -> dict | None:
     for path in bridges:
         cache, mtime = _read_object(path)
         for state in (cache or {}).values():
-            if not isinstance(state, dict):
+            entries = state.get("pending_entries") if isinstance(state, dict) else None
+            if not isinstance(entries, list):
                 continue
-            for entry in state.get("pending_entries") or []:
+            for entry in entries:
                 pending += 1
                 stamp = entry.get(BUFFERED_AT_KEY) if isinstance(entry, dict) else None
                 stamps.append(_epoch(stamp, mtime))
@@ -1555,17 +1797,99 @@ def capture_backlog() -> dict | None:
     return {"pending": pending, "oldest_age_seconds": oldest}
 
 
-def status() -> dict:
-    """The page header: the server, its health and the capture backlog."""
-    return _mask(
+def poll_server() -> None:
+    """Ask the server for its health and its newest runs, and keep the answers.
+
+    The requests are sent without the index lock: the lock is held only to keep
+    what they brought.
+    """
+    health = server_health()
+    fetched = server_runs(0, RUNS_NEWEST)
+    with _INDEX.lock:
+        _INDEX.store_newest(fetched, health)
+
+
+class _Poller:
+    """Runs ``poll_server()`` in a thread of its own while pages ask for data.
+
+    A page answers from what the last round brought, so a server that accepts
+    connections and does not answer (busy with a long cognify or enola run)
+    does not hold up the rows that come from local logs. Each page request
+    wakes the thread; it asks the server at most once every ``POLL_GAP``
+    seconds, and not at all while no page is open. What a round brings shows
+    on the next refresh.
+
+    Without the thread (a test, or a script that imports this module) a page
+    request asks the server itself before it answers.
+    """
+
+    def __init__(self):
+        self.thread: threading.Thread | None = None
+        self.wanted = threading.Event()
+        self.stopped = threading.Event()
+
+    def start(self) -> None:
+        self.stopped.clear()
+        self.thread = threading.Thread(target=self._loop, name="inspector-poller", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        self.wanted.set()
+        if self.thread is not None:
+            self.thread.join(timeout=RUNS_TIMEOUT + HEALTH_TIMEOUT)
+        self.thread = None
+
+    def ask(self) -> None:
+        """A page wants the server's data: wake the thread, or ask now without one."""
+        if self.thread is None:
+            poll_server()
+        else:
+            self.wanted.set()
+
+    def _loop(self) -> None:
+        while not self.stopped.is_set():
+            self.wanted.wait()
+            if self.stopped.is_set():
+                return
+            self.wanted.clear()
+            try:
+                poll_server()
+            except Exception:
+                # A failure of the server's requests is kept as runs_error; this
+                # is one of the inspector's own. The next round tries again.
+                traceback.print_exc()
+            self.stopped.wait(POLL_GAP)
+
+
+_POLLER = _Poller()
+
+
+def _header() -> dict:
+    """The page header: the server, its health, the error that kept its runs
+    away (if any) and the capture backlog. ``runs_generation`` counts the times
+    the runs were dropped for another key or server (it carries nothing of the
+    key): when it changes, the page goes back to the newest rows. ``start_id``
+    is new on each start of the inspector (it carries nothing of the key that
+    makes session values): when it changes, the page drops its chosen session."""
+    header = _mask(
         {
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
             "server": SERVER,
-            "health": server_health(),
+            "health": _INDEX.health,
             "runs_error": _INDEX.runs_error,
             "backlog": capture_backlog(),
         }
     )
+    header["runs_generation"] = _INDEX.runs_generation
+    header["start_id"] = _START_ID
+    return header
+
+
+def status() -> dict:
+    """The page header, for a page that keeps its rows (off the live page)."""
+    _POLLER.ask()
+    return _header()
 
 
 def events(before=None, query: dict | None = None) -> dict:
@@ -1575,17 +1899,19 @@ def events(before=None, query: dict | None = None) -> dict:
     than a row's order (the ``older`` cursor of the page above).
     """
     f = filters(query or {})
+    _POLLER.ask()
     with _INDEX.lock:
         _INDEX.refresh()
         rows, cursors = _INDEX.page(before, f)
-        sessions = sorted(_INDEX.sessions.items(), key=lambda item: item[1], reverse=True)[:40]
+        sessions = _INDEX.session_choices()
         hooks = sorted(_INDEX.hooks)
-    payload = status()
+    payload = _header()
     payload.update(
         {
             "events": rows,
             "page": cursors,
-            "sessions": _mask(sessions),
+            # Masked already, with their opaque values added after masking.
+            "sessions": sessions,
             "hooks": _mask(hooks),
         }
     )
@@ -1643,27 +1969,45 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_request():
             self.send_error(403, "Only http://127.0.0.1 and http://localhost may read this")
             return
+        try:
+            answer = self._answer()
+        except Exception as error:
+            # An answer the page can show (the status and what failed, masked),
+            # not a dropped connection, which it could only call unreachable.
+            traceback.print_exc()
+            answer = (json.dumps({"error": _error_text(error)}).encode(), "application/json", 500)
+        if answer is None:
+            self.send_error(404)
+        else:
+            self._send(*answer)
+
+    def _answer(self) -> tuple[bytes, str, int] | None:
+        """The body, type and status for a request; None when nothing is there."""
         url = urllib.parse.urlsplit(self.path)
-        query = urllib.parse.parse_qs(url.query)
+        # Blank values are kept: ``src=`` (every source chip cleared) selects no
+        # source, while a missing ``src`` selects them all.
+        query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
         if url.path == "/api/events":
             try:
-                before = _cursor(query["before"][0]) if query.get("before") else None
+                cursor = (query.get("before") or [""])[0]
+                before = _cursor(cursor) if cursor else None
             except (ValueError, TypeError) as error:
-                body = json.dumps({"error": f"bad cursor: {error}"}).encode()
-                self._send(body, "application/json", 400)
-                return
-            body = json.dumps(events(before, query)).encode()
-            self._send(body, "application/json")
-        elif url.path == "/api/status":
-            self._send(json.dumps(status()).encode(), "application/json")
-        elif url.path in ("/", "/index.html"):
-            self._send(PAGE.read_bytes(), "text/html; charset=utf-8")
-        else:
-            self.send_error(404)
+                return (
+                    json.dumps({"error": f"bad cursor: {error}"}).encode(),
+                    "application/json",
+                    400,
+                )
+            return json.dumps(events(before, query)).encode(), "application/json", 200
+        if url.path == "/api/status":
+            return json.dumps(status()).encode(), "application/json", 200
+        if url.path in ("/", "/index.html"):
+            return PAGE.read_bytes(), "text/html; charset=utf-8", 200
+        return None
 
 
 if __name__ == "__main__":
     check_redact_patterns()
+    _POLLER.start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Cognee inspector: http://127.0.0.1:{PORT}  (server {SERVER})", file=sys.stderr)
     server.serve_forever()

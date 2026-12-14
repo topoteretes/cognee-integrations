@@ -16,7 +16,7 @@ It merges five sources:
 | Hook runs | which hook fired (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, StopFailure, PreCompact, SessionEnd), with which script, for how long and how it ended, the line the user was shown and the text added for Claude | the `hook_run` records in `~/.cognee-plugin/claude-code/hook.log` (see below) |
 | Plugin events | every event the plugin logs (prompt, recall, capture, lessons, review) | `~/.cognee-plugin/claude-code/hook.log` |
 | Server runs | pipeline and operation runs; an improve run expands to its stages (the runs it started) and the lessons it stored and rejected, and says what started it | `GET /api/v1/activity/pipeline-runs`, and the plugin's `improve_fired` events |
-| enola | each enola command the server ran, and each code-graph question the plugin asked on a file read, with the time the answer took | the server log, and the `file_context_*` events in `hook.log` |
+| enola | each enola command the server ran, each code-graph question the plugin asked on a file read, with the time the answer took, and each question the read gate asked the code index that ran out of time | the server log, and the `file_context_*` and read-gate `late` events in `hook.log` |
 | Server log | improve, distillation and enola lines, and errors; the code-graph logger's other lines only with "Show code-graph warnings" | the server log |
 
 Each row has seven columns: time, source, session, hook, event, a one-line summary of
@@ -26,15 +26,17 @@ question (5 seconds or more is highlighted). A row shows the session it belongs 
 session of its process when that process named exactly one; an event from a process
 that serves several sessions (the cloud worker) shows none. The hook filter narrows the page to one hook
 (for example `Stop`): its runs and the events those runs logged. Click a session id to show only that
-session (the session list holds the 40 most recent sessions; clicking an older one adds it),
-click a row to expand its details. An event that names lessons (the lists a
+session (the session list holds the 40 most recent sessions; clicking an older one adds it;
+a server run that names several sessions, such as an improve that learned from two, shows
+under each), click a row to expand its details. An event that names lessons (the lists a
 session start and a prompt are given, and the first-prompt block) shows their text under the row, read from the
 plugin's lesson cache. "Hide routine events" drops the plugin's
 bookkeeping events (a fixed list of event names; a failure is never hidden); "Errors
 only" keeps failures, including a hook that crashed or exited with a status other than
 0 and 2 (a plugin event is a failure when its name says so: `fail`, `error`,
 `exception`, `crash`, `timeout`, `rejected`, `invalid`, `denied` and a few more); "enola failures only" keeps the server runs that failed in enola; "Late answers
-only" keeps the code-graph questions that missed the plugin's time limit. A hook that
+only" keeps the code-graph questions that missed the plugin's time limit, on a file read
+or at the read gate. A hook that
 exited 2 blocked what it was about (a tool call, a prompt) on purpose: it carries a
 "blocked" badge and is not an error.
 
@@ -54,8 +56,17 @@ its time and stays a plain plugin event. A question that ran out of time (the pl
 logs "read deadline exhausted"), or that took the whole time limit
 (`COGNEE_FILE_CONTEXT_BUDGET`, 3 seconds by default, as set in the inspector's
 environment, less 50 ms: the question gets only what is left of the limit when the
-lookup reaches it), carries a "late" badge. The code lookup at prompt time logs no
-time and has no row.
+lookup reaches it), carries a "late" badge. For a failed question, the time of the whole
+lookup counts only when the knowledge-graph lookup did not run after it: the hook starts
+that lookup only when the code question left time, and its time is not the code
+question's. The code lookup at prompt time logs no time and has no row.
+
+The read gate (the check before a tool call reads code) asks enola's code index too,
+and waits for it at most 2 seconds (`COGNEE_HOOK_SERVER_WAIT`). When the wait runs out,
+the plugin logs `late` (`server.late`) with `what` "the code index": that record is a
+late question, with the time waited as its duration. Memory recall logs the same event
+for "Cognee memory", which is not a code-graph question and stays a plugin event. A
+read-gate question that was answered logs no time yet, and has no row of its own.
 
 A reviewer's run (the review of the whole change before Claude answers) is one row, the
 `reviewer_returned` event its return logs: the problems the reviewer proved with a test are
@@ -75,7 +86,9 @@ server ran nothing.
 
 An improve run lists the runs it started as its stages (its memify runs, and the runs
 those started), with their status and duration; they are not rows of their own. A run
-whose parent is not among the runs fetched stays a row.
+whose parent is not among the runs fetched stays a row. When a stage failed, the run
+carries a "stage failed" badge that names it, and "Errors only" keeps the run, which
+still shows its own status: a successful improve can hold a failed search.
 
 An improve run that distilled in coding mode also says how many lessons it stored and
 how many it rejected (the lesson writer's own rejections, such as `already_known` or
@@ -98,11 +111,19 @@ sent, and how old the oldest is.
 
 ## Paging through history
 
-The page shows 1500 rows at a time. "Newest (live)" is the newest rows, refreshed 2.5
+The page shows 300 rows at a time. "Newest (live)" is the newest rows, refreshed 2.5
 seconds after each answer and not while the tab is hidden; "Older" moves one page back and "Newer" one page forward (from the first
 older page, back to the live one). Off the live page the rows stay put and only the
 header refreshes. The URL keeps how many times Older was pressed (`#page=5`): a
-reload presses it that many times again, from the newest rows at that moment.
+reload presses it that many times again, from the newest rows at that moment. Older,
+Newer, Newest and a filter change wait for the page they asked for, and the page number
+changes only once its rows are shown. A second press of Older or Newer meanwhile does
+nothing; a filter change replaces the request. A request that fails leaves the page
+where it was (a reload, on the live page), with the header saying what failed: the
+HTTP status and the inspector's message, or that the inspector cannot be reached. A
+request for the newest rows that fails is made again on each refresh. A
+refresh that brings the same rows leaves the list alone, so text selected in an expanded
+row can be copied.
 
 - **A cursor on a row.** "Older" asks for the rows just older than the last one shown,
   so rows arriving meanwhile do not shift the pages already open. Rows are ordered by
@@ -116,15 +137,24 @@ reload presses it that many times again, from the newest rows at that moment.
 - **Filters choose the page.** The source chips, session, hook, "Errors only", "enola
   failures only", "Late answers only", "Hide routine events", "Show code-graph warnings"
   and the text filter are applied by the
-  inspector before the page is cut, so a page holds 1500 rows that match, however far
+  inspector before the page is cut, so a page holds 300 rows that match, however far
   apart they are. Changing a filter goes back to the newest rows that match. The
   session and hook lists offer every session and hook read, not only those on the page.
 - **The text filter matches what the page shows**, after masking: a secret or a
   `<private>` span cannot be found by typing it. To keep a request quick it reads at
   most 50,000 rows; when it stops there, the page says how far back it looked, and
   "Older" searches on from there.
-- **Server runs** are asked for newest first: the newest 100 on every refresh, and older
-  ones only when a page reaches back past them.
+- **Server runs** are asked for newest first. A thread of the inspector's own asks for
+  the newest 100 and checks the server's health while a page is open, at most every
+  2 seconds, and a page answers from what it last brought: on the live page, a
+  server that accepts connections but does not answer (busy with a long cognify or
+  enola run) does not hold up the rows from the logs. The header shows its error
+  once the thread gives up, after 3 seconds for the health check and 8 for the runs:
+  about 11 to 15 seconds after the server stopped answering. Right after the inspector
+  starts, the header says the server is "checking". Older runs are asked for only
+  when a page reaches back past them, and not while the request for the newest ones
+  fails. Until the thread gives up, an "Older" press that needs older runs can wait
+  up to 8 seconds for them, and live refreshes in other tabs wait with it.
 
 ## Hook runs
 
@@ -200,16 +230,29 @@ or `[::1]` on its port, so a web page that points its own name at your machine (
 rebinding) cannot read it. It uses the plugin's cached API key only to ask the server for
 its runs, and only the server that key was cached for: with `INSPECTOR_SERVER_URL` set
 to another server, or a cache that names no server, it sends no key and the page header
-says so. It never follows a redirect with the key.
+says so. It never follows a redirect with the key. The runs on the page are the current
+key's: when the cached key or the server changes, the key is removed, or the server
+answers 401, the runs fetched so far leave the page, with the sessions only they named,
+and an open page goes back to the newest rows. A timeout or a refused connection keeps
+them, so a short outage does not empty the page.
 
 Everything it shows goes through the plugin's own sanitizer (`_capture_policy.sanitize`,
 the one the plugin runs on what it logs and sends): `<private>` spans are removed, and
 secrets are masked, in free text (API keys, tokens, auth headers, connection URLs,
 `key=value` credentials, private keys) as well as under keys named like a secret. The
 page always masks: `COGNEE_CAPTURE_REDACT=false` does not turn it off here. Extra
-patterns in `COGNEE_CAPTURE_REDACT_PATTERNS` apply when set in the inspector's
-environment; an invalid one stops the inspector at start, with a message naming it.
-It uses the Python standard library and the plugin's own sanitizer only.
+patterns in `COGNEE_CAPTURE_REDACT_PATTERNS` apply as they do in the plugin's hooks:
+set in the inspector's environment, or else in the plugin's config file
+(`~/.cognee/.env`, or the file `COGNEE_ENV_FILE` names), which the inspector reads for
+this setting only and does not change. An invalid one stops the inspector at start,
+with a message naming it and where it was set.
+The session picker is masked too. The page chooses a session by an opaque value that
+the inspector makes (new on each start), never by the session's id, so a pattern that
+hides session ids hides them everywhere; two sessions that look alike once masked get a
+short suffix from that value. After a restart of the inspector, a page left open drops
+the session it had chosen and shows the newest rows of all sessions.
+It uses the Python standard library, the plugin's own sanitizer and the plugin's parser
+of its config file only.
 
 What the sanitizer does not catch, the page shows:
 

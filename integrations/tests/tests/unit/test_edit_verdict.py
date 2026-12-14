@@ -40,10 +40,10 @@ def _classify(modules, mock_server, recorded, case, side="old", path=QUEUE, **an
     return _ask(modules, recorded["diff:" + case], side, path)
 
 
-def _ask(modules, diff, side="old", path=QUEUE):
+def _ask(modules, diff, side="old", path=QUEUE, checkout=CHECKOUT):
     verdict, enola, wait = modules
-    questions = enola.EnolaQuestions(
-        CHECKOUT,
+    questions = enola.EnolaCheckoutClient(
+        checkout,
         session_id=SESSION,
         prompt_id=PROMPT,
         agent_id="",
@@ -149,8 +149,9 @@ def test_a_server_that_cannot_answer_or_is_late_is_unknown_with_the_reason(
     verdicts, mock_server, recorded, monkeypatch
 ):
     diff = recorded["diff:one_symbol"]
-    # Late: the first question took more than the limit, and no other is asked.
-    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.05")
+    # Late: the first question took more than the limit, and no other is asked. The
+    # limit is above the 0.05 s below which a question is not sent at all.
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.2")
     common = importlib.import_module("_plugin_common")
     asked = []
 
@@ -164,7 +165,8 @@ def test_a_server_that_cannot_answer_or_is_late_is_unknown_with_the_reason(
         late = _ask(verdicts, diff)
     assert (late.verdict, late.reason, asked) == ("unknown", "enola_no_answer", ["locate"])
     # A server from before these routes (the fake server's default) cannot answer at all.
-    gone = _ask(verdicts, diff)
+    # Another checkout: the late answer stops questions about the first one for a minute.
+    gone = _ask(verdicts, diff, checkout="/work/other")
     assert (gone.verdict, gone.reason) == ("unknown", "enola_unavailable")
 
 

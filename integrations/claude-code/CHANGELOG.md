@@ -29,24 +29,33 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the checkout, and right after an edit waits up to 20 seconds for the index to have it.
   Each `cognee-adhoc` run a session starts is now in that session's manifest, and the
   skill `cognee-subagent-rules` gives those subagents their two rules and the format of
-  the conclusion list they end with.
-- **Three reads are answered from the code index (SDK-2025).** With a local server that
-  has enola, a search of the whole checkout for a name the index knows in one place gets
-  its definition and its uses with file and line; the first listing of every file gets
-  the repository's modules and declared scripts; the first full read of a file of 32 KB
-  or more gets its classes and functions with their lines. Each is refused once with the
-  answer in its place, and the same call sent again goes through. The index answers only
-  for the code it was built from: when it is older than the files, or cannot say, the
-  call goes through and a new index is asked for. Session start asks the server to load
-  the checkout. Nothing changes with Cognee Cloud, with a server without enola (every
-  cognee release up to 1.6.12), or with a local server that does not accept local paths.
-- **A search gets what memory holds about its text (SDK-2025).** A text search (`grep`,
-  `rg`, the `Grep` tool), `git log -- <file>` and `git blame <file>` go through as they
-  are, and the first time a context asks about a text or a file, Claude also gets up to
-  three passages memory holds about it; the user sees `Cognee · added 2 notes from memory
-  about "send_batch"`. Memory has 2 seconds (`COGNEE_HOOK_SERVER_WAIT`);
-  a late answer adds nothing. With and without coding memory;
-  `COGNEE_CODING_READS=false` turns it off.
+  the conclusion list they end with. The skill names both commands by their full path,
+  `~/.cognee-plugin/claude-code/bin/<command>`, because that folder is not on `PATH`.
+  `cognee-adhoc --allow` adds a rule for that spelling of each command, because Claude
+  Code does not expand `~` when it compares a command with a rule.
+- **Repeated reads are refused once, and three reads can be answered from the code
+  index (SDK-2025).** After a `Read`, the main conversation or a subagent can receive
+  one refusal for a repeated whole-file read (at least 4 KB) and one for a repeated
+  range (at least 50 lines) until the file changes. This includes `cat`, `head` and
+  `sed -n`. Repeating the call lets it through. A local server with enola can answer a
+  checkout-wide name search, the first listing of every file, and the first full read
+  of a code file of at least 32 KB. A stale index triggers at most one refresh per
+  checkout in 30 seconds. An unknown index age lets the read through. Session start loads only
+  git checkouts, and `COGNEE_CODE_AUTOINDEX=off` disables index answers. Cognee Cloud
+  and servers without enola routes (releases through 1.6.12) skip index answers. A
+  server that refuses local file paths at startup is reported in one line. A late
+  index answer pauses further index requests for that checkout for 60 seconds.
+  One synchronous hook, `read-gate.py`, runs before Bash. `context-record.py` records
+  lines after `Read` only. See [Reads in the README](README.md#reads).
+- **A search can get matching notes from project memory (SDK-2025).** With
+  `COGNEE_FILE_CONTEXT_SCOPES=code,graph`, the setting that also adds memory before the
+  first read of a file, a `grep`, `rg`, `Grep` with `output_mode: content`,
+  `git log -- <file>` or `git blame <file>` can receive up to three matching notes. The
+  setting is off by default, because each lookup costs a round trip to the server. The
+  call goes through. A late recall pauses
+  memory lookups for 60 seconds. `COGNEE_HOOK_SERVER_WAIT` sets the wait for index
+  and memory requests (2 seconds by default). `COGNEE_CODING_READS=false` turns the
+  reads area off, with or without coding memory.
 - **A line from a subagent in the background is shown (SDK-2025).** A Cognee line sent
   from inside a subagent waited for the end of its turn. A subagent in the background
   runs on after that turn has ended, so its line was never shown. Such lines are now
@@ -54,24 +63,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   within that turn's four lines. `_server_wait.read_within_limit` takes the `agent_id`
   for the same reason, and a `TimeoutError` raised by the request itself is no longer
   taken for a late answer.
-- **A repeated read of unchanged content is refused once (SDK-2025).** The plugin now
-  records what each context has read (the main conversation and each subagent apart),
-  for `Read` and for a Bash command that reads one file (`cat`, `head`, `sed -n`). A
-  second read of a whole unchanged file of 4 KB or more, or of lines the context
-  already read, is refused with a note that repeating it goes through, and the user
-  sees `Cognee · skipped a repeated read of <file> (unchanged since you read it)`. After that the file is read freely until it changes. This runs with and
-  without coding memory; `COGNEE_CODING_READS=false` turns it off. Two synchronous
-  hooks are new on every Bash command: `read-gate.py` before it and `context-record.py`
-  after it. A command that is not a read goes through untouched.
 - **Lessons at the moments they matter, shown to the user (SDK-2027).** In coding memory
   Claude now gets lessons at session start (up to 10 of the project, the most used first,
   with the to-do items earlier sessions on the branch left open), on each prompt (the
   project's lessons near the prompt) and on the first read of a file in a context (the
-  lessons stamped on it, with `(code changed)`, `(moved to …)`, `(code removed)` or
-  `(several matches)`). A context gets a lesson at most once. While a project has no lessons,
-  a prompt gets lessons of the user's other projects that name no code. The user sees each
-  of them: `Cognee · shop · 12 lessons`, `Cognee · 1 lesson for queue.py: "…"`. Needs a
-  cognee server with `coding_lessons_v1` (SDK-2023); session start says so on an older one.
+  lessons stamped on it, with `(code changed)`, `(code may have changed)`, `(moved to …)`,
+  `(code removed)` or `(several matches)`). A context gets a lesson at most once. While a
+  project has no lessons, a prompt gets lessons of the user's other projects that name no
+  code. The user sees each of them: `Cognee · shop · 12 lessons`,
+  `Cognee · 1 lesson for queue.py: "…"`. A read that the reads area refuses, or answers with
+  the file's map, carries the file's lessons; a file read with `cat`, `head` or `sed -n` gets
+  none. All the requests of one hook share one limit for the server, and a late answer pauses
+  the requests for lessons for 60 s. Needs a cognee server with `coding_lessons_v1` (SDK-2023);
+  session start says so on an older one.
 - **Applied lessons are counted (SDK-2027).** Each lesson carries a tag (`[L-3f2a1c]`) that
   Claude writes where it follows the lesson. At the end of a turn a lesson whose tag the turn
   cites in brackets is shown as `Cognee · applied "…"` and its use count on the server goes up
@@ -84,9 +88,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   (`COGNEE_LEARNING_GAP`); `COGNEE_LEARNING_SIGNALS=log` only logs the signals.
 - **Learning runs carry the checkout (SDK-2027).** With a server on this machine, `improve`
   sends the session's checkout, so the server can judge and stamp the lessons it writes. The
-  local server the plugin starts in coding mode runs with `ACCEPT_LOCAL_FILE_PATH=true`, which
-  the server needs to read a path from a request; session start says so when a server cannot
-  read the checkout.
+  server reads a path from a request only when it runs with `ACCEPT_LOCAL_FILE_PATH=true`,
+  which the plugin does not set; session start says so when a server cannot read the
+  checkout.
 - **Review of the whole change before Claude answers (SDK-2028).** In a turn with a
   non-trivial edit (one that changes code other files use) the Stop hook holds the end of
   the turn once and tells Claude to start reviewers, three new subagents in `agents/`:
@@ -200,13 +204,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   tools, the answers of `/cognee-tour` and `/cognee-dataset`) and the headers of the
   text it adds for Claude come from `_messages.py` and read `Cognee · <what happened>
   (<reason>)`, e.g. `Cognee · connected · mode: local · dataset: agent_sessions ·
-  session: …`. Two things change with the wording. The blocks of text added for Claude
-  are now headed `## Cognee · memory` and `## Cognee · memory: <kind>`, where they were
-  delimited by `=== Cognee memory ===`. And Claude is asked to credit memory with `> Cognee · …`; answers with the older
-  `> Cognee memory: …` still count and are still drawn under the answer. The `>` is
-  part of the new credit line: an answer that ends with another `Cognee · …` line is
-  not counted as crediting memory. A dataset switch that failed is marked with `✕`
-  in its notice, as before.
+  session: …`. The blocks of text added for Claude are now headed `## Cognee · memory`
+  and `## Cognee · memory: <kind>`, where they were delimited by `=== Cognee memory ===`.
+  Claude is no longer asked to end an answer with a credit line; see "No credit line
+  under the answer (SDK-2027)". A dataset switch that failed is marked with `✕` in its
+  notice, as before.
 - **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
   versions sent none, and the README said "No telemetry, no analytics". `Plugin Session Started` is sent when a session starts, resumes, is
   cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin
@@ -233,6 +235,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
   server took the empty string as a session, rejected it and logged a warning on every
   prompt; the key is now left out when there is no session.
+- **Two hooks that open a new lock file at once no longer fail on Windows (SDK-2025).** On
+  Windows, `_file_lock.py` writes one byte into a new lock file and then locks that byte. When
+  two processes opened the new file at the same time, Windows refused the second write,
+  because the first process had already locked the byte, and Python raised `PermissionError`.
+  The second process now skips the write and waits for the lock.
 
 ## [1.8.13]
 

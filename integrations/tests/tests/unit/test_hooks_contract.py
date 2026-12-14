@@ -110,7 +110,10 @@ def test_the_reads_area_is_wired_before_and_after_the_tools_that_read(suite, man
 
     ``Read`` is decided inside ``file-context.py``; ``read-gate.py`` has the other three.
     Only a synchronous hook can refuse a call, and the record has to be current for the
-    next call, so both hooks are synchronous and short.
+    next call, so both hooks are synchronous and short. ``context-record.py`` records
+    lines only after ``Read``; it also runs after ``Bash`` because the edits area
+    (SDK-2026a) records there the files a command changed, so that a command starts no
+    third hook.
     """
     if suite.name != "claude-code":
         pytest.skip(f"{suite.name}: the reads area is a Claude Code feature")

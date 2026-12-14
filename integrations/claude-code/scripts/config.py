@@ -233,6 +233,19 @@ def coding_area_enabled(area: str) -> bool:
     return value not in ("0", "false", "no", "off")
 
 
+def file_context_lanes() -> list:
+    """The lanes of ``COGNEE_FILE_CONTEXT_SCOPES``: ``"code"``, ``"graph"`` or both.
+
+    Unset or unknown means ``["code"]``. The ``graph`` lane asks memory before the first
+    ``Read`` of a file (``file-context.py``) and for a search, ``git log`` or ``git blame``
+    (``_read_memory``). It is off by default because each question costs a round trip
+    to the server.
+    """
+    raw = os.environ.get("COGNEE_FILE_CONTEXT_SCOPES", "code")
+    wanted = [part.strip().lower() for part in raw.split(",") if part.strip()]
+    return [lane for lane in ("code", "graph") if lane in wanted] or ["code"]
+
+
 def get_session_id(config: dict, cwd: Optional[str] = None) -> str:
     """Resolve the Cognee session id for this launch.
 

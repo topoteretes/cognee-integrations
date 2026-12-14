@@ -4,12 +4,15 @@ One file per context under ``sessions/<session_id>/contexts/``: ``main.json`` fo
 the main conversation, ``agent-<agent_id>.json`` for each subagent, holding
 ``{"reads": {path: [[first, last], ...]}, "lessons": [id, ...]}``. With the reads
 area (SDK-2025) it also holds ``stamps``, the size and change time each file had when
-it was read and whether it was read whole, and ``handled``, the targets a read hook
-has already answered once. Paths, numbers and ids only, never content.
+it was read and whether it was read whole, and ``handled``, the stored name of targets a read hook
+has already answered once. With lessons (SDK-2027) it also holds ``asked``, the files whose
+lessons the server has answered for in this context. Paths, numbers and ids only, never
+content.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -49,8 +52,10 @@ def _update(session_id: str, context: str, change) -> None:
         if not acquired:
             raise OSError("context record is busy")
         data = _load(path)
+        before = copy.deepcopy(data)
         change(data)
-        atomic_json(path, data)
+        if data != before:
+            atomic_json(path, data)
 
 
 def read_file_stamp(path: str):
@@ -108,14 +113,10 @@ def reads(session_id: str, context: str) -> dict:
     return _load(_path(session_id, context)).get("reads") or {}
 
 
-def stamps(session_id: str, context: str) -> dict:
-    """``{path: {"size", "mtime_ns", "whole"}}`` of the files ``context`` has read."""
-    return _load(_path(session_id, context)).get("stamps") or {}
-
-
-def record_handled_target(session_id: str, context: str, key: str) -> bool:
+def mark_target_answered(session_id: str, context: str, key: str) -> bool:
     """Record that a read hook answered ``key`` (``search:send_batch``) in ``context``.
 
+    A refusal, an index answer with nothing to substitute, or a memory answer counts.
     True when this call is the first to record it, so of two hooks that run at the
     same time only one answers.
     """
@@ -131,7 +132,7 @@ def record_handled_target(session_id: str, context: str, key: str) -> bool:
     return bool(first)
 
 
-def was_target_handled(session_id: str, context: str, key: str) -> bool:
+def was_target_answered(session_id: str, context: str, key: str) -> bool:
     """Whether a read hook already answered ``key`` in ``context``."""
     return key in (_load(_path(session_id, context)).get("handled") or [])
 
@@ -145,14 +146,15 @@ def describe_repeated_lines(
     first: int,
     last: int,
     min_whole_bytes: int,
+    min_range_lines: int,
 ):
     """``(which lines a read of path repeats, the file's stamp now)``.
 
     The description is ``"the whole file"`` for a read of the whole of a file that
     ``context`` read whole and that has ``min_whole_bytes`` or more, ``"lines 10 to
-    20"`` for a range inside the lines it read, and ``""`` for a read that repeats
-    nothing: the file was never read here, or has changed since. The stamp is None
-    for a file that cannot be read.
+    20"`` for a range of at least ``min_range_lines`` inside the lines it read, and ``""`` for
+    a read that repeats nothing: the file was never read here, or has changed since.
+    The stamp is None for a file that cannot be read.
     """
     stamp = read_file_stamp(path)
     if stamp is None:
@@ -164,7 +166,7 @@ def describe_repeated_lines(
     if whole:
         repeats = stored.get("whole") and stamp["size"] >= min_whole_bytes
         return ("the whole file" if repeats else ""), stamp
-    if 0 < first <= last:
+    if 0 < first <= last and last - first + 1 >= min_range_lines:
         ranges = (data.get("reads") or {}).get(path) or []
         if any(start <= first and last <= end for start, end in ranges):
             return "lines {} to {}".format(first, last), stamp

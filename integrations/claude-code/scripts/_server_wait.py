@@ -10,12 +10,15 @@ late answer in a session comes back as one problem line for the hook to show
 inside a subagent passes its ``agent_id``: the user does not see a line sent from
 there, so the line waits for the next Stop of the main conversation.
 
+A late answer pauses the same slow_key for 60 s. Calls during the pause do not wait.
+
 For reads only: a late request is not cancelled, so a write could still land
 after the hook has moved on (``_deadlines.bounded_call``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import time
@@ -24,7 +27,7 @@ from typing import Any, Callable, NamedTuple
 
 import _messages
 import _turn_lines
-from _deadlines import DeadlineExceeded, bounded_call
+from _deadlines import bounded_call
 from _injection_ledger import session_dir
 from _logfiles import append_event
 
@@ -33,6 +36,8 @@ DEFAULT_SECONDS = 2.0
 ENV_WAIT = "COGNEE_HOOK_SERVER_WAIT"
 #: A longer wait than this is taken for a mistake, and the default applies.
 _MAX_SECONDS = 60.0
+#: Requests and git need a positive timeout even after ``seconds_left`` reaches zero.
+MIN_REQUEST_SECONDS = 0.05
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _LATE_MARKER = "server-late"
@@ -65,20 +70,27 @@ def seconds_left(deadline: float) -> float:
     return max(deadline - time.monotonic(), 0.0)
 
 
-def load_plugin_common_without_reexec():
-    """The plugin's common module, for a hook that has already read its input.
+SLOW_SECONDS = 60
+_MARKERS = Path.home() / ".cognee-plugin" / "claude-code" / "markers"
 
-    Loading ``_plugin_common`` starts a hook again under the plugin's own Python
-    when there is one (local mode). A hook that has read its input by then would
-    find none at its second start, so this switches that off for the process. What
-    such a hook then asks the server needs only the standard library. It lives here
-    because it cannot live in the module it loads, and every hook that needs it
-    reaches the server through this one.
-    """
-    os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
-    import _plugin_common
 
-    return _plugin_common
+def _marker_path(key: str) -> Path:
+    return _MARKERS / hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def touch_marker(key: str) -> None:
+    try:
+        _MARKERS.mkdir(parents=True, exist_ok=True)
+        _marker_path(key).touch()
+    except OSError:
+        pass
+
+
+def is_marker_recent(key: str, seconds: float) -> bool:
+    try:
+        return time.time() - _marker_path(key).stat().st_mtime < seconds
+    except OSError:
+        return False
 
 
 def _log(event: str, **detail) -> None:
@@ -110,6 +122,7 @@ def read_within_limit(
     waited_for: str,
     instead: str,
     seconds: float | None = None,
+    slow_key: str = "",
 ) -> Answer:
     """Run ``request`` (a read) and wait for it at most ``wait_seconds()``.
 
@@ -120,14 +133,43 @@ def read_within_limit(
     socket that timed out): only this function's limit makes an answer late.
 
     A hook that asks several questions shares one limit among them and passes what is
-    left as ``seconds``. The line names the whole limit either way.
+    left as ``seconds``. The line names the whole limit either way. A late answer
+    pauses later requests with the same nonempty ``slow_key`` for a minute. A request
+    with less than ``MIN_REQUEST_SECONDS`` left is not sent: it comes back as an empty
+    ``late`` answer, without a pause or a line, because the server was never asked.
     """
+    if slow_key and is_marker_recent(slow_key, SLOW_SECONDS):
+        return Answer(late=True)
     limit = wait_seconds() if seconds is None else seconds
+    if limit < MIN_REQUEST_SECONDS:
+        _log(
+            "skipped",
+            reason="no_time_left",
+            what=waited_for,
+            limit_s=limit,
+            prompt_id=prompt_id,
+            **({"agent_id": agent_id} if agent_id else {}),
+        )
+        return Answer(late=True)
     started = time.monotonic()
+
+    def run():
+        try:
+            return True, request()
+        except Exception as exc:
+            return False, exc
+
     try:
-        return Answer(value=bounded_call(request, limit))
-    except DeadlineExceeded:
-        pass
+        answered, value = bounded_call(run, limit)
+    except TimeoutError:
+        answered = None
+    if answered is not None:
+        if not answered:
+            raise value
+        return Answer(value=value)
+
+    if slow_key:
+        touch_marker(slow_key)
     first = _claim_first_late_line(session_id)
     _log(
         "late",

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -134,7 +135,8 @@ class Session:
         assert before == {}, "an edit is never refused or changed here"
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text.replace(old, new) if old else new, encoding="utf-8")
+        # As bytes, so "\n" on every system: the diffs the tests expect have no "\r".
+        path.write_bytes((text.replace(old, new) if old else new).encode("utf-8"))
         return self._hook("PostToolUse", tool, tool_input, prompt, **more)
 
     def bash(self, command: str, change=None, indexed=(), **more) -> dict:
@@ -163,7 +165,8 @@ class Session:
         )
 
     def replace(self, path: Path, old: str, new: str) -> None:
-        path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        text = path.read_text(encoding="utf-8").replace(old, new)
+        path.write_bytes(text.encode("utf-8"))
 
     def edits(self, home, prompt=PROMPT) -> list:
         path = state_dir(self.suite, home) / "sessions" / SESSION / "edits.json"
@@ -180,7 +183,7 @@ class Session:
 def session(claude, isolated_modules, run_hook, repo, mock_server, recorded):
     root = repo.resolve()
     (root / "app").mkdir()
-    (root / "app" / "queue.py").write_text(QUEUE, encoding="utf-8")
+    (root / "app" / "queue.py").write_bytes(QUEUE.encode("utf-8"))
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "queue")
     graph = isolated_modules(claude, "_code_graph")
@@ -730,13 +733,13 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
     # It runs around every command: it must not hold the lock of git's index while
     # the command's own `git add` or `git commit` wants it.
     commands = isolated_modules(claude, "_command_edits")
-    enola, asked = importlib.import_module("_enola"), []
+    index_age, asked = importlib.import_module("_index_age"), []
 
     def run_git(folder, seconds, *args):
         asked.append((folder, args))
         return " M app/a.py\0R  app/new.py\0app/old.py\0?? app/.cognee/adhoc/x.py\0"
 
-    monkeypatch.setattr(enola, "run_git", run_git)
+    monkeypatch.setattr(index_age, "run_git_or_raise", run_git)
     root = str(tmp_path)
     tracked = importlib.import_module("_edit_checkout").TrackedCheckout(root + "/app", root)
     files = commands._list_changed_files_with_stamps(tracked)
@@ -744,4 +747,5 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
     assert folder == root and args[:2] == ("--no-optional-locks", "status")
     assert args[-2:] == ("--", "app")
     # A rename lists its new path; the check-script folder is never a change.
-    assert sorted(files) == [root + "/app/a.py", root + "/app/new.py"]
+    # In the form of this system, as an edit tool names a path: "\" on Windows.
+    assert sorted(files) == [os.path.join(root, "app", "a.py"), os.path.join(root, "app", "new.py")]

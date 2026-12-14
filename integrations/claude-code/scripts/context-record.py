@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Keep the record of what each context has read (``_context_record``).
 
-PostToolUse ``Read``, synchronous so the record is current for the next hook: the
-lines the tool returned, for the main conversation or the subagent named by
-``agent_id``. PostToolUse ``Bash``: the same for a line that reads one file (``cat``,
-``head``, ``sed -n``), as ``_read_intent`` classifies it. Every path is stored in one
-form, so a ``cat`` and a ``Read`` of one file are two reads of it. SessionStart
+After each Read the hook records the lines returned to the main conversation or
+the subagent named by ``agent_id``. It stores one path per file so the gate can
+recognize a later Bash read of the same file. Only Read updates this record.
+SessionStart
 ``clear``/``compact``: empty the record of the context the event names, the main
 conversation's unless it carries an ``agent_id``. It runs for every session: the reads
 area uses the record with and without coding memory. Only when both are off is there
@@ -21,13 +20,12 @@ import json
 import sys
 from pathlib import Path
 
-from _logfiles import append_event
-from config import coding_area_enabled, coding_memory_enabled
-
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
 
 def _log(event: str, **detail) -> None:
+    from _logfiles import append_event
+
     append_event(_HOOK_LOG, "context-record", event, **detail)
 
 
@@ -66,49 +64,6 @@ def _record_read(payload: dict) -> None:
         )
 
 
-def _count_lines(path: str) -> int:
-    """How many lines the file has now; 0 when it cannot be read."""
-    lines, last = 0, b"\n"
-    try:
-        with open(path, "rb") as file:
-            while chunk := file.read(1 << 20):
-                lines += chunk.count(b"\n")
-                last = chunk[-1:]
-    except OSError:
-        return 0
-    return lines if last == b"\n" else lines + 1
-
-
-def _record_bash_read(payload: dict) -> None:
-    """PostToolUse ``Bash``: record a line that read one file, with the lines it returned."""
-    from _read_intent import FileRead, classify_read_intent
-
-    intent = classify_read_intent("Bash", payload.get("tool_input"), str(payload.get("cwd") or ""))
-    response = payload.get("tool_response")
-    if not isinstance(intent, FileRead) or not isinstance(response, dict):
-        return
-    output = response.get("stdout")
-    if response.get("interrupted") or not isinstance(output, str) or not output:
-        return  # nothing came back: a missing file, or a command that was stopped
-    import _context_record as record
-
-    # Claude Code cuts a long output. The lines Claude got are known only when as many
-    # came back as the file holds in the range the command asked for.
-    returned, total = len(output.splitlines()), _count_lines(intent.path)
-    asked_to = min(intent.last or total, total)
-    complete = intent.first > 0 and returned == asked_to - intent.first + 1
-    first = intent.first if complete else 0
-    record.record_lines_read(
-        str(payload["session_id"]),
-        _context(payload),
-        intent.path,
-        first,
-        first + returned - 1,
-        stamp=record.read_file_stamp(intent.path),
-        whole=intent.whole and complete,
-    )
-
-
 def _clear_after_compaction(payload: dict) -> None:
     """SessionStart ``clear``/``compact``: empty the record of the context the event names."""
     import _context_record as record
@@ -130,18 +85,40 @@ def _track_command_changes(payload: dict) -> None:
         print(json.dumps({"systemMessage": line}))  # Claude Code shows only this field
 
 
+def _is_bash_without_edits_area(stdin: str) -> bool:
+    """Whether this run is for a Bash command while the edits area is off.
+
+    Claude Code runs this hook after every Bash command, for every session, and waits
+    for it. Only the edits area needs that, so the answer comes from the environment
+    alone (``_edit_area``), before the plugin's ``config`` is loaded.
+    """
+    import _edit_area
+
+    if _edit_area.is_area_on():
+        return False
+    try:
+        payload = json.loads(stdin or "{}")
+    except ValueError:
+        return False  # the run below logs it
+    return isinstance(payload, dict) and payload.get("tool_name") == "Bash"
+
+
 def main() -> None:
+    stdin = sys.stdin.read()
+    if _is_bash_without_edits_area(stdin):
+        return
+    from config import coding_area_enabled, coding_memory_enabled
+
     if not (coding_memory_enabled() or coding_area_enabled("reads")):
         return
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(stdin or "{}")
         event = payload.get("hook_event_name")
         if not payload.get("session_id"):
             return
         if event == "PostToolUse" and payload.get("tool_name") == "Read":
             _record_read(payload)
         elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
-            _record_bash_read(payload)
             _track_command_changes(payload)
         elif event == "SessionStart" and payload.get("source") in ("clear", "compact"):
             _clear_after_compaction(payload)

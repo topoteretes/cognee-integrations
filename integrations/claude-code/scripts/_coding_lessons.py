@@ -69,6 +69,10 @@ CALL_TIMEOUT = 4.0
 START_TIMEOUT = 12.0
 #: How long the first prompt waits when it gives the start lessons.
 START_WAIT = 8.0
+#: After a late answer, every hook skips its requests for lessons for a minute
+#: (``_server_wait.read_within_limit``), so that a slow server does not hold up
+#: every prompt and every first read.
+SLOW_KEY = "lessons"
 #: How long a verdict on the server's capability is kept.
 SUPPORTED_TTL = 3600.0
 UNSUPPORTED_TTL = 300.0
@@ -80,12 +84,15 @@ QUERY_CAP = 2000
 INSTRUCTION = (
     "Cognee learned these in earlier sessions. Each has a tag such as [L-3f2a1c]: when "
     "you follow a lesson, write its tag next to that step in your answer. A lesson marked "
-    "(code changed), (moved to ...), (code removed) or (several matches) may be out of "
-    "date, so check the code it names first."
+    "(code changed), (code may have changed), (moved to ...), (code removed) or (several "
+    "matches) may be out of date, so check the code it names first."
 )
 
 _STATUS_NOTES = {
     "changed": "(code changed)",
+    # The file of the code changed after the server's last code index, so the server
+    # could not check the code yet (cognee answers from the index it has).
+    "not_checked": "(code may have changed)",
     "removed": "(code removed)",
     "several_matches": "(several matches)",
 }
@@ -577,10 +584,12 @@ def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
     if project["checkout"] and not answer["stamps_checked"]:
         # The server was sent the checkout and could not read it: lessons are
         # stored unjudged and none are found by file. Say so once, at the start.
+        # The cause and its fix, when the server refuses local paths, are in the
+        # line of the reads area (session-start.py), so this line names no fix.
         hook_log("coding_lessons_unchecked", {"checkout_sent": True})
         notice = _messages.problem(
             "lessons are not checked against your code",
-            "the Cognee server cannot read this checkout; set ACCEPT_LOCAL_FILE_PATH=true on it",
+            "the Cognee server cannot read this checkout",
         )
         message = f"{message}\n{notice}" if message else notice
     return parts["context"], message
@@ -621,12 +630,29 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
     return answers
 
 
-def for_prompt(session_id: str, prompt_id: str, prompt: str, cwd: str) -> tuple[str, str]:
+def prompt_deadline(session_id: str) -> float:
+    """When the prompt hook's limit for the server ends, on the monotonic clock.
+
+    ``START_WAIT`` while the start lessons are still owed, because that request
+    also loads the checkout. Otherwise the usual wait of ``_server_wait``. Every
+    request of the hook shares this limit.
+    """
+    import _server_wait
+
+    if session_id and not read_state(session_id).get("start_given"):
+        return time.monotonic() + START_WAIT
+    return _server_wait.start_deadline()
+
+
+def for_prompt(
+    session_id: str, prompt_id: str, prompt: str, cwd: str, deadline: float | None = None
+) -> tuple[str, str]:
     """UserPromptSubmit: the lessons near the prompt that the conversation lacks.
 
     Returns the text for the model and the line for the user (already through
     the turn's line budget). Also gives the start lessons when SessionStart
     could not, and lessons of other projects while this one has none.
+    ``deadline`` ends the hook's limit for the server (``prompt_deadline``).
     """
     import _server_wait
 
@@ -634,13 +660,16 @@ def for_prompt(session_id: str, prompt_id: str, prompt: str, cwd: str) -> tuple[
         return "", ""
     try:
         state = read_state(session_id)
+        if deadline is None:
+            deadline = prompt_deadline(session_id)
         answer = _server_wait.read_within_limit(
             lambda: _prompt_answers(state, prompt, cwd),
             session_id=session_id,
             prompt_id=prompt_id,
+            slow_key=SLOW_KEY,
             waited_for="Cognee's lessons",
             instead="this prompt got none",
-            seconds=None if state.get("start_given") else START_WAIT,
+            seconds=_server_wait.seconds_left(deadline),
         )
         if answer.late or not answer.value:
             return "", answer.line
@@ -713,13 +742,19 @@ def _in_repository(file_path: str, root: str) -> str:
 
 
 def for_file(
-    session_id: str, prompt_id: str, agent_id: str, file_path: str, cwd: str
+    session_id: str,
+    prompt_id: str,
+    agent_id: str,
+    file_path: str,
+    cwd: str,
+    deadline: float | None = None,
 ) -> tuple[str, str]:
     """PreToolUse(Read): the lessons stamped on a file the context reads first.
 
     Returns the text for the model and the line for the user. A file the context
     has read, a file outside the repository and a project without lessons cost
-    no request.
+    no request. ``deadline`` ends the hook's limit for the server, which the read
+    gate of the same hook shares (``_server_wait.start_deadline``).
     """
     import _server_wait
 
@@ -743,12 +778,17 @@ def for_file(
             relative = _in_repository(file_path, project["root"]) if project else ""
             return fetch(project, file=relative)["lessons"] if relative else None
 
+        if deadline is None:
+            deadline = _server_wait.start_deadline()
         answer = _server_wait.read_within_limit(
             request,
             session_id=session_id,
             prompt_id=prompt_id,
+            agent_id=agent_id,
+            slow_key=SLOW_KEY,
             waited_for="Cognee's lessons",
             instead="this read got none",
+            seconds=_server_wait.seconds_left(deadline),
         )
         if answer.late:
             return "", answer.line
