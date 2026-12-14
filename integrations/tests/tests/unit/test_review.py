@@ -530,6 +530,26 @@ def test_a_review_without_problems_passes(turn):
     }
 
 
+@pytest.mark.parametrize(
+    "conclusions",
+    [(("the batch is sent in order", "unchecked"),), ()],
+    ids=["every-conclusion-unchecked", "empty-lists"],
+)
+def test_a_review_that_tested_nothing_does_not_pass(turn, conclusions):
+    # Every reviewer returned a list the parser reads, with no problem in it, and not one
+    # conclusion was tested: an unchecked conclusion is never a pass.
+    held(turn)
+    for agent_id, name in ((BEHAVIOUR, "behaviour"), (CROSS, "cross-system")):
+        turn.start(agent_id, name)
+        turn.returns(agent_id, name, *conclusions)
+
+    assert turn.stop(active=True) == {
+        "systemMessage": "Cognee · review incomplete · no conclusions tested"
+    }
+    assert turn.events("result")[-1]["outcome"] == "incomplete"
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "incomplete"}
+
+
 def test_claude_ending_the_turn_without_reviewers_says_the_review_did_not_run(turn):
     held(turn)
 

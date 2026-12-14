@@ -670,10 +670,11 @@ result:
 
 | Line | When |
 |---|---|
-| `Cognee · review passed · 5 conclusions tested (behaviour, cross-system)` | every reviewer returned, none proved a problem |
+| `Cognee · review passed · 5 conclusions tested (behaviour, cross-system)` | every reviewer returned, none proved a problem, and at least one conclusion was tested |
 | `Cognee · review found 2 problems · "retries stop after the first failure" (behaviour, cross-system)` | the count and the first problem |
 | `Cognee · review reached its 5 min limit · 1 problem, 2 passed, 3 unchecked` | a reviewer's tool call was refused at the limit |
 | `Cognee · review incomplete · cross-system passed, behaviour gave no readable list` | a reviewer did not return, was not started (`didn't run`), or ended without a conclusion list the plugin could read. Each reviewer that was asked for is named with its outcome. A problem a late reviewer proves is given to Claude with the next prompt |
+| `Cognee · review incomplete · no conclusions tested` | every reviewer returned a list, but none of them tested anything: each conclusion is unchecked, or the lists are empty |
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
 | `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits |
 | `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify |

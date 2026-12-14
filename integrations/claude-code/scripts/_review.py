@@ -542,7 +542,8 @@ def _result(state: dict) -> tuple:
     Each reviewer counts by its name, whatever number of runs it had: one Claude
     started twice does not stand for one it never started. A reviewer that did not
     return, or whose answer had no readable list, makes the review incomplete, and
-    the line says so for each reviewer; a proved problem still leads the line.
+    the line says so for each reviewer; a proved problem still leads the line. So
+    does a review in which no conclusion was tested: an unchecked one is never a pass.
     """
     runs = _by_reviewer(state)
     outcomes = [_reviewer_outcome(name, own) for name, own in runs.items()]
@@ -581,6 +582,12 @@ def _result(state: dict) -> tuple:
             outcome,
             "review_incomplete",
             _messages.line("review incomplete", every),
+        )
+    if totals["passed"] == 0:
+        return (
+            "incomplete",
+            "review_incomplete",
+            _messages.line("review incomplete", "no conclusions tested"),
         )
     tested = _count(totals["passed"], "conclusion") + " tested"
     unchecked = "{} unchecked".format(totals["unchecked"]) if totals["unchecked"] else ""
