@@ -507,8 +507,11 @@ With the setting unset, nothing below applies.
 **Only lessons are added while the agent works.** No trace per tool call, no recall per
 prompt, no file context on `Read`, no pre-compact anchor, no session-start steer or recap, no
 code-graph indexing and no `improve` every 150 entries; see
-[Lessons](#lessons-at-the-moments-they-matter) for what Claude does get. In cloud mode Cognee still turns Claude's
-native auto memory off, as outside coding mode; set `COGNEE_DISABLE_AUTO_MEMORY=false` to keep it.
+[Lessons](#lessons-at-the-moments-they-matter) for what Claude does get. The one exception is
+the [reads](#reads) area, which also runs in coding memory: with
+`COGNEE_FILE_CONTEXT_SCOPES=code,graph`, a search, `git log` or `git blame` can still get notes
+from memory. In cloud mode Cognee still turns Claude's native auto memory off, as outside coding
+mode; set `COGNEE_DISABLE_AUTO_MEMORY=false` to keep it.
 
 **Each request is sent once, at its end.** The `Stop` hook (`send-unit.py`) reads the
 transcript and queues:
@@ -528,9 +531,9 @@ down. `improve` runs at session end (after the queue is drained), once a day in 
 (`COGNEE_IMPROVE_COOLDOWN`), and right after a turn that holds a learning signal
 ([Learning from a turn](#learning-from-a-turn)). With a server on this machine every `improve`
 carries the session's checkout, so the server can judge and stamp the lessons it writes. A
-server refuses a path from an API request unless it runs with `ACCEPT_LOCAL_FILE_PATH=true`: the
-plugin sets it on the local server it starts in coding mode; set it yourself on a server you
-start. Without it, lessons are stored unjudged and none are found by file, and session start
+server refuses a path from an API request unless it runs with `ACCEPT_LOCAL_FILE_PATH=true`.
+The plugin does not set it, for the reason given under [Reads](#reads); set it on the server
+yourself. Without it, lessons are stored unjudged and none are found by file, and session start
 says `Cognee · lessons are not checked against your code`.
 
 ### Lessons at the moments they matter
@@ -544,15 +547,18 @@ the user sees every lesson Claude gets:
 |---|---|---|
 | Session start (again after `/clear` or a compaction) | Up to 10 lessons of the project, the most used first, and the to-do items earlier sessions on this branch left open. When the server is not up yet, the first prompt gives them. | `Cognee · shop · 12 lessons · 1 open item`, then one line per lesson with when and from what it was learned (`learned 3 Dec from a session on main`, or `from README.md` for a lesson written from the project's Markdown), then the open items |
 | Each prompt | The project's lessons within distance 0.5 of the prompt (`COGNEE_LESSON_CUTOFF`) that the conversation has not got yet, at most 3 | `Cognee · 2 lessons for this prompt: "…" and 1 more`; nothing when no lesson matches |
-| The first read of a file in a context | The lessons stamped on that file | `Cognee · 1 lesson for queue.py: "…"` |
+| The first read of a file in a context | The lessons stamped on that file. When the [reads](#reads) area refuses the read as a repeat, or answers it with the file's map, the lessons come with that answer | `Cognee · 1 lesson for queue.py: "…"` |
 
 - **Once per context.** The main conversation and each subagent are contexts of their own
   (`sessions/<id>/contexts/`): a context gets a lesson at most once, and a second read of a file
-  asks nothing. A subagent's line is shown when the turn ends.
+  asks nothing. A subagent's line is shown when the turn ends. Only the `Read` tool gives a
+  file's lessons: a file that Claude reads with `cat`, `head` or `sed -n` gets none.
 - **Stamps.** A lesson stamped on code says what happened to that code since: `(code changed)`,
-  `(moved to worker.py)`, `(code removed)` or `(several matches)`. Only a server on this machine
-  can read the checkout, so only there are stamps checked. The first read of a file sends the
-  file's path, relative to the repository (`src/queue.py`), to any server, remote ones included.
+  `(moved to worker.py)`, `(code removed)` or `(several matches)`. `(code may have changed)`
+  means that the code's file changed after the server's last code index, so the server could
+  not check the code yet. Only a server on this machine can read the checkout, so only there
+  are stamps checked. The first read of a file sends the file's path, relative to the
+  repository (`src/queue.py`), to any server, remote ones included.
 - **Other projects.** While the project has no lessons of its own, each prompt asks for lessons
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their
@@ -564,10 +570,16 @@ the user sees every lesson Claude gets:
   task notification or a message from another session started reads only what came after the
   previous turn, so an earlier citation is not counted again. The user sees `Cognee · applied "…"` and the server adds
   one to the lesson's use count (`POST …/lessons/use`), which is what orders the start list.
-- **Waiting.** Inside a turn a hook waits at most 2 s for the server (`COGNEE_HOOK_SERVER_WAIT`);
-  a late answer gives nothing and the prompt or the read goes through. The first prompt waits up
-  to 8 s when it has to give the start lessons. A file whose lessons came too late is asked for
-  again on its next read.
+- **Waiting.** Inside a turn, all the requests of one hook share one limit: 2 s
+  (`COGNEE_HOOK_SERVER_WAIT`), or 8 s for the first prompt when it has to give the start
+  lessons. Before a `Read`, the reads area and the lessons share that limit, and on a prompt the
+  lessons are asked before the result of the last learning run. A late answer gives nothing,
+  and the prompt or the read goes through. It also pauses the requests for lessons for 60 s,
+  so that a slow server does not hold up every prompt and every first read. A file whose
+  lessons came too late is asked for again on its next read after the pause.
+- **Lines.** The lines about lessons count against the four lines that a turn shows (see
+  [Logs and state](#logs-and-state)). A line about lessons given, applied or learned may use all
+  four places; `learning from this turn` is a routine line and uses only the first two.
 - **Server.** The lessons request needs a cognee server with the capability `coding_lessons_v1`
   (SDK-2023). On an older one no lessons are given and session start says `Cognee · lessons are
   off`. `COGNEE_CODING_LESSONS=false` turns all of this off.
@@ -640,11 +652,11 @@ after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --de
 | Hook | Behavior |
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
-| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging |
-| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext` |
+| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) for the prompt instead of the lookup |
+| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext`. In [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) stamped on the file instead, also with a refusal or a map |
 | `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and, with the `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES`, adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
-| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
+| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
 

@@ -295,8 +295,12 @@ def _decide_search(intent: TextSearch, call: ReadCall):
     return _read_memory.build_memory_addition(intent, call)
 
 
-def _build_read_call(payload: dict):
-    """The call of this payload as the decision needs it, with its time limit started."""
+def _build_read_call(payload: dict, deadline: float | None = None):
+    """The call of this payload as the decision needs it, with its time limit started.
+
+    ``deadline`` is the hook's limit when the hook asks the server more after the
+    decision (the lessons of a file, in ``file-context.py``); else it starts here.
+    """
     import _context_record as record
     import _server_wait
 
@@ -308,12 +312,15 @@ def _build_read_call(payload: dict):
         prompt_id=str(payload.get("prompt_id") or ""),
         tool=str(payload.get("tool_name") or ""),
         cwd=str(payload.get("cwd") or ""),
-        deadline=_server_wait.start_deadline(),
+        deadline=_server_wait.start_deadline() if deadline is None else deadline,
     )
 
 
-def choose_read_response(payload: dict):
-    """What the hook does about this tool call (see the module docstring), or None."""
+def choose_read_response(payload: dict, deadline: float | None = None):
+    """What the hook does about this tool call (see the module docstring), or None.
+
+    ``deadline`` ends the hook's limit for the server (``_build_read_call``).
+    """
     try:
         intent = classify_read_intent(
             str(payload.get("tool_name") or ""),
@@ -326,7 +333,7 @@ def choose_read_response(payload: dict):
 
         if not coding_area_enabled("reads"):
             return None
-        call = _build_read_call(payload)
+        call = _build_read_call(payload, deadline)
         if isinstance(intent, FileRead):
             return _refuse_repeated_read(intent, call) or _answer_large_read_from_index(
                 intent, call

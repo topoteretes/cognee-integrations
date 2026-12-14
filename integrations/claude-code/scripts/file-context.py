@@ -10,7 +10,9 @@ instead of scrolling, and it knows which other files the read one leans on.
 The context is additive: it never modifies the read, never raises, and prints
 nothing when there is nothing to say. Before it, the reads area (``_read_gate``,
 SDK-2025) decides whether the read runs at all: a read it refuses gets no context,
-and the refusal is the hook's whole output. Bounded by
+and the refusal is the hook's whole output. With coding memory on, the hook gives
+the lessons stamped on the file instead of this context (``_coding_lessons.for_file``,
+SDK-2027), and a refused read carries them in the refusal. Bounded by
 ``COGNEE_FILE_CONTEXT_BUDGET`` (seconds) so a slow server cannot stall the
 read; a Read the model does dozens of times per turn cannot afford more.
 
@@ -566,9 +568,12 @@ def run(payload: dict) -> str:
     return context
 
 
-def _coding_lessons_for(payload: dict) -> tuple[str, str]:
+def _coding_lessons_for(payload: dict, deadline: float) -> tuple[str, str]:
     """Coding memory (SDK-2027): the lessons stamped on a file a context reads for
-    the first time, as text for the model and one line for the user."""
+    the first time, as text for the model and one line for the user.
+
+    ``deadline`` ends the hook's limit for the server, which the read gate shares.
+    """
     try:
         with quiet_hook_output("file-context"):
             import _coding_lessons
@@ -585,10 +590,15 @@ def _coding_lessons_for(payload: dict) -> tuple[str, str]:
                 str(payload.get("agent_id") or ""),
                 file_path,
                 str(payload.get("cwd") or "") or os.getcwd(),
+                deadline=deadline,
             )
     except Exception as exc:
         hook_log("file_context_error", {"stage": "lessons", "error": str(exc)[:200]})
         return "", ""
+
+
+def _joined(*lines: str) -> str:
+    return "\n".join(line for line in lines if line)
 
 
 def main() -> None:
@@ -606,16 +616,32 @@ def main() -> None:
         return
     if str(payload.get("tool_name") or "Read") != "Read":
         return
+    import _server_wait
+
+    # One limit for every request of this hook: the read gate's and the lessons'.
+    deadline = _server_wait.start_deadline()
     with quiet_hook_output("file-context"):
-        decision = _read_gate.choose_read_response({**payload, "tool_name": "Read"})
+        decision = _read_gate.choose_read_response(
+            {**payload, "tool_name": "Read"}, deadline=deadline
+        )
+    coding = coding_memory_enabled()
     if isinstance(decision, _read_gate.Denial):
+        if coding:
+            # The read does not run, because it repeats an earlier read or because
+            # the code index answered it with the file's map. The file's lessons come
+            # with the denial; otherwise they would wait for a read that may never come.
+            lessons, line = _coding_lessons_for(payload, deadline)
+            decision = decision._replace(
+                reason="\n\n".join(part for part in (decision.reason, lessons) if part),
+                line=_joined(decision.line, line),
+            )
         print(json.dumps(_read_gate.build_hook_output(decision)))
         return
     late_line = decision.line if decision is not None else ""
     context, line = "", ""
-    if coding_memory_enabled():
+    if coding:
         # Coding memory: no file context, only the lessons stamped on the file.
-        context, line = _coding_lessons_for(payload)
+        context, line = _coding_lessons_for(payload, deadline)
     else:
         try:
             with quiet_hook_output("file-context"):
@@ -623,7 +649,7 @@ def main() -> None:
         except Exception as exc:
             hook_log("file_context_error", {"stage": "run", "error": str(exc)[:200]})
     # One JSON document: the late line of the code index and the lessons together.
-    line = "\n".join(part for part in (late_line, line) if part)
+    line = _joined(late_line, line)
     if context or line:
         emit(context, line)
 

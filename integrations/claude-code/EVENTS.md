@@ -565,8 +565,8 @@ written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
 did not answer, `waited_s`, `limit_s`, `prompt_id`, `agent_id` inside a subagent, and
 `first` (the session's first late answer, the only one shown in chat). A `TimeoutError`
 that the request itself raises goes to the caller. After a late answer, queries for the
-same checkout or memory lookups pause for 60 s. Skipped calls produce no `server.late`
-event. A skipped memory lookup records `read.passed` with `reason: late`.
+same checkout, memory lookups or requests for lessons pause for 60 s. Skipped calls
+produce no `server.late` event. A skipped memory lookup records `read.passed` with `reason: late`.
 
 `server.skipped`: a hook did not ask the server because less than 0.05 s of its limit was
 left (other questions of the same hook had used it up). Its `detail`: `reason`
