@@ -135,8 +135,8 @@ class Session:
         assert before == {}, "an edit is never refused or changed here"
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         path.parent.mkdir(parents=True, exist_ok=True)
-        # "\n" on every system: the diffs the tests expect have no "\r".
-        path.write_text(text.replace(old, new) if old else new, encoding="utf-8", newline="\n")
+        # As bytes, so "\n" on every system: the diffs the tests expect have no "\r".
+        path.write_bytes((text.replace(old, new) if old else new).encode("utf-8"))
         return self._hook("PostToolUse", tool, tool_input, prompt, **more)
 
     def bash(self, command: str, change=None, indexed=(), **more) -> dict:
@@ -166,7 +166,7 @@ class Session:
 
     def replace(self, path: Path, old: str, new: str) -> None:
         text = path.read_text(encoding="utf-8").replace(old, new)
-        path.write_text(text, encoding="utf-8", newline="\n")
+        path.write_bytes(text.encode("utf-8"))
 
     def edits(self, home, prompt=PROMPT) -> list:
         path = state_dir(self.suite, home) / "sessions" / SESSION / "edits.json"
@@ -183,7 +183,7 @@ class Session:
 def session(claude, isolated_modules, run_hook, repo, mock_server, recorded):
     root = repo.resolve()
     (root / "app").mkdir()
-    (root / "app" / "queue.py").write_text(QUEUE, encoding="utf-8", newline="\n")
+    (root / "app" / "queue.py").write_bytes(QUEUE.encode("utf-8"))
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "queue")
     graph = isolated_modules(claude, "_code_graph")
