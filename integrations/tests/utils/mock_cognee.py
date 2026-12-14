@@ -80,6 +80,8 @@ class MockCogneeServer:
         # None: a server from before the enola routes (404). A dict gives the answers
         # of POST /api/v1/enola/call by "<tool>:<focus>", or by "<tool>" alone.
         self._enola_answers: dict | None = None
+        # The build time POST /api/v1/enola/call gives with each answer; None gives none.
+        self._enola_answered_at: float | None = None
         # None: a server from before the route that says what the index holds
         # (SDK-2026a). A dict is the body of POST /api/v1/enola/refresh/status.
         self._enola_index: dict | None = None
@@ -350,27 +352,36 @@ class MockCogneeServer:
         route("/api/v1/billing/credits/overview", "GET", self._credits)
 
     # -- handlers ----------------------------------------------------------
-    def set_enola_answers(self, answers: dict | None) -> None:
+    def set_enola_answers(self, answers: dict | None, *, indexed_at: float | None = None) -> None:
         """Serve the enola routes: ``{"explore:send_batch": {"is_error": ..., "text": ...}}``.
 
         A question with no entry gets enola's own "no" (``is_error``). None goes back
-        to a server from before these routes.
+        to a server from before these routes. ``indexed_at`` is the build time of the
+        index every answer comes from.
         """
         self._enola_answers = None if answers is None else dict(answers)
+        self._enola_answered_at = indexed_at
 
     def set_enola_index(
-        self, hashes: dict | None, *, refreshing: bool = False, last_error: str | None = None
+        self,
+        hashes: dict | None,
+        *,
+        refreshing: bool = False,
+        last_error: str | None = None,
+        indexed_at: float | None = None,
     ) -> None:
         """Say which content the code index holds: ``{"app/queue.py": "<sha256>"}``.
 
         A file that is asked about and not in ``hashes`` is not indexed (null). None
-        goes back to a server from before this route.
+        goes back to a server from before this route. ``indexed_at`` is the build time
+        of that index.
         """
         if hashes is None:
             self._enola_index = None
         else:
             self._enola_index = {
                 "hashes": dict(hashes),
+                "indexed_at": indexed_at,
                 "refreshing": refreshing,
                 "last_error": last_error,
             }
@@ -398,7 +409,8 @@ class MockCogneeServer:
         answer = self._enola_answers.get(f"{tool}:{focus}") or self._enola_answers.get(tool)
         if answer is None:
             answer = {"is_error": True, "text": f'No facts matching focus "{focus}".'}
-        return _json(200, {"available": True, **answer})
+        when = {} if self._enola_answered_at is None else {"indexed_at": self._enola_answered_at}
+        return _json(200, {"available": True, **when, **answer})
 
     def _enola_refresh(self, req: Request) -> Response:
         self._record(req)

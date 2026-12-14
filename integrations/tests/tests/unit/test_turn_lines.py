@@ -17,7 +17,16 @@ ROUTINE = (
     "review_unknown",
     "learning_started",
 )
-INFO = ("lessons_given", "search_answered", "map_sent", "change_handed", "review_passed")
+INFO = (
+    "lessons_given",
+    "search_answered",
+    "map_sent",
+    "change_handed",
+    "review_passed",
+    # SDK-2026b: an edit to shared code that was stopped, and a check that approved a change.
+    "edit_stopped",
+    "change_checked",
+)
 #: The lines of a review of the whole change (SDK-2028) that are always shown: its start,
 #: which explains a wait of minutes, and the results that need attention; and the one for
 #: edits that could not be checked is routine.
@@ -80,7 +89,8 @@ def test_routine_lines_take_two_places_and_the_summary_counts_them_all(
 def test_information_may_use_all_four_places_and_problems_are_never_counted(turn):
     assert _admit(turn, "small_edit")
     assert _admit(turn, "problem", "Cognee · the server rejected the key (check ~/.cognee/.env)")
-    assert [bool(_admit(turn, kind)) for kind in INFO] == [True, True, True, False, False]
+    # Three places are left for information: the kinds after the third are only counted.
+    assert [bool(_admit(turn, kind)) for kind in INFO] == [True] * 3 + [False] * (len(INFO) - 3)
     assert _admit(turn, "check_approved") == "", "routine has no place left"
     assert _admit(turn, "problem", "Cognee · a check found 1 problem"), "problems always show"
 

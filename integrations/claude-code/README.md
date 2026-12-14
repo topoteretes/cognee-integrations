@@ -1212,12 +1212,14 @@ memory. Each refusal is logged as `read.refused`, and each search that was looke
 
 With [coding memory](#coding-memory-opt-in) on, in a folder the local server has
 indexed (a whole checkout, or one subfolder of it), the plugin records every change
-Claude makes there in a turn and says whether it is trivial. It stops nothing. The record is what the review at the end of a turn reads.
+Claude makes there in a turn and says whether it is trivial. An edit to code that
+other files use is [stopped once](#an-edit-to-shared-code-is-stopped-once). The record
+is what the review at the end of a turn reads.
 
 | Claude changes | Verdict | The user sees |
 |---|---|---|
 | code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff` for the first of a turn; the others are counted in the turn's summary |
-| code that another file uses | non-trivial, with those files | nothing |
+| code that another file uses | non-trivial, with those files | `Cognee · send_batch is used in 3 other files: stopped once, to hand the change to a subagent`, when the edit is stopped |
 | a file that is not code (a README, a configuration file) | trivial | nothing |
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
 | anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
@@ -1226,7 +1228,8 @@ Claude makes there in a turn and says whether it is trivial. It stops nothing. T
   command changed (`sed -i`, a `>` redirect, a formatter), found by comparing what git
   sees as changed before and after the command. A command that only reads is not
   compared. Every subagent's changes count, except those of Cognee's reviewers, and
-  nothing under `.cognee/adhoc/` does. Files git ignores are not seen. Whatever else
+  nothing under `.cognee/adhoc/` does, nor the bytecode Python writes by itself
+  (`__pycache__`). Files git ignores are not seen. Whatever else
   writes in the checkout while a command runs (your editor during a long test run, a
   server that generates files) is taken for the command's change; only an edit that
   an edit tool made meanwhile is told apart. A command started in the background is
@@ -1235,7 +1238,9 @@ Claude makes there in a turn and says whether it is trivial. It stops nothing. T
   plugin first asks which content of the file the index has, by hash, and asks who
   uses the changed code only when that is the file just before the edit or just after
   it. Otherwise the edit is unknown, a new index is asked for, and the end of the turn
-  settles it. An edit that happened is always recorded: when anything about its
+  settles it. The answers must come from that same index: when it holds the file from
+  before the edit while a new one is being built, or when an answer carries another
+  build time than the server gave with the hashes, the edit is unknown too. An edit that happened is always recorded: when anything about its
   verdict fails, as unknown. A change outside every function and class (an import, a constant) is
   unknown too: enola does not say who uses those lines.
 - **What is kept.** For the moment between the two hooks of an edit, the file's text
@@ -1263,7 +1268,60 @@ coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is l
 
 The verdict depends on a route of the server that says which content its index holds
 (`POST /api/v1/enola/refresh/status`). No cognee release has it yet: until one does,
-every edit to code is unknown.
+every edit to code is unknown, and no edit is stopped.
+
+#### An edit to shared code is stopped once
+
+Before an edit tool changes code that another file uses, the plugin refuses the call
+once. Nothing is lost: Claude is told which function is used in which files, and to
+hand the change to the `cognee-edit` subagent, one to-do item at a time. That
+subagent makes the change with the files that use the code in view, and tests it.
+
+- **Sending the same edit again goes through.** That is the way out for a change that
+  cannot affect the other files, such as a comment. Claude then makes the change itself,
+  and later edits to that file in the turn are not stopped. "The same" is meant exactly:
+  another edit to the file in the same message is judged on its own, and stopped as
+  well when it changes shared code. Each of them can be sent again. The log says which
+  happened: `handed` or `repeated` (`hold.released`).
+- **Only a verdict stops an edit.** When the plugin cannot tell before the edit (the
+  code index is behind, enola is late, the file is new), the edit goes through.
+- **Only the main conversation is stopped.** A subagent cannot start another one, so it
+  could not hand the change over. Its edits are recorded with their verdict.
+- **A change a Bash command makes cannot be stopped:** nothing names its files before
+  it runs. It is recorded after it, and when it changed code other files use, Claude
+  is asked to have it checked.
+- `COGNEE_CODING_EDIT_STOP=false` keeps the record and the verdicts, and stops nothing.
+
+A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,
+the plugin asks Claude to start it, and names the files that changed and those that use the changed code and that nobody has
+opened in the session. It is not meant to change the project. The plugin enforces that
+for its edit tools, which are refused outside `.cognee/adhoc/`. It does not for a
+command the subagent runs (`sed -i`, a formatter, `git checkout`): there the rule is
+only in the subagent's instructions.
+After an edit Claude sent again and made itself, nothing is asked: Claude repeats an
+edit it judges harmless, and the review of the whole change at the end of the turn
+tests it. Where that review is off (`COGNEE_CODING_REVIEW=false`), or has already
+run for the turn, the check is asked for right after the edit. When it returns, the user sees
+`Cognee · check approved (4 check scripts run)`, or `Cognee · check found 1 problem: …`.
+When Claude starts the edit subagent, the user sees `Cognee · handed a change to shared
+code to the edit subagent`.
+
+Both subagents run in the foreground: the plugin sets that on Claude's `Agent` call,
+since it can only act when the call returns. Only the plugin's own two agents are
+treated this way (`cognee-memory:cognee-edit`, or the name alone): another plugin's
+agent of the same name is left alone.
+
+#### What an edit did to the structure
+
+Some damage is not in the lines an edit changed: an import that closes a dependency
+cycle. Once the code index has an edit, the plugin asks enola what the new index added
+to the structure of the code. A finding goes to Claude with the next result of an edit
+or a command in the main conversation, or of a subagent that returns, and the user
+sees `Cognee · the edit to queue.py added a dependency cycle: app → tools → app (sent
+to Claude)`. A subagent's edits are compared while it works, and what is found is kept
+for the main conversation: a subagent may not be able to edit, and a finding is given
+once. A turn that ends before that leaves the finding for a later one. enola finds cycles between
+packages, not between two files of one package.
 
 ## Forget (delete) behavior
 

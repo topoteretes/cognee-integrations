@@ -229,7 +229,7 @@ def test_a_nontrivial_edit_holds_the_turn_once_and_asks_for_both_reviewers(turn)
     # The index is asked to refresh and not waited for; the hold is taken once.
     assert turn.asked() == [{"checkout": str(turn.root)}]
     assert turn.asked(STATUS) == []
-    assert turn.holds() == {f"{PROMPT}:review": {"outcome": None}}
+    assert turn.holds() == {f"{PROMPT}:review": {"outcome": None, "note": ""}}
     assert turn.events("decided")[-1]["decision"] == "hold"
 
 
