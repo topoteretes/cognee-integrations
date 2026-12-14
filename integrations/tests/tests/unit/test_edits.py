@@ -1083,7 +1083,7 @@ def test_a_file_is_waited_for_a_limited_time_and_among_a_limited_number(
 OTHER = ("    sent = 0\n", "    sent = 0  # none yet\n")
 
 
-def test_a_repeat_is_the_same_edit_and_another_edit_of_the_message_is_not_one(
+def test_a_repeat_is_a_stopped_edit_sent_again_and_another_edit_of_the_message_is_not_one(
     session, claude, temp_home
 ):
     # Claude sends two edits to the file in one message. The second arrives before
@@ -1096,17 +1096,60 @@ def test_a_repeat_is_the_same_edit_and_another_edit_of_the_message_is_not_one(
     session.serve("one_symbol")
     assert session.try_edit(session.queue, INFO, DEBUG)[0] == {}
     assert _holds(claude, temp_home) == [("held", "")]
-    # The first stopped edit sent again is not the one stopped last: stopped again.
-    session.index(session.queue)
-    session.serve("two_symbols")
-    assert _denied(session.try_edit(session.queue, *SHARED)[0])
-    # Sent once more, it is the same edit: Claude makes the change itself.
-    before, _after = session.try_edit(session.queue, *SHARED)
-    assert before == {}
-    assert _holds(claude, temp_home)[:2] == [("held", ""), ("released", "repeated")]
     # Each stopped edit is counted for the turn's numbers, though the file has one hold.
     record = importlib.import_module("_edit_record")
-    assert record.read_turn_edits(SESSION, PROMPT)["stops"] == [str(session.queue)] * 3
+    assert record.read_turn_edits(SESSION, PROMPT)["stops"] == [str(session.queue)] * 2
+    # Claude judges both harmless and sends both again. The first one is a repeat, though
+    # it is not the edit stopped last: were only that one remembered, each of the two
+    # would be taken for a new edit, and both refused every time. It goes through, and
+    # the stop of the file is settled, so the second goes through as well.
+    session.index(session.queue)
+    session.serve("two_symbols")
+    assert session.try_edit(session.queue, *SHARED)[0] == {}
+    assert _holds(claude, temp_home)[:2] == [("held", ""), ("released", "repeated")]
+    assert session.try_edit(session.queue, *OTHER)[0] == {}
+    assert record.read_turn_edits(SESSION, PROMPT)["stops"] == [str(session.queue)] * 2
+
+
+def test_the_callers_the_stop_knew_are_kept_for_the_check_of_the_change(session, temp_home):
+    # The stop names the files that use the code. The edit subagent then makes the
+    # change while the index is behind: its edit has no verdict, and names no users.
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    record = importlib.import_module("_edit_record")
+    users = ["app/cli.py", "app/worker.py", "tests/test_queue.py"]
+    assert record.list_users_known_at_stop(SESSION, PROMPT, [str(session.queue)]) == users
+    check = importlib.import_module("_edit_check")
+    unknown = {"path": str(session.queue), "verdict": "unknown", "users": [], "agent_id": AGENT}
+    payload = {"session_id": SESSION, "prompt_id": PROMPT, "cwd": str(session.cwd)}
+    asked = {}
+
+    def keep(item, changed, unread):
+        asked.update(changed=changed, unread=unread)
+        return "request"
+
+    check.build_check_request_text, original = keep, check.build_check_request_text
+    try:
+        (session.root / "app" / "cli.py").write_text("x = 1\n", encoding="utf-8")
+        assert check._build_check_request(payload, SESSION, [unknown], "item") == "request"
+    finally:
+        check.build_check_request_text = original
+    # Of the three, the one that exists in this checkout and that nobody has opened.
+    assert asked == {"changed": ["app/queue.py"], "unread": ["app/cli.py"]}
+
+
+def test_an_edit_is_not_classified_from_the_old_side_while_a_new_index_is_built(session, temp_home):
+    # The index holds the file from before the edit, and a build is under way. enola
+    # may answer from the new index a moment before the server says so: asked about
+    # the old lines then, it would name other symbols, with no error.
+    session.serve("one_symbol")
+    hashes = {"app/queue.py": _hash(session.queue)}
+    session.server.set_enola_index(hashes, refreshing=True)
+    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    session.try_edit(session.queue, INFO, DEBUG, **editor)
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert session.asked() == [], "enola was not asked about a side it may have left"
 
 
 def test_a_verdict_that_could_not_be_made_before_the_edit_is_asked_again_after_it(
@@ -1208,7 +1251,7 @@ def test_the_check_subagent_cannot_leave_its_folder_through_it(session, temp_hom
     assert set(script._AGENTS) == {stop.EDIT_AGENT, stop.CHECK_AGENT}
 
 
-def test_a_structure_finding_is_kept_for_the_main_conversation(
+def test_a_subagents_hook_compares_and_the_main_conversation_is_told(
     claude, isolated_modules, mock_server, monkeypatch, recorded
 ):
     import time as clock
@@ -1220,11 +1263,17 @@ def test_a_structure_finding_is_kept_for_the_main_conversation(
     structure.wait_for_index_of_changed_code(SESSION, "/work", {"/work/app/queue.py": "hash"})
     waited = structure.read_waited_files(SESSION)
     payload = {"session_id": SESSION, "prompt_id": PROMPT}
-    # A subagent runs the next command. It may not be able to edit, and a finding is
-    # given once: it is not asked for here, and the files stay waited for.
-    checker = {**payload, "agent_id": AGENT, "agent_type": "cognee-memory:cognee-check"}
-    assert structure.collect_structure_finding(checker, waited, clock.monotonic() + 4) is None
-    assert mock_server.calls == [] and structure.read_waited_files(SESSION) == waited
-    # The main conversation's next hook gets it.
-    finding = structure.collect_structure_finding(payload, waited, clock.monotonic() + 4)
+    # The edit subagent's next hook compares: enola compares its newest index with the
+    # one before, so the index of this edit must be compared before the next replaces
+    # it. The subagent is not told: a finding is given once, and Claude must get it.
+    editor = {**payload, "agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    assert structure.collect_structure_finding(editor, waited, clock.monotonic() + 4) is None
+    compared = [c["json"]["tool"] for c in mock_server.calls if c["path"].endswith("/call")]
+    assert compared == ["diff_snapshot"] and structure.read_waited_files(SESSION) is None
+    # The main conversation's next hook has nothing to compare, and gives what was kept.
+    finding = structure.collect_structure_finding(payload, None, clock.monotonic() + 4)
     assert "added a dependency cycle: app → tools → app" in finding.line
+    assert "the edit to queue.py" in finding.context
+    assert len([c for c in mock_server.calls if c["path"].endswith("/call")]) == 1
+    # Given once.
+    assert structure.collect_structure_finding(payload, None, clock.monotonic() + 4) is None

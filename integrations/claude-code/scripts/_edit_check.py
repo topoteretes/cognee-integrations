@@ -113,13 +113,20 @@ def _build_check_request(payload: dict, session_id: str, edits: list, item: str)
     """The request for a check of ``edits``, or "" when there is nothing to check.
 
     ``item`` is what the change was for; a ``{}`` in it stands for the changed files.
+    The files that use the change are those the edits' verdicts name, and those the
+    stop of an edit to one of these files named: an edit recorded while the index was
+    behind has no verdict, and would name none.
     """
     checkout = find_tracked_checkout(str(payload.get("cwd") or ""), session_id)
     if checkout is None or not edits:
         return ""
     names = [name_file_in_checkout(checkout.root, edit["path"]) for edit in edits]
     changed = list(dict.fromkeys(names))
-    users = [user for edit in edits for user in edit.get("users") or [] if user not in changed]
+    prompt_id = str(payload.get("prompt_id") or "")
+    paths = [edit["path"] for edit in edits]
+    at_stop = _edit_record.list_users_known_at_stop(session_id, prompt_id, paths)
+    named = [*(user for edit in edits for user in edit.get("users") or []), *at_stop]
+    users = [user for user in dict.fromkeys(named) if user not in changed]
     unread = list_unread_callers(session_id, checkout.root, users)
     return build_check_request_text(item.replace("{}", ", ".join(changed)), changed, unread)
 
@@ -137,33 +144,49 @@ def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
     return _build_check_request(payload, session_id, agent_edits, item)
 
 
-#: The review of the whole change at the end of a turn (SDK-2028).
+#: The review of the whole change at the end of a turn (SDK-2028), and the key of its
+#: hold in ``_hold`` (``_review.HOLD_KEY``).
 _REVIEW_MODULE = Path(__file__).resolve().parent / "_review.py"
+_REVIEW_HOLD = "review"
 
 
 def is_end_of_turn_review_on() -> bool:
-    """Whether the whole change is reviewed when this turn ends (SDK-2028): the plugin
-    has that review, and neither coding memory nor the review area is switched off."""
+    """Whether the plugin reviews the whole change when a turn ends (SDK-2028): it has
+    that review, and neither coding memory nor the review area is switched off."""
     from config import coding_area_enabled, coding_memory_enabled
 
     return _REVIEW_MODULE.is_file() and coding_memory_enabled() and coding_area_enabled("review")
+
+
+def will_turn_still_be_reviewed(session_id: str, prompt_id: str) -> bool:
+    """Whether the review of the whole change is still to come for this turn.
+
+    It reviews a turn once. After it has held the turn, or decided there was nothing
+    to review, an edit Claude makes is reviewed by nothing: one made to fix what the
+    review found, for example.
+    """
+    import _hold
+
+    return is_end_of_turn_review_on() and not _hold.held(session_id, prompt_id, _REVIEW_HOLD)
 
 
 def build_check_request_after_own_change(payload: dict, path: str) -> str:
     """PostToolUse of an edit tool: the check of a change Claude made itself after the
     edit was stopped, once per file per turn, or "".
 
-    Nothing is asked when the review of the whole change follows at the end of the
+    Nothing is asked when the review of the whole change is still to come for this
     turn. Claude repeats an edit it judges harmless, such as a comment; a check right
     after it tests a change that may be half made, and the review tests it whole.
-    Without that review, this check is the only one the change gets.
+    Without that review, or after it, this check is the only one the change gets.
     """
     import _hold
 
     turn = _read_turn_of_main_conversation(payload)
-    if turn is None or not path or is_end_of_turn_review_on():
+    if turn is None or not path:
         return ""
     session_id, prompt_id, edits = turn
+    if will_turn_still_be_reviewed(session_id, prompt_id):
+        return ""
     if _hold.read_hold_outcome(session_id, prompt_id, build_hold_key(path)) != REPEATED:
         return ""
     if not _hold.hold(session_id, prompt_id, build_check_hold_key(path)):

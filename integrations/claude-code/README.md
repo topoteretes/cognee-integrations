@@ -1206,7 +1206,7 @@ subagent makes the change with the files that use the code in view, and tests it
   cannot affect the other files, such as a comment. Claude then makes the change itself,
   and later edits to that file in the turn are not stopped. "The same" is meant exactly:
   another edit to the file in the same message is judged on its own, and stopped as
-  well when it changes shared code. The log says which
+  well when it changes shared code. Each of them can be sent again. The log says which
   happened: `handed` or `repeated` (`hold.released`).
 - **Only a verdict stops an edit.** When the plugin cannot tell before the edit (the
   code index is behind, enola is late, the file is new), the edit goes through.
@@ -1223,8 +1223,8 @@ opened in the session. Its definition tells it never to change the project, and 
 edit tools are refused outside `.cognee/adhoc/`; a command it runs is not held back.
 After an edit Claude sent again and made itself, nothing is asked: Claude repeats an
 edit it judges harmless, and the review of the whole change at the end of the turn
-tests it. Only where that review is off (`COGNEE_CODING_REVIEW=false`) is the check
-asked for right after the edit. When it returns, the user sees
+tests it. Where that review is off (`COGNEE_CODING_REVIEW=false`), or has already
+run for the turn, the check is asked for right after the edit. When it returns, the user sees
 `Cognee · check approved (4 check scripts run)`, or `Cognee · check found 1 problem: …`.
 When Claude starts the edit subagent, the user sees `Cognee · handed a change to shared
 code to the edit subagent`.
@@ -1237,10 +1237,11 @@ since it can only act when the call returns.
 Some damage is not in the lines an edit changed: an import that closes a dependency
 cycle. Once the code index has an edit, the plugin asks enola what the new index added
 to the structure of the code. A finding goes to Claude with the next result of an edit
-or a command in the main conversation, and the user sees `Cognee · the edit to queue.py
-added a dependency cycle: app → tools → app (sent to Claude)`. A subagent is not given
-it: it may not be able to edit, and a finding is given once. A turn that ends before
-that next edit or command leaves the finding for a later one. enola finds cycles between
+or a command in the main conversation, or of a subagent that returns, and the user
+sees `Cognee · the edit to queue.py added a dependency cycle: app → tools → app (sent
+to Claude)`. A subagent's edits are compared while it works, and what is found is kept
+for the main conversation: a subagent may not be able to edit, and a finding is given
+once. A turn that ends before that leaves the finding for a later one. enola finds cycles between
 packages, not between two files of one package.
 
 ## Forget (delete) behavior

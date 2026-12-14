@@ -128,14 +128,23 @@ def read_hold_note(session_id: str, prompt_id: str, key: str) -> str:
         return ""
 
 
-def change_hold_note(session_id: str, prompt_id: str, key: str, note: str) -> bool:
-    """Replace the note of a hold that has not ended; True when it was replaced."""
+#: How many words a hold's note keeps; the oldest go first.
+_NOTE_WORDS_KEPT = 16
+
+
+def add_to_hold_note(session_id: str, prompt_id: str, key: str, word: str) -> bool:
+    """Add ``word`` to the note of a hold that has not ended; True when it is there now.
+
+    The note is a list of words with a space between them: two hooks of one message
+    that each add theirs keep both.
+    """
 
     def change(record: dict) -> bool:
         held_ = record["holds"].get(_build_hold_name(prompt_id, key))
         if not held_ or held_.get("outcome"):
             return False
-        held_["note"] = note
+        words = [each for each in str(held_.get("note") or "").split() if each != word]
+        held_["note"] = " ".join([*words, word][-_NOTE_WORDS_KEPT:])
         return True
 
     try:

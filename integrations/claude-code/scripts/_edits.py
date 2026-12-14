@@ -325,6 +325,11 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
     side = verdicts.find_side_index_holds(state, call.path, kept["before_hash"], after_hash)
     if not side:
         return Classified(verdicts.explain_missing_side(state), diff)
+    if side == "old" and state.get("refreshing"):
+        # A build is under way, and it reads the file as it is now. enola answers from
+        # the new index a moment before the server changes its hashes (cognee #7141):
+        # asked about the old side then, it names other symbols and reports no error.
+        return build_unknown(verdicts.INDEX_BEHIND, diff)
     questions = _enola.EnolaCheckoutClient(
         root,
         session_id=call.session_id,

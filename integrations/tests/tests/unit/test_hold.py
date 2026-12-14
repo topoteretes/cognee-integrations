@@ -96,3 +96,15 @@ def test_the_record_keeps_the_latest_holds(hold, suite, temp_home):
     assert len(record["holds"]) == len(record["order"]) == hold._HOLDS_KEPT
     assert not hold.held(SESSION, "prompt-0000", "review")
     assert hold.held(SESSION, f"prompt-{hold._HOLDS_KEPT + 2:04d}", "review")
+
+
+def test_a_hold_keeps_the_words_its_caller_adds_until_it_ends(hold):
+    # The edits area keeps which edits a file's stop refused: several in one message.
+    assert hold.hold(SESSION, PROMPT, "edit:queue.py", note="first")
+    assert hold.add_to_hold_note(SESSION, PROMPT, "edit:queue.py", "second")
+    assert hold.add_to_hold_note(SESSION, PROMPT, "edit:queue.py", "first"), "said twice, kept once"
+    assert hold.read_hold_note(SESSION, PROMPT, "edit:queue.py").split() == ["second", "first"]
+    # Nothing is added to a hold that is not there, or that has ended.
+    assert not hold.add_to_hold_note(SESSION, PROMPT, "edit:cli.py", "word")
+    hold.release(SESSION, PROMPT, "edit:queue.py", "repeated")
+    assert not hold.add_to_hold_note(SESSION, PROMPT, "edit:queue.py", "third")

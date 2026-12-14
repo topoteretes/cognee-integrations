@@ -123,17 +123,29 @@ def add_agent_return(session_id: str, prompt_id: str, entry: dict) -> None:
     _change_record(session_id, change)
 
 
-def add_stopped_edit(session_id: str, prompt_id: str, path: str) -> None:
-    """Keep that an edit to ``path`` was stopped in the turn: for the turn's numbers.
+def add_stopped_edit(session_id: str, prompt_id: str, path: str, users=()) -> None:
+    """Keep that an edit to ``path`` was stopped in the turn, and the files that use
+    what it changes.
 
-    One entry for each stopped edit. The hold that stops an edit is one for a file,
-    and two edits to one file can be stopped in a turn.
+    One entry in ``stops`` for each stopped edit, for the turn's numbers: the hold
+    that stops an edit is one for a file, and two edits to one file can be stopped in
+    a turn. ``stop_users`` has the users by file, for the check of the change: the
+    edits that make it later may get no verdict, and then name none.
     """
 
     def change(record: dict) -> None:
-        _find_or_start_turn(record, prompt_id).setdefault("stops", []).append(path)
+        turn = _find_or_start_turn(record, prompt_id)
+        turn.setdefault("stops", []).append(path)
+        known = turn.setdefault("stop_users", {}).setdefault(path, [])
+        known.extend(user for user in users if user not in known)
 
     _change_record(session_id, change)
+
+
+def list_users_known_at_stop(session_id: str, prompt_id: str, paths) -> list:
+    """The files that use what the turn's stopped edits to ``paths`` change."""
+    known = read_turn_edits(session_id, prompt_id).get("stop_users") or {}
+    return list(dict.fromkeys(user for path in paths for user in known.get(path) or []))
 
 
 def claim_turn_numbers(session_id: str, prompt_id: str, numbers: dict) -> bool:

@@ -171,10 +171,15 @@ def act_on_subagent_return(payload: dict):
             agent_id=answer["agent_id"],
         )
         _edit_record.add_agent_return(session_id, prompt_id, {"agent": name, **counts, **cost})
+        # What the subagent's edits did to the structure is told here at the latest:
+        # its own hooks compared, and kept what they found for the main conversation.
+        finding = _edit_after.collect_structure_finding_now(payload)
+        lines, contexts = ([finding.line], [finding.context]) if finding else ([], [])
         if name == CHECK_AGENT:
-            return _edit_after.build_hook_output([_build_check_line(payload, answer, parsed)], [])
+            line = _build_check_line(payload, answer, parsed)
+            return _edit_after.build_hook_output([line, *lines], contexts)
         request = _edit_check.build_check_request_after_edit_agent(payload, answer["agent_id"])
-        return _edit_after.build_hook_output([], [request])
+        return _edit_after.build_hook_output(lines, [*contexts, request])
     except Exception as exc:
         _log("failed", step="return", error=str(exc)[:200])
         return None

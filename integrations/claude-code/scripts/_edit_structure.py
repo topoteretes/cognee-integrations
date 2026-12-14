@@ -8,8 +8,9 @@ dependency cycle, a call across a layer. enola sees it when it compares two inde
   now, is waited for.
 - ``collect_structure_finding`` runs at the next hooks of the session, after each has recorded
   its own change and with the time it has left. Once the index holds a waited file,
-  enola is asked what the new index added. A finding is given to Claude with that
-  hook's output, and shown to the user as a problem, once.
+  enola is asked what the new index added. A finding is given to Claude with the
+  output of a hook of the main conversation, and shown to the user as a problem, once.
+  What a subagent's hook finds is kept for that.
 
 The comparison is against the index just before the newest one, so it shows what the
 latest edits added and nothing older. When several edits land in one new index they
@@ -95,7 +96,7 @@ def _change_state(session_id: str, change):
         except (OSError, ValueError):
             state = {}
         state = state if isinstance(state, dict) else {}
-        for key, empty in (("waiting", {}), ("reported", [])):
+        for key, empty in (("waiting", {}), ("reported", []), ("kept", None)):
             state.setdefault(key, empty)
         result = change(state)
         atomic_json(path, state)
@@ -225,6 +226,66 @@ def _stop_waiting_and_keep_new_regressions(
     return _change_state(session_id, change)
 
 
+def _compare_newest_index_with_one_before(payload: dict, waited, hook_end: float) -> tuple:
+    """``(files, regressions)``: the waited files the index now holds, and what the
+    newest index added that was not reported before. ``([], [])`` when nothing was
+    compared.
+
+    Nothing is asked, and nothing forgotten, while no file is waited for, while the
+    index does not hold one, or with too little time left. A comparison enola was
+    given time for and did not answer is not asked again: with a slow enola, every
+    later hook of the session would wait for it.
+    """
+    import _server_wait
+
+    session_id = str(payload.get("session_id") or "")
+    if not (session_id and waited) or hook_end - time.monotonic() < MIN_COMPARE_SECONDS:
+        return [], []
+    root, files = waited
+    seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())
+    indexed = _find_files_index_caught_up_with(root, files, seconds)
+    seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())
+    if not indexed or seconds < MIN_COMPARE_SECONDS:
+        return [], []  # still waited for: a later hook compares
+    regressions = _ask_what_newest_index_added(root, payload, seconds)
+    compared = {path: files[path] for path in indexed}
+    new = _stop_waiting_and_keep_new_regressions(session_id, compared, regressions or [])
+    if regressions is None:
+        _log("failed", step="compare", error="no answer in time: not asked again")
+        return [], []
+    if new:
+        prompt_id = str(payload.get("prompt_id") or "")
+        _log("finding", prompt_id=prompt_id, files=len(indexed), found=len(new))
+    return indexed, new
+
+
+def _keep_finding_for_main_conversation(session_id: str, files: list, regressions: list) -> None:
+    def change(state: dict) -> None:
+        kept = state["kept"] or {"files": [], "regressions": []}
+        files_kept = list(dict.fromkeys([*kept["files"], *files]))[-MAX_WAITED_FILES:]
+        found = [*kept["regressions"], *(list(each) for each in regressions)]
+        state["kept"] = {"files": files_kept, "regressions": found[-_REPORTED_KEPT:]}
+
+    _change_state(session_id, change)
+
+
+def _take_finding_kept_for_main_conversation(session_id: str) -> tuple:
+    """``(files, regressions)`` a subagent's hook found, no longer kept after this.
+    Costs no lock when nothing is kept."""
+    try:
+        if not json.loads(_find_state_path(session_id).read_text(encoding="utf-8")).get("kept"):
+            return [], []
+    except (OSError, ValueError):
+        return [], []
+
+    def change(state: dict) -> tuple:
+        kept, state["kept"] = state["kept"] or {}, None
+        regressions = [Regression(*each) for each in kept.get("regressions") or []]
+        return list(kept.get("files") or []), regressions
+
+    return _change_state(session_id, change)
+
+
 def collect_structure_finding(payload: dict, waited, hook_end: float):
     """A ``Finding`` for what the newest index added to the structure, or None.
 
@@ -233,40 +294,24 @@ def collect_structure_finding(payload: dict, waited, hook_end: float):
     to be done (``time.monotonic``): the comparison is extra work, and never takes the
     time of the record. Never raises.
 
-    Only for the main conversation. A subagent that received the finding would be
-    told to fix what it may not edit, and the finding is given once: Claude would never
-    see it. A subagent's hook leaves the files waited for.
-
-    Nothing is asked, and nothing forgotten, while no file is waited for, while the
-    index does not hold one, or with too little time left. A comparison enola was
-    given time for and did not answer is not asked again: with a slow enola, every
-    later hook of the session would wait for it.
+    Comparing and telling are two steps. Every context compares: enola compares its
+    newest index with the one before, so an index nobody compared in time is lost, and
+    a subagent that makes several edits builds several. Only the main conversation is
+    told. A subagent that received the finding would be told to fix what it may not
+    edit, and a finding is given once; what a subagent's hook finds is kept, and the
+    main conversation's next hook gives it, also the one after the subagent returns.
     """
     try:
-        import _server_wait
-
         session_id = str(payload.get("session_id") or "")
-        if payload.get("agent_id") or not (session_id and waited):
+        files, regressions = _compare_newest_index_with_one_before(payload, waited, hook_end)
+        if payload.get("agent_id"):
+            if regressions:
+                _keep_finding_for_main_conversation(session_id, files, regressions)
             return None
-        if hook_end - time.monotonic() < MIN_COMPARE_SECONDS:
+        kept_files, kept = _take_finding_kept_for_main_conversation(session_id)
+        if not (kept or regressions):
             return None
-        root, files = waited
-        seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())
-        indexed = _find_files_index_caught_up_with(root, files, seconds)
-        seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())
-        if not indexed or seconds < MIN_COMPARE_SECONDS:
-            return None  # still waited for: a later hook compares
-        regressions = _ask_what_newest_index_added(root, payload, seconds)
-        compared = {path: files[path] for path in indexed}
-        new = _stop_waiting_and_keep_new_regressions(session_id, compared, regressions or [])
-        if regressions is None:
-            _log("failed", step="compare", error="no answer in time: not asked again")
-            return None
-        if not new:
-            return None
-        prompt_id = str(payload.get("prompt_id") or "")
-        _log("finding", prompt_id=prompt_id, files=len(indexed), found=len(new))
-        return _build_finding(payload, indexed, new)
+        return _build_finding(payload, [*kept_files, *files], [*kept, *regressions])
     except Exception as exc:
         _log("failed", step="collect", error=str(exc)[:200])
         return None

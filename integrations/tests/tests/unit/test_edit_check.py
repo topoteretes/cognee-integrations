@@ -101,7 +101,13 @@ def test_a_repeated_edit_is_not_checked_when_the_whole_change_is_reviewed_at_the
     review.write_text("", encoding="utf-8")
     monkeypatch.setattr(check, "_REVIEW_MODULE", review)
     assert check.is_end_of_turn_review_on()
+    assert check.will_turn_still_be_reviewed(SESSION, prompt)
     assert check.build_check_request_after_own_change(payload, path) == ""
+    # The review holds a turn once. An edit Claude repeats after that, to fix what the
+    # review found, is reviewed by nothing: the check is asked for again.
+    assert check.will_turn_still_be_reviewed(SESSION, "prompt-0002")
+    assert hold.hold(SESSION, "prompt-0002", "review")
+    assert not check.will_turn_still_be_reviewed(SESSION, "prompt-0002")
     # The review is switched off, or coding memory is: this check is the only one.
     monkeypatch.setenv("COGNEE_CODING_REVIEW", "false")
     assert not check.is_end_of_turn_review_on()

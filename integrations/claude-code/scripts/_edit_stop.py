@@ -196,8 +196,13 @@ def _settle_earlier_stop(call, payload: dict, digest: str) -> bool:
     """Say how an earlier stop of this file ended, when this edit settles it.
 
     True when the edit goes through without a verdict: any edit by a subagent, any
-    edit after the stop was settled, and the stopped edit sent again. False for the
-    first edit to a file, and for another edit while the stop is not settled.
+    edit after the stop was settled, and a stopped edit sent again. False for the
+    first edit to a file, and for an edit not stopped before while the stop is not
+    settled.
+
+    A file can have several stopped edits, when Claude sent them in one message. Any
+    of them sent again is a repeat: were only the last one remembered, two edits sent
+    again together would each be taken for a new one, and refused every time.
     """
     import _hold
 
@@ -211,23 +216,23 @@ def _settle_earlier_stop(call, payload: dict, digest: str) -> bool:
         return True
     if not stopped or settled:
         return stopped
-    if _hold.read_hold_note(call.session_id, call.prompt_id, key) != digest:
-        return False  # another edit, most likely of the same message: not a decision
-    # Claude sent the stopped edit again: it makes the change itself.
+    if digest not in _hold.read_hold_note(call.session_id, call.prompt_id, key).split():
+        return False  # an edit not stopped before, most likely of the same message
+    # Claude sent a stopped edit again: it makes the change itself.
     _hold.release(call.session_id, call.prompt_id, key, REPEATED)
     return True
 
 
 def _claim_stop(call, digest: str) -> bool:
-    """True when this edit is the one now stopped for its file: the first of the turn,
-    or another one while the stop is not settled. False when the record cannot say,
-    so that an edit is never refused without a way to send it again."""
+    """True when this edit is now one of those stopped for its file: the first of the
+    turn, or another one while the stop is not settled. False when the record cannot
+    say, so that an edit is never refused without a way to send it again."""
     import _hold
 
     key = build_hold_key(call.path)
     if _hold.hold(call.session_id, call.prompt_id, key, note=digest):
         return True
-    return _hold.change_hold_note(call.session_id, call.prompt_id, key, digest)
+    return _hold.add_to_hold_note(call.session_id, call.prompt_id, key, digest)
 
 
 def decide_whether_to_stop_edit(payload: dict, kept) -> StopDecision:
@@ -262,7 +267,7 @@ def decide_whether_to_stop_edit(payload: dict, kept) -> StopDecision:
         if verdict.verdict != NONTRIVIAL or not _claim_stop(call, digest):
             return StopDecision(line=late_line)
         _edits.delete_kept_file(call.session_id, call_id)  # the edit will not run
-        _edit_record.add_stopped_edit(call.session_id, call.prompt_id, call.path)
+        _edit_record.add_stopped_edit(call.session_id, call.prompt_id, call.path, verdict.users)
         _edits.log_refused_edit(name_file_in_checkout(checkout.root, call.path), call, verdict)
         refusal = _build_refusal(call, checkout.root, verdict)
         both = "\n".join(text for text in (refusal.line, late_line) if text)

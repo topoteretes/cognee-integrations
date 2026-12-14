@@ -223,3 +223,27 @@ def test_the_end_of_a_turn_logs_what_its_stopped_edits_cost(
     # without a stopped edit or a subagent has no numbers.
     assert len(stop()) == 1
     assert len(stop("prompt-0002")) == 1
+
+
+def test_what_a_subagents_edits_did_to_the_structure_is_told_when_it_returns(
+    agent_call, claude, temp_home
+):
+    # The edit subagent's hooks compared its edits and kept what they found: the
+    # main conversation is told by its next hook, and that is this one.
+    structure = importlib.import_module("_edit_structure")
+    cycle = structure.Regression(
+        "Cyclic dependency detected (2 modules)",
+        "The following modules form a dependency cycle: app -> tools -> app. More.",
+    )
+    structure._keep_finding_for_main_conversation(SESSION, ["/work/app/queue.py"], [cycle])
+    done = _response(_answer(("changed", "passed")), EDITOR)
+    returned = agent_call("PostToolUse", "cognee-memory:cognee-edit", tool_response=done)
+    assert returned["systemMessage"] == (
+        "Cognee · the edit to queue.py added a dependency cycle: app → tools → app (sent to Claude)"
+    )
+    context = returned["hookSpecificOutput"]["additionalContext"]
+    assert "this change added a problem to the structure of the code" in context
+    # Given once: the check subagent's return says nothing of it.
+    checked = _response(_answer(("ok", "passed")), CHECKER)
+    after = agent_call("PostToolUse", "cognee-memory:cognee-check", tool_response=checked)
+    assert "dependency cycle" not in after["systemMessage"]

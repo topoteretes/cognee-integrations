@@ -50,6 +50,16 @@ def _run_after_tool(payload: dict, record_change, build_request):
     return build_hook_output(lines, [finding.context if finding else "", request])
 
 
+def collect_structure_finding_now(payload: dict):
+    """For a hook that records nothing itself, such as the one after a subagent
+    returns: compare what is waited for, and give what is kept for this context."""
+    import _edit_structure
+
+    hook_end = time.monotonic() + HOOK_SECONDS
+    waited = _edit_structure.read_waited_files(str(payload.get("session_id") or ""))
+    return _edit_structure.collect_structure_finding(payload, waited, hook_end)
+
+
 def run_after_edit_tool(payload: dict):
     """PostToolUse of an edit tool: the hook's output, or None."""
     import _edit_check
