@@ -79,3 +79,36 @@ def test_the_two_subagents_are_defined_as_the_code_names_them(check, suite):
         assert ("Edit" in tools) == writes_code, "only the edit subagent changes the project"
         # A refusal by the plugin is an instruction: a subagent ignores it unless told.
         assert "starts with `Cognee ·`" in text and "cognee-conclusions" not in text
+
+
+def test_a_repeated_edit_is_not_checked_when_the_whole_change_is_reviewed_at_the_end(
+    check, root, tmp_path, monkeypatch
+):
+    hold = importlib.import_module("_hold")
+    record = importlib.import_module("_edit_record")
+    stop = importlib.import_module("_edit_stop")
+    prompt, path = "prompt-0001", str(root / "app" / "worker.py")
+    # Claude was stopped, and sent the same edit again: it made the change itself.
+    assert hold.hold(SESSION, prompt, stop.build_hold_key(path))
+    hold.release(SESSION, prompt, stop.build_hold_key(path), stop.REPEATED)
+    edit = {"path": path, "verdict": "nontrivial", "users": ["app/cli.py"], "after_hash": "h"}
+    record.add_edits(SESSION, prompt, [edit], [False])
+    payload = {"session_id": SESSION, "prompt_id": prompt, "cwd": str(root)}
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
+    # The plugin has the review of the whole change, and it is on: nothing is asked
+    # now, and nothing is spent, so the check can still be asked for later.
+    review = tmp_path / "_review.py"
+    review.write_text("", encoding="utf-8")
+    monkeypatch.setattr(check, "_REVIEW_MODULE", review)
+    assert check.is_end_of_turn_review_on()
+    assert check.build_check_request_after_own_change(payload, path) == ""
+    # The review is switched off, or coding memory is: this check is the only one.
+    monkeypatch.setenv("COGNEE_CODING_REVIEW", "false")
+    assert not check.is_end_of_turn_review_on()
+    monkeypatch.delenv("COGNEE_CODING_REVIEW")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "false")
+    assert not check.is_end_of_turn_review_on()
+    # A plugin without the review: the same.
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
+    monkeypatch.setattr(check, "_REVIEW_MODULE", tmp_path / "missing.py")
+    assert not check.is_end_of_turn_review_on()

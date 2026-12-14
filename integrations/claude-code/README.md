@@ -1218,10 +1218,13 @@ subagent makes the change with the files that use the code in view, and tests it
 - `COGNEE_CODING_EDIT_STOP=false` keeps the record and the verdicts, and stops nothing.
 
 A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,
-or right after Claude made the change itself, the plugin asks Claude to start it, and
-names the files that changed and those that use the changed code and that nobody has
+the plugin asks Claude to start it, and names the files that changed and those that use the changed code and that nobody has
 opened in the session. Its definition tells it never to change the project, and its
-edit tools are refused outside `.cognee/adhoc/`; a command it runs is not held back. When it returns, the user sees
+edit tools are refused outside `.cognee/adhoc/`; a command it runs is not held back.
+After an edit Claude sent again and made itself, nothing is asked: Claude repeats an
+edit it judges harmless, and the review of the whole change at the end of the turn
+tests it. Only where that review is off (`COGNEE_CODING_REVIEW=false`) is the check
+asked for right after the edit. When it returns, the user sees
 `Cognee · check approved (4 check scripts run)`, or `Cognee · check found 1 problem: …`.
 When Claude starts the edit subagent, the user sees `Cognee · handed a change to shared
 code to the edit subagent`.

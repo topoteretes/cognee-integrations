@@ -6,7 +6,8 @@ moments, each by the hook that sees it:
 
 - the edit subagent returned (``build_check_request_after_edit_agent``);
 - Claude sent a stopped edit again and made the change itself
-  (``build_check_request_after_own_change``);
+  (``build_check_request_after_own_change``), when no review follows at the end of
+  the turn;
 - a command changed shared code, which could not be stopped
   (``build_check_request_after_command``).
 
@@ -136,13 +137,31 @@ def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
     return _build_check_request(payload, session_id, agent_edits, item)
 
 
+#: The review of the whole change at the end of a turn (SDK-2028).
+_REVIEW_MODULE = Path(__file__).resolve().parent / "_review.py"
+
+
+def is_end_of_turn_review_on() -> bool:
+    """Whether the whole change is reviewed when this turn ends (SDK-2028): the plugin
+    has that review, and neither coding memory nor the review area is switched off."""
+    from config import coding_area_enabled, coding_memory_enabled
+
+    return _REVIEW_MODULE.is_file() and coding_memory_enabled() and coding_area_enabled("review")
+
+
 def build_check_request_after_own_change(payload: dict, path: str) -> str:
     """PostToolUse of an edit tool: the check of a change Claude made itself after the
-    edit was stopped, once per file per turn, or ""."""
+    edit was stopped, once per file per turn, or "".
+
+    Nothing is asked when the review of the whole change follows at the end of the
+    turn. Claude repeats an edit it judges harmless, such as a comment; a check right
+    after it tests a change that may be half made, and the review tests it whole.
+    Without that review, this check is the only one the change gets.
+    """
     import _hold
 
     turn = _read_turn_of_main_conversation(payload)
-    if turn is None or not path:
+    if turn is None or not path or is_end_of_turn_review_on():
         return ""
     session_id, prompt_id, edits = turn
     if _hold.read_hold_outcome(session_id, prompt_id, build_hold_key(path)) != REPEATED:
