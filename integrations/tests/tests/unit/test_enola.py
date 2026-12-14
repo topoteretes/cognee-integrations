@@ -232,13 +232,44 @@ def test_the_index_says_which_content_of_each_file_it_holds(enola, mock_server, 
     assert sent == {"checkout": checkout, "files": ["app/gone.py", "app/new.py", "app/queue.py"]}
 
 
-def test_a_refresh_that_failed_keeps_its_hashes_and_says_so(enola, mock_server):
-    mock_server.set_enola_index({"q.py": HASH}, last_error="snapshot failed")
+def test_hashes_that_come_with_an_error_are_not_trusted(enola, mock_server):
+    # The server keeps its earlier hashes when a build fails. After a build that
+    # succeeded and whose hashes it could not read, those describe an index enola no
+    # longer answers from (cognee #7141). From here the two cannot be told apart.
+    mock_server.set_enola_index({"q.py": HASH}, last_error="cannot read the files of the new index")
     assert enola.index_state(CHECKOUT, ["q.py"]) == {
-        "hashes": {"q.py": HASH},
+        "hashes": {"q.py": None},
         "refreshing": False,
-        "last_error": "snapshot failed",
+        "last_error": "cannot read the files of the new index",
     }
+
+
+def test_a_file_outside_the_checkout_is_not_sent_and_has_no_hash(enola, mock_server, tmp_path):
+    # The server refuses a whole request for one path that is absolute or has "..".
+    checkout = tmp_path / "repo"
+    (checkout / "app").mkdir(parents=True)
+    mock_server.set_enola_index({"app/queue.py": HASH})
+    inside, outside = str(checkout / "app" / "queue.py"), str(tmp_path / "notes.py")
+    state = enola.index_state(str(checkout), [inside, outside, "../up.py", "./app/queue.py"])
+    assert state["hashes"] == {
+        inside: HASH,
+        outside: None,
+        "../up.py": None,
+        "./app/queue.py": HASH,
+    }
+    sent = mock_server.assert_called("POST", STATUS)["json"]
+    assert sent["files"] == ["app/queue.py"]
+
+
+def test_an_error_of_one_status_request_does_not_stop_the_next(enola, mock_server):
+    # Only a server without the route (404) is left alone for a while.
+    mock_server.set_enola_index({"q.py": HASH})
+    mock_server.force_response("POST", STATUS, 422, {"detail": "not a relative path"})
+    assert enola.index_state(CHECKOUT, ["q.py"])["hashes"] == {"q.py": None}
+    assert not enola.was_unavailable_lately(CHECKOUT, "refresh_status")
+    # The next request is sent, and answered.
+    mock_server.clear_forced("POST", STATUS)
+    assert enola.index_state(CHECKOUT, ["q.py"])["hashes"] == {"q.py": HASH}
 
 
 def test_a_server_without_the_status_route_keeps_its_other_enola_answers(
