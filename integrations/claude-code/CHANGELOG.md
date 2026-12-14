@@ -13,6 +13,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **An edit to code other files use is stopped once (SDK-2026b).** Before an edit tool
+  changes a function that another file uses, the call is refused once and Claude is
+  told to hand the change to the `cognee-edit` subagent; the user sees `Cognee ·
+  send_batch is used in 3 other files: stopped once, to hand the change to a subagent`.
+  The same edit sent again goes through. Only a verdict stops an edit: when the plugin cannot
+  tell, the edit goes through. `COGNEE_CODING_EDIT_STOP=false` stops nothing.
+- **A finished change to shared code is checked (SDK-2026b).** When the edit subagent
+  returns, or after Claude made the change itself, Claude is asked to start the
+  `cognee-check` subagent, with the files that changed and the callers nobody has
+  opened. The user sees `Cognee · check approved (4 check scripts run)` or `Cognee ·
+  check found 1 problem: …`.
+- **A cycle an edit added is reported (SDK-2026b).** Once the code index has an edit,
+  the plugin asks what the new index added to the structure of the code. A new
+  dependency cycle goes to Claude with its next tool result, and the user sees `Cognee ·
+  the edit to queue.py added a dependency cycle: app → tools → app (sent to Claude)`.
 - **Every edit of a turn is recorded, with whether it is trivial (SDK-2026a).** With
   coding memory on, in a checkout the local server has indexed, each change Claude makes
   with an edit tool or through a Bash command gets a verdict: trivial (not code, or no

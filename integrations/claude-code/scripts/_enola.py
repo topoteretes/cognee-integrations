@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import posixpath
 import time
 import urllib.error
 from pathlib import Path
@@ -220,7 +221,8 @@ class EnolaCheckoutClient:
 
     ``late_line`` is the session's first late line when one of the questions earned
     it. ``all_answered`` says whether every question got a result or enola's "no"
-    for an unknown name.
+    for an unknown name. ``index_times`` are the build times of the indexes the
+    answers came from, as the server gave them.
     """
 
     def __init__(self, checkout: str, *, session_id, prompt_id, agent_id, instead, deadline):
@@ -228,6 +230,7 @@ class EnolaCheckoutClient:
         self.deadline = deadline
         self.late_line = ""
         self.all_answered = True
+        self.index_times = set()
         self._who = {"session_id": session_id, "prompt_id": prompt_id, "agent_id": agent_id}
         self._instead = instead
 
@@ -243,7 +246,14 @@ class EnolaCheckoutClient:
         self.late_line = self.late_line or answer.late_line
         settled = answer.available and (not answer.is_error or answer.text.startswith(_NO_FACTS))
         self.all_answered = self.all_answered and settled
+        if answer.available and answer.indexed_at:
+            self.index_times.add(answer.indexed_at)
         return answer
+
+    def answered_from_another_index(self, indexed_at) -> bool:
+        """Whether an answer came from an index other than the one built at ``indexed_at``,
+        the time ``index_state`` gave. False when the server does not say."""
+        return bool(indexed_at) and any(time != indexed_at for time in self.index_times)
 
 
 def request_enola_refresh(
@@ -302,19 +312,26 @@ def request_enola_refresh(
 
 
 def _name_file_for_index(checkout: str, path: str) -> str:
-    """``path`` as enola lists a file: relative to ``checkout``, with forward slashes."""
+    """``path`` as enola lists a file: relative to ``checkout``, with forward slashes.
+
+    "" for a file outside the checkout. The server refuses a whole request for one
+    path in another form (absolute, with ``..`` or ``./``), so such a path is not sent.
+    """
     if os.path.isabs(path):
         try:
             path = os.path.relpath(path, checkout)
         except ValueError:  # another drive on Windows: not in this checkout
-            pass
-    return path.replace(os.sep, "/")
+            return ""
+    name = posixpath.normpath(path.replace(os.sep, "/"))
+    outside = name in (".", "..") or name.startswith("../") or posixpath.isabs(name)
+    return "" if outside or "\\" in name else name
 
 
 def _describe_unknown_index(files: list, error: str) -> dict:
     """The state of an index that could not be asked: no hash, and why."""
     return {
         "hashes": dict.fromkeys(files),
+        "indexed_at": None,
         "refreshing": False,
         "last_error": error or "the code index is not available",
     }
@@ -323,16 +340,24 @@ def _describe_unknown_index(files: list, error: str) -> dict:
 def index_state(checkout: str, files, seconds: float | None = None) -> dict:
     """Which content of each of ``files`` the index of ``checkout`` holds (SDK-2026a).
 
-    ``{"hashes": {path: sha256 or None}, "refreshing": bool, "last_error": str or None}``.
+    ``{"hashes": {path: sha256 or None}, "indexed_at": float or None, "refreshing": bool,
+    "last_error": str or None}``.
     ``hashes`` has every path as it was given, absolute or relative to the checkout:
     the SHA-256 of the file's content as indexed, or None for a file the index does
-    not have. A file is in the index as it is on disk when the two hashes are equal;
-    an edit is only classified then. ``refreshing`` says a new index is being built
-    or was asked for.
+    not have, and for a file outside the checkout. A file is in the index as it is on
+    disk when the two hashes are equal; an edit is only classified then.
+    ``indexed_at`` is when the build of that index started, the time enola's answers
+    carry: an answer with another time came from another index. None when the server
+    does not say. ``refreshing`` says a new index is being built or was asked for.
 
     When the server cannot say (it does not read this disk, has no such route, or
     did not answer in ``seconds``), every hash is None and ``last_error`` says why,
     so that a caller waiting for the index stops waiting.
+
+    The same when the server reports that its last load or build failed. Its hashes
+    may then be those of an index enola no longer answers from, and a caller that
+    took them would ask enola about the wrong side of an edit, with no error to show
+    it. "Unknown" is the only safe answer.
     """
     files = [str(each) for each in files]
     if not can_ask_enola() or was_unavailable_lately(checkout):
@@ -341,17 +366,18 @@ def index_state(checkout: str, files, seconds: float | None = None) -> dict:
         return _describe_unknown_index(files, "this server cannot say what its index holds")
     common = _plugin_loader.load_plugin_common_without_reexec()
     named = {each: _name_file_for_index(checkout, each) for each in files}
-    request = {"checkout": checkout, "files": sorted(set(named.values()))}
+    request = {"checkout": checkout, "files": sorted(set(named.values()) - {""})}
     limit = _server_wait.wait_seconds() if seconds is None else max(seconds, 0.05)
     try:
         body = common._json_http_request(STATUS_PATH, request, timeout=limit)
     except Exception as exc:
         # A server with enola and without this route answers 404. Only this question
         # is left alone then: the pause of every enola question would switch off the
-        # answers the reads area gets from the same server.
+        # answers the reads area gets from the same server. Any other error is of this
+        # one request, and the next one is sent.
         error = str(exc)[:200]
         _record_enola_unavailable(checkout, _STATUS_ROUTE, "http_error", pause=False, error=error)
-        if isinstance(exc, urllib.error.HTTPError):
+        if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 405):
             _mark_unavailable(checkout, _STATUS_ROUTE)
         return _describe_unknown_index(files, error)
     if not (isinstance(body, dict) and body.get("available")):
@@ -359,11 +385,16 @@ def index_state(checkout: str, files, seconds: float | None = None) -> dict:
         reason = str(body.get("reason") or "")[:200] if isinstance(body, dict) else ""
         _record_enola_unavailable(checkout, _STATUS_ROUTE, "available_false", server_reason=reason)
         return _describe_unknown_index(files, reason)
+    last_error = str(body.get("last_error") or "")[:200] or None
     held = body.get("hashes") if isinstance(body.get("hashes"), dict) else {}
+    if last_error:
+        held = {}  # see the docstring: these may describe an index enola has left
+    indexed_at = body.get("indexed_at")
     return {
         "hashes": {each: held.get(named[each]) or None for each in files},
+        "indexed_at": float(indexed_at) if isinstance(indexed_at, (int, float)) else None,
         "refreshing": bool(body.get("refreshing")),
-        "last_error": str(body.get("last_error") or "")[:200] or None,
+        "last_error": last_error,
     }
 
 

@@ -28,11 +28,16 @@ TRIVIAL, NONTRIVIAL, UNKNOWN = "trivial", "nontrivial", "unknown"
 MAX_SYMBOLS = 8
 #: How many users enola lists for one symbol. One in another file is enough.
 _MAX_USERS = 200
+#: The folder of the check scripts Cognee's subagents write (``_adhoc.ADHOC``). enola
+#: indexes them as any other file, and a script that tests a function is not code
+#: that depends on it.
+_CHECK_SCRIPTS = ".cognee/adhoc/"
 _USER = re.compile(r"^- (?P<name>.+?) \((?P<kind>\w+)\) — (?P<file>.+?)(?::\d+)?$")
 
 
 class Verdict(NamedTuple):
-    """``users`` are the other files that use what changed; ``symbols`` what changed."""
+    """``users`` are the other files that use what changed. ``symbols`` are the symbols
+    that changed; for a non-trivial verdict, those of them that other files use."""
 
     verdict: str
     reason: str = ""
@@ -136,6 +141,11 @@ def _ask_who_uses(questions, name: str):
     return None if answer.is_error else parse_direct_users(answer.text)
 
 
+def _is_other_code(file: str, rel_path: str) -> bool:
+    """Whether ``file`` is a user that counts: not the edited file, not a check script."""
+    return file != rel_path and _CHECK_SCRIPTS not in "/" + file.replace("\\", "/")
+
+
 def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict:
     """The verdict for the changed symbols ``names`` of the file ``rel_path``.
 
@@ -145,11 +155,15 @@ def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
     listed = [answer for answer in answers if isinstance(answer, DirectUsers)]
-    users = tuple(
-        dict.fromkeys(file for answer in listed for file in answer.files if file != rel_path)
-    )
+    used, users = [], []
+    for name, answer in zip(names, answers):
+        elsewhere = [f for f in getattr(answer, "files", ()) if _is_other_code(f, rel_path)]
+        if isinstance(answer, DirectUsers) and elsewhere:
+            used.append(name)
+            users.extend(elsewhere)
     if users:
-        return Verdict(NONTRIVIAL, "", users, names)
+        # The symbols named are those other files use, not every symbol that changed.
+        return Verdict(NONTRIVIAL, "", tuple(dict.fromkeys(users)), tuple(used))
     if any(answer is _NO_ANSWER for answer in answers):
         return _explain_missing_answer(questions)._replace(symbols=names)
     if len(listed) < len(names) or not all(answer.complete for answer in listed):
