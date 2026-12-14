@@ -20,13 +20,12 @@ import json
 import sys
 from pathlib import Path
 
-from _logfiles import append_event
-from config import coding_area_enabled, coding_memory_enabled
-
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 
 
 def _log(event: str, **detail) -> None:
+    from _logfiles import append_event
+
     append_event(_HOOK_LOG, "context-record", event, **detail)
 
 
@@ -86,11 +85,34 @@ def _track_command_changes(payload: dict) -> None:
         print(json.dumps({"systemMessage": line}))  # Claude Code shows only this field
 
 
+def _is_bash_without_edits_area(stdin: str) -> bool:
+    """Whether this run is for a Bash command while the edits area is off.
+
+    Claude Code runs this hook after every Bash command, for every session, and waits
+    for it. Only the edits area needs that, so the answer comes from the environment
+    alone (``_edit_area``), before the plugin's ``config`` is loaded.
+    """
+    import _edit_area
+
+    if _edit_area.is_area_on():
+        return False
+    try:
+        payload = json.loads(stdin or "{}")
+    except ValueError:
+        return False  # the run below logs it
+    return isinstance(payload, dict) and payload.get("tool_name") == "Bash"
+
+
 def main() -> None:
+    stdin = sys.stdin.read()
+    if _is_bash_without_edits_area(stdin):
+        return
+    from config import coding_area_enabled, coding_memory_enabled
+
     if not (coding_memory_enabled() or coding_area_enabled("reads")):
         return
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(stdin or "{}")
         event = payload.get("hook_event_name")
         if not payload.get("session_id"):
             return
