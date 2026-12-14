@@ -655,9 +655,18 @@ files use (a non-trivial edit), the plugin holds the end of the turn once and te
 start reviewers: subagents that test the change as a whole before Claude answers. The user sees
 `Cognee · reviewing 3 changed files before Claude finishes (behaviour, cross-system)`.
 
-- The **behaviour** reviewer (`agents/cognee-review-behaviour.md`) gets the user's request and
-  checks that the change does what was asked. It runs again the check scripts the turn already
-  ran, and the project's tests that reach the change.
+Each reviewer gets the user's request and the review's inputs, a file the hook writes once when
+it holds the turn (`sessions/<id>/review-inputs/<hash>.json`): the commit the turn started from,
+every file the turn changed and the check scripts this turn ran, with their arguments and exit
+codes. The reviewers compare the code with that commit (`git diff <base_commit> -- <files>`),
+so a commit Claude made in the turn is still part of the change, and so are the files past the
+first 20 that Claude is shown. The commit is the one the prompt hook recorded for this prompt;
+without that record it is `HEAD` at Stop, which misses what the turn committed. The security
+check below reads the same diff. The inputs of the last 8 held turns are kept.
+
+- The **behaviour** reviewer (`agents/cognee-review-behaviour.md`) checks that the change does
+  what was asked. It runs again exactly the check scripts in the inputs, and the project's tests
+  that reach the change.
 - The **cross-system** reviewer reads the whole diff, finds data that other components read or
   write, and runs a check script for each such component.
 - The **security** reviewer is asked for only when the diff touches permissions, which user sees

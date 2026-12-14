@@ -111,7 +111,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   it reads the record of the turn's edits and verdicts (SDK-2026a). A problem
   a reviewer proved is a signal for a learning run, like a fixed command
   (`Cognee · learning from this turn (a review proved a problem)`), and the inspector
-  shows each reviewer's run as one row with its problems first.
+  shows each reviewer's run as one row with its problems first. The reviewers get one
+  record of the turn, written once at the hold (`sessions/<id>/review-inputs/`): the
+  commit the turn started from, which the prompt hook now records with the prompt's id,
+  every changed file and the turn's own check-script runs. They and the security check
+  compare with that commit, so a commit in the turn stays part of the change. A review in
+  which no conclusion was tested is incomplete, never passed
+  (`Cognee · review incomplete · no conclusions tested`).
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they

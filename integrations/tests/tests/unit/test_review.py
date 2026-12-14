@@ -466,6 +466,151 @@ def test_a_new_file_under_an_auth_path_calls_for_the_security_reviewer(turn, rev
     ]
 
 
+# -- The review's inputs: one record of the turn, written once -----------------------------------
+
+
+def _inputs(turn, prompt=PROMPT) -> dict:
+    path = Path(turn.review()["turns"][prompt]["inputs"])
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _inputs_path(turn, prompt: str) -> Path:
+    return turn.session / "review-inputs" / (hashlib.sha256(prompt.encode()).hexdigest() + ".json")
+
+
+def _begin(claude, isolated_modules, root, prompt=PROMPT):
+    """The prompt hook's record of the turn's start (``_coding_memory.begin_turn``)."""
+    memory = isolated_modules(claude, "_coding_memory")
+    memory.begin_turn(SESSION, "clean up temp files", str(root), prompt_id=prompt)
+    return memory
+
+
+def test_a_commit_in_the_turn_still_calls_for_the_security_reviewer(turn, claude, isolated_modules):
+    start = git(turn.root, "rev-parse", "HEAD")
+    _begin(claude, isolated_modules, turn.root)
+    (turn.root / "src" / "sender.py").write_text("def sender(path):\n    os.remove(path)\n")
+    git(turn.root, "commit", "-q", "-am", "the turn commits its edit")
+    turn.edits(("sender.py", "nontrivial"))
+
+    output = turn.stop()
+
+    # Diffed from HEAD, the committed edit would be invisible: no security reviewer.
+    assert "cognee-memory:cognee-review-security" in output["reason"]
+    inputs = _inputs(turn)
+    assert inputs["base_commit"] == start and inputs["base"] == "start"
+    assert inputs["files"] == ["src/sender.py"]
+    assert inputs["root"] == str(turn.root) and inputs["prompt_id"] == PROMPT
+    decided = turn.events("decided")[-1]
+    assert decided["base"] == "start" and decided["security"] == ["api os.remove"]
+
+
+def test_without_its_own_start_record_the_base_is_head_not_another_prompts_commit(
+    turn, claude, isolated_modules
+):
+    _begin(claude, isolated_modules, turn.root, prompt="prompt-0000")
+    (turn.root / "src" / "worker.py").write_text("def worker():\n    return 2\n")
+    git(turn.root, "commit", "-q", "-am", "the earlier prompt's work")
+
+    held(turn)
+
+    inputs = _inputs(turn)
+    assert inputs["base"] == "head"
+    assert inputs["base_commit"] == git(turn.root, "rev-parse", "HEAD")
+
+
+def test_a_start_commit_that_is_not_in_the_checkout_is_not_used(turn, claude, isolated_modules):
+    memory = _begin(claude, isolated_modules, turn.root)
+    # The prompt's folder was another repository: its commit is unknown here.
+    state = json.loads(memory.state_path(SESSION).read_text(encoding="utf-8"))
+    state["turns"][-1]["start_commit"] = "f" * 40
+    memory.state_path(SESSION).write_text(json.dumps(state), encoding="utf-8")
+
+    held(turn)
+
+    assert _inputs(turn)["base"] == "head"
+
+
+def test_a_repository_without_a_commit_has_no_base_and_reads_the_files_whole(review, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    git(empty, "init", "-q")
+    (empty / "job.py").write_text("def job(path):\n    os.remove(path)\n", encoding="utf-8")
+
+    assert review._base_commit({}, PROMPT, str(empty), 5.0) == (None, "none")
+    assert review.security_reasons(str(empty), ["job.py", "gone.py"], 5.0, None) == [
+        "api os.remove"
+    ]
+
+
+def test_the_inputs_list_every_file_and_the_hold_previews_twenty(turn):
+    names = [f"f{number:02}.py" for number in range(21)]
+    turn.edits(*[(name, "nontrivial") for name in names])
+
+    output = turn.stop()
+
+    assert _inputs(turn)["files"] == [f"src/{name}" for name in names]
+    reason = output["reason"]
+    assert "src/f19.py and 1 more" in reason and "src/f20.py" not in reason
+    assert str(_inputs_path(turn, PROMPT)) in reason
+    assert "adhoc-runs.jsonl" not in reason
+
+
+def test_the_inputs_keep_this_turns_finished_runs_and_never_change(turn):
+    turn.session.mkdir(parents=True, exist_ok=True)
+
+    def run(script, prompt=PROMPT, session=SESSION, exit_code=0, agent_id=""):
+        row = {"script": script, "args": ["-q"], "exit_code": exit_code, "duration": 0.1}
+        return json.dumps({**row, "session_id": session, "prompt_id": prompt, "agent_id": agent_id})
+
+    manifest = turn.session / "adhoc-runs.jsonl"
+    rows = [
+        run(".cognee/adhoc/old_retry.py", prompt="prompt-0000"),
+        run(".cognee/adhoc/empty_batch.py"),
+        run(".cognee/adhoc/killed.py", exit_code=None),
+        "{not json",
+        run(".cognee/adhoc/elsewhere.py", session="another-session"),
+        run(".cognee/adhoc/slow.py", exit_code=124, agent_id="a-sub"),
+    ]
+    manifest.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    held(turn)
+
+    path = _inputs_path(turn, PROMPT)
+    assert _inputs(turn)["runs"] == [
+        {"script": ".cognee/adhoc/empty_batch.py", "args": ["-q"], "exit_code": 0, "agent_id": ""},
+        {"script": ".cognee/adhoc/slow.py", "args": ["-q"], "exit_code": 124, "agent_id": "a-sub"},
+    ]
+    assert _inputs(turn)["runs_dropped"] == 0
+    written = path.read_bytes()
+    # A reviewer's own run and the Stop after the hold change nothing in the inputs.
+    with manifest.open("a", encoding="utf-8") as stream:
+        stream.write(run(".cognee/adhoc/reviewer.py", agent_id=BEHAVIOUR) + "\n")
+    turn.stop()
+    assert path.read_bytes() == written
+
+
+def test_inputs_that_cannot_be_written_leave_no_hold(turn):
+    turn.session.mkdir(parents=True, exist_ok=True)
+    (turn.session / "review-inputs").write_text("a file where the folder goes", encoding="utf-8")
+
+    output = held(turn)
+
+    assert "decision" not in output
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "no_review"}
+    assert not (turn.session / "review.json").exists() or PROMPT not in turn.review()["turns"]
+    assert turn.events("failed")[-1]["step"] == "inputs"
+
+
+def test_the_inputs_of_a_turn_no_longer_kept_are_removed(turn):
+    prompts = [f"prompt-{number:04}" for number in range(9)]
+    for prompt in prompts:
+        turn.edits(("sender.py", "nontrivial"), prompt=prompt)
+        assert turn.stop(prompt_id=prompt)["decision"] == "block"
+
+    assert not _inputs_path(turn, prompts[0]).exists()
+    assert all(_inputs_path(turn, prompt).exists() for prompt in prompts[1:])
+
+
 # -- The Stop after the hold --------------------------------------------------------------------
 
 
@@ -1016,3 +1161,18 @@ def test_no_agent_names_a_launcher_without_its_path(claude):
             assert before.endswith("~/.cognee-plugin/claude-code/bin/"), (
                 f"{agent.name}: {text[max(0, match.start() - 40) : match.end()]!r}"
             )
+
+
+def test_reviewers_compare_with_the_turns_base_commit_never_head(claude, review):
+    # After a commit in the turn, HEAD holds the new code: the diff from it is empty,
+    # and git show HEAD:<file> is the new version, not the old one.
+    for name in ("behaviour", "cross-system", "security"):
+        text = (claude.scripts_dir.parent / "agents" / f"cognee-review-{name}.md").read_text(
+            encoding="utf-8"
+        )
+        assert "HEAD" not in text, name
+        assert "git diff <base_commit> -- <files>" in text, name
+        assert "git show <base_commit>:<file>" in text, name
+        assert "review's inputs" in text, name
+    assert "HEAD" not in review.CHANGE_REASON
+    assert "git show <base_commit>:<file>" in review.CHANGE_REASON

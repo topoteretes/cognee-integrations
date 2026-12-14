@@ -687,8 +687,11 @@ Written by `_review.py` (SDK-2028). Paths, counts and names only, except `review
 and the `problems` of `review.reviewer_returned`, which hold a reviewer's own words with secrets masked. Every record has `prompt_id`, the turn.
 
 `review.decided`: what the Stop hook decided for a turn that made edits. `decision`:
-`hold` (with `files`, the `reviewers` asked for, and `security`, why the security
-reviewer is among them, empty when it is not); `no_review` (every edit trivial);
+`hold` (with `files`, the `reviewers` asked for, `security`, why the security
+reviewer is among them, empty when it is not, `base`, where the commit the review
+compares with came from: `start` for the one the prompt hook recorded for this prompt,
+`head` for `HEAD` at Stop, `none` in a repository with no commit, and `runs`, how many
+check-script runs the review's inputs hold); `no_review` (every edit trivial);
 `review_unknown` (no non-trivial edit, and some that could not be checked); `not_held`
 (a non-trivial edit in a turn a Stop hook had already continued, `reason`
 `stop_hook_active`); `already_held`; `hold_failed` (the record of holds could not be
@@ -731,4 +734,6 @@ Stop never came).
 
 `review.failed`, `review.hook_failed` and `review.stop_failed`: a step of the review
 failed (`step` or `hook`, `error`); the turn, the tool call or the prompt went on as if
-the review were off.
+the review were off. `step` `inputs` or `record`: the review's inputs or the held turn
+could not be written, so the hold was released; `start_commit`: the prompt's start
+commit could not be read, and the review compared with `HEAD`.

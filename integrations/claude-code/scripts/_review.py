@@ -18,7 +18,12 @@ A hook cannot start a subagent, it can only tell Claude to.
   user interrupted.
 
 The state is ``sessions/<id>/review.json``: the last few turns by ``prompt_id``,
-under a lock, since the hooks of one turn run at the same time.
+under a lock, since the hooks of one turn run at the same time. The review's
+inputs are ``sessions/<id>/review-inputs/<sha256 of prompt_id>.json``, written
+once at the hold and never changed: the commit the turn started from, every
+changed file and the turn's own check-script runs (``inputs_path``). The security
+heuristics and every reviewer work from them, so a commit in the turn, a long
+file list or another prompt's runs give no reviewer a different change.
 
 Built on the edits area of SDK-2026a: the turn's edits and their verdicts
 (``_edit_record``), ``_edits.classify_from_diff``, ``_hold``, ``_conclusions`` and
@@ -73,6 +78,8 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _TURNS_KEPT = 8
 _TEXT_CAP = 600
 _FILES_SHOWN = 20
+#: The check-script runs the review's inputs keep, the last ones of the turn.
+_RUNS_KEPT = 200
 #: ``cognee-adhoc`` stops a script after this long by itself (below the Bash tool's 120 s).
 _ADHOC_DEFAULT_SECONDS = 100
 #: The Bash tool's own limit for a command that asks for none, in milliseconds.
@@ -92,7 +99,8 @@ WRITE_REASON = _messages.line(
 )
 CHANGE_REASON = _messages.line(
     "a reviewer does not change the project's files or git state: test without it "
-    "(read an older version with git show HEAD:<file> > .cognee/adhoc/<name>), "
+    "(read an older version with git show <base_commit>:<file> > .cognee/adhoc/<name>, "
+    "base_commit from the review's inputs), "
     "or report the conclusion as unchecked"
 )
 
@@ -332,13 +340,33 @@ _SECURITY_PATHS = re.compile(
 _MAX_DIFF_BYTES = 2 * 1024 * 1024
 
 
-def _changed_lines(root: str, files: list, seconds: float = 5.0) -> list:
-    """The lines the working tree adds or removes in ``files``, and the text of new files."""
+def _read_text(root: str, name: str):
+    try:
+        with open(os.path.join(root, name), "rb") as stream:
+            return stream.read(_MAX_DIFF_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _changed_lines(root: str, files: list, seconds: float = 5.0, base="HEAD") -> list:
+    """The lines the working tree adds or removes in ``files`` since ``base``, and the
+    text of new files.
+
+    ``base`` is the commit the turn started from, so a commit made in the turn stays
+    in the diff. None, in a repository with no commit yet: every file there is
+    new, and each listed file that exists is read whole.
+    """
     lines: list = []
     relative = [_relative(root, path) for path in files]
+    if base is None:
+        for name in relative:
+            text = _read_text(root, name)
+            if text is not None:
+                lines.extend(text.splitlines())
+        return lines
     try:
         diff = subprocess.run(
-            ["git", "diff", "HEAD", "--no-color", "-U0", "--", *relative],
+            ["git", "diff", base, "--no-color", "-U0", "--", *relative],
             cwd=root,
             capture_output=True,
             text=True,
@@ -358,17 +386,15 @@ def _changed_lines(root: str, files: list, seconds: float = 5.0) -> list:
         if line[:1] in "+-" and not line.startswith(("+++", "---")):
             lines.append(line[1:])
     for name in untracked:
-        try:
-            with open(os.path.join(root, name), "rb") as stream:
-                text = stream.read(_MAX_DIFF_BYTES).decode("utf-8", errors="replace")
-        except OSError:
-            continue
-        lines.extend(text.splitlines())
+        text = _read_text(root, name)
+        if text is not None:
+            lines.extend(text.splitlines())
     return lines
 
 
-def security_reasons(root: str, files: list, seconds: float = 5.0) -> list:
-    """Why the diff of ``files`` calls for the security reviewer; [] when it does not.
+def security_reasons(root: str, files: list, seconds: float = 5.0, base="HEAD") -> list:
+    """Why the diff of ``files`` since ``base`` calls for the security reviewer; [] when
+    it does not.
 
     Heuristics, with no model: a changed line that names permissions or
     credentials, or uses a file, network, process or deletion API, or a changed
@@ -379,7 +405,7 @@ def security_reasons(root: str, files: list, seconds: float = 5.0) -> list:
         if _SECURITY_PATHS.search(_relative(root, path)):
             reasons.append("path " + _relative(root, path))
             break
-    for line in _changed_lines(root, files, seconds):
+    for line in _changed_lines(root, files, seconds, base):
         for kind, pattern in (("word", _SECURITY_WORDS), ("api", _SECURITY_APIS)):
             found = pattern.search(line)
             if found and not any(reason.startswith(kind + " ") for reason in reasons):
@@ -415,9 +441,11 @@ def _hold_reason(session_id: str, state: dict) -> str:
             "change before you answer.",
             "1. In one message, start these subagents with the Agent tool: {}. Run them in "
             "the foreground, not in the background, and wait for all of them.".format(agents),
-            "2. Give each of them: the user's request of this turn, word for word; the "
-            "changed files ({}); and the record of this turn's check-script runs "
-            "({}).".format(listed, _manifest_path(session_id)),
+            "2. Give each of them the user's request of this turn, word for word, and the "
+            "path of the review's inputs: {}. That file holds the commit the turn started "
+            "from, every changed file ({}) and this turn's check-script runs.".format(
+                state["inputs"], listed
+            ),
             "3. When they have returned, fix each problem a reviewer proved with a test, or "
             "decide not to and say why.",
             "4. In your answer, name every proved problem and say for each whether you fixed it.",
@@ -427,13 +455,104 @@ def _hold_reason(session_id: str, state: dict) -> str:
     )
 
 
-def _manifest_path(session_id: str) -> str:
-    """Where ``cognee-adhoc`` records the session's runs (SDK-2026a)."""
-    return str(_adhoc.manifest_path(session_id))
+def inputs_path(session_id: str, prompt_id: str) -> Path:
+    """Where the review of ``prompt_id`` keeps its inputs: one file per held turn."""
+    digest = hashlib.sha256(prompt_id.encode("utf-8")).hexdigest()
+    return session_dir(session_id) / "review-inputs" / (digest + ".json")
+
+
+def _git_out(root: str, args: list, seconds: float) -> str:
+    """git's output in ``root``; "" when git fails or says nothing."""
+    try:
+        result = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, text=True, timeout=seconds
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _base_commit(payload: dict, prompt_id: str, root: str, seconds: float) -> tuple:
+    """``(commit, where it came from)``: the commit the turn started from.
+
+    The start commit the prompt hook recorded for this exact prompt, when it is a
+    commit of ``root`` (the prompt's folder may have been another repository);
+    else the current ``HEAD``, which misses what the turn committed; else None, in
+    a repository with no commit. Never another prompt's commit.
+    """
+    start = ""
+    try:
+        import _plugin_loader
+
+        # Stop has read its input: _plugin_common must not start the hook again.
+        common = _plugin_loader.load_plugin_common_without_reexec()
+        import _coding_memory
+
+        candidate, _source = common.resolve_session_key_from_payload(payload)
+        key = common._sanitize_session_key(candidate)
+        start = _coding_memory.start_commit_of(key, prompt_id)
+    except Exception as exc:
+        _log("failed", step="start_commit", error=str(exc)[:200])
+    if start and _git_out(root, ["rev-parse", "--verify", "-q", start + "^{commit}"], seconds):
+        return start, "start"
+    head = _git_out(root, ["rev-parse", "--verify", "-q", "HEAD"], seconds)
+    return (head, "head") if head else (None, "none")
+
+
+def _turn_runs(session_id: str, prompt_id: str) -> tuple:
+    """``(runs, dropped)``: this turn's finished ``cognee-adhoc`` runs, oldest first.
+
+    From the session's manifest, read once: the rows of this session and prompt
+    with an exit code (124 for a script stopped at its time limit). A row without
+    one is a launcher that ended before its script did: running it again would
+    compare with nothing. Rows that cannot be read are skipped. The last
+    ``_RUNS_KEPT`` are kept, and ``dropped`` counts the others.
+    """
+    try:
+        text = _adhoc.manifest_path(session_id).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return [], 0
+    runs = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if row.get("session_id") != session_id or row.get("prompt_id") != prompt_id:
+            continue
+        code, script, args = row.get("exit_code"), row.get("script"), row.get("args")
+        if not isinstance(code, int) or isinstance(code, bool):
+            continue
+        if not isinstance(script, str) or not script:
+            continue
+        runs.append(
+            {
+                "script": script,
+                "args": [str(arg) for arg in args] if isinstance(args, list) else [],
+                "exit_code": code,
+                "agent_id": str(row.get("agent_id") or ""),
+            }
+        )
+    return runs[-_RUNS_KEPT:], max(0, len(runs) - _RUNS_KEPT)
+
+
+def _remove(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass  # already gone, or kept by a reader: an orphan file is only a few bytes
 
 
 def _start_review(
-    session_id: str, prompt_id: str, root: str, turn: dict, end: float, refreshed: bool
+    session_id: str,
+    prompt_id: str,
+    root: str,
+    turn: dict,
+    end: float,
+    refreshed: bool,
+    payload: dict,
 ) -> Stop:
     if not refreshed:
         try:
@@ -444,8 +563,10 @@ def _start_review(
         except Exception as exc:
             _log("failed", step="refresh", error=str(exc)[:200])
     files = [_relative(root, path) for path in _changed_files(turn)]
-    security = security_reasons(root, files, _git_seconds(end))
+    base, base_from = _base_commit(payload, prompt_id, root, _git_seconds(end))
+    security = security_reasons(root, files, _git_seconds(end), base)
     reviewers = [BEHAVIOUR, CROSS_SYSTEM] + ([SECURITY] if security else [])
+    path = inputs_path(session_id, prompt_id)
     now = time.time()
     state = {
         "held": True,
@@ -455,12 +576,25 @@ def _start_review(
         "reviewers": reviewers,
         "files": files,
         "security": security,
+        "inputs": str(path),
         "agents": {},
     }
     if not _hold.hold(session_id, prompt_id, HOLD_KEY):
         decision = "already_held" if _hold.held(session_id, prompt_id, HOLD_KEY) else "hold_failed"
         _log("decided", prompt_id=prompt_id, decision=decision)
         return Stop()
+    runs, dropped = _turn_runs(session_id, prompt_id)
+    inputs = {
+        "prompt_id": prompt_id,
+        "root": root,
+        "base_commit": base,
+        "base": base_from,
+        "files": files,
+        "runs": runs,
+        "runs_dropped": dropped,
+        "written_at": now,
+    }
+    pruned: list = []
 
     def start(record: dict) -> None:
         record["turns"][prompt_id] = state
@@ -468,13 +602,23 @@ def _start_review(
         order.append(prompt_id)
         for old in order[:-_TURNS_KEPT]:
             record["turns"].pop(old, None)
+            pruned.append(old)
         record["order"] = order[-_TURNS_KEPT:]
 
+    step = "inputs"
     try:
+        # Written once, before the turn is held in the record: a later Stop or a
+        # reviewer's run never changes what the reviewers were given.
+        atomic_json(path, inputs)
+        step = "record"
         _change(session_id, start)
-    except Exception:
+    except Exception as exc:
+        _remove(path)
         _hold.release(session_id, prompt_id, HOLD_KEY, "no_review")
+        _log("failed", step=step, prompt_id=prompt_id, error=str(exc)[:200])
         raise
+    for old in pruned:
+        _remove(inputs_path(session_id, old))
     _log(
         "decided",
         prompt_id=prompt_id,
@@ -482,6 +626,8 @@ def _start_review(
         files=len(files),
         reviewers=reviewers,
         security=security,
+        base=base_from,
+        runs=len(runs),
     )
     line = _messages.line(
         "reviewing {} before Claude finishes".format(_count(len(files), "changed file")),
@@ -693,7 +839,7 @@ def at_stop(payload: dict) -> Stop:
     if payload.get("stop_hook_active"):
         _log("decided", prompt_id=prompt_id, decision="not_held", reason="stop_hook_active")
         return Stop()
-    return _start_review(session_id, prompt_id, root, turn, end, refreshed)
+    return _start_review(session_id, prompt_id, root, turn, end, refreshed, payload)
 
 
 # -- The reviewers' runs ----------------------------------------------------------------------
