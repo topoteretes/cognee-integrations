@@ -641,11 +641,14 @@ came with the repository, so nobody in this checkout wrote it. It also refuses w
 say, for example with a damaged index. No part of the plugin writes a
 check script yet; the edit and review features will, and the question that offers the rules
 below comes with them. Until then nothing is asked, and each script asks for permission as usual.
-`cognee-adhoc --allow` adds two allow rules to the
-repository's `.claude/settings.local.json` (run that command; write files under `.cognee/adhoc/`;
-when the plugin creates that file it also adds it to `.git/info/exclude`),
-which let Claude and its subagents write and run any script there without asking. The rules stay
-after the plugin is removed; remove the two rules to undo it. `cognee-adhoc --decline` records a no.
+`cognee-adhoc --allow` adds allow rules to the
+repository's `.claude/settings.local.json` (run `cognee-adhoc` and `cognee-enola`; write files under
+`.cognee/adhoc/`; when the plugin creates that file it also adds it to `.git/info/exclude`),
+which let Claude and its subagents write and run any script there without asking. Each command
+has two rules: one with its path from `~`, as the subagents type it, and one with its path from
+the root folder. Claude Code compares a command with a rule as text and does not expand `~`, so
+each spelling needs its own rule. The rules stay after the plugin is removed; remove them to undo
+it. `cognee-adhoc --decline` records a no.
 
 ## Hooks
 
@@ -1170,7 +1173,8 @@ Claude makes there in a turn and says whether it is trivial. It stops nothing. T
   the content of an edit, which is not logged either.
 
 Two commands come with it, for the subagents the plugin starts. Both are installed at
-session start beside each other in `~/.cognee-plugin/claude-code/bin/`:
+session start beside each other in `~/.cognee-plugin/claude-code/bin/`. That folder is not on
+`PATH`, so the skill `cognee-subagent-rules` gives the subagents the full path of each command:
 
 - `cognee-adhoc <script>` runs a check script, as before. Each run a session starts is
   now added to that session's manifest, `sessions/<id>/adhoc-runs.jsonl`: script,

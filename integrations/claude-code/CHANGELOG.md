@@ -29,7 +29,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the checkout, and right after an edit waits up to 20 seconds for the index to have it.
   Each `cognee-adhoc` run a session starts is now in that session's manifest, and the
   skill `cognee-subagent-rules` gives those subagents their two rules and the format of
-  the conclusion list they end with.
+  the conclusion list they end with. The skill names both commands by their full path,
+  `~/.cognee-plugin/claude-code/bin/<command>`, because that folder is not on `PATH`.
+  `cognee-adhoc --allow` adds a rule for that spelling of each command, because Claude
+  Code does not expand `~` when it compares a command with a rule.
 - **Repeated reads are refused once, and three reads can be answered from the code
   index (SDK-2025).** After a `Read`, the main conversation or a subagent can receive
   one refusal for a repeated whole-file read (at least 4 KB) and one for a repeated

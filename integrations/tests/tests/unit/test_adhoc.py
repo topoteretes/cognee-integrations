@@ -177,6 +177,9 @@ def test_allow_adds_the_rules_and_keeps_the_user_s_settings(claude, run_hook, re
         f"Edit(/{repo.as_posix()}/.cognee/adhoc/**)",
         # cognee-enola, which a subagent asks the code index with (SDK-2026a).
         f"Bash({launcher.with_name('cognee-enola')} *)",
+        # The spelling the subagents type: Claude Code does not expand "~" in a rule.
+        "Bash(~/.cognee-plugin/claude-code/bin/cognee-adhoc *)",
+        "Bash(~/.cognee-plugin/claude-code/bin/cognee-enola *)",
     ]
     assert data["env"] == {}
     # The file was the user's before: whether git lists it stays their decision.
@@ -215,7 +218,25 @@ def test_a_checkout_that_allowed_check_scripts_gets_the_rule_of_a_later_command(
     monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
     start._prepare_check_scripts({"cwd": str(repo), "source": "startup"})
     allowed = json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"]
-    assert len(allowed) == 3 and allowed[2].endswith("cognee-enola *)")
+    assert len(allowed) == 5 and allowed[2].endswith("cognee-enola *)")
+
+
+def test_the_subagents_type_each_command_as_an_allow_rule_names_it(
+    claude, isolated_modules, temp_home
+):
+    # The launchers' folder is not on PATH: a short name is "command not found". And
+    # Claude Code compares a command with a rule as text, without expanding "~".
+    adhoc = isolated_modules(claude, "_adhoc")
+    skill = claude.scripts_dir.parent / "skills" / "cognee-subagent-rules" / "SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    rules = adhoc.allow_rules(str(temp_home / "repo"))
+    for command in (adhoc.ADHOC_COMMAND, adhoc.ENOLA_COMMAND):
+        typed = adhoc.typed_launcher(command)
+        assert typed == f"~/.cognee-plugin/claude-code/bin/{command}"
+        assert f"Bash({typed} *)" in rules
+        assert f"`{typed} " in text
+        short = [line for line in text.splitlines() if f"`{command} " in line]
+        assert short == [], f"the skill names {command} without its folder: {short}"
 
 
 # -- The manifest of a session's runs (SDK-2026a) ----------------------------------------------
