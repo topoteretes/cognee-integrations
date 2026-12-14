@@ -221,7 +221,8 @@ class EnolaCheckoutClient:
 
     ``late_line`` is the session's first late line when one of the questions earned
     it. ``all_answered`` says whether every question got a result or enola's "no"
-    for an unknown name.
+    for an unknown name. ``index_times`` are the build times of the indexes the
+    answers came from, as the server gave them.
     """
 
     def __init__(self, checkout: str, *, session_id, prompt_id, agent_id, instead, deadline):
@@ -229,6 +230,7 @@ class EnolaCheckoutClient:
         self.deadline = deadline
         self.late_line = ""
         self.all_answered = True
+        self.index_times = set()
         self._who = {"session_id": session_id, "prompt_id": prompt_id, "agent_id": agent_id}
         self._instead = instead
 
@@ -244,7 +246,14 @@ class EnolaCheckoutClient:
         self.late_line = self.late_line or answer.late_line
         settled = answer.available and (not answer.is_error or answer.text.startswith(_NO_FACTS))
         self.all_answered = self.all_answered and settled
+        if answer.available and answer.indexed_at:
+            self.index_times.add(answer.indexed_at)
         return answer
+
+    def answered_from_another_index(self, indexed_at) -> bool:
+        """Whether an answer came from an index other than the one built at ``indexed_at``,
+        the time ``index_state`` gave. False when the server does not say."""
+        return bool(indexed_at) and any(time != indexed_at for time in self.index_times)
 
 
 def request_enola_refresh(
@@ -322,6 +331,7 @@ def _describe_unknown_index(files: list, error: str) -> dict:
     """The state of an index that could not be asked: no hash, and why."""
     return {
         "hashes": dict.fromkeys(files),
+        "indexed_at": None,
         "refreshing": False,
         "last_error": error or "the code index is not available",
     }
@@ -330,12 +340,15 @@ def _describe_unknown_index(files: list, error: str) -> dict:
 def index_state(checkout: str, files, seconds: float | None = None) -> dict:
     """Which content of each of ``files`` the index of ``checkout`` holds (SDK-2026a).
 
-    ``{"hashes": {path: sha256 or None}, "refreshing": bool, "last_error": str or None}``.
+    ``{"hashes": {path: sha256 or None}, "indexed_at": float or None, "refreshing": bool,
+    "last_error": str or None}``.
     ``hashes`` has every path as it was given, absolute or relative to the checkout:
     the SHA-256 of the file's content as indexed, or None for a file the index does
     not have, and for a file outside the checkout. A file is in the index as it is on
     disk when the two hashes are equal; an edit is only classified then.
-    ``refreshing`` says a new index is being built or was asked for.
+    ``indexed_at`` is when the build of that index started, the time enola's answers
+    carry: an answer with another time came from another index. None when the server
+    does not say. ``refreshing`` says a new index is being built or was asked for.
 
     When the server cannot say (it does not read this disk, has no such route, or
     did not answer in ``seconds``), every hash is None and ``last_error`` says why,
@@ -376,8 +389,10 @@ def index_state(checkout: str, files, seconds: float | None = None) -> dict:
     held = body.get("hashes") if isinstance(body.get("hashes"), dict) else {}
     if last_error:
         held = {}  # see the docstring: these may describe an index enola has left
+    indexed_at = body.get("indexed_at")
     return {
         "hashes": {each: held.get(named[each]) or None for each in files},
+        "indexed_at": float(indexed_at) if isinstance(indexed_at, (int, float)) else None,
         "refreshing": bool(body.get("refreshing")),
         "last_error": last_error,
     }

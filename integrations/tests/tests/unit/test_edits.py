@@ -95,15 +95,16 @@ class Session:
         self.recorded, self.env, self.calls = recorded, dict(CODING), 0
         self.queue, self.cwd = root / "app" / "queue.py", root
 
-    def serve(self, case: str, side: str = "old", **answers) -> None:
-        """Give enola's recorded answers for one recorded edit, and for every symbol's users."""
+    def serve(self, case: str, side: str = "old", indexed_at=None, **answers) -> None:
+        """Give enola's recorded answers for one recorded edit, and for every symbol's
+        users; ``indexed_at`` is the build time of the index they come from."""
         served = {
             "impact_analysis:" + key[len("impact:") :]: value
             for key, value in self.recorded.items()
             if key.startswith("impact:")
         }
         served["locate:" + side] = self.recorded[f"locate:{side}:{case}"]
-        self.server.set_enola_answers({**served, **answers})
+        self.server.set_enola_answers({**served, **answers}, indexed_at=indexed_at)
 
     def index(self, *paths: Path) -> None:
         """The code index holds these files as they are on disk now."""
@@ -1150,6 +1151,25 @@ def test_an_edit_is_not_classified_from_the_old_side_while_a_new_index_is_built(
     [edit] = session.edits(temp_home)
     assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
     assert session.asked() == [], "enola was not asked about a side it may have left"
+
+
+def test_an_edit_is_not_classified_from_answers_of_another_index(session, temp_home):
+    # The index holds the file from before the edit, and no build is under way. One
+    # starts and finishes before enola answers: the side was chosen in one index and
+    # the answers come from another, which the time they carry shows (cognee #7141).
+    hashes = {"app/queue.py": _hash(session.queue)}
+    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    session.server.set_enola_index(hashes, indexed_at=100.0)
+    session.serve("one_symbol", indexed_at=200.0)
+    session.try_edit(session.queue, INFO, DEBUG, **editor)
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert session.asked(), "enola was asked: only its answers' time tells"
+    # Answers from the index the server described are believed.
+    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, indexed_at=200.0)
+    session.serve("one_symbol", indexed_at=200.0)
+    session.try_edit(session.queue, DEBUG, INFO, **editor)
+    assert [each["verdict"] for each in session.edits(temp_home)] == ["unknown", "trivial"]
 
 
 def test_a_verdict_that_could_not_be_made_before_the_edit_is_asked_again_after_it(

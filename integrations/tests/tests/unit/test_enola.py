@@ -218,12 +218,14 @@ HASH = "9f86d081884c7d659a2feae0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 
 def test_the_index_says_which_content_of_each_file_it_holds(enola, mock_server, tmp_path):
     checkout = str(tmp_path)
-    mock_server.set_enola_index({"app/queue.py": HASH, "app/other.py": HASH}, refreshing=True)
+    held = {"app/queue.py": HASH, "app/other.py": HASH}
+    mock_server.set_enola_index(held, refreshing=True, indexed_at=1765000000.5)
     absolute = str(tmp_path / "app" / "queue.py")
     state = enola.index_state(checkout, [absolute, "app/new.py", "app/gone.py"])
     # Every path comes back as it was given; a file the index does not have is None.
     assert state == {
         "hashes": {absolute: HASH, "app/new.py": None, "app/gone.py": None},
+        "indexed_at": 1765000000.5,
         "refreshing": True,
         "last_error": None,
     }
@@ -239,9 +241,24 @@ def test_hashes_that_come_with_an_error_are_not_trusted(enola, mock_server):
     mock_server.set_enola_index({"q.py": HASH}, last_error="cannot read the files of the new index")
     assert enola.index_state(CHECKOUT, ["q.py"]) == {
         "hashes": {"q.py": None},
+        "indexed_at": None,
         "refreshing": False,
         "last_error": "cannot read the files of the new index",
     }
+
+
+def test_answers_from_another_index_than_the_status_described_are_told_apart(enola, mock_server):
+    # A build can finish between the question about the index and enola's answers
+    # (cognee #7141). The time each answer carries says which index it came from.
+    mock_server.set_enola_answers({"explore": {"is_error": False, "text": TEXT}}, indexed_at=200.0)
+    questions = enola.EnolaCheckoutClient(
+        CHECKOUT, agent_id="", deadline=time.monotonic() + 2, **ASK
+    )
+    assert questions.ask("explore", {"focus": "send_batch"}).indexed_at == 200.0
+    assert questions.answered_from_another_index(100.0)
+    assert not questions.answered_from_another_index(200.0)
+    # A server that does not say the time of its index: nothing to compare.
+    assert not questions.answered_from_another_index(None)
 
 
 def test_a_file_outside_the_checkout_is_not_sent_and_has_no_hash(enola, mock_server, tmp_path):

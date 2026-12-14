@@ -1165,7 +1165,9 @@ is what the review at the end of a turn reads.
   plugin first asks which content of the file the index has, by hash, and asks who
   uses the changed code only when that is the file just before the edit or just after
   it. Otherwise the edit is unknown, a new index is asked for, and the end of the turn
-  settles it. An edit that happened is always recorded: when anything about its
+  settles it. The answers must come from that same index: when it holds the file from
+  before the edit while a new one is being built, or when an answer carries another
+  build time than the server gave with the hashes, the edit is unknown too. An edit that happened is always recorded: when anything about its
   verdict fails, as unknown. A change outside every function and class (an import, a constant) is
   unknown too: enola does not say who uses those lines.
 - **What is kept.** For the moment between the two hooks of an edit, the file's text

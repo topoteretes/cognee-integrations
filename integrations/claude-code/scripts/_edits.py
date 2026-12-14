@@ -340,6 +340,10 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
     )
     rel_path = name_file_in_checkout(root, call.path)
     verdict = verdicts.classify_change(questions, rel_path, diff, side)
+    if questions.answered_from_another_index(state.get("indexed_at")):
+        # A build finished between the question about the index and enola's answers:
+        # the side was chosen in one index, and the answers came from another.
+        verdict = Verdict(UNKNOWN, verdicts.INDEX_BEHIND)
     return Classified(verdict, diff, questions.late_line)
 
 
