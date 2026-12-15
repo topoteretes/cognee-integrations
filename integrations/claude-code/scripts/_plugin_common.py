@@ -30,7 +30,7 @@ import _messages
 import _proc
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import load_env_file
+from _env_file import load_env_file, parse_env_file
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
@@ -3496,8 +3496,10 @@ def coding_server_note(port: int, coding: bool) -> str:
 
     The coding env (DISTILLATION_MODE=coding, AUTO_FEEDBACK=false) reaches only a
     server this plugin spawns, and a shared server keeps the mode it booted
-    with, so a session joining one learns it from the pidfile instead. Never
-    restarts the server: other sessions are using it.
+    with, so a session joining one learns it from the pidfile instead. A server
+    with no pidfile record is asked through its process instead
+    (``unowned_server_coding_mode``). Never restarts the server: other sessions
+    are using it.
     """
     record = live_server_record(port)
     stamp = record.get("coding_memory") if record else None
@@ -3505,7 +3507,21 @@ def coding_server_note(port: int, coding: bool) -> str:
     if not pid:
         # No pidfile record: the plugin did not start this server, so it never
         # stops on its own when the sessions close.
-        return coding_unowned_server_note() if coding else ""
+        if not coding:
+            return ""
+        mode = unowned_server_coding_mode(port)
+        if mode is True:
+            return ""
+        if mode is False:
+            return _messages.line(
+                "coding memory: this Cognee server wasn't started by the plugin and runs "
+                'without coding mode (DISTILLATION_MODE is not "coding" in its environment '
+                "or .env), so it won't make coding lessons. Restart it with "
+                "DISTILLATION_MODE=coding and AUTO_FEEDBACK=false, or "
+                + _CODING_UNOWNED_ADVICE[0].lower()
+                + _CODING_UNOWNED_ADVICE[1:]
+            )
+        return coding_unowned_server_note()
     if not isinstance(stamp, bool):
         if not coding:
             return ""
@@ -3565,6 +3581,154 @@ def coding_unowned_server_note(
             "before restarting, or the plugin reconnects to the same server."
         )
     return note
+
+
+_ENV_FILE_SLACK_SECONDS = 2.0
+
+
+def unowned_server_coding_mode(port: int) -> Optional[bool]:
+    """Whether the local server on ``port`` that the plugin did not start runs
+    coding mode: True, False, or None when that cannot be told.
+
+    Such a server has no pidfile record, so its mode is read the way cognee
+    reads it at boot: ``DISTILLATION_MODE`` from the ``.env`` cognee loads
+    (``COGNEE_ENV_FILE``, else the first ``.env`` from its working directory up
+    to the project root; the file wins over the environment), else from the
+    process environment. Every cognee that has coding mode resolves ``.env``
+    this way (cognee ``shared/env_file.py``, 1.6.2). None when the process,
+    its environment or its working directory cannot be read (Windows, another
+    user's process, no ``lsof``), when no ``.env`` is found from the working
+    directory (cognee then looks beside its package, which is not visible
+    here), or when the file changed after the server started.
+    """
+    if os.name == "nt":
+        return None
+    try:
+        pid = _listening_pid(port)
+        if not pid or not _pid_looks_like_server(pid):
+            return None
+        environ = _process_environ(pid)
+        cwd = _process_cwd(pid)
+        started = _process_started_at(pid)
+        if environ is None or cwd is None or started is None:
+            return None
+        env_file = _server_env_file(cwd, environ.get("COGNEE_ENV_FILE", ""))
+        # ``etime`` counts whole seconds from a start time cut to the second,
+        # so allow a little; cognee reads the file at import, seconds later.
+        if env_file is None or env_file.stat().st_mtime > started + _ENV_FILE_SLACK_SECONDS:
+            return None
+        from_file = {key.upper(): value for key, value in parse_env_file(env_file).items()}
+    except Exception:
+        return None
+    mode = from_file.get("DISTILLATION_MODE", environ.get("DISTILLATION_MODE", ""))
+    # parse_env_file keeps an unquoted inline comment; dotenv drops it.
+    return mode.split("#", 1)[0].strip().lower() == "coding"
+
+
+def _listening_pid(port: int) -> int:
+    """The pid of the process listening on TCP ``port`` (``lsof``), or 0."""
+    out = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{int(port)}", "-sTCP:LISTEN", "-t"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    for token in (out.stdout or "").split():
+        if token.isdigit():
+            return int(token)
+    return 0
+
+
+def _process_environ(pid: int) -> Optional[dict]:
+    """``pid``'s environment, keys upper-cased (pydantic settings ignore case),
+    or None when it cannot be read.
+
+    Linux reads ``/proc``; macOS reads ``ps eww``, which prints the command and
+    then the environment as space-separated ``NAME=value`` words, so a value
+    with a space is cut short there (a cut ``COGNEE_ENV_FILE`` names no file,
+    and the answer is None). ``ps`` prints no environment for another user's
+    process: with neither PATH nor HOME in it, the environment was not read.
+    """
+    environ: dict = {}
+    proc = Path(f"/proc/{int(pid)}/environ")
+    if proc.exists():
+        for item in proc.read_bytes().split(b"\0"):
+            key, sep, value = item.decode("utf-8", "replace").partition("=")
+            if sep and key:
+                environ[key.upper()] = value
+    else:
+        out = subprocess.run(
+            ["ps", "eww", "-o", "command=", "-p", str(int(pid))],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        for word in (out.stdout or "").split():
+            key, sep, value = word.partition("=")
+            if sep and key and all(c.isalnum() or c == "_" for c in key):
+                environ[key.upper()] = value
+    if "PATH" not in environ and "HOME" not in environ:
+        return None
+    return environ
+
+
+def _process_cwd(pid: int) -> Optional[Path]:
+    """``pid``'s working directory, or None."""
+    link = Path(f"/proc/{int(pid)}/cwd")
+    if link.exists():
+        return Path(os.readlink(link))
+    out = subprocess.run(
+        ["lsof", "-a", "-p", str(int(pid)), "-d", "cwd", "-Fn"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    for line in (out.stdout or "").splitlines():
+        if line.startswith("n/"):
+            return Path(line[1:])
+    return None
+
+
+def _process_started_at(pid: int) -> Optional[float]:
+    """When ``pid`` started (epoch seconds, from ``ps -o etime``), or None."""
+    out = subprocess.run(
+        ["ps", "-o", "etime=", "-p", str(int(pid))],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    elapsed = (out.stdout or "").strip()  # [[dd-]hh:]mm:ss
+    if not elapsed:
+        return None
+    days, _, clock = elapsed.rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return time.time() - seconds - int(days or 0) * 86400
+
+
+def _server_env_file(cwd: Path, explicit: str) -> Optional[Path]:
+    """The ``.env`` cognee loads when started in ``cwd``, or None when it is
+    not found from ``cwd`` (cognee would then look beside its package)."""
+    explicit = explicit.strip()
+    if explicit:
+        path = Path(explicit).expanduser()
+        path = path if path.is_absolute() else cwd / path
+        return path if path.is_file() else None
+    root = next(
+        (
+            directory
+            for directory in (cwd, *cwd.parents)
+            if any((directory / marker).exists() for marker in (".git", "pyproject.toml"))
+        ),
+        None,
+    )
+    for directory in (cwd, *cwd.parents):
+        if (directory / ".env").is_file():
+            return directory / ".env"
+        if directory == root:
+            break
+    return None
 
 
 def clear_server_pidfile(port: int) -> None:

@@ -476,6 +476,18 @@ def main():
         if session_key_candidate:
             set_session_key(session_key_candidate)
         hook_log("sync_session_key", {"source": session_key_source, "value": session_key_candidate})
+    # Imported here: main() imports get_session_key locally further down,
+    # which makes the name local to the whole function.
+    from _plugin_common import get_session_key, resolve_host_key_outside_hook
+
+    if not detached_final and not payload_raw.strip() and not get_session_key():
+        # Run by hand (the sync skill): no hook payload names the session, so
+        # find this launch the way the other skills do, or the sync mints a
+        # fresh ``<agent>_<dirname>_<token>`` id and bridges an empty session.
+        host_key, host_key_source = resolve_host_key_outside_hook()
+        if host_key:
+            set_session_key(host_key)
+        hook_log("sync_session_key", {"source": host_key_source, "value": host_key})
     is_session_end = forced_session_end or _is_session_end_payload(payload_raw)
     hook_log(
         "sync_payload",
