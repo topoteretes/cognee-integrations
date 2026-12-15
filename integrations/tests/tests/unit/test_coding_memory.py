@@ -7,7 +7,9 @@ is shared verbatim between them, so most tests run on Claude Code only).
 
 from __future__ import annotations
 
+import importlib
 import json
+import os
 import urllib.error
 from pathlib import Path
 
@@ -552,3 +554,64 @@ def test_outside_git_there_are_no_tags_and_no_commits(cm, tmp_path):
         and "Recent commits" not in block
         and "commit" not in block.split("Lessons:")[1]
     )
+
+
+@pytest.mark.parametrize(
+    "env, default",
+    [
+        ({}, True),
+        ({"COGNEE_CODING_MEMORY": "maybe"}, True),
+        ({"COGNEE_CODING_MEMORY": "true"}, False),
+        ({"COGNEE_CODING_MEMORY": "false"}, False),
+        ({"COGNEE_BASE_URL": "https://example.invalid"}, False),
+    ],
+)
+def test_coding_memory_is_default_only_when_unset_in_local_mode(
+    suite, isolated_modules, monkeypatch, env, default
+):
+    require_coding(suite)
+    isolated_modules(suite, "config")
+    env_file = importlib.import_module("_env_file")
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert env_file.coding_memory_is_default() is default
+
+
+_SERVER_VARS = ("DISTILLATION_MODE", "AUTO_FEEDBACK", "ACCEPT_LOCAL_FILE_PATH")
+
+
+@pytest.mark.parametrize("cloud_in_env_file", [False, True])
+def test_the_server_env_follows_the_default(
+    suite, isolated_modules, temp_home, monkeypatch, cloud_in_env_file
+):
+    """Local mode starts the server in coding mode with local paths accepted; a cloud
+    URL kept only in ~/.cognee/.env turns all of it off, in every reader."""
+    require_coding(suite)
+    if cloud_in_env_file:
+        (temp_home / ".cognee").mkdir(parents=True, exist_ok=True)
+        (temp_home / ".cognee" / ".env").write_text(
+            "COGNEE_BASE_URL=https://example.invalid\n", encoding="utf-8"
+        )
+    # Each load isolates the environment again: the last one loads ~/.cognee/.env.
+    light = isolated_modules(suite, "_edit_area") if suite.name == "claude-code" else None
+    config = isolated_modules(suite, "config")
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)  # the harness pins it off
+    for name in _SERVER_VARS:
+        monkeypatch.delenv(name, raising=False)
+    common.apply_cognee_env()
+    coding = not cloud_in_env_file
+    assert config.coding_memory_enabled() is coding
+    if light is not None:
+        assert light.is_coding_memory_on() is coding
+    if coding:
+        assert {name: os.environ.get(name) for name in _SERVER_VARS} == {
+            "DISTILLATION_MODE": "coding",
+            "AUTO_FEEDBACK": "false",
+            "ACCEPT_LOCAL_FILE_PATH": "true",
+        }
+    else:
+        assert os.environ.get("DISTILLATION_MODE") is None
+        assert os.environ.get("ACCEPT_LOCAL_FILE_PATH") is None
+        assert os.environ.get("AUTO_FEEDBACK") == "true"

@@ -193,6 +193,12 @@ def apply_cognee_env() -> None:
         os.environ.setdefault("DISTILLATION_MODE", "coding")
         os.environ.setdefault("AUTO_FEEDBACK", "false")
         os.environ.setdefault("COGNEE_PROJECT_NODE_SET", "auto")
+        # Coding mode reads the checkout that an improve or a code-index request
+        # names: lessons judged against the code, lessons by file, the edits
+        # area. cognee refuses such local paths unless this is set, and with it
+        # set any client of the server can name a path on this disk. A server
+        # the plugin starts in normal mode keeps refusing them.
+        os.environ.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
     os.environ.setdefault("AUTO_FEEDBACK", "true")
     os.environ.setdefault("LLM_INSTRUCTOR_MODE", "json_schema_mode")
 
@@ -3475,9 +3481,63 @@ def live_server_record(port: int) -> dict:
 
 
 _CODING_RESTART_ADVICE = (
-    "To restart it, close the other Claude Code and Codex sessions using Cognee; the "
-    "server stops on its own, and the next session starts it in {mode}."
+    "To restart it, close the other sessions that use Cognee (Claude Code, Codex, Cursor, "
+    "Antigravity, Hermes); the server stops on its own, and the next session starts it "
+    "in {mode}."
 )
+
+#: Added to a coding-memory note while coding memory is on only by default.
+CODING_OPT_OUT = "To keep the previous behaviour instead, set COGNEE_CODING_MEMORY=false."
+
+#: Marks that this plugin told the user once that coding memory became the default.
+_CODING_DEFAULT_NOTICE_MARKER = _PLUGIN_DIR / "coding-memory-default-notice"
+
+
+def coding_default_notice(text: str) -> str:
+    """``text`` the first time it is asked for on this machine, '' afterwards.
+
+    The marker is written before the text is returned, so a failed write shows
+    nothing rather than the same notice at every session start.
+    """
+    if _CODING_DEFAULT_NOTICE_MARKER.exists():
+        return ""
+    try:
+        _CODING_DEFAULT_NOTICE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        _CODING_DEFAULT_NOTICE_MARKER.write_text(
+            datetime.now(timezone.utc).isoformat(), encoding="utf-8"
+        )
+    except OSError as exc:
+        hook_log("coding_default_notice_failed", {"error": str(exc)[:200]})
+        return ""
+    return text
+
+
+def server_modes(port: int, timeout: float = 1.0) -> dict:
+    """The ``modes`` that the local server on ``port`` reports on ``/health``:
+    ``distillation`` (``coding`` or ``default``) and ``auto_feedback``.
+
+    A server keeps both for its lifetime and applies them to every client. {}
+    from a server that predates the field (cognee PR #7204) or on any failure.
+    """
+    try:
+        with urllib.request.urlopen(
+            f"http://localhost:{int(port)}/health", timeout=timeout
+        ) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception:
+        return {}
+    modes = body.get("modes") if isinstance(body, dict) else None
+    return modes if isinstance(modes, dict) else {}
+
+
+def server_coding_mode(port: int) -> Optional[bool]:
+    """Whether the server on ``port`` says it runs coding mode; None when it doesn't say."""
+    mode = server_modes(port).get("distillation")
+    if mode in ("coding", "default"):
+        return mode == "coding"
+    return None
+
+
 _CODING_UNOWNED_ADVICE = (
     "Shut it down and restart the plugin (start a new session); the plugin then starts "
     "its own server in coding mode."
@@ -3496,20 +3556,24 @@ def coding_server_note(port: int, coding: bool) -> str:
 
     The coding env (DISTILLATION_MODE=coding, AUTO_FEEDBACK=false) reaches only a
     server this plugin spawns, and a shared server keeps the mode it booted
-    with, so a session joining one learns it from the pidfile instead. A server
-    with no pidfile record is asked through its process instead
+    with, so a session joining one learns it from the server's ``/health``
+    (``server_coding_mode``), else from the pidfile. A server with no pidfile
+    record and no mode on ``/health`` is asked through its process instead
     (``unowned_server_coding_mode``). Never restarts the server: other sessions
     are using it.
     """
     record = live_server_record(port)
     stamp = record.get("coding_memory") if record else None
     pid = int(record.get("pid", 0) or 0) if record else 0
+    reported = server_coding_mode(port)
+    if reported is not None:
+        stamp = reported
     if not pid:
         # No pidfile record: the plugin did not start this server, so it never
         # stops on its own when the sessions close.
         if not coding:
             return ""
-        mode = unowned_server_coding_mode(port)
+        mode = reported if reported is not None else unowned_server_coding_mode(port)
         if mode is True:
             return ""
         if mode is False:

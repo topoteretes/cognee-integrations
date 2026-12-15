@@ -9,6 +9,24 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **`COGNEE_CODING_MEMORY=true` starts the shared local server in coding mode.** Set it in
+  `~/.cognee/.env` or your shell, and the local Cognee server this plugin starts gets
+  `DISTILLATION_MODE=coding`, `AUTO_FEEDBACK=false` and `ACCEPT_LOCAL_FILE_PATH=true`, as
+  the Claude Code and Codex plugins' coding memory does. A value you set yourself for any of
+  the three still wins. Unset or any other value changes nothing: unlike Claude Code, this
+  plugin never turns coding mode on by default. The server pidfile now records whether the
+  server was started in coding mode (`coding_memory`).
+- **A session start says when the shared server runs in coding mode.** In local mode, when
+  the shared server runs in coding mode (a Claude Code or Codex session started it) and this
+  plugin did not ask for it, the session start shows one line: Antigravity's memory learns less
+  while that server runs. It does not learn from feedback on its answers (unless the server
+  reports that `AUTO_FEEDBACK` is on), and it adds new lessons only when a session ends. The
+  line says how to change that: set `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` and close
+  every session that uses Cognee. The plugin reads the mode from the server's `GET /health`
+  (`modes`, in newer cognee), and from the server pidfile when the server does not report it.
+  It never restarts or stops the server.
+
 ### Changed
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four

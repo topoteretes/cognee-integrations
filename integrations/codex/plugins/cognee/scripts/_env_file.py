@@ -218,6 +218,14 @@ def coding_memory_on() -> bool:
     return not os.environ.get("COGNEE_BASE_URL", "").strip()
 
 
+def coding_memory_is_default() -> bool:
+    """True when coding memory runs only because it is the local-mode default:
+    ``COGNEE_CODING_MEMORY`` is unset (or holds no on or off value) and the
+    session is in local mode. Call ``load_env_file`` first."""
+    value = os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower()
+    return value not in _ON_VALUES and value not in _OFF_VALUES and coding_memory_on()
+
+
 def _apply_backend_switch() -> None:
     """Make a forced-local terminal actually local, everywhere.
 

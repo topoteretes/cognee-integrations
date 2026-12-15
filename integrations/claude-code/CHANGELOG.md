@@ -230,6 +230,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and a cloud-mode session does not, as before. `COGNEE_CODING_MEMORY=false` keeps the old
   behaviour in local mode, and `true` still turns it on in cloud mode. A local server that is
   already running keeps the mode it started with, and session start says how to restart it.
+  The first session on a machine where coding memory is on only by default says so once, with
+  the opt-out, and the note about a server in the other mode repeats the opt-out.
+- **A server started in coding mode accepts local file paths.** The plugin starts it with
+  `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so lessons are judged against
+  the code and found by file. Any client of that server can then name a path on this disk.
+- **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
+  cognee PR #7204) before the pidfile record, and the restart advice names every plugin that
+  shares the server (Claude Code, Codex, Cursor, Antigravity, Hermes).
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

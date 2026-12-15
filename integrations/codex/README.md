@@ -429,6 +429,15 @@ cognee PR #6568). It is on by default in local mode (no `COGNEE_BASE_URL`, or
 or `~/.cognee/.env`) turns it off, and `COGNEE_CODING_MEMORY=true` turns it on in cloud mode too.
 With coding memory off, nothing below applies.
 
+While coding memory is on only because it is the local-mode default, the first session on this
+machine says so once, with the opt-out. A server that the plugin starts in coding mode gets
+`ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so it can judge lessons against the
+checkout; any client of that server can then name a path on this disk. Every Cognee plugin on
+this machine uses the same local server, which keeps the mode it started in. Session start
+reads that mode from the server's `/health` (`modes.distillation`, cognee PR #7204), else from
+the plugin's record of the server, and says how to restart the server when the mode differs
+from this session's setting.
+
 **Nothing happens while the agent works.** No trace per tool call, no recall per prompt,
 no pre-compact anchor, no
 code-graph indexing and no `improve` every 150 entries.

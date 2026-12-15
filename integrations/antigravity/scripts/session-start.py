@@ -344,6 +344,41 @@ def _apply_telemetry_notice(output: dict) -> dict:
     return result
 
 
+def _apply_coding_server_notice(output: dict) -> dict:
+    """Tell the user (systemMessage) when the shared local server runs coding
+    mode that this plugin did not ask for (``coding_server_note``).
+
+    Local mode only, by the test ``_telemetry`` uses: a forced backend, else a
+    server URL on this machine. Any error shows nothing.
+    """
+    try:
+        from _plugin_common import _local_api_url, coding_server_note
+
+        settings = load_config()
+        forced = settings.get("_forced_backend")
+        url = str(settings.get("base_url") or "").strip()
+        if forced == "cloud" or (forced != "local" and url and not service_url_is_local(url)):
+            return output
+        url = url or _local_api_url()
+        port = urllib.parse.urlparse(url if "://" in url else f"http://{url}").port or 80
+        message = coding_server_note(port)
+    except Exception as exc:
+        hook_log("coding_server_notice_failed", {"error": str(exc)[:200]})
+        return output
+    if not message:
+        return output
+    hook_log("coding_server_notice_shown", {"port": port})
+    result = dict(output or {})
+    hso = dict(result.get("hookSpecificOutput") or {})
+    hso.setdefault("hookEventName", "SessionStart")
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+    result["hookSpecificOutput"] = hso
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
+    return result
+
+
 def _send_session_started(payload: dict) -> None:
     """``Plugin Session Started`` (``_telemetry``); after the hook's output, and
     it only queues, so the session never waits on it. A failure, the import of
@@ -929,6 +964,7 @@ def _ensure_local_server_running(
             version=_PINNED_COGNEE_VERSION,
             telemetry=not server_env.get("TELEMETRY_DISABLED")
             and server_env.get("ENV") not in ("test", "dev"),
+            coding_memory=server_env.get("DISTILLATION_MODE", "").strip().lower() == "coding",
         )
 
         health_deadline = time.monotonic() + health_timeout
@@ -2404,6 +2440,7 @@ def main():
     output = _apply_key_limit_warning(output)
     output = _apply_recall_mode_notice(output, payload)
     output = _apply_telemetry_notice(output)
+    output = _apply_coding_server_notice(output)
     print(json.dumps(output))
     # Antigravity names no source for a session start, so none is sent.
     _send_session_started(payload)

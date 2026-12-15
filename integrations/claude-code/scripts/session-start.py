@@ -3015,6 +3015,43 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
 def _coding_server_note(
     target_url: str, server_live: bool, *, managed: bool, cloud_backend: bool = False
 ) -> str:
+    """The coding-memory lines of session start, or ''.
+
+    The mismatch note of ``_coding_mismatch_note``. While coding memory is on
+    only because it is the local-mode default, the note also names the opt-out,
+    and the first session on this machine is told once that the default changed.
+    """
+    note = _coding_mismatch_note(
+        target_url, server_live, managed=managed, cloud_backend=cloud_backend
+    )
+    try:
+        from _env_file import coding_memory_is_default
+
+        if not coding_memory_is_default():
+            return note
+        from _plugin_common import CODING_OPT_OUT, coding_default_notice
+
+        if note:
+            note = f"{note} {CODING_OPT_OUT}"
+        notice = coding_default_notice(_messages.line(_CODING_DEFAULT_TEXT))
+    except Exception as exc:
+        hook_log("coding_server_note_failed", {"error": str(exc)[:200]})
+        return note
+    return "\n".join(part for part in (notice, note) if part)
+
+
+#: The one-time line when coding memory became the local-mode default.
+_CODING_DEFAULT_TEXT = (
+    "coding memory is now on by default in local mode: instead of recalling memory on "
+    "every prompt, Cognee gives Claude lessons learned in earlier sessions, at session "
+    "start, on each prompt and on the first read of a file. "
+    "To keep the previous behaviour, set COGNEE_CODING_MEMORY=false in ~/.cognee/.env."
+)
+
+
+def _coding_mismatch_note(
+    target_url: str, server_live: bool, *, managed: bool, cloud_backend: bool = False
+) -> str:
     """The note when the server's distillation mode differs from, or may differ
     from, this session's coding memory setting (SDK-1336), or ''.
 

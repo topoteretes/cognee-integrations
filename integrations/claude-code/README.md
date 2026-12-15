@@ -534,9 +534,24 @@ down. `improve` runs at session end (after the queue is drained), once a day in 
 ([Learning from a turn](#learning-from-a-turn)). With a server on this machine every `improve`
 carries the session's checkout, so the server can judge and stamp the lessons it writes. A
 server refuses a path from an API request unless it runs with `ACCEPT_LOCAL_FILE_PATH=true`.
-The plugin does not set it, for the reason given under [Reads](#reads); set it on the server
-yourself. Without it, lessons are stored unjudged and none are found by file, and session start
-says `Cognee · lessons are not checked against your code`.
+A server that the plugin starts in coding mode gets `ACCEPT_LOCAL_FILE_PATH=true`, unless you
+set the variable yourself; with it, any client of that server can name a path on this disk
+(see [Reads](#reads)). A server started any other way needs the setting by hand. Without it,
+lessons are stored unjudged and none are found by file, and session start says
+`Cognee · lessons are not checked against your code`.
+
+**When the default changed.** While coding memory is on only because it is the local-mode
+default, the first session on this machine says so once, with the opt-out
+(`COGNEE_CODING_MEMORY=false`), and every note about the server's mode repeats the opt-out.
+
+**The shared server's mode.** Every Cognee plugin on this machine (Claude Code, Codex, Cursor,
+Antigravity, Hermes) uses the same local server, and the server keeps the mode it started in.
+Session start reads that mode from the server's `/health` (`modes.distillation`, cognee PR
+#7204), else from the record the plugin keeps when it starts the server. When the mode differs
+from this session's setting, session start says how to restart the server; it never restarts
+it, because other sessions use it. Cursor, Antigravity and Hermes start the server in coding
+mode only with `COGNEE_CODING_MEMORY=true`, and tell their users when they join a server in
+coding mode, because it makes their memory learn less.
 
 ### Lessons at the moments they matter
 
@@ -1203,7 +1218,9 @@ If the server refuses local file paths at startup, the plugin shows one line tha
 how to enable them: set `ACCEPT_LOCAL_FILE_PATH=true` in the server's environment and
 restart the server. With this setting, any client of that server can name a path on this
 disk for the server to read. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits the folders that
-clients can name. The plugin sets neither variable. After a server refusal, the plugin
+clients can name. The plugin sets `ACCEPT_LOCAL_FILE_PATH=true` only on a server it starts in
+[coding memory](#coding-memory), and never sets `COGNEE_ALLOWED_LOCAL_FILE_ROOTS`. After a
+server refusal, the plugin
 pauses index requests for that checkout for five minutes.
 
 **Chains of commands.** A Bash command can join parts with `&&`, `||` or `;`. Each part
