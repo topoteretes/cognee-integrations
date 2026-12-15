@@ -13,6 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A setting that shows every Cognee line (SDK-2136).** `COGNEE_TURN_LINES=all` turns off
+  the limit of four lines a turn, for someone who tests the plugin by hand: every `Cognee ·`
+  line is shown, also a kind already shown in the turn, and no summary line follows. A line
+  from a subagent still waits for the next end of a turn. Unset, or any other value, keeps
+  the limit.
 - **An edit to code other files use is stopped once (SDK-2026b).** Before an edit tool
   changes a function that another file uses, the call is refused once and Claude is
   told to hand the change to the `cognee-edit` subagent; the user sees `Cognee ·

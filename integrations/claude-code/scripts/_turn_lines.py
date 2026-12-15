@@ -27,11 +27,17 @@ same time. It keeps the last few turns apart, so that a line counted late for an
 earlier turn never resets the current one. Without a ``prompt_id`` (an older Claude
 Code) there is no budget, and a record that cannot be read or written never costs a
 line: both show it.
+
+``COGNEE_TURN_LINES=all`` turns the budget off, for someone who tests the plugin by
+hand (SDK-2136): every line is shown, also a type already shown in the turn, and the
+summary line has nothing left to tell. A line from a subagent still waits for the
+next Stop, where it is shown. The lines are counted and logged as without it.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import _messages
@@ -43,6 +49,8 @@ from _logfiles import append_event
 MAX_COUNTED_LINES = 4
 #: How many of them routine lines may use.
 MAX_ROUTINE_LINES = 2
+#: With the value ``all``, every line is shown: the budget is off (SDK-2136).
+SHOW_EVERY_LINE_ENV = "COGNEE_TURN_LINES"
 
 PROBLEM, INFO, ROUTINE = "problem", "info", "routine"
 
@@ -131,6 +139,14 @@ def _find_or_start_turn(record: dict, prompt_id: str, *, start: bool = True):
     return turn
 
 
+def _shows_every_line() -> bool:
+    """Whether ``COGNEE_TURN_LINES=all`` turns the budget off (shell or ``~/.cognee/.env``)."""
+    from _env_file import load_env_file
+
+    load_env_file()  # once per process: the setting may live in the env file
+    return os.environ.get(SHOW_EVERY_LINE_ENV, "").strip().lower() == "all"
+
+
 def _count_and_decide(state: dict, kind: str, count: int, quote: str) -> str:
     """Whether the main conversation shows the line now: shown, repeated or held."""
     group = LINE_KINDS[kind][0]
@@ -138,6 +154,10 @@ def _count_and_decide(state: dict, kind: str, count: int, quote: str) -> str:
         return "shown"
     entry = state["types"].setdefault(kind, {"count": 0, "shown": False})
     entry["count"] += count
+    if _shows_every_line():
+        # Counted as without the setting, and never held: no summary line follows.
+        entry["shown"] = True
+        return "shown"
     limit = MAX_COUNTED_LINES if group == INFO else MAX_ROUTINE_LINES
     if entry["shown"]:
         decision = "repeated"

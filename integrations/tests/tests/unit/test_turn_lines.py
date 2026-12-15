@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from utils.hooklog import hook_events
@@ -210,3 +211,60 @@ def test_the_summary_hook_is_synchronous(suite, turn):
         hook for group in groups for hook in group["hooks"] if "turn-summary.py" in hook["command"]
     ]
     assert not entry.get("async"), "Claude Code shows no line from an async hook"
+
+
+# --- COGNEE_TURN_LINES=all: every line is shown, for testing (SDK-2136) -----------------
+
+
+def test_with_every_line_on_six_routine_lines_all_show_and_no_summary_follows(
+    suite, turn, run_hook, temp_home, monkeypatch
+):
+    monkeypatch.setenv("COGNEE_TURN_LINES", "all")
+    assert [_admit(turn, kind) for kind in ROUTINE] == [f"Cognee · {kind}" for kind in ROUTINE]
+
+    stop = {"hook_event_name": "Stop", "session_id": SESSION, "prompt_id": PROMPT}
+    result = run_hook(suite, "turn-summary.py", stdin=stop, env={"COGNEE_TURN_LINES": "all"})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "", "nothing was held back, so no summary line"
+    logged = _lines(suite, temp_home)
+    assert [line["kind"] for line in logged] == list(ROUTINE)
+    assert [line["decision"] for line in logged] == ["shown"] * len(ROUTINE)
+
+
+def test_with_every_line_on_a_type_shows_each_time(turn, monkeypatch):
+    monkeypatch.setenv("COGNEE_TURN_LINES", "all")
+    for name in ("queue.py", "worker.py", "notes.py"):
+        line = f"Cognee · skipped a repeated read of {name}"
+        assert _admit(turn, "read_skipped", line) == line
+    assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == []
+
+
+def test_with_every_line_on_lines_from_a_subagent_all_show_at_the_stop(turn, monkeypatch):
+    monkeypatch.setenv("COGNEE_TURN_LINES", "all")
+    assert _admit(turn, "small_edit")
+    assert _admit(turn, "check_approved")
+    waiting = ("read_skipped", "check_approved", "no_review")
+    for kind in waiting:
+        assert _admit(turn, kind, agent_id=AGENT) == "", "a subagent's line still waits"
+    # Shown at the Stop, also the kind the main conversation showed already.
+    assert turn.close_turn_and_collect_lines(SESSION, PROMPT) == [
+        f"Cognee · {kind}" for kind in waiting
+    ]
+
+
+@pytest.mark.parametrize("value", ["", "yes", "true", "1"])
+def test_only_the_value_all_turns_the_budget_off(turn, monkeypatch, value):
+    monkeypatch.setenv("COGNEE_TURN_LINES", value)
+    assert [bool(_admit(turn, kind)) for kind in ROUTINE] == [True] * 2 + [False] * 4
+    [summary] = turn.close_turn_and_collect_lines(SESSION, PROMPT)
+    assert summary.startswith("Cognee · this turn: 1 small edit, 1 check approved")
+
+
+def test_every_line_can_be_turned_on_in_the_env_file(turn, tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("COGNEE_TURN_LINES=all\n", encoding="utf-8")
+    monkeypatch.setenv("COGNEE_ENV_FILE", str(env_file))
+    try:
+        assert all(_admit(turn, kind) for kind in ROUTINE)
+    finally:
+        os.environ.pop("COGNEE_TURN_LINES", None)  # the env file set it, outside monkeypatch
