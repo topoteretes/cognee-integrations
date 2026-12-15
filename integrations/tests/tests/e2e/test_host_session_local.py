@@ -147,27 +147,7 @@ def _make_plugin_venv(home: Path) -> Path:
     return venv
 
 
-def _reexec_xfail(profile: str):
-    if os.name == "nt" and " " in profile:
-        # os.execv on Windows does not quote its arguments, so the re-exec'd
-        # interpreter gets the plugin path split at the space.
-        return [
-            pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="os.execv on Windows splits a profile path containing a space",
-            )
-        ]
-    return []
-
-
-@pytest.mark.parametrize(
-    "profile",
-    [
-        pytest.param("cognee", id="plain"),
-        pytest.param("Test User", id="space", marks=_reexec_xfail("Test User")),
-    ],
-)
+@pytest.mark.parametrize("profile", ["cognee", "Test User"], ids=["plain", "space"])
 def test_hooks_re_exec_into_the_plugin_venv(host, local_server, tmp_path, profile):
     home, project = _local_home(tmp_path, profile)
     venv = _make_plugin_venv(home)
