@@ -225,6 +225,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **A new conversation gets the lessons of its first prompt.** At a fresh start and after
+  `/clear`, session start no longer gives the project's 10 most used lessons, which were
+  about whatever the earlier sessions did. The first prompt gives the start lessons instead,
+  the 10 nearest to that prompt, with the branch's open items, in one request to the
+  server. A resumed session and a compaction still get the most used lessons at session
+  start. The line about a server that cannot read the checkout comes with them.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
