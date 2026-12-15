@@ -85,13 +85,13 @@ def _recall_memory_within_limit(query: str, call: ReadCall):
 
     common = _plugin_loader.load_plugin_common_without_reexec()
     if common.server_known_bad():
-        log_read_event("passed", reason="server_down", tool=call.tool)
+        log_read_event("passed", call, reason="server_down")
         return None
     if call.session_id:
         common.set_session_key(call.session_id)
     resolved = common.load_resolved(call.session_id, identity=False)
     if not str(resolved.get("dataset") or ""):
-        log_read_event("passed", reason="no_dataset", tool=call.tool)
+        log_read_event("passed", call, reason="no_dataset")
         return None
 
     def request():
@@ -150,24 +150,24 @@ def build_memory_addition(intent, call: ReadCall):
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             _server_wait.touch_marker("memory")
-            log_read_event("passed", reason="recall_failed", tool=call.tool, error=str(exc)[:200])
+            log_read_event("passed", call, reason="recall_failed", error=str(exc)[:200])
             return None
         asked = _server_wait.Answer(value=[]), ""
     except Exception as exc:
-        log_read_event("passed", reason="recall_failed", tool=call.tool, error=str(exc)[:200])
+        log_read_event("passed", call, reason="recall_failed", error=str(exc)[:200])
         return None
     if asked is None:
         return None
     answer, cognee_session = asked
     if answer.late:
-        log_read_event("passed", reason="late", tool=call.tool)
+        log_read_event("passed", call, reason="late")
         return ContextAddition(line=answer.line) if answer.line else None
     if not record.mark_target_answered(call.session_id, call.context, key):
         return None  # another hook of this context got the same answer a moment ago
     must_contain = query if isinstance(intent, TextSearch) else Path(query).name
     notes = format_memory_notes(query, answer.value, cognee_session, must_contain=must_contain)
     hits = len(notes)
-    log_read_event("passed", reason="memory", tool=call.tool, memory_hits=hits)
+    log_read_event("passed", call, reason="memory", memory_hits=hits)
     if not notes:
         return None
     added = "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *notes])
