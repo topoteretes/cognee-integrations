@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -188,15 +189,31 @@ def _detect_required_extras() -> list:
     return extras
 
 
-def _cognee_install_spec() -> str:
-    """The pip requirement to install: the pinned cognee, plus the extras the
-    configured providers need."""
+def _cognee_install_spec(version: str = "") -> str:
+    """The pip requirement to install: cognee at ``version`` (the pin when not
+    given), plus the extras the configured providers need."""
+    version = version or _PINNED_COGNEE_VERSION
     extras = ",".join(_detect_required_extras())
-    return (
-        f"cognee[{extras}]=={_PINNED_COGNEE_VERSION}"
-        if extras
-        else f"cognee=={_PINNED_COGNEE_VERSION}"
-    )
+    return f"cognee[{extras}]=={version}" if extras else f"cognee=={version}"
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The numeric release of a version string: "1.6.13.dev1" and "1.6.13+local"
+    -> (1, 6, 13); () when it has none."""
+    match = re.match(r"\s*v?(\d+(?:\.\d+)*)", str(version or ""))
+    return tuple(int(part) for part in match.group(1).split(".")) if match else ()
+
+
+def _newer_than_pin(version: str) -> bool:
+    """True when ``version`` is a release above _PINNED_COGNEE_VERSION.
+
+    The venv is shared with the other Cognee plugins, and another plugin's
+    newer pin may already have migrated the database: an older cognee then
+    finds a revision it does not know and its server does not start. So the
+    venv is never moved down to this plugin's pin.
+    """
+    release = _release(version)
+    return bool(release) and release > _release(_PINNED_COGNEE_VERSION)
 
 
 # Install single-flight. Distinct from the server boot lock (which is short): a
@@ -514,10 +531,12 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
     single-flighted) and only at boot points where the server is POSITIVELY
     absent (see server_presence) — a merely unresponsive server may be busy and
     still holding the graph store's file lock, and upgrading the venv under it
-    corrupts the databases. Always installs the exact pinned version
+    corrupts the databases. Installs the exact pinned version
     (_PINNED_COGNEE_VERSION) so the server's FastAPI lifespan migrations run on
     a known-good release, plus the extras the configured backend providers
-    need (_cognee_install_spec, #232).
+    need (_cognee_install_spec, #232). A venv already NEWER than the pin is
+    kept, never downgraded (_newer_than_pin): the database may be migrated past
+    what the pin knows.
 
     Fails soft: if the install can't run (e.g. offline) but a usable cognee is
     already present, returns True with whatever version is there. Returns False
@@ -568,9 +587,10 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 # must satisfy our extras too: the other installer may be an
                 # extras-unaware plugin doing a bare install, in which case we
                 # keep waiting for the lock and add the drivers ourselves.
-                if _venv_cognee_version() == _PINNED_COGNEE_VERSION and not _venv_missing_extras(
-                    _detect_required_extras()
-                ):
+                waited = _venv_cognee_version()
+                if (
+                    waited == _PINNED_COGNEE_VERSION or _newer_than_pin(waited)
+                ) and not _venv_missing_extras(_detect_required_extras()):
                     return True
                 if time.monotonic() >= deadline:
                     return bool(_venv_cognee_version())
@@ -598,6 +618,25 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 )
                 return True
             hook_log("cognee_extras_missing_at_pin", {"missing": missing_extras})
+
+        # Newer than the pin: another Cognee plugin installed it, and its server
+        # may already have migrated the database past what the pin knows. Keep
+        # it (adding only missing drivers, at that version) rather than going
+        # back to the pin, which would leave the server unable to start.
+        install_version = _PINNED_COGNEE_VERSION
+        if _newer_than_pin(current):
+            if not missing_extras:
+                _write_venv_ready(current)
+                hook_log(
+                    "cognee_install_skipped_newer",
+                    {"version": current, "pin": _PINNED_COGNEE_VERSION, "extras": required_extras},
+                )
+                return True
+            install_version = current
+            hook_log(
+                "cognee_extras_missing_at_newer",
+                {"version": current, "pin": _PINNED_COGNEE_VERSION, "missing": missing_extras},
+            )
 
         uv = _find_uv()
         venv_present = _VENV_PYTHON.exists()
@@ -630,7 +669,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                         "--upgrade",
                         "--python",
                         str(_VENV_PYTHON),
-                        _cognee_install_spec(),
+                        _cognee_install_spec(install_version),
                     ],
                     env=env,
                     cwd=str(_GLOBAL_STATE_DIR),
@@ -669,7 +708,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                         "pip",
                         "install",
                         "--upgrade",
-                        _cognee_install_spec(),
+                        _cognee_install_spec(install_version),
                     ],
                     check=True,
                     capture_output=True,

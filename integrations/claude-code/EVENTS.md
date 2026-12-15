@@ -135,10 +135,12 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_reingest_submitted` | `code.reingest_submitted` |
 | `hook:code_reingest_unchanged` | `code.reingest_unchanged` |
 | `hook:cognee_data_dir_mkdir_failed` | `cognee.data_dir_mkdir_failed` |
+| `hook:cognee_extras_missing_at_newer` | `cognee.extras_missing_at_newer` |
 | `hook:cognee_extras_missing_at_pin` | `cognee.extras_missing_at_pin` |
 | `hook:cognee_install_failed` | `cognee.install_failed` |
 | `hook:cognee_install_ready` | `cognee.install_ready` |
 | `hook:cognee_install_skipped_at_pin` | `cognee.install_skipped_at_pin` |
+| `hook:cognee_install_skipped_newer` | `cognee.install_skipped_newer` |
 | `hook:cognee_venv_unusable` | `cognee.venv_unusable` |
 | `hook:cognee_version_probe_failed` | `cognee.version_probe_failed` |
 | `hook:cognify_poll_transient` | `cognify.poll_transient` |

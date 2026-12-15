@@ -1636,8 +1636,9 @@ REVIEWED_INFO_EVENTS = frozenset(
     code_reingest_unchanged coding_block_delivered coding_capture_no_session_key
     coding_cooldown_improve coding_lessons_warmed coding_memory_server_unsupported
     coding_server_mode_mismatch coding_state_locked coding_unit_captured
-    coding_unit_drained cognee_extras_missing_at_pin cognee_install_ready
-    cognee_install_skipped_at_pin cognify_poll_transient completion
+    coding_unit_drained cognee_extras_missing_at_newer cognee_extras_missing_at_pin
+    cognee_install_ready cognee_install_skipped_at_pin cognee_install_skipped_newer
+    cognify_poll_transient completion
     conn_state_unverified connection_reprobe_no_heal connection_self_healed
     context_cache_refresh_dropped context_lookup_empty context_lookup_hit
     context_lookup_machine_prompt_skipped context_lookup_missing_session_key
