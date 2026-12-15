@@ -1320,6 +1320,28 @@ def test_a_search_piped_into_a_filter_gets_the_answer_of_the_search(session, ind
     assert _search(session, "grep -rn send_batch . | head -20", indexed.url) == {}
 
 
+def test_a_search_piped_into_a_count_or_fields_runs_with_nothing_added(
+    session, indexed, claude, temp_home
+):
+    # ``rg send_batch | wc -l`` asks for a count, as ``grep -c`` does alone: neither the
+    # index's definitions and uses nor memory answer it.
+    indexed.set_recall_results(HITS)
+    for command in (
+        "grep -rn send_batch . | wc -l",
+        "grep -rn send_batch . | cut -d: -f1 | sort -u",
+        "rg send_batch | wc -l",
+        "grep -rn send_batch . | grep -c queue",
+        "pytest -q && grep -rn send_batch . | wc -l",
+    ):
+        assert _search(session, command, indexed.url) == {}, command
+    assert _gate_events(claude, temp_home, "refused") == []
+    assert not any(c["path"].startswith("/api/v1/enola/") for c in indexed.calls)
+    assert _recalls(indexed) == 0
+    # The name was not marked answered: piped into ``head``, the search gets the answer.
+    piped = _search(session, "grep -rn send_batch . | head -20", indexed.url)
+    assert _refused(piped) and piped["systemMessage"] == SEARCH_LINE
+
+
 def test_a_chain_with_a_first_read_of_a_large_file_gets_its_map(session, indexed):
     session.service_url = indexed.url
     command = "cat uploader.py ; sed -n 1,40p notes.py"

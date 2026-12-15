@@ -1222,10 +1222,14 @@ Cognee · grep -n send notes.py · search: not run
 The turn counts the message as one line. A command longer than 60 characters is cut
 in the message; Claude gets it whole.
 
-A search piped into a filter (`grep -rn send_batch . | head -20`) gets the same answer
-as the search alone. A read or a listing piped into a filter (`cat queue.py | wc -l`,
-`ls -R | head`) prints less than it reads, so it is neither refused nor answered with a
-map or the overview.
+A search piped into filters that print some of its lines as they came (`head`, `tail`,
+or `grep` without `-c`, `-l` or `-o`, as in `grep -rn send_batch . | head -20`) gets the
+same answer as the search alone. Piped into `wc`, `cut`, `sort`, `uniq` or `grep -c`
+(`rg send_batch | wc -l`), it asks for a count or a list, as `grep -c` or `grep -l` does
+alone, so it runs with nothing added, not even memory.
+
+A read or a listing piped into a filter (`cat queue.py | wc -l`, `ls -R | head`) prints
+less than it reads, so it is neither refused nor answered with a map or the overview.
 
 A chain that runs anything else (`pytest -q && cat queue.py`), or that has another
 redirect (`> file`, `2>&1`), runs untouched. With the `graph` lane on, its searches,

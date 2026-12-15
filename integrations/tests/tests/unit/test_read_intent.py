@@ -292,9 +292,46 @@ def test_a_chain_of_reads_is_read_part_by_part(intent, cwd):
 def test_a_search_piped_into_filters_is_the_search(intent, cwd):
     chain = _chain(intent, "grep -rn send_batch . 2>/dev/null | grep -v tests | head -20", cwd)
     [part] = chain.parts
-    assert chain.read_only and part.filtered
+    assert chain.read_only and part.filtered and not part.changes_lines
     assert part.intent == intent.TextSearch("send_batch", cwd, "send_batch", True, "grep")
     assert part.text == "grep -rn send_batch . | grep -v tests | head -20"
+
+
+@pytest.mark.parametrize(
+    ("filters", "changes_lines"),
+    [
+        # Some of the search's lines, as they came.
+        ("| head -20", False),
+        ("| head -n 5", False),
+        ("| tail -5", False),
+        ("| grep def", False),
+        ("| grep -v tests | head", False),
+        ("| grep -i -e send -e batch", False),
+        # A count, fields, names, parts of lines or another order: another question.
+        ("| wc -l", True),
+        ("| cut -d: -f1 | sort -u", True),
+        ("| sort", True),
+        ("| uniq -c", True),
+        ("| head -20 | wc -l", True),
+        ("| head -c 100", True),
+        ("| grep -c def", True),
+        ("| grep -ic def", True),
+        ("| grep --count def", True),
+        ("| grep -l def", True),
+        ("| grep -o send", True),
+        # grep reads a file, or the folder, in place of what is piped into it.
+        ("| grep def notes.py", True),
+        ("| grep -r def", True),
+    ],
+)
+def test_a_filter_that_prints_a_count_or_fields_changes_the_lines(
+    intent, cwd, filters, changes_lines
+):
+    chain = _chain(intent, f"grep -rn send_batch . {filters}", cwd)
+    [part] = chain.parts
+    assert chain.read_only and part.filtered
+    assert part.intent == intent.TextSearch("send_batch", cwd, "send_batch", True, "grep")
+    assert part.changes_lines is changes_lines
 
 
 @pytest.mark.parametrize(

@@ -7,9 +7,10 @@ Only single commands with the flags listed here are classified.
 
 ``classify_read_chain`` reads a Bash command of several parts, joined by ``&&``, ``||``
 or ``;`` (SDK-2134). Each part is one of those commands, which may end in
-``2>/dev/null`` and pipe its output through filters (``| head -20``). The chain is
-read-only when every part is a read; a part that runs anything else, or that has
-any other redirect, makes it a mixed chain. Multi-line commands, ``$(…)``,
+``2>/dev/null`` and pipe its output through filters (``| head -20``); a filter that
+prints a count or fields (``| wc -l``) is marked, since it asks another question than
+the read. The chain is read-only when every part is a read; a part that runs anything
+else, or that has any other redirect, makes it a mixed chain. Multi-line commands, ``$(…)``,
 backticks, subshells, groups and an operator in quotes are not classified at all, and the
 parts after a ``cd`` are not read: their paths are not known here.
 
@@ -79,11 +80,15 @@ class ChainPart(NamedTuple):
     ``text`` names the part to Claude. ``intent`` is what its first command reads, or
     None when the part is not a read. ``filtered`` says that the read's output goes
     through filters (``| head -20``): the call shows less than it reads.
+    ``changes_lines`` says that a filter prints something other than some of those
+    lines as they came (``| wc -l``, ``| cut -d: -f1``, ``| grep -c x``): a count or
+    fields, which is another question than the read's.
     """
 
     text: str
     intent: object = None
     filtered: bool = False
+    changes_lines: bool = False
 
 
 class ReadChain(NamedTuple):
@@ -564,6 +569,43 @@ def _is_output_filter(words: list) -> bool:
     return True
 
 
+#: The flags of a ``grep`` filter that print lines as they came in: a search's flags,
+#: but for those about files, and ``-v``, which prints the other lines. ``-c``, ``-l``
+#: or ``-o`` print a count, names or parts of lines, and are not in it.
+_LINE_FILTER_FLAGS = {
+    **{
+        flag: meaning
+        for flag, meaning in GREP_FLAGS.items()
+        if meaning not in (FLAG_RECURSIVE, FLAG_NARROWING)
+    },
+    **dict.fromkeys(("v", "--invert-match"), FLAG_PLAIN),
+}
+
+
+def _keeps_lines(words: list) -> bool:
+    """True for a filter that prints some of the lines piped into it, as they came.
+
+    ``head -20``, ``tail -5`` and ``grep -v tests`` do. ``wc``, ``cut`` and ``grep -c``
+    print a count or fields. ``sort`` and ``uniq`` keep whole lines only with some of
+    their flags (``uniq -c`` counts), so this says False for them too.
+    """
+    program, arguments = words[0], words[1:]
+    if program in ("head", "tail"):
+        count, files = _split_line_count_options(arguments)
+        return count is not None and not files
+    if program not in ("grep", "egrep", "fgrep"):
+        return False
+    split = _split_search_words(arguments, _LINE_FILTER_FLAGS)
+    if split is None:
+        return False
+    flags, others = split
+    if any(name not in _LINE_FILTER_FLAGS for name, _ in flags):
+        return False
+    patterns = [value for name, value in flags if _LINE_FILTER_FLAGS[name] == FLAG_PATTERN]
+    # One word after the pattern is a file, which grep reads in place of its input.
+    return len(others) == (0 if patterns else 1)
+
+
 def _classify_chain_part(words: list, cwd: str) -> ChainPart:
     commands = [_drop_stderr_redirect(command) for command in _split_on(words, ("|",))]
     if not all(commands) or any(_OPERATOR.match(word) for command in commands for word in command):
@@ -572,7 +614,8 @@ def _classify_chain_part(words: list, cwd: str) -> ChainPart:
     first, filters = commands[0], commands[1:]
     if not all(_is_output_filter(command) for command in filters):
         return ChainPart(text)
-    return ChainPart(text, _classify_command_words(first, cwd), bool(filters))
+    changes_lines = not all(_keeps_lines(command) for command in filters)
+    return ChainPart(text, _classify_command_words(first, cwd), bool(filters), changes_lines)
 
 
 def _classify_chain(command: str, cwd: str):

@@ -21,8 +21,11 @@ part when every part is a read: one ``Denial`` gives the answer for each part re
 or answered and names the parts that did not run. The user gets one message with a
 line for each command: what it is, and what happened to it. A read
 piped into filters (``cat f | wc -l``) shows less than it reads, so it is neither
-refused nor answered with a map or the overview. A chain that runs anything else goes
-through; its searches, ``git log`` and ``git blame`` can still get memory.
+refused nor answered with a map or the overview. A search piped into filters that keep
+whole lines (``| head -20``) gets the search's answer; one piped into a count or fields
+(``| wc -l``, ``| cut -d: -f1``) runs with nothing added, as ``grep -c`` does alone. A
+chain that runs anything else goes through; its searches, ``git log`` and ``git blame``
+can still get memory.
 
 All server requests for one call share the wait from ``_server_wait.wait_seconds()``.
 A late answer adds no context. The gate answers each target once per context
@@ -395,6 +398,9 @@ def _answer_chain_part(part: ChainPart, call: ReadCall):
     code index's answer, a late line, or None.
     """
     intent = part.intent
+    if part.changes_lines:
+        # ``rg send_batch | wc -l`` asks for a count, as ``grep -c`` does alone: it runs.
+        return None, ""
     if isinstance(intent, TextSearch):
         return _answer_search(intent, call), "search_answered"
     if part.filtered:
@@ -486,8 +492,8 @@ def _decide_chain(chain: ReadChain, call: ReadCall):
             answered.append((position, decision, kind))
         elif decision is not None:
             late = late or decision.line  # the index was late: the part runs as it is
-        elif isinstance(part.intent, (TextSearch, GitHistory)):
-            recall.append(part)
+        elif isinstance(part.intent, (TextSearch, GitHistory)) and not part.changes_lines:
+            recall.append(part)  # a count or fields (``| wc -l``) gets nothing, as ``grep -c``
     if answered:
         return _refuse_chain(chain, answered, late, call)
     contexts, line = _add_memory_to_chain(recall, call, quiet)
