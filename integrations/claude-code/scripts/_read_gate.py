@@ -110,9 +110,9 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
     kind = "whole" if intent.whole else "lines"
     key = repeat_key(intent.path, stamp, kind)
     if not record.mark_target_answered(call.session_id, call.context, key):
-        log_read_event("passed", reason="handled_before", tool=call.tool, target=intent.path)
+        log_read_event("passed", call, reason="handled_before", target=intent.path)
         return None
-    log_read_event("refused", rule="repeat", tool=call.tool, target=intent.path, lines=repeated)
+    log_read_event("refused", call, rule="repeat", target=intent.path, lines=repeated)
     line = _messages.line(
         "skipped a repeated read of " + os.path.basename(intent.path),
         reason="unchanged since you read it",
@@ -171,9 +171,9 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *a
         left = _server_wait.seconds_left(call.deadline)
         if left >= _server_wait.MIN_REQUEST_SECONDS:
             _enola.request_enola_refresh(client.checkout, seconds=left)
-        log_read_event("passed", reason="stale_index", tool=call.tool, target=rule.target)
+        log_read_event("passed", call, reason="stale_index", target=rule.target)
     elif state == "age_unknown":
-        log_read_event("passed", reason="index_age_unknown", tool=call.tool, target=rule.target)
+        log_read_event("passed", call, reason="index_age_unknown", target=rule.target)
     built = build(client.ask, *args) if state == "current" else None
     if built is None:
         if state == "current" and client.all_answered:
@@ -184,7 +184,7 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *a
     if not record.mark_target_answered(call.session_id, call.context, rule.record_key):
         return None
     reason, summary = built
-    log_read_event("refused", rule=rule.log_rule, tool=call.tool, target=rule.target)
+    log_read_event("refused", call, rule=rule.log_rule, target=rule.target)
     return Denial(reason, admit_line(call, rule.line_kind, summary))
 
 
@@ -480,7 +480,10 @@ def _decide_chain(chain: ReadChain, call: ReadCall):
     Each part gets the rules it would get alone, once per target in this context. The
     parts' lines are held back (``defer_lines``), so that the call shows one message.
     """
-    quiet = call._replace(defer_lines=True)
+    # Each part logs its own events: ``chain`` ties them to one call. A chain of one part
+    # (``grep … | head``) logs as the command alone does.
+    parts = len(chain.parts) if len(chain.parts) > 1 else 0
+    quiet = call._replace(defer_lines=True, chain_parts=parts)
     answered, late, recall = [], "", []
     for position, part in enumerate(chain.parts):
         if isinstance(part.intent, TextSearch) and _searched_before(part.intent, call):

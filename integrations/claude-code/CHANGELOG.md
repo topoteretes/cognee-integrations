@@ -25,7 +25,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   searches still get memory with the `graph` lane on. When a chain is refused, the user gets one
   message with a line for each command, what it is and what happened to it: `Cognee ·
   cat queue.py · read: skipped a repeated read of queue.py (…)`, then `Cognee · grep -n
-  send notes.py · search: not run`. The turn counts it as one line.
+  send notes.py · search: not run`. The turn counts it as one line. Each part logs its
+  own `read.refused` or `read.passed`, with `chain`, the number of parts, in its detail.
 - **An edit to code other files use is stopped once (SDK-2026b).** Before an edit tool
   changes a function that another file uses, the call is refused once and Claude is
   told to hand the change to the `cognee-edit` subagent; the user sees `Cognee ·

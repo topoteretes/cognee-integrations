@@ -866,6 +866,7 @@ def test_a_search_for_a_name_the_index_knows_is_answered_once(session, indexed, 
     assert "repeat the search and it goes through" in answer
     [logged] = _gate_events(claude, temp_home, "refused")
     assert logged["rule"] == "search" and logged["target"] == "send_batch"
+    assert "chain" not in logged, "a single command is not a chain"
 
     # The same search sent again goes through, however it is spelled, with nothing added.
     recalls = _recalls(indexed)
@@ -1269,6 +1270,19 @@ def _shown_lines(suite, home) -> list[dict]:
     return [d for e, d in hook_events(suite, home) if e == "line" and d["decision"] == "shown"]
 
 
+def _pids(suite, home, name: str) -> list[int]:
+    """The pid of each ``name`` event in hook.log: the lines of one call share it."""
+    pids = []
+    for line in (state_dir(suite, home) / "hook.log").read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("event") == name:
+            pids.append(entry["pid"])
+    return pids
+
+
 def test_a_chain_with_a_repeated_read_is_refused_once(session, claude, temp_home, repo):
     session.read("queue.py")
     command = "cat queue.py && grep -n small notes.py"
@@ -1285,7 +1299,7 @@ def test_a_chain_with_a_repeated_read_is_refused_once(session, claude, temp_home
     assert "`grep -n small notes.py` did not run either" in reason
     assert "repeat the whole command and every part runs" in reason
     [logged] = _gate_events(claude, temp_home, "refused")
-    assert logged["rule"] == "repeat" and logged["tool"] == "Bash"
+    assert logged["rule"] == "repeat" and logged["tool"] == "Bash" and logged["chain"] == 2
     # The same command sent again goes through.
     assert session.bash(command) == {}
 
@@ -1304,16 +1318,24 @@ def test_a_chain_answered_in_two_parts_shows_one_message(session, indexed, claud
     assert "Cognee answered 2 of its 2 parts" in reason
     assert "For `grep -rn send_batch .`:\n## Cognee · code index: send_batch" in reason
     assert reason.endswith("Repeat the whole command and every part runs.")
-    assert [d["rule"] for d in _gate_events(claude, temp_home, "refused")] == ["repeat", "search"]
+    # One refused call logs a line per answered part: ``chain`` and the pid tie them.
+    refused = _gate_events(claude, temp_home, "refused")
+    assert [(d["rule"], d["chain"]) for d in refused] == [("repeat", 2), ("search", 2)]
+    assert len(set(_pids(claude, temp_home, "refused"))) == 1
     # The turn counts the message once, as a line of the first part's type.
     [shown] = _shown_lines(claude, temp_home)
     assert shown["line"] == message and shown["kind"] == "read_skipped"
     assert session.bash("cat queue.py && grep -rn send_batch .") == {}
 
 
-def test_a_search_piped_into_a_filter_gets_the_answer_of_the_search(session, indexed):
+def test_a_search_piped_into_a_filter_gets_the_answer_of_the_search(
+    session, indexed, claude, temp_home
+):
     piped = _search(session, "grep -rn send_batch . 2>/dev/null | head -20", indexed.url)
     assert _refused(piped) and piped["systemMessage"] == SEARCH_LINE
+    # One part: it logs as the search alone, without ``chain``.
+    [logged] = _gate_events(claude, temp_home, "refused")
+    assert logged["rule"] == "search" and "chain" not in logged
     # A subagent has its own context: the search alone gets the same answer there.
     alone = _search(session, "grep -rn send_batch .", indexed.url, agent=AGENT)
     assert _reason(piped) == _reason(alone)
@@ -1390,13 +1412,17 @@ def test_a_chain_that_runs_anything_else_goes_through(session, claude, temp_home
     assert _refused(session.bash("cat queue.py"))
 
 
-def test_a_search_in_a_chain_that_runs_gets_what_memory_holds(session, mock_server):
+def test_a_search_in_a_chain_that_runs_gets_what_memory_holds(
+    session, mock_server, claude, temp_home
+):
     mock_server.set_recall_results(HITS)
     output = _search(session, "pytest -q && grep -rn send_batch . | head -5", mock_server.url)
     assert not _refused(output)
     assert output["systemMessage"] == 'Cognee · added 2 notes from memory about "send_batch"'
     assert output["hookSpecificOutput"]["additionalContext"].startswith(HEADER)
     mock_server.assert_called("POST", "/api/v1/recall", query="send_batch")
+    [logged] = _gate_events(claude, temp_home, "passed")
+    assert logged["reason"] == "memory" and logged["chain"] == 2
     # Once per context, as for the search alone.
     calls = _recalls(mock_server)
     assert _search(session, "make && rg send_batch", mock_server.url) == {}
