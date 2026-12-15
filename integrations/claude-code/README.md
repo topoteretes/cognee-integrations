@@ -548,7 +548,7 @@ the user sees every lesson Claude gets:
 
 | Moment | What Claude gets | What the user sees |
 |---|---|---|
-| Session start (again after `/clear` or a compaction) | Up to 10 lessons of the project, the most used first, and the to-do items earlier sessions on this branch left open. When the server is not up yet, the first prompt gives them. | `Cognee · shop · 12 lessons · 1 open item`, then one line per lesson with when and from what it was learned (`learned 3 Dec from a session on main`, or `from README.md` for a lesson written from the project's Markdown), then the open items |
+| Start of a conversation | Up to 10 lessons of the project and the to-do items earlier sessions on this branch left open. A new conversation (a fresh start or `/clear`) has asked nothing yet, so its first prompt gives them, the nearest to that prompt first, with no cutoff. A resumed session and a compaction get them at session start, the most used first. When the server is not up at session start, the first prompt gives them. | `Cognee · shop · 12 lessons · 1 open item`, then one line per lesson with when and from what it was learned (`learned 3 Dec from a session on main`, or `from README.md` for a lesson written from the project's Markdown), then the open items |
 | Each prompt | The project's lessons within distance 0.5 of the prompt (`COGNEE_LESSON_CUTOFF`) that the conversation has not got yet, at most 3 | `Cognee · 2 lessons for this prompt: "…" and 1 more`; nothing when no lesson matches |
 | The first read of a file in a context | The lessons stamped on that file. When the [reads](#reads) area refuses the read as a repeat, or answers it with the file's map, the lessons come with that answer | `Cognee · 1 lesson for queue.py: "…"` |
 
@@ -572,10 +572,12 @@ the user sees every lesson Claude gets:
   `L-3f2a1c` does not count, and neither does running a command the lesson quotes. A turn that a
   task notification or a message from another session started reads only what came after the
   previous turn, so an earlier citation is not counted again. The user sees `Cognee · applied "…"` and the server adds
-  one to the lesson's use count (`POST …/lessons/use`), which is what orders the start list.
+  one to the lesson's use count (`POST …/lessons/use`), which orders the start list of a
+  resumed or compacted session.
 - **Waiting.** Inside a turn, all the requests of one hook share one limit: 2 s
   (`COGNEE_HOOK_SERVER_WAIT`), or 8 s for the first prompt when it has to give the start
-  lessons. Before a `Read`, the reads area and the lessons share that limit, and on a prompt the
+  lessons, which is the first prompt of every new conversation. Before a `Read`, the reads
+  area and the lessons share that limit, and on a prompt the
   lessons are asked before the result of the last learning run. A late answer gives nothing,
   and the prompt or the read goes through. It also pauses the requests for lessons for 60 s,
   so that a slow server does not hold up every prompt and every first read. A file whose

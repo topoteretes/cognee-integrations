@@ -3699,9 +3699,11 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
     Checks once that the server takes the event times coding mode needs, and
     says so when it does not (memory is then off). Otherwise it gives the
     project's lessons and open to-do items (``_coding_lessons.at_start``,
-    SDK-2027): the block for the model, the lines for the user. After a
-    compaction or ``/clear`` they are given again, since the conversation lost
-    them; when the server is not up yet, the first prompt gives them.
+    SDK-2027): the block for the model, the lines for the user. A new
+    conversation (a fresh start or ``/clear``) gets them at its first prompt,
+    ranked by that prompt; after a compaction they are given again here, since
+    the conversation lost them; when the server is not up yet, the first prompt
+    gives them.
     """
     import _coding_lessons
     import _coding_memory
