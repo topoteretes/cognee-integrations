@@ -699,8 +699,9 @@ def test_an_edit_is_recorded_before_the_new_index_is_asked_for(session, temp_hom
 def test_the_second_small_edit_of_a_turn_is_counted_and_not_shown(
     session, claude, run_hook, temp_home
 ):
-    # "small edit" is a routine line: a turn shows the first, and counts the others in
-    # its summary. Two edits of one file are one small edit.
+    # "small edit" is a routine line: with the budget on, a turn shows the first, and
+    # counts the others in its summary. Two edits of one file are one small edit.
+    session.env["COGNEE_TURN_LINES"] = "limit"  # by default every line shows (SDK-2136)
     session.serve("one_symbol")
     other = session.root / "app" / "other.py"
     other.write_text("def g():\n    return 2\n", encoding="utf-8")

@@ -1,8 +1,10 @@
-"""How many Cognee lines one turn shows (SDK-2022): four, plus one summary line.
+"""How many Cognee lines one turn shows: every one by default (SDK-2136), and with
+``COGNEE_TURN_LINES=limit`` four, plus one summary line (SDK-2022).
 
 A turn runs from a prompt to Claude's answer; Claude Code names it with the
 ``prompt_id`` it puts in every hook payload. Each line a hook wants to show in chat
-goes through ``admit_chat_line``, which decides by the group of the line's type (``LINE_KINDS``):
+goes through ``admit_chat_line``. With the budget on, it decides by the group of the
+line's type (``LINE_KINDS``):
 
 - ``problem``: always shown, and not counted. The review of the whole change
   (SDK-2028) puts its start and its results that need attention here: its start
@@ -28,10 +30,11 @@ earlier turn never resets the current one. Without a ``prompt_id`` (an older Cla
 Code) there is no budget, and a record that cannot be read or written never costs a
 line: both show it.
 
-``COGNEE_TURN_LINES=all`` turns the budget off, for someone who tests the plugin by
-hand (SDK-2136): every line is shown, also a type already shown in the turn, and the
-summary line has nothing left to tell. A line from a subagent still waits for the
-next Stop, where it is shown. The lines are counted and logged as without it.
+The budget is on only with ``COGNEE_TURN_LINES=limit`` (SDK-2136). Without it every
+line is shown, also a type already shown in the turn, and the summary line has
+nothing left to tell. A line from a subagent still waits for the next Stop, where it
+is shown. The lines are counted either way. With the budget on, each ``turn.line``
+event says ``budget: limit``, so hook.log tells which lines the budget decided.
 """
 
 from __future__ import annotations
@@ -49,8 +52,8 @@ from _logfiles import append_event
 MAX_COUNTED_LINES = 4
 #: How many of them routine lines may use.
 MAX_ROUTINE_LINES = 2
-#: With the value ``all``, every line is shown: the budget is off (SDK-2136).
-SHOW_EVERY_LINE_ENV = "COGNEE_TURN_LINES"
+#: Only the value ``limit`` turns the budget on; otherwise every line is shown (SDK-2136).
+TURN_LINES_ENV = "COGNEE_TURN_LINES"
 
 PROBLEM, INFO, ROUTINE = "problem", "info", "routine"
 
@@ -139,12 +142,12 @@ def _find_or_start_turn(record: dict, prompt_id: str, *, start: bool = True):
     return turn
 
 
-def _shows_every_line() -> bool:
-    """Whether ``COGNEE_TURN_LINES=all`` turns the budget off (shell or ``~/.cognee/.env``)."""
+def _budget_is_on() -> bool:
+    """Whether ``COGNEE_TURN_LINES=limit`` turns the budget on (shell or ``~/.cognee/.env``)."""
     from _env_file import load_env_file
 
     load_env_file()  # once per process: the setting may live in the env file
-    return os.environ.get(SHOW_EVERY_LINE_ENV, "").strip().lower() == "all"
+    return os.environ.get(TURN_LINES_ENV, "").strip().lower() == "limit"
 
 
 def _count_and_decide(state: dict, kind: str, count: int, quote: str) -> str:
@@ -154,8 +157,8 @@ def _count_and_decide(state: dict, kind: str, count: int, quote: str) -> str:
         return "shown"
     entry = state["types"].setdefault(kind, {"count": 0, "shown": False})
     entry["count"] += count
-    if _shows_every_line():
-        # Counted as without the setting, and never held: no summary line follows.
+    if not _budget_is_on():
+        # Counted as with the budget, and never held: no summary line follows.
         entry["shown"] = True
         return "shown"
     limit = MAX_COUNTED_LINES if group == INFO else MAX_ROUTINE_LINES
@@ -216,6 +219,7 @@ def admit_chat_line(
         line=line[:_LINE_CAP],
         prompt_id=prompt_id,
         **({"agent_id": agent_id} if agent_id else {}),
+        **({"budget": "limit"} if _budget_is_on() else {}),
     )
     return line if decision == "shown" else ""
 
@@ -271,6 +275,7 @@ def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
         return []
     released, summary = closed
     shown = []
+    budget_on = _budget_is_on()
     for kind, line, decision in released:
         _log(
             "line",
@@ -280,6 +285,7 @@ def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
             line=line,
             prompt_id=prompt_id,
             released=True,
+            **({"budget": "limit"} if budget_on else {}),
         )
         if decision == "shown":
             shown.append(line)

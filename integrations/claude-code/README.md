@@ -577,9 +577,10 @@ the user sees every lesson Claude gets:
   and the prompt or the read goes through. It also pauses the requests for lessons for 60 s,
   so that a slow server does not hold up every prompt and every first read. A file whose
   lessons came too late is asked for again on its next read after the pause.
-- **Lines.** The lines about lessons count against the four lines that a turn shows (see
-  [Logs and state](#logs-and-state)). A line about lessons given, applied or learned may use all
-  four places; `learning from this turn` is a routine line and uses only the first two.
+- **Lines.** With `COGNEE_TURN_LINES=limit`, the lines about lessons count against the four
+  lines that a turn shows (see [Logs and state](#logs-and-state)). A line about lessons
+  given, applied or learned may use all four places; `learning from this turn` is a
+  routine line and uses only the first two.
 - **Server.** The lessons request needs a cognee server with the capability `coding_lessons_v1`
   (SDK-2023). On an older one no lessons are given and session start says `Cognee · lessons are
   off`. `COGNEE_CODING_LESSONS=false` turns all of this off.
@@ -1869,19 +1870,19 @@ removed and secrets are masked. It can still quote memory, such as an earlier pr
 The line is never sent anywhere, and `hook.log` is readable only by you.
 The fields are listed in [`EVENTS.md`](EVENTS.md#hook-runs).
 
-A turn (your prompt and the work until Claude answers) shows at most four `Cognee ·`
-lines in chat, plus one summary line at the end when more happened, such as
+A turn (your prompt and the work until Claude answers) shows every `Cognee ·` line in
+chat. A line sent from inside a subagent, which chat would not show, waits for the next
+time the main conversation ends a turn: a subagent in the background runs on after its
+own turn. Every line is in `hook.log` as `turn.line`
+([`EVENTS.md`](EVENTS.md#turn-lines)).
+
+For a quieter chat, set `COGNEE_TURN_LINES=limit`. A turn then shows at most four
+`Cognee ·` lines, plus one summary line at the end when more happened, such as
 `Cognee · this turn: 3 lessons given, 2 checks approved`. A line about a problem is
 always shown and does not count. A line about something Cognee gave Claude, or a change
 it made to Claude's work, may use all four places; a routine line only the first two.
-Each kind of line shows once per turn, and a repetition is only counted. A line sent
-from inside a subagent, which chat would not show, waits for the next time the main
-conversation ends a turn: a subagent in the background runs on after its own turn. Every
-line, shown or not, is in `hook.log` as `turn.line`
-([`EVENTS.md`](EVENTS.md#turn-lines)).
-To see every line while you test the plugin by hand, set `COGNEE_TURN_LINES=all`: each
-line is shown, also a kind already shown in the turn, and no summary line follows. A line
-from a subagent still shows at the next end of a turn.
+Each kind of line shows once per turn, and a repetition is only counted. A line that is
+not shown is still in `hook.log`.
 
 Every log is capped: when one passes `COGNEE_PLUGIN_LOG_MAX_BYTES` (default 20 MiB) it
 is rotated to `<name>.1` and started fresh, so a log is never bigger than twice
@@ -2098,7 +2099,7 @@ Keys are letters, digits, and underscores. Values are taken literally — no `$V
 | improve submit timeout | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST |
 | recall minimum prompt length | `COGNEE_RECALL_MIN_PROMPT_CHARS` | `5` | Prompts shorter than this (surrounding whitespace not counted) skip the per-prompt recall. Values below `5` or non-numeric fall back to `5`. Capture is unaffected. |
 | recall answer | `COGNEE_RECALL_ANSWER` | `false` | `true` makes the per-prompt graph recall ask the server for its answer with sources (`only_context=false`, `include_references=true`) instead of the retrieved context. For a server whose retrieved context is far larger than the injection limit, so the agent would otherwise see a fragment of it. Every prompt that reaches recall then costs one server-side completion and waits for it: raise `COGNEE_RECALL_BUDGET` to cover the answer time and `COGNEE_RECALL_MIN_PROMPT_CHARS` to skip short prompts. An answer over the injection limit loses its last lines first. The guidance request, `cognee-search` and the other recalls are unchanged. |
-| lines per turn | `COGNEE_TURN_LINES` | unset | `all` shows every `Cognee ·` line in chat, for testing the plugin by hand: no limit of four lines a turn and no summary line. Any other value keeps the limit (see [Logs and state](#logs-and-state)) |
+| lines per turn | `COGNEE_TURN_LINES` | unset | Unset, every `Cognee ·` line is shown in chat. `limit` shows at most four lines a turn, plus one summary line (see [Logs and state](#logs-and-state)). Any other value shows every line. |
 
 ### Per-operation timeouts
 

@@ -586,6 +586,8 @@ written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
   conversation). A subagent in the background runs on after the turn that started it, so
   that Stop can end a later turn. A waiting line is recorded again with `released: true`,
   its final decision and the `prompt_id` of the turn that ended.
+- `budget`: `limit` when `COGNEE_TURN_LINES=limit` turned the budget on (SDK-2136), so the
+  budget decided the line. Absent by default, when every line outside a subagent is `shown`.
 - `line`: the full line; `prompt_id`: the turn; `agent_id`: the subagent, when there is one.
 
 `server.late`: a hook waited for the server longer than its limit (`_server_wait.py`:

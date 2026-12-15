@@ -13,11 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- **A setting that shows every Cognee line (SDK-2136).** `COGNEE_TURN_LINES=all` turns off
-  the limit of four lines a turn, for someone who tests the plugin by hand: every `Cognee ·`
-  line is shown, also a kind already shown in the turn, and no summary line follows. A line
-  from a subagent still waits for the next end of a turn. Unset, or any other value, keeps
-  the limit.
+- **Every Cognee line is shown, and the limit is a setting (SDK-2136).** By default a turn
+  shows every `Cognee ·` line in chat, also a kind already shown in the turn, and no
+  summary line follows. `COGNEE_TURN_LINES=limit` turns on the limit of four lines a turn
+  and the summary line (SDK-2022, below). A line from a subagent still waits for the next
+  end of a turn. In `hook.log`, a `turn.line` that the limit decided has `budget: limit`.
 - **An edit to code other files use is stopped once (SDK-2026b).** Before an edit tool
   changes a function that another file uses, the call is refused once and Claude is
   told to hand the change to the `cognee-edit` subagent; the user sees `Cognee ·
@@ -80,9 +80,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   from inside a subagent waited for the end of its turn. A subagent in the background
   runs on after that turn has ended, so its line was never shown. Such lines are now
   kept for the session and shown the next time the main conversation ends a turn,
-  within that turn's four lines. `_server_wait.read_within_limit` takes the `agent_id`
-  for the same reason, and a `TimeoutError` raised by the request itself is no longer
-  taken for a late answer.
+  within that turn's four lines when the limit is on (`COGNEE_TURN_LINES=limit`).
+  `_server_wait.read_within_limit` takes the `agent_id` for the same reason, and a
+  `TimeoutError` raised by the request itself is no longer taken for a late answer.
 - **Lessons at the moments they matter, shown to the user (SDK-2027).** In coding memory
   Claude now gets lessons at session start (up to 10 of the project, the most used first,
   with the to-do items earlier sessions on the branch left open), on each prompt (the
@@ -180,7 +180,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   that is down shows as `✕ (unreachable)` there and no longer as a chat line at
   session start; Claude is still told. The row reads `● cognee · <dataset> · …`, and
   the hooks module's notices read `Cognee · …`.
-- **At most four Cognee lines per turn, plus a summary (SDK-2022).** `_turn_lines.py`
+- **A limit of four Cognee lines per turn, plus a summary (SDK-2022).** `_turn_lines.py`
   limits the lines a turn shows in chat: problems always show and do not count;
   lines about information Cognee gave Claude may use four places, routine lines two;
   each kind shows once per turn. A new synchronous Stop hook, `turn-summary.py`, shows
@@ -189,7 +189,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `prompt_id` Claude Code gives each hook; without one every line shows as before.
   It is the base for the reads, edits and lessons hooks: today only the prompt hook's
   notices pass through it, as problems, so no session reaches the limit yet, and no
-  hook sends a line from inside a subagent yet.
+  hook sends a line from inside a subagent yet. Since SDK-2136 the limit applies only
+  with `COGNEE_TURN_LINES=limit`.
 - **One off switch per area of coding memory (SDK-2022).** `COGNEE_CODING_LESSONS`,
   `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS` and `COGNEE_CODING_REVIEW` (unset means
   on; `false` turns the area off). `COGNEE_CODING_LESSONS=false` stops the lesson block
