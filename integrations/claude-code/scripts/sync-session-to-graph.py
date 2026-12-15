@@ -31,6 +31,7 @@ from _plugin_common import (
     load_resolved,
     phase_begin,
     phase_end,
+    resolve_host_key_outside_hook,
     resolve_session_key_from_payload,
     resolved_http_endpoint_auth,
     run_session_improve_detailed,
@@ -467,6 +468,7 @@ def main():
     detached_final = _DETACHED_ARG in sys.argv
     forced_session_end = _SESSION_END_ARG in sys.argv
     payload_raw = "" if detached_final else sys.stdin.read()
+    session_key_candidate = ""
     if not detached_final and payload_raw.strip():
         try:
             payload = json.loads(payload_raw)

@@ -51,14 +51,33 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in the plugin's logs
   comes from one helper, `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so lines
   written in the same second keep their order.
-- **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
-  server took the empty string as a session, rejected it and logged a warning on every
-  prompt; the key is now left out when there is no session.
 - **Two hooks that open a new lock file at once no longer fail on Windows (SDK-2025).** On
   Windows, `_file_lock.py` writes one byte into a new lock file and then locks that byte. When
   two processes opened the new file at the same time, Windows refused the second write,
   because the first process had already locked the byte, and Python raised `PermissionError`.
   The second process now skips the write and waits for the lock.
+
+## [1.6.9]
+
+### Fixed
+- **Host notifications no longer trigger automatic recall (CLO-1866).** Prompts the host
+  sends on its own (`<task-notification>`, `<system-reminder>`, `<scheduled-task>`,
+  `<cross-session-message>`, slash-command metadata, an interrupted request, a "suggest the
+  next message" request, a Codex file list with no request) were sent to recall as the
+  question: each cost a recall and added unrelated passages to the context, and in coding
+  memory mode used up the turn. The prompt hook now strips these envelopes from the start of
+  the prompt and recalls only on what the user typed (slash-command arguments count), or
+  skips recall when nothing is left and logs `recall.lookup_machine_prompt_skipped` with the
+  tag name only. Explicit searches, session-start recall and prompt capture are unchanged.
+- **`cognee-forget.sh sync` flushes the live session (#559).** Run from the agent's
+  shell the sync gets no hook payload, so it did not know which session it belonged to:
+  it synced a new, empty session and left the live one unflushed, and a forget could not
+  find what was said in the current conversation. It now finds the launch the way a
+  dataset switch does (the host's session id where one is exported, then the process and
+  the working directory).
+- **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
+  server took the empty string as a session, rejected it and logged a warning on every
+  prompt; the key is now left out when there is no session.
 
 ## [1.6.8]
 

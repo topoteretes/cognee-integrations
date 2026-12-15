@@ -603,15 +603,48 @@ def test_sanitize_cli_prints_the_clean_text_and_fails_closed(suite, temp_home):
     assert cli("--json", "find <private>SENTINEL</private> {").stdout == "find [private] {"
 
 
-def test_shared_policy_modules_are_identical_across_hosts():
+@pytest.mark.parametrize("checkout_newline", [None, b"\n", b"\r\n"], ids=["native", "lf", "crlf"])
+def test_shared_policy_modules_are_identical_across_hosts(monkeypatch, checkout_newline):
+    from pathlib import Path
+
     from utils.suites import ALL_SUITES, CLAUDE
 
+    if checkout_newline is not None:
+        # Exercise Windows checkout bytes on every runner, including Linux/macOS.
+        read_bytes = Path.read_bytes
+        monkeypatch.setattr(
+            Path,
+            "read_bytes",
+            lambda path: read_bytes(path).replace(b"\r\n", b"\n").replace(b"\n", checkout_newline),
+        )
+
+    def policy_source(suite, name):
+        # Git may check out CRLF on Windows. Normalize only line endings before
+        # removing the exact allowed transport difference; policy stays identical.
+        source = (suite.scripts_dir / name).read_bytes().replace(b"\r\n", b"\n")
+        if name == "_remember_http.py":
+            # CLO-1938 is scoped to Claude/Codex/Cursor. Antigravity keeps its
+            # transport; capture/redaction policy must still match byte-for-byte.
+            source = source.replace(
+                b"from _api_key_guard import urlopen as guarded_urlopen\n\n", b""
+            ).replace(b"opener=guarded_urlopen", b"opener=urllib.request.urlopen")
+        return source
+
     for name in ("_capture_policy.py", "_remember_http.py"):
-        reference = (CLAUDE.scripts_dir / name).read_bytes()
+        reference = policy_source(CLAUDE, name)
         for other in ALL_SUITES:
             if other is CLAUDE:
                 continue
-            assert (other.scripts_dir / name).read_bytes() == reference, f"{other.name}/{name}"
+            assert policy_source(other, name) == reference, f"{other.name}/{name}"
+
+
+def test_rejected_key_guard_is_identical_in_scoped_hosts():
+    from utils.suites import ALL_SUITES, CLAUDE
+
+    reference = (CLAUDE.scripts_dir / "_api_key_guard.py").read_bytes()
+    for suite in ALL_SUITES:
+        if suite.name in {"claude-code", "codex", "cursor"}:
+            assert (suite.scripts_dir / "_api_key_guard.py").read_bytes() == reference
 
 
 def test_coding_memory_modules_are_identical_in_claude_code_and_codex():

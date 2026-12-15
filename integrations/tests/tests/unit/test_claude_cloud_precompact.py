@@ -23,7 +23,8 @@ def compact(suite, hook_module, monkeypatch):
         module, "resolve_runtime_mode", lambda: {"base_url": "https://cloud.example"}
     )
     monkeypatch.setattr(module, "cloud_enabled", lambda *a, **kw: True)
-    # The cloud worker refreshes the ready hint while a session is active.
+    # A server this session's record says is up. The real Cloud rule is run by
+    # test_an_old_ready_record_still_gets_the_anchor.
     monkeypatch.setattr(module, "server_usable", lambda *a, **kw: True)
     monkeypatch.setattr(
         module,
@@ -68,7 +69,7 @@ def test_a_busy_improve_request_does_not_cost_the_anchor(compact, monkeypatch, c
 def test_an_unusable_cloud_server_still_gets_the_improve_but_no_anchor(
     compact, monkeypatch, capsys
 ):
-    """Same gate as local mode: a server the worker marked down is not waited on."""
+    """A server with a recorded failure is not waited on."""
     requested = _improves(monkeypatch)
     monkeypatch.setattr(compact, "server_usable", lambda *a, **kw: False)
     monkeypatch.setattr(
@@ -79,3 +80,28 @@ def test_an_unusable_cloud_server_still_gets_the_improve_but_no_anchor(
     asyncio.run(compact._run())
     assert requested == [("ds", "claude_sid", "precompact")]
     assert capsys.readouterr().out == ""
+
+
+def test_an_old_ready_record_still_gets_the_anchor(compact, monkeypatch, capsys):
+    """The worker does not re-check a server it knows is up (CLO-1811), so during a
+    long turn the record is minutes old. The real ``server_usable`` must accept it."""
+    import json
+
+    common = sys.modules["_plugin_common"]
+    monkeypatch.setattr(sys.modules["_cloud_worker"], "enabled", lambda *a, **kw: True)
+    monkeypatch.setattr(compact, "server_usable", common.server_usable)
+    monkeypatch.setenv("COGNEE_SESSION_KEY", "host-a")
+    _improves(monkeypatch)
+    common.mark_server_ready("https://cloud.example")
+    for path in (common._SERVER_READY_MARKER, common._CONN_STATE_DIR / "host-a.json"):
+        marker = json.loads(path.read_text())
+        marker["checked_at"] -= 3600
+        marker["ready_at"] -= 3600
+        path.write_text(json.dumps(marker))
+    assert common.server_ready_hint("https://cloud.example") is False
+    asyncio.run(compact._run())
+    assert "orion-7" in capsys.readouterr().out
+
+    common.write_connection_state("unreachable", "https://cloud.example")
+    asyncio.run(compact._run())
+    assert "orion-7" not in capsys.readouterr().out
