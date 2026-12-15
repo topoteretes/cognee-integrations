@@ -195,6 +195,29 @@ def forced_backend() -> str:
     return forced_backend_with_source()[0]
 
 
+_ON_VALUES = ("1", "true", "yes", "on")
+_OFF_VALUES = ("0", "false", "no", "off")
+
+
+def coding_memory_on() -> bool:
+    """Whether coding memory runs (``COGNEE_CODING_MEMORY``), from the environment alone.
+
+    ``true`` turns it on and ``false`` off, in either mode. Unset (or any other
+    value) means on in local mode and off in cloud mode: local is no backend
+    switch forcing cloud and no ``COGNEE_BASE_URL``, as ``config.is_cloud_mode``
+    decides it. Call ``load_env_file`` first, so the env file counts.
+    """
+    value = os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower()
+    if value in _ON_VALUES:
+        return True
+    if value in _OFF_VALUES:
+        return False
+    backend = forced_backend()
+    if backend:
+        return backend == "local"
+    return not os.environ.get("COGNEE_BASE_URL", "").strip()
+
+
 def _apply_backend_switch() -> None:
     """Make a forced-local terminal actually local, everywhere.
 

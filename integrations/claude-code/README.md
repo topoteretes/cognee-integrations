@@ -498,11 +498,13 @@ session cache is written, never searched. The session id is bound to the active 
 wrapper drops it for any other dataset; the active dataset named by hand keeps it. Datasets are
 addressed by UUID because a name only resolves among the datasets your identity owns.
 
-## Coding memory (opt-in)
+## Coding memory
 
-`COGNEE_CODING_MEMORY=true` (in the environment or `~/.cognee/.env`) switches the plugin to a
-mode built for the server's coding distillation (`DISTILLATION_MODE=coding`, cognee PR #6568).
-With the setting unset, nothing below applies.
+Coding memory is a mode built for the server's coding distillation (`DISTILLATION_MODE=coding`,
+cognee PR #6568). It is on by default in local mode (no `COGNEE_BASE_URL`, or
+`COGNEE_BACKEND=local`) and off in cloud mode. `COGNEE_CODING_MEMORY=false` (in the environment
+or `~/.cognee/.env`) turns it off, and `COGNEE_CODING_MEMORY=true` turns it on in cloud mode too.
+With coding memory off, nothing below applies.
 
 **Only lessons are added while the agent works.** No trace per tool call, no recall per
 prompt, no file context on `Read`, no pre-compact anchor, no session-start steer or recap, no
@@ -724,14 +726,14 @@ verdicts (trivial, non-trivial or unknown), so it also needs the edits area
 | Hook | Behavior |
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
-| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) for the prompt instead of the lookup; `review-hook.py` closes a review whose turn was interrupted and hands Claude a problem a reviewer proved after its turn had ended |
-| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext`. In [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) stamped on the file instead, also with a refusal or a map |
+| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory), the [lessons](#lessons-at-the-moments-they-matter) for the prompt instead of the lookup; `review-hook.py` closes a review whose turn was interrupted and hands Claude a problem a reviewer proved after its turn had ended |
+| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext`. In [coding memory](#coding-memory), the [lessons](#lessons-at-the-moments-they-matter) stamped on the file instead, also with a refusal or a map |
 | `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and, with the `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES`, adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
-| `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory-opt-in), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
+| `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
 | `SubagentStart`, `SubagentStop` (reviewers) | `review-hook.py` records which reviewer is working and the conclusion list it returned |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `PreToolUse` and `PostToolUse` (`Edit`, `Write`, `NotebookEdit`, `MultiEdit`) | [edits](#edits-of-a-turn): `edit-track.py` keeps the file before an edit and records the change with its verdict after it (Claude Code waits for both). For Bash the same is done inside `read-gate.py` and `context-record.py`, so that a command starts no third hook |
-| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once for the review of the whole change |
+| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once for the review of the whole change |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
 
@@ -845,7 +847,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 |---|---|---|
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
-| `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
+| `COGNEE_CODING_MEMORY` | unset (on in local mode, off in cloud mode) | `false` turns [coding memory](#coding-memory) off and `true` on, in either mode. Coding memory is capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
 | `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two are the switches for the edits and review features as they arrive. `READS=false` turns off the [reads](#reads) area, which is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
 | `COGNEE_LESSON_CUTOFF` | `0.5` | Largest distance from the prompt of a project lesson given on a prompt; a value outside `0` (excluded) to `2` falls back to the default |
 | `COGNEE_LESSON_CROSS_CUTOFF` | `0.8` | The same for lessons of other projects, while the project has none; same range |
@@ -1243,7 +1245,7 @@ memory. Each refusal is logged as `read.refused`, and each search that was looke
 
 ### Edits of a turn
 
-With [coding memory](#coding-memory-opt-in) on, in a folder the local server has
+With [coding memory](#coding-memory) on, in a folder the local server has
 indexed (a whole checkout, or one subfolder of it), the plugin records every change
 Claude makes there in a turn and says whether it is trivial. An edit to code that
 other files use is [stopped once](#an-edit-to-shared-code-is-stopped-once). The record

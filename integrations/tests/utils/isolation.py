@@ -119,6 +119,10 @@ ISOLATED_MODULES = (
 #:     the observer tests opt back in.
 #:   - TELEMETRY_DISABLED=1: no test may post to the telemetry proxy or start
 #:     the detached flush; the telemetry tests opt back in with the post faked.
+#:   - COGNEE_CODING_MEMORY=false keeps the classic capture and recall that most
+#:     tests are about: unset, coding memory is on in local mode, which is the
+#:     mode of every test without a COGNEE_BASE_URL. The coding-memory tests set
+#:     it to true, and the tests of the default remove it.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -127,6 +131,7 @@ DETERMINISTIC_ENV = {
     "PYTHONIOENCODING": "utf-8",
     "COGNEE_LLM_OBSERVER": "false",
     "TELEMETRY_DISABLED": "1",
+    "COGNEE_CODING_MEMORY": "false",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's

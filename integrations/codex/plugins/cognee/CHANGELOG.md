@@ -35,6 +35,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and its warm-up while the rest of coding memory keeps running.
 
 ### Changed
+- **Coding memory is on by default in local mode.** With `COGNEE_CODING_MEMORY` unset, a
+  local-mode session (no `COGNEE_BASE_URL`, or `COGNEE_BACKEND=local`) now runs coding memory,
+  and a cloud-mode session does not, as before. `COGNEE_CODING_MEMORY=false` keeps the old
+  behaviour in local mode, and `true` still turns it on in cloud mode. A local server that is
+  already running keeps the mode it started with, and session start says how to restart it.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

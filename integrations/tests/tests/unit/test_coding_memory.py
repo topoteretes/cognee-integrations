@@ -91,14 +91,40 @@ def _transcript(cm, tmp_path: Path, calls=None) -> Path:
 # -- Setting --------------------------------------------------------------------------
 
 
-def test_setting_unset_keeps_every_hook_as_before(
+@pytest.mark.parametrize(
+    "env, on",
+    [
+        ({}, True),  # local mode: on by default
+        ({"COGNEE_BACKEND": "local", "COGNEE_BASE_URL": "https://example.invalid"}, True),
+        ({"COGNEE_BASE_URL": "https://example.invalid"}, False),  # cloud mode: off by default
+        ({"COGNEE_BACKEND": "cloud"}, False),
+        ({"COGNEE_CODING_MEMORY": "false"}, False),
+        ({"COGNEE_CODING_MEMORY": "true", "COGNEE_BASE_URL": "https://example.invalid"}, True),
+        ({"COGNEE_CODING_MEMORY": "maybe"}, True),  # an unknown value is as unset
+    ],
+)
+def test_coding_memory_is_on_by_default_in_local_mode_only(
+    suite, isolated_modules, monkeypatch, env, on
+):
+    require_coding(suite)
+    config = isolated_modules(suite, "config")  # loading clears the COGNEE_ variables
+    light = isolated_modules(suite, "_edit_area") if suite.name == "claude-code" else None
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)  # the harness pins it off
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert config.coding_memory_enabled() is on
+    if light is not None:
+        assert light.is_coding_memory_on() is on
+
+
+def test_coding_memory_off_keeps_every_hook_as_before(
     suite, hook_module, isolated_modules, monkeypatch
 ):
     require_coding(suite)
-    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
     config = isolated_modules(suite, "config")
+    send_unit = hook_module(suite, "send-unit.py")  # loading clears the COGNEE_ variables
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "false")
     assert config.coding_memory_enabled() is False
-    send_unit = hook_module(suite, "send-unit.py")
     # Codex hands the payload to a detached child (_handoff -> _spawn), Claude
     # captures inline: every way out must stay unused while the setting is off.
     for name in ("_capture", "_handoff", "_spawn", "_run_detached"):
