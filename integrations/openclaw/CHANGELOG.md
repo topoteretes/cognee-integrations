@@ -30,6 +30,17 @@ date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
   cognee newer than `COGNEE_VERSION`, the boot script keeps it instead of reinstalling
   the older pin.
 
+### Fixed
+- **A memory file sync that times out is no longer sent again.** When Cognee did not
+  answer `/remember`, `/add` or `/update` within `ingestionTimeoutMs`, the plugin sent
+  the same upload up to two more times while the server was still working on the first
+  one. A slow server so ran up to three ingestions of the same files side by side, and
+  the sync failed only after three times the timeout (15 minutes by default) with
+  `This operation was aborted` for every file. The upload is now sent once, and the
+  failure says that Cognee did not answer within `ingestionTimeoutMs`, and to check the
+  server's log and its LLM and embedding settings or raise the timeout. Files that
+  failed are picked up by the next sync.
+
 ## [2026.11.3]
 
 ### Added

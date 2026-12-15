@@ -671,7 +671,7 @@ The file sync collects `MEMORY.md` and every `.md` under `memory/`, except OpenC
 
 Recall runs on the prompt hot path, so it is bounded: each recall call gets a timeout, the whole recall step gets a wall-clock budget (20 s, as in the Claude Code and Codex plugins), and repeated failures open a circuit breaker that skips recall until the server recovers. After three prompts in a row whose recall only timed out, each prompt first spends a 3 s `/health` probe and skips recall while the server does not answer, instead of waiting out the whole budget; any answered recall ends that state. Memories missed under the budget are dropped for that turn only — writes (traces, QA, file sync, improve) are never budgeted. The breaker state is shared with the claude-code and codex integrations via `~/.cognee-plugin/recall-breaker.json`, so all plugins using one Cognee server back off together.
 
-Long-running ingestion uses its own undici dispatcher rather than Node's bundled global `fetch`, so `ingestionTimeoutMs` values above five minutes are not cut off by undici's default 300-second response-header timeout. The configured AbortController timeout still applies.
+Long-running ingestion uses its own undici dispatcher rather than Node's bundled global `fetch`, so `ingestionTimeoutMs` values above five minutes are not cut off by undici's default 300-second response-header timeout. The configured AbortController timeout still applies. An ingestion request that times out is not sent again, because the server may still be processing it: the sync reports that Cognee did not answer within `ingestionTimeoutMs`, and the files are picked up by the next sync.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
