@@ -13,6 +13,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **The reads rules apply to chains of reads (SDK-2134).** A Bash command whose parts,
+  joined by `&&`, `||` or `;`, are all reads or searches gets the rules part by part:
+  a repeated read, a search of the checkout for a name the code index knows, the first
+  full read of a large file. When a part is refused or answered, the command is refused
+  once, with each part's answer and the parts that did not run; repeating it runs it
+  all. A part can end in `2>/dev/null` and pipe into `grep`, `sort`, `uniq`, `head`,
+  `tail`, `wc` or `cut`. A search piped into `head`, `tail` or `grep` gets the search's
+  answer; piped into a count or fields (`rg send_batch | wc -l`), it runs with nothing
+  added, as `grep -c` does alone. A chain that runs anything else goes through, and its
+  searches still get memory with the `graph` lane on. When a chain is refused, the user gets one
+  message with a line for each command, what it is and what happened to it: `Cognee ·
+  cat queue.py · read: skipped a repeated read of queue.py (…)`, then `Cognee · grep -n
+  send notes.py · search: not run`. The turn counts it as one line. Each part logs its
+  own `read.refused` or `read.passed`, with `chain`, the number of parts, in its detail.
 - **An edit to code other files use is stopped once (SDK-2026b).** Before an edit tool
   changes a function that another file uses, the call is refused once and Claude is
   told to hand the change to the `cognee-edit` subagent; the user sees `Cognee ·

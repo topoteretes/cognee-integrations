@@ -16,6 +16,17 @@ about the call, or None when the call goes through untouched:
   the call goes through, and Claude also gets what memory holds about that text or
   file, with one line for the user.
 
+A Bash chain (``_read_intent.classify_read_chain``, SDK-2134) gets these rules part by
+part when every part is a read: one ``Denial`` gives the answer for each part refused
+or answered and names the parts that did not run. The user gets one message with a
+line for each command: what it is, and what happened to it. A read
+piped into filters (``cat f | wc -l``) shows less than it reads, so it is neither
+refused nor answered with a map or the overview. A search piped into filters that keep
+whole lines (``| head -20``) gets the search's answer; one piped into a count or fields
+(``| wc -l``, ``| cut -d: -f1``) runs with nothing added, as ``grep -c`` does alone. A
+chain that runs anything else goes through; its searches, ``git log`` and ``git blame``
+can still get memory.
+
 All server requests for one call share the wait from ``_server_wait.wait_seconds()``.
 A late answer adds no context. The gate answers each target once per context
 (``_context_record.mark_target_answered``). Failures let the call through and are
@@ -44,7 +55,16 @@ from _read_decision import (
     repeat_key,
     search_key,
 )
-from _read_intent import FileRead, FullListing, GitHistory, TextSearch, classify_read_intent
+from _read_intent import (
+    ChainPart,
+    FileRead,
+    FullListing,
+    GitHistory,
+    ReadChain,
+    TextSearch,
+    classify_read_chain,
+    classify_read_intent,
+)
 
 #: A repeated read of a whole file is refused from this size on.
 MIN_REPEAT_BYTES = 4 * 1024
@@ -90,9 +110,9 @@ def _refuse_repeated_read(intent: FileRead, call: ReadCall):
     kind = "whole" if intent.whole else "lines"
     key = repeat_key(intent.path, stamp, kind)
     if not record.mark_target_answered(call.session_id, call.context, key):
-        log_read_event("passed", reason="handled_before", tool=call.tool, target=intent.path)
+        log_read_event("passed", call, reason="handled_before", target=intent.path)
         return None
-    log_read_event("refused", rule="repeat", tool=call.tool, target=intent.path, lines=repeated)
+    log_read_event("refused", call, rule="repeat", target=intent.path, lines=repeated)
     line = _messages.line(
         "skipped a repeated read of " + os.path.basename(intent.path),
         reason="unchanged since you read it",
@@ -151,9 +171,9 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *a
         left = _server_wait.seconds_left(call.deadline)
         if left >= _server_wait.MIN_REQUEST_SECONDS:
             _enola.request_enola_refresh(client.checkout, seconds=left)
-        log_read_event("passed", reason="stale_index", tool=call.tool, target=rule.target)
+        log_read_event("passed", call, reason="stale_index", target=rule.target)
     elif state == "age_unknown":
-        log_read_event("passed", reason="index_age_unknown", tool=call.tool, target=rule.target)
+        log_read_event("passed", call, reason="index_age_unknown", target=rule.target)
     built = build(client.ask, *args) if state == "current" else None
     if built is None:
         if state == "current" and client.all_answered:
@@ -164,7 +184,7 @@ def _answer_from_index(call: ReadCall, checkout: str, rule: IndexRule, build, *a
     if not record.mark_target_answered(call.session_id, call.context, rule.record_key):
         return None
     reason, summary = built
-    log_read_event("refused", rule=rule.log_rule, tool=call.tool, target=rule.target)
+    log_read_event("refused", call, rule=rule.log_rule, target=rule.target)
     return Denial(reason, admit_line(call, rule.line_kind, summary))
 
 
@@ -278,21 +298,212 @@ def _answer_listing_from_index(intent: FullListing, call: ReadCall):
 # ---------------------------------------------------------------------------
 
 
+def _searched_before(intent: TextSearch, call: ReadCall) -> bool:
+    """True when this context asked the code index about the name already."""
+    import _context_record as record
+
+    if not intent.literal_name or not intent.whole_tree:
+        return False
+    return record.was_target_answered(
+        call.session_id, call.context, search_key(intent.literal_name)
+    )
+
+
+def _answer_search(intent: TextSearch, call: ReadCall):
+    """The code index's answer to a search of the whole checkout for a name; else None."""
+    if not intent.literal_name or not intent.whole_tree:
+        return None
+    return _answer_search_from_index(intent, call)
+
+
 def _decide_search(intent: TextSearch, call: ReadCall):
     """The code index's answer for a name it knows; for every other search, memory."""
-    import _context_record as record
     import _read_memory
 
-    if intent.literal_name and intent.whole_tree:
-        if record.was_target_answered(
-            call.session_id, call.context, search_key(intent.literal_name)
-        ):
-            return None  # the index was asked about this name before: the search goes through
-        answered = _answer_search_from_index(intent, call)
-        if answered is not None:
-            return answered
+    if _searched_before(intent, call):
+        return None  # the index was asked about this name before: the search goes through
+    answered = _answer_search(intent, call)
+    if answered is not None:
+        return answered
     # The index has nothing in place of this search: it runs, with what memory holds.
     return _read_memory.build_memory_addition(intent, call)
+
+
+def _decide_intent(intent, call: ReadCall):
+    """What happens to a call that is one read."""
+    if isinstance(intent, FileRead):
+        return _refuse_repeated_read(intent, call) or _answer_large_read_from_index(intent, call)
+    if isinstance(intent, TextSearch):
+        return _decide_search(intent, call)
+    if isinstance(intent, FullListing):
+        return _answer_listing_from_index(intent, call)
+    if isinstance(intent, GitHistory):
+        import _read_memory
+
+        return _read_memory.build_memory_addition(intent, call)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# A chain of commands (SDK-2134)
+# ---------------------------------------------------------------------------
+
+
+#: What each kind of read is called in the user's lines about a refused chain.
+_PART_KINDS = (
+    (FileRead, "read"),
+    (TextSearch, "search"),
+    (FullListing, "listing"),
+    (GitHistory, "history"),
+)
+#: The longest command kept in such a line, in characters.
+_COMMAND_WIDTH = 60
+
+
+def _joined(*lines: str) -> str:
+    return "\n".join(line for line in lines if line)
+
+
+def _describe_chain_for_user(chain: ReadChain, answered: list) -> str:
+    """One line per command of a refused chain: the command, its kind, and what happened.
+
+    ``Cognee · cat queue.py · read: skipped a repeated read of queue.py (…)`` for a
+    part refused or answered, ``Cognee · grep -n x notes.py · search: not run`` for
+    the others.
+    """
+    import _messages
+
+    outcomes = {position: denial.line for position, denial, _ in answered}
+    prefix = _messages.PREFIX + _messages.SEPARATOR
+    lines = []
+    for position, part in enumerate(chain.parts):
+        outcome = outcomes.get(position)
+        if outcome is None:
+            outcome = "not run"
+        elif outcome.startswith(prefix):
+            outcome = outcome[len(prefix) :]
+        outcome = outcome or "answered"
+        kind = next((name for cls, name in _PART_KINDS if isinstance(part.intent, cls)), "other")
+        command = part.text
+        if len(command) > _COMMAND_WIDTH:
+            command = command[: _COMMAND_WIDTH - 1].rstrip() + "…"
+        lines.append(_messages.line(command, "{}: {}".format(kind, outcome)))
+    return "\n".join(lines)
+
+
+def _answer_chain_part(part: ChainPart, call: ReadCall):
+    """``(decision, its line type)`` for one part of a read-only chain.
+
+    The decision is what the part alone would get, without memory: a refusal, the
+    code index's answer, a late line, or None.
+    """
+    intent = part.intent
+    if part.changes_lines:
+        # ``rg send_batch | wc -l`` asks for a count, as ``grep -c`` does alone: it runs.
+        return None, ""
+    if isinstance(intent, TextSearch):
+        return _answer_search(intent, call), "search_answered"
+    if part.filtered:
+        # ``cat f | wc -l`` shows less than it reads: what the context holds, or the
+        # file's map, does not replace what the filter prints.
+        return None, ""
+    if isinstance(intent, FileRead):
+        refused = _refuse_repeated_read(intent, call)
+        if refused is not None:
+            return refused, "read_skipped"
+        return _answer_large_read_from_index(intent, call), "map_sent"
+    if isinstance(intent, FullListing):
+        return _answer_listing_from_index(intent, call), "map_sent"
+    return None, ""
+
+
+def _refuse_chain(chain: ReadChain, answered: list, late: str, call: ReadCall) -> Denial:
+    """One refusal for the chain: the answer for each part in ``answered``, and the rest.
+
+    ``answered`` holds ``(position, Denial, line type)`` for each part refused or answered.
+    The user gets one line per command (``_describe_chain_for_user``) in one message,
+    which the turn counts as one line of the first answered part's type. A chain of one
+    part (``grep … | head``) shows that part's own line, as the command alone would.
+    """
+    _, first, kind = answered[0]
+    if len(chain.parts) == 1:
+        shown = admit_line(call, kind, first.line) if first.line else ""
+        return Denial(first.reason, _joined(late, shown))
+    line = _joined(late, admit_line(call, kind, _describe_chain_for_user(chain, answered)))
+    sections = [
+        "This command did not run: Cognee answered {} of its {} parts in its place.".format(
+            len(answered), len(chain.parts)
+        )
+    ]
+    for position, denial, _ in answered:
+        sections.append("For `{}`:\n{}".format(chain.parts[position].text, denial.reason))
+    done = {position for position, _, _ in answered}
+    not_run = ["`{}`".format(part.text) for i, part in enumerate(chain.parts) if i not in done]
+    if len(not_run) == 1:
+        sections.append(
+            "{} did not run either. Run it on its own, or repeat the whole command and "
+            "every part runs.".format(not_run[0])
+        )
+    elif not_run:
+        sections.append(
+            "These parts did not run either: {}. Run them on their own, or repeat the whole "
+            "command and every part runs.".format(", ".join(not_run))
+        )
+    else:
+        sections.append("Repeat the whole command and every part runs.")
+    return Denial("\n\n".join(sections), line)
+
+
+def _add_memory_to_chain(parts: list, call: ReadCall, quiet: ReadCall):
+    """What memory holds about the searches and file histories of a chain that runs."""
+    import _read_memory
+
+    contexts, late, line = [], "", ""
+    for part in parts:
+        added = _read_memory.build_memory_addition(part.intent, quiet)
+        if added is None:
+            continue
+        if added.context:
+            contexts.append(added.context)
+            line = line or added.line
+        else:
+            late = late or added.line  # a late recall: the line _server_wait gave
+    if line:
+        line = admit_line(call, "memory_added", line)
+    return contexts, _joined(late, line)
+
+
+def _decide_chain(chain: ReadChain, call: ReadCall):
+    """A read-only chain is refused once when a part of it would be; a chain that runs
+    gets what memory holds about its searches, ``git log`` and ``git blame``.
+
+    Each part gets the rules it would get alone, once per target in this context. The
+    parts' lines are held back (``defer_lines``), so that the call shows one message.
+    """
+    # Each part logs its own events: ``chain`` ties them to one call. A chain of one part
+    # (``grep … | head``) logs as the command alone does.
+    parts = len(chain.parts) if len(chain.parts) > 1 else 0
+    quiet = call._replace(defer_lines=True, chain_parts=parts)
+    answered, late, recall = [], "", []
+    for position, part in enumerate(chain.parts):
+        if isinstance(part.intent, TextSearch) and _searched_before(part.intent, call):
+            continue  # the index was asked about this name before: the search runs as it is
+        decision, kind = None, ""
+        if chain.read_only and part.intent is not None:
+            decision, kind = _answer_chain_part(part, quiet)
+        if isinstance(decision, Denial):
+            answered.append((position, decision, kind))
+        elif decision is not None:
+            late = late or decision.line  # the index was late: the part runs as it is
+        elif isinstance(part.intent, (TextSearch, GitHistory)) and not part.changes_lines:
+            recall.append(part)  # a count or fields (``| wc -l``) gets nothing, as ``grep -c``
+    if answered:
+        return _refuse_chain(chain, answered, late, call)
+    contexts, line = _add_memory_to_chain(recall, call, quiet)
+    line = _joined(late, line)
+    if not contexts and not line:
+        return None
+    return ContextAddition("\n\n".join(contexts), line)
 
 
 def _build_read_call(payload: dict, deadline: float | None = None):
@@ -322,31 +533,20 @@ def choose_read_response(payload: dict, deadline: float | None = None):
     ``deadline`` ends the hook's limit for the server (``_build_read_call``).
     """
     try:
-        intent = classify_read_intent(
-            str(payload.get("tool_name") or ""),
-            payload.get("tool_input"),
-            str(payload.get("cwd") or ""),
-        )
-        if intent is None or not payload.get("session_id"):
+        tool, tool_input = str(payload.get("tool_name") or ""), payload.get("tool_input")
+        cwd = str(payload.get("cwd") or "")
+        intent = classify_read_intent(tool, tool_input, cwd)
+        chain = classify_read_chain(tool, tool_input, cwd) if intent is None else None
+        if (intent is None and chain is None) or not payload.get("session_id"):
             return None
         from config import coding_area_enabled
 
         if not coding_area_enabled("reads"):
             return None
         call = _build_read_call(payload, deadline)
-        if isinstance(intent, FileRead):
-            return _refuse_repeated_read(intent, call) or _answer_large_read_from_index(
-                intent, call
-            )
-        if isinstance(intent, TextSearch):
-            return _decide_search(intent, call)
-        if isinstance(intent, FullListing):
-            return _answer_listing_from_index(intent, call)
-        if isinstance(intent, GitHistory):
-            import _read_memory
-
-            return _read_memory.build_memory_addition(intent, call)
-        return None
+        if chain is not None:
+            return _decide_chain(chain, call)
+        return _decide_intent(intent, call)
     except Exception as exc:
         log_read_event("failed", error=str(exc)[:200])
         return None

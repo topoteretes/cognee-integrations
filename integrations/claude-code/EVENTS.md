@@ -614,7 +614,8 @@ Written by `_read_gate.py` and `_read_memory.py` through `log_read_event` in
 `Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is logged for a call that is not
 a read.
 
-`read.refused`: a read was refused once. Its `detail`: `tool`, `target` and `rule`:
+`read.refused`: a read was refused once. Its `detail`: `tool`, `target`, `rule`, and
+`chain` in a command of several parts (see below):
 
 - `repeat`: unchanged content the context already read. `target` is the file's path, and
   `lines` says which lines (`the whole file`, or `lines 10 to 20`);
@@ -625,7 +626,8 @@ a read.
 - `map`: a first full read of a large file, answered with the file's map. `target` is
   the file's path.
 
-`read.passed`: a read that a rule matched went through. Its `detail`: `tool` and `reason`:
+`read.passed`: a read that a rule matched went through. Its `detail`: `tool`, `reason`,
+and `chain` in a command of several parts:
 
 - `handled_before`: it was refused once already for this content (with `target`);
 - `memory`: a search, `git log` or `git blame` was looked up in memory, with
@@ -647,6 +649,12 @@ a read.
 
 `rule` in `read.refused` identifies the rule that refused the call.
 `reason` in `read.passed` explains why the call went through or what the hook added.
+
+In a Bash command of several parts joined by `&&`, `||` or `;` (SDK-2134), each part
+logs its own `read.refused` or `read.passed`, with `chain`, the number of parts, in its
+`detail`. A refused command logs one `read.refused` for each part it answered, though
+the call was denied once. The lines of one call share the hook's `pid`: count denied
+calls by `pid`, not by `read.refused` lines.
 
 `read.failed`: the decision failed and the read went through, with `error`.
 

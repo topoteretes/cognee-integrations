@@ -36,11 +36,22 @@ class ReadCall(NamedTuple):
     tool: str
     cwd: str
     deadline: float
+    # The caller shows one line for several decisions (a chain of reads, SDK-2134):
+    # ``admit_line`` hands the line back uncounted, for the caller to admit.
+    defer_lines: bool = False
+    # The number of parts of the Bash chain this decision is for, 0 outside a chain of
+    # several parts: each part logs its own events, and ``chain`` says they are one call.
+    chain_parts: int = 0
 
 
-def log_read_event(event: str, **detail) -> None:
+def log_read_event(event: str, call: ReadCall | None = None, **detail) -> None:
+    """Log ``event`` with ``detail``; with ``call``, also its ``tool`` and ``chain``."""
     from _logfiles import append_event
 
+    if call is not None:
+        detail = {"tool": call.tool, **detail}
+        if call.chain_parts:
+            detail["chain"] = call.chain_parts
     append_event(_HOOK_LOG, "_read_gate", event, **detail)
 
 
@@ -67,7 +78,9 @@ def memory_key(query: str) -> str:
 
 
 def admit_line(call: ReadCall, kind: str, line: str) -> str:
-    """Return the line if the turn admits it now."""
+    """Return the line if the turn admits it now; uncounted when ``call.defer_lines``."""
+    if call.defer_lines:
+        return line
     import _turn_lines
 
     return _turn_lines.admit_chat_line(
