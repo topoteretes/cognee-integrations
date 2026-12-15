@@ -225,6 +225,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
+  migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
+  tokens, and who revoked an integration credential). No endpoint the plugin calls was
+  removed and no request field it sends was dropped or newly required; the
+  `postgres-binary`, `neo4j`, `fastembed` and `ollama` extras the plugin probes for are
+  unchanged. The Codex, Cursor and Antigravity plugins move to 1.6.13 at the same time. **Update every Cognee
+  plugin on the machine together.** A Cognee plugin still on an older release (OpenClaw
+  moves to 1.6.13 in its own change) can put 1.6.6 back into the shared venv when it
+  starts the server. 1.6.6 cannot start on a database that 1.6.13 has migrated (Alembic
+  reports `Can't locate revision`), so that plugin's local memory stays off until it is
+  updated too.
+- **The shared venv is never downgraded.** When `~/.cognee-plugin/venv` already holds a
+  cognee newer than this plugin's pin, the install step keeps it instead of going back to
+  the pin, and adds any drivers the configured providers need at that newer version. The
+  events are `cognee.install_skipped_newer` and `cognee.extras_missing_at_newer`.
 - **No credit line under the answer (SDK-2027).** The recall hook no longer asks Claude to end
   its answer with `> Cognee · …` (earlier `> Cognee memory: …`), and the Stop hook no longer
   checks for it (the `memory_credit` event is gone). Recalled items keep the mark of the

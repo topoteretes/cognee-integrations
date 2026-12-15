@@ -23,8 +23,40 @@ describe("ensure_and_boot.py", () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { ENSURE_SCRIPT_CONTENT: script } = require("../../src/server") as { ENSURE_SCRIPT_CONTENT: string };
 
-  it("pins cognee 1.6.6", () => {
-    expect(script).toContain("COGNEE_VERSION = '1.6.6'");
+  it("pins cognee 1.6.13", () => {
+    expect(script).toContain("COGNEE_VERSION = '1.6.13'");
+  });
+
+  itPy("never downgrades a shared venv that already holds a newer cognee", () => {
+    // Another Cognee plugin may have installed a newer cognee whose server already
+    // migrated the database; reinstalling the older pin would leave it unable to start.
+    const dir = mkdtempSync(join(tmpdir(), "ensure-newer-"));
+    try {
+      const scriptPath = join(dir, "ensure.py");
+      writeFileSync(scriptPath, script.replace(/\nif needs_install\(\):\n    install_cognee\(\)\nboot_server\(\)\s*$/, "\n"));
+      const venvPython = join(dir, "python");
+      writeFileSync(venvPython, "");
+      const probe = [
+        "import json, sys",
+        "script, venv_python = sys.argv[1], sys.argv[2]",
+        "sys.argv = ['ensure.py', '9999', '--daemon']  # run in place, never self-daemonize",
+        "ns = {'__file__': script, '__name__': 'ensure'}",
+        "exec(open(script).read(), ns)",
+        "ns['VENV_PYTHON'] = venv_python",
+        "ns['READY_MARKER'] = venv_python + '.missing'",
+        "out = {}",
+        "for v in ['1.99.0', ns['COGNEE_VERSION'], ns['COGNEE_VERSION'] + '.dev1', '1.6.6', '']:",
+        "    ns['venv_cognee_version'] = lambda v=v: v",
+        "    out[v] = ns['needs_install']()",
+        "print(json.dumps(out))",
+      ].join("\n");
+      const result = JSON.parse(
+        execFileSync(PYTHON!, ["-I", "-c", probe, scriptPath, venvPython], { encoding: "utf-8", env: { ...process.env, HOME: dir } }),
+      );
+      expect(result).toEqual({ "1.99.0": false, "1.6.13": true, "1.6.13.dev1": true, "1.6.6": true, "": true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("never lets uv download an interpreter, and asks for cognee's Python range instead of one minor", () => {
@@ -124,7 +156,7 @@ describe("ensure_and_boot.py", () => {
       expect(out.has_pip).toBe(true); // ensurepip ran on the uv-built venv
       expect(out.error).not.toMatch(/No module named pip/);
       expect(out.error).toMatch(/^uv failed first: .*Failed to fetch/);
-      expect(out.error).toMatch(/installing cognee with pip failed \(exit 1\): .*cognee==1\.6\.6/);
+      expect(out.error).toMatch(/installing cognee with pip failed \(exit 1\): .*cognee==1\.6\.13/);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
