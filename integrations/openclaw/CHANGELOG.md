@@ -11,6 +11,19 @@ reports an update only when the published npm version changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/). Versions are
 date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
 
+## [Unreleased]
+
+### Changed
+- **Bundled cognee is 1.6.13** (was 1.6.6; `COGNEE_VERSION` in `src/server.ts`), and
+  `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.13`. The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
+  migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
+  tokens, and who revoked an integration credential). No endpoint the plugin calls was
+  removed and no request field it sends was dropped or newly required. The Claude Code,
+  Codex, Cursor and Antigravity plugins, which share the venv, move to 1.6.13 in their
+  own change: until both are released, a boot by one of them reinstalls the venv at its
+  own version.
+
 ## [2026.11.3]
 
 ### Added
