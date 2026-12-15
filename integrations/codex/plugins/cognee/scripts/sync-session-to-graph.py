@@ -469,7 +469,7 @@ def main():
         hook_log("sync_session_key", {"source": session_key_source, "value": session_key_candidate})
     # Imported here: main() imports get_session_key locally further down,
     # which makes the name local to the whole function.
-    from _plugin_common import get_session_key, resolve_host_key_outside_hook
+    from _plugin_common import get_session_key
 
     if not detached_final and not payload_raw.strip() and not get_session_key():
         # Run by hand (the sync skill): no hook payload names the session, so
