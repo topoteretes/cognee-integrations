@@ -9,6 +9,7 @@ import stat
 import tempfile
 from pathlib import Path
 
+import _messages
 from _file_lock import file_lock
 from _injection_ledger import atomic_json
 
@@ -83,7 +84,7 @@ def restore() -> bool:
 def configure() -> str:
     """Return a notice once; leave invalid settings and explicit user choices alone."""
     if os.environ.get("COGNEE_DISABLE_AUTO_MEMORY", "").lower() in {"0", "false", "no", "off"}:
-        return "Cognee restored the previous auto-memory setting." if restore() else ""
+        return _messages.line("restored the previous auto-memory setting") if restore() else ""
     settings_path, marker_path = _paths()
     with file_lock(settings_path.with_name(".cognee-settings.lock"), timeout=0.2) as acquired:
         if not acquired:
@@ -94,7 +95,7 @@ def configure() -> str:
                 return ""
             marker["user_choice_reported"] = True
             atomic_json(marker_path, marker)
-            return "Cognee left your explicit autoMemoryEnabled=true setting unchanged."
+            return _messages.line("left your explicit autoMemoryEnabled=true setting unchanged")
         if settings.get("autoMemoryEnabled") is False:
             return ""
         if marker.get("owned"):
@@ -112,8 +113,8 @@ def configure() -> str:
         atomic_json(marker_path, marker)
         settings["autoMemoryEnabled"] = False
         _write_settings(settings_path, settings)
-        return (
-            "Cognee disabled Claude auto-memory starting next session; "
+        return _messages.line(
+            "disabled Claude auto-memory starting next session; "
             "opt out with COGNEE_DISABLE_AUTO_MEMORY=false."
         )
 
@@ -122,7 +123,7 @@ def sync(cloud: bool) -> str:
     """Take over native memory in cloud mode; anywhere else give back what we changed."""
     if cloud:
         return configure()
-    return "Cognee restored the previous auto-memory setting." if restore() else ""
+    return _messages.line("restored the previous auto-memory setting") if restore() else ""
 
 
 def state() -> dict:

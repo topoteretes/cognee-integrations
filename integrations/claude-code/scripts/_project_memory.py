@@ -4,21 +4,78 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import time
 from pathlib import Path
 
+import _messages
+import _project_identity
 
-def project_tag(cwd: str, setting: str) -> str:
-    if not setting or setting.lower() in ("0", "false", "off", "no"):
-        return ""
+
+def _is_setting_off(setting: str) -> bool:
+    return not setting or setting.lower() in ("0", "false", "off", "no")
+
+
+def resolve_project_tags(cwd: str, setting: str) -> tuple:
+    """``(tag, read_tags)`` from one look at the checkout of ``cwd``.
+
+    ``tag`` is the node set this session's memory is written with: the setting, or
+    the project of ``cwd`` by its git remote ("auto", ``_project_identity``).
+    ``read_tags`` is every tag the project's memory may carry, ``tag`` first. With
+    "auto", then the tags by path a session in ``cwd`` wrote before SDK-2022: the
+    checkout's and, from a subfolder, the folder's. So lessons stored before
+    still count.
+    """
+    found = _resolve_project(cwd, setting)
+    return found["tag"], found["read_tags"]
+
+
+def _resolve_project(cwd: str, setting: str) -> dict:
+    """``{"tag", "read_tags", "source"}``: ``resolve_project_tags``, and where the tag is from.
+
+    ``source`` is "setting" for a fixed tag, else what named the project:
+    "remote:<name>" or "path" (``_project_identity``); "" when the setting is off.
+    """
+    if _is_setting_off(setting):
+        return {"tag": "", "read_tags": [], "source": ""}
     if setting.lower() != "auto":
         if len(setting) > 200 or not setting.strip():
             raise ValueError("Project node set must contain 1–200 characters")
-        return setting.strip()
-    canonical = str(Path(cwd).resolve())
-    label = re.sub(r"[^a-zA-Z0-9_-]", "-", Path(canonical).name)[:60] or "project"
-    return "project-" + label + "-" + hashlib.sha256(canonical.encode()).hexdigest()[:16]
+        return {"tag": setting.strip(), "read_tags": [setting.strip()], "source": "setting"}
+    found = _project_identity.identify_project_and_checkout(cwd)
+    tags = list(found["read_tags"])
+    folder = _project_identity.path_tag(cwd)
+    tags += [folder] if folder not in tags else []
+    return {"tag": found["tag"], "read_tags": tags, "source": found["source"]}
+
+
+def project_tag(cwd: str, setting: str) -> str:
+    """The node set this session's memory is written with (``resolve_project_tags``)."""
+    return resolve_project_tags(cwd, setting)[0]
+
+
+def project_read_tags(cwd: str, setting: str) -> list:
+    """Every tag this project's memory may carry, the written one first."""
+    return resolve_project_tags(cwd, setting)[1]
+
+
+def resolve_read_node_sets(target: dict, cwd: str) -> list:
+    """The node sets a session reads its project's memory with, one tag in each.
+
+    Session start pins them in the session's state (``begin``). A session that
+    began before SDK-2022 and is resumed after it has none pinned: they are then
+    worked out from ``cwd``, so its lessons and its graph recall read alike.
+    """
+    pinned = target.get("read_node_sets") if isinstance(target, dict) else None
+    if pinned:
+        return pinned
+    setting = os.environ.get("COGNEE_PROJECT_NODE_SET", "")
+    try:
+        from _coding_memory import git_root
+
+        root = git_root(cwd)
+    except Exception:
+        root = ""
+    return [[tag] for tag in project_read_tags(root or cwd, setting)]
 
 
 def _path(dataset: str, session_id: str) -> Path:
@@ -39,7 +96,7 @@ def _identity() -> str:
 
 
 def begin(dataset: str, session_id: str, cwd: str) -> None:
-    from _plugin_common import _load_json_file, _write_json_file
+    from _plugin_common import _load_json_file, _write_json_file, hook_log
 
     setting = os.environ.get("COGNEE_PROJECT_NODE_SET", "")
     companion = os.environ.get("COGNEE_SESSION_COMPANION_DATASET", "").lower() in (
@@ -51,6 +108,11 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
     companion = (
         companion and dataset != "agent_sessions" and not dataset.endswith("-agent_sessions")
     )
+    if _is_setting_off(setting) and not companion:
+        return
+    path = _path(dataset, session_id)
+    if _load_json_file(path):
+        return  # pinned at this session's first start: git is not asked again
     if setting.lower() == "auto":
         try:
             from _coding_memory import enabled as coding_enabled
@@ -62,12 +124,16 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
                 cwd = git_root(cwd) or cwd
         except Exception:
             pass
-    tag = project_tag(cwd, setting)
+    found = _resolve_project(cwd, setting)
+    tag, reads = found["tag"], found["read_tags"]
     if not tag and not companion:
         return
-    path = _path(dataset, session_id)
-    if _load_json_file(path):
-        return
+    if tag:
+        # Which name the session got, and from what: "path" where a remote was
+        # expected means git did not answer, and the session reads apart from its clones.
+        hook_log(
+            "project_tag_chosen", {"tag": tag, "source": found["source"], "read_tags": len(reads)}
+        )
     _write_json_file(
         path,
         {
@@ -75,6 +141,9 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
             "primary": dataset,
             "write": dataset,
             "node_set": [tag] if tag else [],
+            # The scopes lessons of this project may carry: written now, then
+            # before SDK-2022 (``_coding_memory.project_read_scopes``).
+            "read_node_sets": [[t] for t in reads],
             "companion": companion,
         },
     )
@@ -85,8 +154,8 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
 # 408, 429 or a 5xx), instead of being persisted as a permanent error: 30 s,
 # 2 min, then every 10 min. Any other HTTP status is an answer.
 _RETRY_BACKOFF_SECONDS = (30.0, 120.0, 600.0)
-PENDING_NOTICE = (
-    "Cognee couldn't confirm that the server stores project tags, so this session's "
+PENDING_NOTICE = _messages.line(
+    "couldn't confirm that the server stores project tags, so this session's "
     "memory is queued and will be sent once it can."
 )
 

@@ -97,6 +97,112 @@ def test_pretooluse_read_is_wired_to_file_context(suite, manifest):
                 assert 0 < int(hook.get("timeout", 0)) <= 15, "file context must stay cheap"
 
 
+def _groups_running(manifest, event: str, script: str) -> list:
+    return [
+        group
+        for group in manifest.get(event, [])
+        if any(script in str(hook.get("command", "")) for hook in group.get("hooks", []))
+    ]
+
+
+def test_the_reads_area_is_wired_before_and_after_the_tools_that_read(suite, manifest):
+    """Claude Code only (SDK-2025): one hook decides before each tool that can read.
+
+    ``Read`` is decided inside ``file-context.py``; ``read-gate.py`` has the other three.
+    Only a synchronous hook can refuse a call, and the record has to be current for the
+    next call, so both hooks are synchronous and short. ``context-record.py`` records
+    lines only after ``Read``; it also runs after ``Bash`` because the edits area
+    (SDK-2026a) records there the files a command changed, so that a command starts no
+    third hook.
+    """
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the reads area is a Claude Code feature")
+    [gate] = _groups_running(manifest, "PreToolUse", "read-gate.py")
+    assert gate["matcher"] == "Bash|Grep|Glob"
+    [record] = _groups_running(manifest, "PostToolUse", "context-record.py")
+    assert record["matcher"] == "Read|Bash"
+    for group, script in ((gate, "read-gate.py"), (record, "context-record.py")):
+        [hook] = [h for h in group["hooks"] if script in h["command"]]
+        assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
+        assert "statusMessage" not in hook, "it runs on every Bash command: no spinner text"
+
+
+def test_the_edits_area_runs_before_and_after_every_edit_tool(suite, manifest):
+    """Claude Code only (SDK-2026a): ``edit-track.py`` keeps the file before an edit
+    tool runs and records the change after it. Both are synchronous: the file has to
+    be kept before the tool changes it, and the line of a small edit can only be
+    shown by the hook of the call it is about."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the edits area is a Claude Code feature")
+    for event in ("PreToolUse", "PostToolUse"):
+        [group] = _groups_running(manifest, event, "edit-track.py")
+        assert group["matcher"] == "Edit|Write|NotebookEdit|MultiEdit"
+        [hook] = group["hooks"]
+        assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
+        assert "statusMessage" not in hook
+
+
+def test_the_review_hooks_are_wired_to_the_reviewers(suite, manifest):
+    """Claude Code only: the review of the whole change (SDK-2028).
+
+    The reviewers' PreToolUse must match every tool a reviewer has (the time limit
+    refuses each of them) and Agent (a reviewer starts in the foreground). It must
+    be synchronous: an async hook can neither refuse nor rewrite a call. The start
+    and the return of a subagent are matched to the reviewers only.
+    """
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the review is a Claude Code feature")
+
+    guards = _groups_running(manifest, "PreToolUse", "review-hook.py")
+    assert len(guards) == 1
+    assert set(guards[0]["matcher"].split("|")) == {
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Write",
+        "Agent",
+    }
+    for event in ("SubagentStart", "SubagentStop"):
+        groups = _groups_running(manifest, event, "review-hook.py")
+        assert [group.get("matcher") for group in groups] == [".*cognee-review-.*"]
+    assert _groups_running(manifest, "UserPromptSubmit", "review-hook.py")
+    for event in ("PreToolUse", "SubagentStart", "SubagentStop", "UserPromptSubmit"):
+        for group in _groups_running(manifest, event, "review-hook.py"):
+            for hook in group["hooks"]:
+                if "review-hook.py" in hook["command"]:
+                    assert not hook.get("async"), f"{event}: the review hook must be synchronous"
+
+    # The Stop hook that holds the turn may wait for the code index (10 s) first.
+    stops = [
+        hook
+        for group in manifest.get("Stop", [])
+        for hook in group["hooks"]
+        if "turn-summary.py" in hook["command"]
+    ]
+    assert len(stops) == 1 and not stops[0].get("async")
+    assert stops[0]["timeout"] >= 15
+    agents = suite.scripts_dir.parent / "agents"
+    tools = {"Read", "Grep", "Glob", "Bash", "Write"}
+    for name in ("behaviour", "cross-system", "security"):
+        head = (agents / f"cognee-review-{name}.md").read_text(encoding="utf-8").split("---")[1]
+        listed = next(line for line in head.splitlines() if line.startswith("tools:"))
+        assert {tool.strip() for tool in listed[len("tools:") :].split(",")} == tools
+
+
+def test_the_handover_hook_runs_around_every_agent_call(suite, manifest):
+    """Claude Code only (SDK-2026b): ``edit-handover.py`` keeps the edit and the check
+    subagent in the foreground and acts on their return. Synchronous: only such a
+    hook can rewrite a call or hand Claude context after it."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the handover is a Claude Code feature")
+    for event in ("PreToolUse", "PostToolUse"):
+        [group] = _groups_running(manifest, event, "edit-handover.py")
+        assert group["matcher"] == "Agent|Task"
+        [hook] = group["hooks"]
+        assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
+
+
 def test_every_python_hook_falls_back_to_python(suite, manifest):
     """Every `python3 x.py` must carry a `|| python x.py` fallback.
 

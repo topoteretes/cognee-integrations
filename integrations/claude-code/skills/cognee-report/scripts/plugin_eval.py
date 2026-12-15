@@ -204,20 +204,21 @@ _CONNECTIVITY = {
     "dataset_ensure_failed",
 }
 _FAILURE_SUFFIXES = ("_failed", "_error", "_exception", "_crashed")
-_HOOK_STATUS_MESSAGES = (
-    "initializing cognee memory",
-    "searching session memory",
-    "clearing claude context",
-    "building memory anchor",
-)
 # A hook with a statusMessage is logged under that message, while its error names the
-# script path - so both have to resolve to the same hook.
+# script path - so both have to resolve to the same hook. The messages of hooks.json,
+# lowercased: the ones since SDK-2022 ("Cognee · ..."), then the earlier ones, which
+# older transcripts still hold. test_claude_plugin_eval.py holds them to hooks.json.
 _STATUS_TO_SCRIPT = {
+    "cognee · starting memory": "session-start.py",
+    "cognee · searching memory": "session-context-lookup.py",
+    "cognee · reading file context": "file-context.py",
+    "cognee · saving a memory anchor": "pre-compact.py",
     "initializing cognee memory": "session-start.py",
     "searching session memory": "session-context-lookup.py",
     "clearing claude context": "clear-transcript-context.py",
     "building memory anchor": "pre-compact.py",
 }
+_HOOK_STATUS_MESSAGES = tuple(_STATUS_TO_SCRIPT)
 _COGNEE_HOOK_SCRIPTS = (
     "store-to-session.py",
     "store-user-prompt.py",
@@ -233,7 +234,15 @@ _PLUGIN_SCRIPT_RE = re.compile(
     r"(cognee-search\.sh|cognee-remember\.sh|cognee-doctor\.sh|cognee-plugin|sync-session-to-graph\.py)(?![\w.\-])"
 )
 _RUNNERS = ("bash ", "sh ", "python3 ", "python ", "$", "/", "~")
-_BOILERPLATE_PREFIXES = ("relevant context from", "cognee memory:", "===")
+# Headers and labels of injected context, not items of it: "## Cognee · memory" since
+# SDK-2022, and the earlier forms.
+_BOILERPLATE_PREFIXES = (
+    "relevant context from",
+    "cognee memory:",
+    "===",
+    "## cognee ·",
+    "cognee ·",
+)
 
 
 # --------------------------------------------------------------------------- #

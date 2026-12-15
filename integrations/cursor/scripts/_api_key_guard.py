@@ -19,11 +19,12 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+import _messages
 from _file_lock import file_lock
 
 MARKER = 'ApiKey error="api_key_rejected"'
-MESSAGE = (
-    "Cognee: this workspace refuses the configured API key. Requests with that key "
+MESSAGE = _messages.line(
+    "this workspace refuses the configured API key. Requests with that key "
     "are paused for 24 hours and queued captures are kept. Check your workspace "
     "membership, or configure another key to resume at once. The key may still work "
     "in another workspace."

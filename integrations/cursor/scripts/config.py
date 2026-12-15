@@ -38,6 +38,7 @@ from typing import Optional
 
 from _env_file import load_env_file
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from event_names import event_fields
 
 # Must run before the _ENV_MAP scan in load_config() and before any importer's
@@ -81,11 +82,9 @@ _DEFAULTS = {
 
 def _config_log(event: str, detail: dict | None = None) -> None:
     try:
-        from datetime import datetime, timezone
-
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "config"),

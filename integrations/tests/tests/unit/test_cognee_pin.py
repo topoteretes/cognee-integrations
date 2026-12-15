@@ -20,6 +20,13 @@ Now that the path is right, the file has to actually be there: the Windows job
 Python plugins and `integrations/tests`, so the openclaw checks skip there rather
 than erroring on a tree that was never fetched. They still run on every full
 checkout, which is where the cross-plugin guard is worth having.
+
+Hermes does not use the shared venv: local mode runs its server from a private
+runtime under ``~/.cognee-plugin/hermes``. It does use the same ``~/.cognee``
+database and port 8011, though, and cognee cannot start on a database that a
+newer release has migrated (Alembic: "Can't locate revision"). So its pin must
+move with the others too, or a server Hermes boots fails after any other plugin
+upgrades the database.
 """
 
 from __future__ import annotations
@@ -31,6 +38,12 @@ from utils.suites import ALL_SUITES, Suite
 
 # scripts_dir is integrations/<suite>/scripts, so parents[1] is integrations/.
 OPENCLAW_SERVER_TS = ALL_SUITES[0].scripts_dir.parents[1] / "openclaw" / "src" / "server.ts"
+HERMES_CONFIG_PY = (
+    ALL_SUITES[0].scripts_dir.parents[1]
+    / "hermes-agent"
+    / "cognee_integration_hermes"
+    / "config.py"
+)
 
 #: Skipped, never failed, when openclaw was not fetched — a sparse checkout says
 #: nothing about whether the pins agree. Absence is only tolerated here; on a full
@@ -39,6 +52,11 @@ requires_openclaw_tree = pytest.mark.skipif(
     not OPENCLAW_SERVER_TS.is_file(),
     reason="openclaw is outside this checkout (the Windows job sparse-checks out "
     "only the Python plugins and the shared suite)",
+)
+
+requires_hermes_tree = pytest.mark.skipif(
+    not HERMES_CONFIG_PY.is_file(),
+    reason="hermes-agent is outside this checkout",
 )
 
 
@@ -82,3 +100,11 @@ def test_openclaw_pins_the_same_cognee_as_the_python_plugins():
 @pytest.mark.xfail(strict=True, reason="openclaw writes .venv-ready.json until its bump PR lands")
 def test_openclaw_uses_the_same_ready_marker():
     assert _openclaw(r"READY_MARKER = os.path.join\(BASE, '([^']+)'\)") == "venv-ready.json"
+
+
+@requires_hermes_tree
+def test_hermes_pins_the_same_cognee_as_the_plugins_sharing_its_database():
+    source = HERMES_CONFIG_PY.read_text(encoding="utf-8")
+    match = re.search(r'^LOCAL_COGNEE_REQUIREMENT = "cognee==([^"]+)"', source, re.M)
+    assert match, "hermes config.py: no LOCAL_COGNEE_REQUIREMENT"
+    assert match.group(1) == _python_pin(ALL_SUITES[0])

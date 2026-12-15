@@ -45,6 +45,7 @@ ISOLATED_MODULES = (
     "_capture_policy",
     "event_names",
     "_project_memory",
+    "_project_identity",
     "_dataset_access",
     "_proc",
     "_recall_http",
@@ -52,6 +53,34 @@ ISOLATED_MODULES = (
     "_recall_prompt",
     "_injection_budget",
     "_injection_ledger",
+    "_context_record",
+    "_read_intent",
+    "_read_decision",
+    "_read_gate",
+    "_enola",
+    "_index_age",
+    "_hold",
+    "_edit_verdict",
+    "_edits",
+    "_edit_area",
+    "_command_edits",
+    "_edit_stop",
+    "_edit_check",
+    "_edit_handover",
+    "_edit_after",
+    "_edit_structure",
+    "_edit_record",
+    "_edit_checkout",
+    "_run_notes",
+    "_conclusions",
+    "_read_answers",
+    "_read_memory",
+    "_turn_lines",
+    "_server_wait",
+    "_plugin_loader",
+    "_adhoc",
+    "_review",
+    "_messages",
     "_evidence",
     "_auto_memory",
     "_session_stats",
@@ -60,6 +89,10 @@ ISOLATED_MODULES = (
     "_remember_http",
     "_code_graph",
     "_coding_memory",
+    "_coding_lessons",
+    "_coding_learning",
+    "_turn_reader",
+    "_telemetry",
     "_observer",
     "cognee_plugin",
     "cognee_statusline_render",
@@ -85,6 +118,8 @@ ISOLATED_MODULES = (
 #:   - COGNEE_LLM_OBSERVER=false keeps SessionStart from starting the Claude
 #:     observer shim (a detached process) on a machine with `claude` on PATH;
 #:     the observer tests opt back in.
+#:   - TELEMETRY_DISABLED=1: no test may post to the telemetry proxy or start
+#:     the detached flush; the telemetry tests opt back in with the post faked.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -92,6 +127,7 @@ DETERMINISTIC_ENV = {
     "COGNEE_LAZY_BOOTSTRAP": "0",
     "PYTHONIOENCODING": "utf-8",
     "COGNEE_LLM_OBSERVER": "false",
+    "TELEMETRY_DISABLED": "1",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's

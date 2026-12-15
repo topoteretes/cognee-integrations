@@ -388,7 +388,7 @@ def format_code_facts(facts: list) -> str:
 # <name>]`` (SDK-1393), any other item (or a graph item from a server that
 # names no dataset) with its origin, ``[agent trace, …]``. An instruction above
 # the memory asks the agent to end an answer that used memory with one
-# ``> Cognee memory: …`` line. The recall hook records the turn it injected
+# ``> Cognee · …`` line. The recall hook records the turn it injected
 # memory on; the Stop hook counts a credit when the answer on that turn ends
 # with the credit line.
 
@@ -402,9 +402,11 @@ SESSION_STATE_DIRNAME = "sessions"
 CREDIT_FILE = "credit.json"
 
 _LEARNING_DATE_RE = re.compile(r"^# Session learning\W+(\d{4}-\d{2}-\d{2})", re.M)
-#: The credit line, "> Cognee memory: …", as the answer's last line (the 🧠
-#: older answers put before the label still counts).
-_UNTAGGED_CREDIT_RE = re.compile(r"^\s*(?:>\s*)?(?:🧠\s*)?Cognee memory:\s*\S")
+#: The credit line, "> Cognee · …", as the answer's last line (the older
+#: "Cognee memory:" label, and the 🧠 older answers put before it, still count).
+#: The ">" is required with "Cognee ·": every plugin line starts with those words,
+#: and an answer that ends by quoting one of them has not credited memory.
+_UNTAGGED_CREDIT_RE = re.compile(r"^\s*(?:(?:>\s*)?(?:🧠\s*)?Cognee memory:|>\s*Cognee\s*·)\s*\S")
 _AGENTS = {
     "claude": "Claude Code",
     "codex": "Codex",
@@ -418,7 +420,7 @@ CREDIT_INSTRUCTION = (
     "Crediting Cognee memory: Cognee found {found} for this prompt, each tagged below "
     "with the dataset it came from, as [dataset <name>]. If your answer uses "
     "information from a tagged item, end the answer with one line:\n"
-    "> Cognee memory: <what you remembered>, from the <dataset> dataset\n"
+    "> Cognee · <what you remembered>, from the <dataset> dataset\n"
     "Name each dataset you used once, and for an item tagged with no dataset say where "
     "it came from as its tag says. Never credit Cognee for what you know from project "
     "instruction files, your own memory files, the code, or this conversation. If no "
@@ -628,7 +630,7 @@ def sync_notice(state: dict, now: float | None = None) -> tuple[str, float]:
         left = "when you left at" if state.get("last_failure_trigger") == "final" else "at"
         where = _notice_dataset(state.get("dataset"))
         message = (
-            f"This conversation wasn't saved to {where or 'Cognee'} {left} "
+            f"Cognee · this conversation wasn't saved to {where or 'Cognee'} {left} "
             f"{_clock(failed_at, now)}: {why}."
         )
         if ok_at:
@@ -645,7 +647,7 @@ def sync_notice(state: dict, now: float | None = None) -> tuple[str, float]:
         # An older record has only ``dataset``, written by the same save.
         where = _notice_dataset(state.get("improved_dataset") or state.get("dataset"))
         into = f"{where} in Cognee's long-term memory" if where else "Cognee's long-term memory"
-        return f"This conversation was sent to {into} {left} {_clock(ok_at, now)}.", ok_at
+        return f"Cognee · this conversation was sent to {into} {left} {_clock(ok_at, now)}.", ok_at
     return "", 0.0
 
 

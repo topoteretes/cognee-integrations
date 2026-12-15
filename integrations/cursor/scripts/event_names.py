@@ -77,10 +77,12 @@ EVENT_NAMES = {
     "hook:code_reingest_submitted": "code.reingest_submitted",
     "hook:code_reingest_unchanged": "code.reingest_unchanged",
     "hook:cognee_data_dir_mkdir_failed": "cognee.data_dir_mkdir_failed",
+    "hook:cognee_extras_missing_at_newer": "cognee.extras_missing_at_newer",
     "hook:cognee_extras_missing_at_pin": "cognee.extras_missing_at_pin",
     "hook:cognee_install_failed": "cognee.install_failed",
     "hook:cognee_install_ready": "cognee.install_ready",
     "hook:cognee_install_skipped_at_pin": "cognee.install_skipped_at_pin",
+    "hook:cognee_install_skipped_newer": "cognee.install_skipped_newer",
     "hook:cognee_venv_unusable": "cognee.venv_unusable",
     "hook:cognee_version_probe_failed": "cognee.version_probe_failed",
     "hook:cognify_poll_transient": "cognify.poll_transient",
@@ -343,6 +345,14 @@ EVENT_NAMES = {
     "idle-watcher:stopfile_unlink_failed": "idle_watcher.stopfile_unlink_failed",
     "idle-watcher:throttle_check_failed": "idle_watcher.throttle_check_failed",
     "idle-watcher:update_check_error": "idle_watcher.update_check_error",
+    "hook:telemetry_flushed": "telemetry.flushed",
+    "hook:telemetry_flush_failed": "telemetry.flush_failed",
+    "hook:telemetry_record_failed": "telemetry.record_failed",
+    "hook:telemetry_send_failed": "telemetry.send_failed",
+    "hook:telemetry_spawn_failed": "telemetry.spawn_failed",
+    "exit-watcher:telemetry_send_failed": "exit_watcher.telemetry_send_failed",
+    # Written by hook_runner.py itself (stdlib only, so it spells the name out).
+    "hook_runner:hook_run": "runner.hook_run",
 }
 
 

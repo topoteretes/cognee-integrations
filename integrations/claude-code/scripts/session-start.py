@@ -31,6 +31,7 @@ from pathlib import Path
 
 # Add scripts dir to path for config import
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 from _logfiles import console_capture_tail as _console_capture_tail
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _logfiles import start_console_capture as _start_console_capture
@@ -159,7 +160,7 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
-_PINNED_COGNEE_VERSION = "1.6.6"
+_PINNED_COGNEE_VERSION = "1.6.13"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
 # Maps a configured backend provider env var to the cognee package "extra" that
@@ -199,15 +200,31 @@ def _detect_required_extras() -> list:
     return extras
 
 
-def _cognee_install_spec() -> str:
-    """The pip requirement to install: the pinned cognee, plus the extras the
-    configured providers need."""
+def _cognee_install_spec(version: str = "") -> str:
+    """The pip requirement to install: cognee at ``version`` (the pin when not
+    given), plus the extras the configured providers need."""
+    version = version or _PINNED_COGNEE_VERSION
     extras = ",".join(_detect_required_extras())
-    return (
-        f"cognee[{extras}]=={_PINNED_COGNEE_VERSION}"
-        if extras
-        else f"cognee=={_PINNED_COGNEE_VERSION}"
-    )
+    return f"cognee[{extras}]=={version}" if extras else f"cognee=={version}"
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The numeric release of a version string: "1.6.13.dev1" and "1.6.13+local"
+    -> (1, 6, 13); () when it has none."""
+    match = re.match(r"\s*v?(\d+(?:\.\d+)*)", str(version or ""))
+    return tuple(int(part) for part in match.group(1).split(".")) if match else ()
+
+
+def _newer_than_pin(version: str) -> bool:
+    """True when ``version`` is a release above _PINNED_COGNEE_VERSION.
+
+    The venv is shared with the other Cognee plugins, and another plugin's
+    newer pin may already have migrated the database: an older cognee then
+    finds a revision it does not know and its server does not start. So the
+    venv is never moved down to this plugin's pin.
+    """
+    release = _release(version)
+    return bool(release) and release > _release(_PINNED_COGNEE_VERSION)
 
 
 # Install single-flight. Distinct from the server boot lock (which is short, on
@@ -284,8 +301,8 @@ def _refuse_fallback_venv() -> None:
     log when detached, the terminal when not), and the marker the next
     SessionStart turns into a systemMessage via ``_apply_host_python_warning``.
     """
-    message = (
-        "Cognee Memory: cannot start the local Cognee server. Cognee requires Python 3.10 or "
+    message = _messages.line(
+        "cannot start the local Cognee server. Cognee requires Python 3.10 or "
         "newer (up to 3.14), and no such interpreter is installed on this machine: the hook "
         "runs under {}, none of {} on PATH qualifies, and the plugin does not download "
         "interpreters. Install Python 3.10+ (python.org, Homebrew, or `uv python install "
@@ -308,6 +325,47 @@ def _refuse_fallback_venv() -> None:
         )
     except Exception as exc:
         hook_log("host_python_marker_write_failed", {"error": str(exc)[:200]})
+
+
+def _apply_telemetry_notice(output: dict) -> dict:
+    """Tell the user once (systemMessage) what the usage telemetry sends and
+    how to turn it off. ``_telemetry`` queues no event before this has been
+    shown, and none for the session that shows it, so an install that updates
+    is told first and can turn it off before anything is sent.
+
+    With telemetry off, it says instead when the running local server was
+    started with telemetry on and still sends the SDK's events
+    (``_telemetry.server_note``)."""
+    try:
+        import _telemetry
+
+        message = _telemetry.first_run_notice() or _telemetry.server_note()
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
+        return output
+    if not message:
+        return output
+    result = dict(output or {})
+    hso = dict(result.get("hookSpecificOutput") or {})
+    hso.setdefault("hookEventName", "SessionStart")
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+    result["hookSpecificOutput"] = hso
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
+    return result
+
+
+def _send_session_started(payload: dict) -> None:
+    """``Plugin Session Started`` (``_telemetry``); after the hook's output, and
+    it only queues, so the session never waits on it. A failure, the import of
+    the module included, never reaches the hook."""
+    try:
+        import _telemetry
+
+        _telemetry.session_started(str(payload.get("source") or ""))
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
 
 
 def _apply_key_limit_warning(output: dict) -> dict:
@@ -399,7 +457,7 @@ def _venv_cognee_version() -> str:
 
 
 # One distribution per extra whose presence in the venv proves that extra's
-# drivers are installed (verified against cognee 1.6.6's optional-dependencies:
+# drivers are installed (verified against cognee 1.6.13's optional-dependencies:
 # fastembed and codegraph are empty extras there, their packages being core).
 # Probing the venv is deliberately preferred over recording installed extras in
 # venv-ready.json: that marker is shared with plugins that don't know about
@@ -484,10 +542,12 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
     single-flighted) and only at boot points where the server is POSITIVELY
     absent (see server_presence) — a merely unresponsive server may be busy and
     still holding the graph store's file lock, and upgrading the venv under it
-    corrupts the databases. Always installs the exact pinned version
+    corrupts the databases. Installs the exact pinned version
     (_PINNED_COGNEE_VERSION) so the server's FastAPI lifespan migrations run on
     a known-good release, plus the extras the configured backend providers
-    need (_cognee_install_spec, #232).
+    need (_cognee_install_spec, #232). A venv already NEWER than the pin is
+    kept, never downgraded (_newer_than_pin): the database may be migrated past
+    what the pin knows.
 
     Fails soft: if the install can't run (e.g. offline) but a usable cognee is
     already present, returns True with whatever version is there. Returns False
@@ -538,9 +598,10 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 # must satisfy our extras too: the other installer may be an
                 # extras-unaware plugin doing a bare install, in which case we
                 # keep waiting for the lock and add the drivers ourselves.
-                if _venv_cognee_version() == _PINNED_COGNEE_VERSION and not _venv_missing_extras(
-                    _detect_required_extras()
-                ):
+                waited = _venv_cognee_version()
+                if (
+                    waited == _PINNED_COGNEE_VERSION or _newer_than_pin(waited)
+                ) and not _venv_missing_extras(_detect_required_extras()):
                     return True
                 if time.monotonic() >= deadline:
                     return bool(_venv_cognee_version())
@@ -568,6 +629,25 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 )
                 return True
             hook_log("cognee_extras_missing_at_pin", {"missing": missing_extras})
+
+        # Newer than the pin: another Cognee plugin installed it, and its server
+        # may already have migrated the database past what the pin knows. Keep
+        # it (adding only missing drivers, at that version) rather than going
+        # back to the pin, which would leave the server unable to start.
+        install_version = _PINNED_COGNEE_VERSION
+        if _newer_than_pin(current):
+            if not missing_extras:
+                _write_venv_ready(current)
+                hook_log(
+                    "cognee_install_skipped_newer",
+                    {"version": current, "pin": _PINNED_COGNEE_VERSION, "extras": required_extras},
+                )
+                return True
+            install_version = current
+            hook_log(
+                "cognee_extras_missing_at_newer",
+                {"version": current, "pin": _PINNED_COGNEE_VERSION, "missing": missing_extras},
+            )
 
         uv = _find_uv()
         venv_present = _VENV_PYTHON.exists()
@@ -600,7 +680,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                         "--upgrade",
                         "--python",
                         str(_VENV_PYTHON),
-                        _cognee_install_spec(),
+                        _cognee_install_spec(install_version),
                     ],
                     env=env,
                     cwd=str(_GLOBAL_STATE_DIR),
@@ -639,7 +719,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                         "pip",
                         "install",
                         "--upgrade",
-                        _cognee_install_spec(),
+                        _cognee_install_spec(install_version),
                     ],
                     check=True,
                     capture_output=True,
@@ -870,6 +950,8 @@ def _ensure_local_server_running(
             version=_PINNED_COGNEE_VERSION,
             llm_observer=server_env.get("COGNEE_LLM_OBSERVER_ACTIVE", "") == "1",
             coding_memory=server_env.get("DISTILLATION_MODE", "").strip().lower() == "coding",
+            telemetry=not server_env.get("TELEMETRY_DISABLED")
+            and server_env.get("ENV") not in ("test", "dev"),
         )
 
         health_deadline = time.monotonic() + health_timeout
@@ -952,7 +1034,7 @@ async def _login_default_user_for_owner_api_key(service_url: str, config: dict) 
     from _api_key_guard import is_cognee_cloud_url
 
     if is_cognee_cloud_url(service_url):
-        raise RuntimeError("Cognee Cloud requires COGNEE_API_KEY; password login is not supported")
+        raise RuntimeError("Cognee Cloud requires COGNEE_API_KEY (password login is not supported)")
     base = _normalize_service_url(service_url)
     email = config.get("user_email", "")
     password = config.get("user_password", "")
@@ -1502,9 +1584,9 @@ def _spawn_idle_watcher(
             start_new_session=True,
             close_fds=True,
         )
-        print("cognee-plugin: idle watcher started", file=sys.stderr)
+        print(_messages.line("idle watcher started"), file=sys.stderr)
     except Exception as e:
-        print(f"cognee-plugin: idle watcher launch failed ({e})", file=sys.stderr)
+        print(_messages.line(f"idle watcher launch failed ({e})"), file=sys.stderr)
 
 
 def _find_claude_parent_pid() -> int:
@@ -1585,6 +1667,7 @@ def _spawn_exit_watcher(
                     pid = int(pidfile.read_text(encoding="utf-8").strip())
                     if not _pid_alive(pid):
                         pidfile.unlink()
+                        pidfile.with_suffix(".session").unlink(missing_ok=True)
                 except Exception:
                     continue
     except Exception as exc:
@@ -1592,6 +1675,15 @@ def _spawn_exit_watcher(
 
     parent_pid = _find_claude_parent_pid()
     watcher_pidfile = _EXIT_WATCHERS_DIR / f"{parent_pid}.pid"
+    # One watcher serves every session of a host process and keeps the session
+    # it was started with. Its end event (telemetry) must name the session that
+    # is open when the host exits, so every session start leaves its key here.
+    if session_key:
+        try:
+            _EXIT_WATCHERS_DIR.mkdir(parents=True, exist_ok=True)
+            watcher_pidfile.with_suffix(".session").write_text(session_key, encoding="utf-8")
+        except OSError as exc:
+            hook_log("exit_watcher_session_write_failed", {"error": str(exc)[:200]})
     try:
         if watcher_pidfile.exists():
             existing = int(watcher_pidfile.read_text(encoding="utf-8").strip())
@@ -1841,7 +1933,7 @@ async def _run_heavy(
     try:
         await ensure_cognee_ready(config)
     except Exception as e:
-        print(f"cognee-plugin: init warning ({e})", file=sys.stderr)
+        print(_messages.line(f"init warning ({e})"), file=sys.stderr)
         if is_cloud_mode(config):
             status = _status_from_error(e)
             _conn_state = _classify_conn_status(status) if status else "unreachable"
@@ -1871,7 +1963,7 @@ async def _run_heavy(
         except Exception as exc:
             message = str(exc)[:300]
             hook_log("agent_lifecycle_error", {"error": message})
-            print(f"cognee-plugin: agent lifecycle failed ({message})", file=sys.stderr)
+            print(_messages.line(f"agent lifecycle failed ({message})"), file=sys.stderr)
             # Classify for the status line. Preserve an earlier health-derived
             # state; otherwise a reachable server rejecting registration is almost
             # always auth, while a positively-absent one is a connection failure.
@@ -1917,7 +2009,7 @@ async def _run_heavy(
                 dataset,
             )
     except Exception as e:
-        print(f"cognee-plugin: dataset warning ({e})", file=sys.stderr)
+        print(_messages.line(f"dataset warning ({e})"), file=sys.stderr)
         if is_cloud_mode(config):
             status = _status_from_error(e)
             # An authed 401/403 here is a definitive auth failure — let it win.
@@ -2239,18 +2331,20 @@ def _observer_note(observer: dict) -> str:
         # Nothing records how this server booted (another integration, an older
         # build, or a server started outside the plugin). The env this launch
         # applied does not reach it, so do not claim the observer serves it.
-        return (
-            "Cognee Memory: a Cognee server was already running and it is unknown which "
+        return _messages.line(
+            "a Cognee server was already running and it is unknown which "
             "LLM it was started with, so the Claude observer may not be serving it. If it "
             f"is, cognify/improve use your Claude subscription. {restart}"
         )
     if active:
         lines = [
-            f"⚠ LLM: Claude Code (observer), model {observer.get('model')}. {SPEND_WARNING}",
+            _messages.line(
+                f"LLM: Claude Code (observer), model {observer.get('model')}. {SPEND_WARNING}"
+            ),
             embedding_warning(),
         ]
         if observer.get("model_warning"):
-            lines.append(f"Warning: {observer['model_warning']}")
+            lines.append(_messages.line(observer["model_warning"]))
         if server_running and server_observer is True and not wanted:
             lines.append(
                 "The running Cognee server was started on the observer, so it still uses "
@@ -2263,17 +2357,17 @@ def _observer_note(observer: dict) -> str:
             )
         if not observer.get("shim_running"):
             lines.append(
-                "Warning: the observer shim is not running — check "
+                "Cognee · the observer shim is not running; check "
                 "~/.cognee-plugin/observer/observer.log; the server has no LLM until it runs."
             )
         return "\n".join(lines)
     if wanted and server_running and server_observer is False:
-        return (
-            "Cognee Memory: the Claude observer was not applied — the running Cognee "
+        return _messages.line(
+            "the Claude observer was not applied: the running Cognee "
             f"server was started with its own LLM config. {restart}"
         )
     if observer.get("error"):
-        return f"Cognee Memory: {observer['error']}"
+        return _messages.line(observer["error"])
     return ""
 
 
@@ -2321,8 +2415,10 @@ def _mode_word(config: dict) -> str:
 def _session_start_guidance(mode: str, dataset: str, session_id: str, ready: bool) -> dict:
     if ready:
         message = (
-            "## Cognee Memory Connected\n"
-            f"Mode: {mode} | Dataset: {dataset} | Session: {session_id}\n\n"
+            _messages.line(
+                "connected", f"mode: {mode}", f"dataset: {dataset}", f"session: {session_id}"
+            )
+            + "\n\n"
             "Cognee organizes knowledge into three categories.\n"
             "- user_context: user preferences and personal facts\n"
             "- project_docs: repository and project knowledge\n"
@@ -2332,8 +2428,10 @@ def _session_start_guidance(mode: str, dataset: str, session_id: str, ready: boo
         )
     else:
         message = (
-            "## Cognee Memory Connecting\n"
-            f"Mode: {mode} | Dataset: {dataset} | Session: {session_id}\n\n"
+            _messages.line(
+                "connecting", f"mode: {mode}", f"dataset: {dataset}", f"session: {session_id}"
+            )
+            + "\n\n"
             "The local Cognee server is starting up (first run or database "
             "migrations can take a little while). Your prompts work normally now; "
             "memory recall activates automatically once the server is ready."
@@ -2550,9 +2648,10 @@ def _apply_update_nudge(output: dict) -> dict:
         plugin_id = installed_plugin_id()
     except Exception:
         plugin_id = "cognee-memory@cognee"
-    message = (
-        f"Cognee update available {installed} → {latest} — run "
-        f"`/plugin update {plugin_id}` (or enable marketplace auto-update)."
+    message = _messages.line(
+        "update available",
+        f"{installed} → {latest}",
+        reason=f"run `/plugin update {plugin_id}`, or enable marketplace auto-update",
     )
     result = dict(output or {})
     hso = dict(result.get("hookSpecificOutput") or {})
@@ -2646,13 +2745,13 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     if not session_key:
         hook_log("missing_payload_session_id", {"cwd": cwd, "payload": payload})
         print(
-            "cognee-plugin: missing payload session_id; refusing to register",
+            _messages.line("missing payload session_id; refusing to register"),
             file=sys.stderr,
         )
         return {
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "systemMessage": "Cognee Memory: session key missing in SessionStart payload.",
+                "systemMessage": _messages.line("session key missing in SessionStart payload"),
             }
         }
     os.environ["COGNEE_SESSION_KEY"] = session_key
@@ -2820,27 +2919,18 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         # Managed deployment is down: fail loudly, never fork a fallback brain.
         hook_log("managed_endpoint_down", {"base_url": target_url})
         print(
-            f"cognee-plugin: managed endpoint {target_url} unreachable — memory OFFLINE",
+            _messages.line(f"managed endpoint {target_url} unreachable; memory is offline"),
             file=sys.stderr,
         )
         # The status line and the recall gate read the shared marker, not this
         # output: without this they would keep the previous session's verdict.
         write_connection_state("unreachable", target_url)
         phase_end("connecting", session_key=session_key, ok=False)
-        offline_message = (
-            "## ⚠ Cognee Memory OFFLINE\n"
-            f"The managed Cognee endpoint {target_url} is unreachable. "
-            "COGNEE_MANAGED_ENDPOINT is set, so no local fallback server was "
-            "started — memory recall and capture are disabled for this session.\n"
-            "Start the deployment, then start a new session (or /clear)."
-        )
+        # A lasting state, so the status line shows it (``✕ (unreachable)``) and
+        # chat does not (SDK-2022); Claude is told, and tells the user when it matters.
         return {
-            # Top level is where the universal ``systemMessage`` is documented
-            # and where the Antigravity adapter reads it; keep both copies.
-            "systemMessage": offline_message,
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "systemMessage": offline_message,
                 "additionalContext": (
                     "Cognee memory is OFFLINE for this session: the managed endpoint "
                     f"{target_url} is unreachable and local fallback is disabled by "
@@ -2920,8 +3010,10 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
 
     mode = _mode_word(config)
     print(
-        f"cognee-plugin: session ready (mode={mode}, "
-        f"session={session_id}, dataset={dataset}, user={user_id[:8]}...)",
+        _messages.line(
+            f"session ready (mode={mode}, "
+            f"session={session_id}, dataset={dataset}, user={user_id[:8]}...)"
+        ),
         file=sys.stderr,
     )
 
@@ -3104,7 +3196,7 @@ def _apply_sync_notice(output: dict, payload: dict | None = None) -> dict:
 #: Said once per machine and dataset (SDK-1393): recall is auto by default, so
 #: a configured dataset no longer restricts it.
 RECALL_MODE_NOTICE = (
-    "Cognee: recall now searches every dataset you can read, not only `{dataset}` "
+    "Cognee · recall now searches every dataset you can read, not only `{dataset}` "
     "(saves still go there). To keep recall on `{dataset}`, set "
     "`COGNEE_PLUGIN_RECALL_MODE=pinned`, or ask to pin recall for this session. To "
     "search one dataset once, name it in your request."
@@ -3168,6 +3260,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
     """
     import shlex
 
+    from _code_graph import rough_index_duration
+
     root = str(offer.get("repo_root") or "")
     server = "remote" if offer.get("server") == "remote" else "local"
     script = Path(__file__).resolve().parent / "cognee-index-repo.sh"
@@ -3212,17 +3306,22 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
         files = f"more than {count.lstrip('>')} source files"
     else:
         files = "1 source file" if count == 1 else f"{count} source files"
+    # What indexing costs (SDK-2022): the size, and roughly how long it takes.
+    duration = rough_index_duration(count)
+    cost = f"{files}, {duration} to index" if duration else files
     # The path is a value, not prose: quoted, so nothing in a directory name reads
     # as part of the instruction.
     shown = json.dumps(root, ensure_ascii=False)
     return (
-        f"Cognee code graph: this session opened in a code repository that is not indexed "
-        f"on this Cognee server yet: {shown} ({files}). Whether to index it is the "
+        f"{_messages.header('code index')}\n"
+        f"This session opened in a code repository that is not indexed "
+        f"on this Cognee server yet: {shown} ({cost}). Whether to index it is the "
         "user's decision, so ask them once: at the start of your reply to their first "
         "message, with AskUserQuestion (single select), then carry on with what they "
         "asked, whatever the answer. With no AskUserQuestion tool, or nobody to answer "
         "(a run with no person at the keyboard), do not ask, and do not mention it.\n"
-        f'Question: "{_CODE_INDEX_QUESTION}" Say in it that {where}.\n'
+        f'Question: "{_CODE_INDEX_QUESTION}" Say in it what indexing costs ({cost}), and '
+        f"that {where}.\n"
         "Options, and what each one means for you:\n"
         f'- "Index it": run `{command} --wait 60` and tell the user in one line whether it '
         f"worked (`wait_outcome` `timeout` means it is still indexing in the background; an "
@@ -3356,6 +3455,106 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
     return result
 
 
+def _record_code_index(payload: dict | None, coding: bool = False) -> None:
+    """Note which checkout this session is in, for the status line (SDK-2022).
+
+    ``sessions/<id>/code-index.json`` holds what ``_code_graph.build_code_index_note``
+    finds; the status line works out from it, and from the local index state,
+    whether the code index is on, off, building or refreshing.
+
+    In coding memory (``coding``) nothing offers to index a repository and no hook
+    reads the index, so "not indexed" and "off" would name a state the user cannot
+    change there: the note then holds no word for a checkout without an index. A
+    checkout that has one, or a run in progress, keeps its word.
+    """
+    session_id = str((payload or {}).get("session_id") or "")
+    if not session_id:
+        return
+    try:
+        from _code_graph import build_code_index_note
+        from _injection_ledger import atomic_json, session_dir
+
+        cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
+        base = build_code_index_note(cwd, service_url=_normalize_service_url(_local_api_url()))
+        if coding and base:
+            base["status"] = ""
+        atomic_json(session_dir(session_id) / "code-index.json", base)
+    except Exception as exc:
+        hook_log("code_index_status_failed", {"error": str(exc)[:200]})
+
+
+def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
+    """Ask the server to load this checkout into enola, for the reads area (SDK-2025).
+
+    The server answers at once and builds the index in the background, so the first
+    question of a read hook does not wait for it. Nothing happens with Cognee Cloud,
+    with a server that has no such route, or while the local server is still starting:
+    the read hooks then let every call through.
+    """
+    try:
+        from config import coding_area_enabled
+
+        if not coding_area_enabled("reads"):
+            return output
+        import _enola
+
+        if not _enola.can_ask_enola():
+            return output
+        cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
+        checkout = _enola.find_checkout(cwd)
+        if not checkout:
+            return output
+        result = _enola.request_enola_refresh(checkout)
+        if (payload or {}).get("source") != "startup":
+            return output
+        if "does not accept local file paths" not in result.reason.lower():
+            return output
+
+        message = _messages.problem(
+            "code index answers are off: this Cognee server does not accept local file paths",
+            "set ACCEPT_LOCAL_FILE_PATH=true in the server's environment and restart it; "
+            "see the plugin README",
+        )
+        output = dict(output or {})
+        hso = dict(output.get("hookSpecificOutput") or {})
+        hso.setdefault("hookEventName", "SessionStart")
+        existing = str(hso.get("systemMessage") or "").strip()
+        hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+        output["hookSpecificOutput"] = hso
+        top = str(output.get("systemMessage") or "").strip()
+        output["systemMessage"] = f"{top}\n\n{message}" if top else message
+    except Exception as exc:
+        hook_log("enola_refresh_failed", {"error": str(exc)[:200]})
+    return output
+
+
+def _prepare_check_scripts(payload: dict | None = None) -> None:
+    """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``
+    and ``cognee-enola``.
+
+    A check script is a throwaway test run with ``cognee-adhoc``. At every start the
+    folder is excluded and the launcher is pointed at this plugin version. Nothing is
+    asked here: ``cognee-adhoc --allow`` adds the allow rules, and the question that
+    offers it comes with the first feature that writes a check script.
+    """
+    import _adhoc
+
+    cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
+    try:
+        root = _adhoc.git_root(cwd)
+        if not root:
+            return
+        _adhoc.exclude_adhoc_from_git(root)
+        scripts = Path(__file__).resolve().parent
+        _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
+        _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)
+        if _adhoc.read_allow_decision(root) == "allowed":
+            # A checkout that allowed check scripts before cognee-enola existed.
+            _adhoc.add_allow_rules(root)
+    except Exception as exc:
+        hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})
+
+
 def main():
     if is_observer_child():
         return
@@ -3481,54 +3680,58 @@ def main():
     output = _apply_key_limit_warning(output)
     if coding:
         output = _coding_session_start(output, payload)
+        _prepare_check_scripts(payload)
     else:
         output = _apply_recall_mode_notice(output, payload)
         output = _apply_code_index_offer(output, payload)
+    _record_code_index(payload, coding)
+    output = _request_enola_refresh_at_start(output, payload)
+    output = _apply_telemetry_notice(output)
     print(json.dumps(output or {}))
+    _send_session_started(payload)
 
 
 def _coding_session_start(output: dict, payload: dict) -> dict:
-    """Coding memory (SDK-1336) at SessionStart.
+    """Coding memory at SessionStart.
 
     The steer, recap and digest are skipped where they are added; what else is
     already in the output (an OFFLINE instruction, the sync notice) is kept.
-    After a compaction the lessons block is appended again (the compaction
-    dropped it). Also checks once that the server takes the event times coding
-    mode needs, and says so when it does not (memory is then off), and starts
-    filling the lesson cache in the background.
+    Checks once that the server takes the event times coding mode needs, and
+    says so when it does not (memory is then off). Otherwise it gives the
+    project's lessons and open to-do items (``_coding_lessons.at_start``,
+    SDK-2027): the block for the model, the lines for the user. A new
+    conversation (a fresh start or ``/clear``) gets them at its first prompt,
+    ranked by that prompt; after a compaction they are given again here, since
+    the conversation lost them; when the server is not up yet, the first prompt
+    gives them.
     """
+    import _coding_lessons
     import _coding_memory
 
     result = dict(output or {})
     hso = dict(result.get("hookSpecificOutput") or {})
     hso.setdefault("hookEventName", "SessionStart")
-    key = get_session_key()
     cwd = str(payload.get("cwd") or "") or os.getcwd()
+    notice = ""
     try:
         with quiet_hook_output("session-start"):
             support = _coding_memory.check_server_support(refresh=True, timeout=3.0)
-        if support.get("ok") is False:
-            notice = "Cognee coding memory is off: " + str(support.get("reason") or "")
-            top = str(result.get("systemMessage") or "").strip()
-            result["systemMessage"] = f"{top}\n{notice}".strip()
-        elif payload.get("source") == "compact" and key:
-            _coding_memory.reset_delivery(key)
-            with quiet_hook_output("session-start"):
-                block = _coding_memory.deliver(key, _coding_memory.last_request(key), cwd)
-            if block:
-                existing = str(hso.get("additionalContext") or "").strip()
-                hso["additionalContext"] = f"{existing}\n\n{block}" if existing else block
-        elif key:
-            import importlib.util
-
-            spec = importlib.util.spec_from_file_location(
-                "send_unit", os.path.join(os.path.dirname(__file__), "send-unit.py")
-            )
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            module.spawn_warm(cwd)
+            if support.get("ok") is False:
+                notice = _messages.problem("coding memory is off", str(support.get("reason") or ""))
+            else:
+                notice = _coding_lessons.unsupported_notice()
+                if not notice:
+                    block, notice = _coding_lessons.at_start(
+                        str(payload.get("session_id") or ""), cwd, str(payload.get("source") or "")
+                    )
+                    if block:
+                        existing = str(hso.get("additionalContext") or "").strip()
+                        hso["additionalContext"] = f"{existing}\n\n{block}" if existing else block
     except Exception as exc:
         hook_log("coding_session_start_failed", {"error": str(exc)[:200]})
+    if notice:
+        top = str(result.get("systemMessage") or "").strip()
+        result["systemMessage"] = f"{top}\n{notice}".strip()
     result["hookSpecificOutput"] = hso
     return result
 

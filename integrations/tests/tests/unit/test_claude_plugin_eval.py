@@ -365,6 +365,32 @@ PEP604 = (
 )
 
 
+def test_every_spinner_text_of_hooks_json_names_its_script():
+    # A transcript logs a hook under its statusMessage. When those texts change and this
+    # table does not, the report stops attributing the hook's runs to its script.
+    path = pathlib.Path(_scripts_dir()).parents[2] / "hooks" / "hooks.json"
+    if not path.is_file():
+        pytest.skip("the report skill is tested outside the plugin")
+    hooks = json.loads(path.read_text(encoding="utf-8"))
+    seen = {}
+    for entries in hooks["hooks"].values():
+        for entry in entries:
+            for hook_ in entry["hooks"]:
+                if hook_.get("statusMessage"):
+                    script = pe._SCRIPT_NAME_RE.findall(hook_["command"])[-1]  # after the runner
+                    seen[hook_["statusMessage"]] = script
+    assert seen, "hooks.json has spinner texts"
+    for message, script in seen.items():
+        assert pe._hook_script(message) == script, message
+    # Transcripts from before the texts changed still resolve.
+    assert pe._hook_script("Initializing Cognee memory...") == "session-start.py"
+
+
+def test_headers_of_injected_context_are_not_items():
+    context = "## Cognee · memory\n\n" + context_of(ITEM_A)
+    assert pe.split_items(context) == pe.split_items(context_of(ITEM_A))
+
+
 def test_transcript_usage_is_deduplicated_and_hooks_are_attributed(env):
     write_jsonl(
         env.transcript,

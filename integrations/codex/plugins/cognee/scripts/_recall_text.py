@@ -836,7 +836,7 @@ def sync_notice(state: dict, now: float | None = None) -> tuple[str, float]:
         left = "when you left at" if state.get("last_failure_trigger") == "final" else "at"
         where = _notice_dataset(state.get("dataset"))
         message = (
-            f"This conversation wasn't saved to {where or 'Cognee'} {left} "
+            f"Cognee · this conversation wasn't saved to {where or 'Cognee'} {left} "
             f"{_clock(failed_at, now)}: {why}."
         )
         if ok_at:
@@ -853,7 +853,7 @@ def sync_notice(state: dict, now: float | None = None) -> tuple[str, float]:
         # An older record has only ``dataset``, written by the same save.
         where = _notice_dataset(state.get("improved_dataset") or state.get("dataset"))
         into = f"{where} in Cognee's long-term memory" if where else "Cognee's long-term memory"
-        return f"This conversation was sent to {into} {left} {_clock(ok_at, now)}.", ok_at
+        return f"Cognee · this conversation was sent to {into} {left} {_clock(ok_at, now)}.", ok_at
     return "", 0.0
 
 

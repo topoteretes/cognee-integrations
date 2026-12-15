@@ -11,10 +11,11 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
+import _messages
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from _plugin_common import is_observer_child
 from event_names import event_fields
 
@@ -31,7 +32,7 @@ def _enabled() -> bool:
 def _log(event: str, detail: dict | None = None) -> None:
     try:
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "clear-transcript-context"),
@@ -89,7 +90,7 @@ def main() -> int:
         return 0
 
     output = {
-        "systemMessage": "Cognee demo: Claude transcript context was emptied.",
+        "systemMessage": _messages.line("emptied Claude's transcript context", reason="demo"),
         "suppressOutput": True,
     }
     print(json.dumps(output))

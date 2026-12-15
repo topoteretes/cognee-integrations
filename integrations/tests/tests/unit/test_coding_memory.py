@@ -163,6 +163,21 @@ def test_capture_sends_every_call_including_failures_and_reads(
     assert context["transcript_path"] == str(path) and context["cwd"] == str(repo)
 
 
+def test_the_start_commit_is_found_by_its_own_prompt_only(cm, repo):
+    first = git(repo, "rev-parse", "HEAD")
+    cm.begin_turn(SESSION_KEY, "first", str(repo), prompt_id="p-1")
+    (repo / "src" / "app.py").write_text("x = 2\n")
+    git(repo, "commit", "-qam", "second")
+    cm.begin_turn(SESSION_KEY, "second", str(repo), prompt_id="p-2")
+    cm.begin_turn(SESSION_KEY, "no id", str(repo))  # a host that names no prompt
+
+    assert cm.start_commit_of(SESSION_KEY, "p-1") == first
+    assert cm.start_commit_of(SESSION_KEY, "p-2") == git(repo, "rev-parse", "HEAD") != first
+    assert cm.start_commit_of(SESSION_KEY, "p-3") == ""
+    assert cm.start_commit_of(SESSION_KEY, "") == ""
+    assert "prompt_id" not in cm.read_state(SESSION_KEY)["turns"][-1]
+
+
 def test_subagent_calls_are_read_from_their_own_files(cm, sent, tmp_path, repo):
     path = claude_transcript(
         tmp_path / "s.jsonl", [("t1", "Agent", {"prompt": "look"}, "ok", False)]
@@ -336,6 +351,31 @@ def test_a_failed_lookup_is_retried_on_the_next_prompt(cm, monkeypatch):
     assert cm.deliver(SESSION_KEY, "first", "/x") == ""
     monkeypatch.setattr(cm, "build_block", lambda q, cwd: "BLOCK")
     assert cm.deliver(SESSION_KEY, "second", "/x") == "BLOCK"
+
+
+def test_switching_lessons_off_stops_the_block_and_the_warm_up(cm, monkeypatch):
+    monkeypatch.setattr(cm, "build_block", lambda q, cwd: "BLOCK")
+    monkeypatch.setattr(cm, "list_lessons", lambda *a, **k: pytest.fail("listed while off"))
+    monkeypatch.setenv("COGNEE_CODING_LESSONS", "off")
+    assert cm.deliver(SESSION_KEY, "first", "/x") == ""
+    assert cm.warm_lessons("/x") == 0
+    # Nothing was marked while off: the block comes once lessons are back on.
+    monkeypatch.delenv("COGNEE_CODING_LESSONS")
+    assert cm.deliver(SESSION_KEY, "second", "/x") == "BLOCK"
+
+
+def test_each_coding_area_has_its_own_off_switch(suite, isolated_modules, monkeypatch):
+    require_coding(suite)
+    config = isolated_modules(suite, "config")
+    for area in config.CODING_AREAS:
+        monkeypatch.delenv("COGNEE_CODING_" + area.upper(), raising=False)
+    assert all(config.coding_area_enabled(area) for area in config.CODING_AREAS)
+    for value in ("false", "0", "no", "OFF"):
+        monkeypatch.setenv("COGNEE_CODING_READS", value)
+        assert not config.coding_area_enabled("reads")
+        assert config.coding_area_enabled("lessons")
+    with pytest.raises(ValueError):
+        config.coding_area_enabled("writes")
 
 
 def test_build_block_lists_lessons_of_this_project_and_renders(

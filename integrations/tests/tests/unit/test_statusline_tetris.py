@@ -77,7 +77,8 @@ def test_palette_and_meaning(sl, monkeypatch, theme, color):
     assert "?" not in plain(sl, line)
     assert "cognee+" not in line
     # The dataset is plain, as in the picker above the prompt; the mode purple.
-    assert "cognee\033[0m manual" in line and f"\033[38;5;{color}m\033[1mmanual" not in line
+    assert re.search(r"cognee\x1b\[0m +· +manual", line)
+    assert f"\033[38;5;{color}m\033[1mmanual" not in line
     assert f"\033[38;5;{color}m\033[1mcloud" in line
     assert "manual  ·  cloud" in plain(sl, line)
     assert "tokens saved" not in line
@@ -92,7 +93,7 @@ def test_brand_is_constant_across_recall_outcomes(sl, monkeypatch, hits):
     monkeypatch.setenv("COLUMNS", "120")
     write_json(sl._RECALL_DIR / f"{SESSION}.json", marker(hits={"session": hits}))
     line = sl._tetris_line(SESSION)
-    assert re.search(r"^[●○] cognee manual", plain(sl, line))
+    assert re.search(r"^[●○] cognee +· +manual", plain(sl, line))
     assert "\033[38;5;141m\033[1mcognee\033[0m" in line
     assert "cognee+" not in line
     assert "idea" not in line
@@ -132,7 +133,7 @@ def test_failure_and_semantic_colors(sl, monkeypatch):
     assert "\033[1;31m✕ (server_error)" in line
     assert "\033[32mcredits: $5.00" in line and "\033[33mupdate" in line
     # A failure leads the line with the red verdict, then the wordmark.
-    assert plain(sl, line).startswith("✕ (server_error) cognee manual")
+    assert re.match(r"✕ \(server_error\) cognee +· +manual", plain(sl, line))
 
 
 def test_render_exception_falls_back(sl, monkeypatch, capsys):
@@ -260,6 +261,6 @@ def test_home_without_markers(sl, suite, tmp_path):
 
 def test_auto_recall_reads_auto_in_both_styles(sl, monkeypatch):
     monkeypatch.setenv("COGNEE_PLUGIN_RECALL_MODE", "auto")
-    assert "cognee\033[0m auto (manual)" in sl._tetris_line(SESSION)
+    assert re.search(r"cognee\x1b\[0m +· +auto \(manual\)", sl._tetris_line(SESSION))
     monkeypatch.setenv("COGNEE_STATUSLINE_STYLE", "classic")
     assert "cognee: auto (manual) · " in plain(sl, sl._classic_line(SESSION))

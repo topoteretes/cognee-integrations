@@ -100,7 +100,7 @@ def test_header_shape_is_unchanged_when_the_lane_is_off(suite, lookup, monkeypat
     if not suite.has_rich_statusline:
         assert "memory hit" in header and "turns had hits this session" in header
     else:
-        assert "Cognee memory: recall 1 memory; " in header
+        assert "Cognee · recall 1 memory; " in header
 
 
 # ── the lane fires ─────────────────────────────────────────────────────────
@@ -140,7 +140,9 @@ def test_the_memory_request_keeps_the_session_dataset(lookup, monkeypatch, index
         assert run.kwargs[scope].get("code_query") is None
 
 
-def test_code_facts_are_injected_ahead_of_memory_and_counted(lookup, monkeypatch, indexed_repo):
+def test_code_facts_are_injected_ahead_of_memory_and_counted(
+    suite, lookup, monkeypatch, indexed_repo
+):
     run = drive_recall(
         lookup,
         monkeypatch,
@@ -155,7 +157,7 @@ def test_code_facts_are_injected_ahead_of_memory_and_counted(lookup, monkeypatch
     assert "=== Code graph facts ===" in context
     assert "billing/pay.py:42" in context
     # Deterministic facts read first; the rendered memory block follows.
-    assert context.index("=== Code graph facts ===") < context.index("=== Cognee memory ===")
+    assert context.index("=== Code graph facts ===") < context.index(suite.memory_heading)
 
     counts = run.detail("context_lookup_hit")["counts"]
     assert counts["code"] == 1 and counts["graph_context"] == 1
