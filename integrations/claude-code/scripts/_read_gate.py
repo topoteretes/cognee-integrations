@@ -18,7 +18,8 @@ about the call, or None when the call goes through untouched:
 
 A Bash chain (``_read_intent.classify_read_chain``, SDK-2134) gets these rules part by
 part when every part is a read: one ``Denial`` gives the answer for each part refused
-or answered, names the parts that did not run, and shows the user one line. A read
+or answered and names the parts that did not run. The user gets one message with a
+line for each command: what it is, and what happened to it. A read
 piped into filters (``cat f | wc -l``) shows less than it reads, so it is neither
 refused nor answered with a map or the overview. A chain that runs anything else goes
 through; its searches, ``git log`` and ``git blame`` can still get memory.
@@ -345,8 +346,46 @@ def _decide_intent(intent, call: ReadCall):
 # ---------------------------------------------------------------------------
 
 
+#: What each kind of read is called in the user's lines about a refused chain.
+_PART_KINDS = (
+    (FileRead, "read"),
+    (TextSearch, "search"),
+    (FullListing, "listing"),
+    (GitHistory, "history"),
+)
+#: The longest command kept in such a line, in characters.
+_COMMAND_WIDTH = 60
+
+
 def _joined(*lines: str) -> str:
     return "\n".join(line for line in lines if line)
+
+
+def _describe_chain_for_user(chain: ReadChain, answered: list) -> str:
+    """One line per command of a refused chain: the command, its kind, and what happened.
+
+    ``Cognee · cat queue.py · read: skipped a repeated read of queue.py (…)`` for a
+    part refused or answered, ``Cognee · grep -n x notes.py · search: not run`` for
+    the others.
+    """
+    import _messages
+
+    outcomes = {position: denial.line for position, denial, _ in answered}
+    prefix = _messages.PREFIX + _messages.SEPARATOR
+    lines = []
+    for position, part in enumerate(chain.parts):
+        outcome = outcomes.get(position)
+        if outcome is None:
+            outcome = "not run"
+        elif outcome.startswith(prefix):
+            outcome = outcome[len(prefix) :]
+        outcome = outcome or "answered"
+        kind = next((name for cls, name in _PART_KINDS if isinstance(part.intent, cls)), "other")
+        command = part.text
+        if len(command) > _COMMAND_WIDTH:
+            command = command[: _COMMAND_WIDTH - 1].rstrip() + "…"
+        lines.append(_messages.line(command, "{}: {}".format(kind, outcome)))
+    return "\n".join(lines)
 
 
 def _answer_chain_part(part: ChainPart, call: ReadCall):
@@ -376,12 +415,15 @@ def _refuse_chain(chain: ReadChain, answered: list, late: str, call: ReadCall) -
     """One refusal for the chain: the answer for each part in ``answered``, and the rest.
 
     ``answered`` holds ``(position, Denial, line type)`` for each part refused or answered.
-    The user sees the first part's line.
+    The user gets one line per command (``_describe_chain_for_user``) in one message,
+    which the turn counts as one line of the first answered part's type. A chain of one
+    part (``grep … | head``) shows that part's own line, as the command alone would.
     """
     _, first, kind = answered[0]
-    line = _joined(late, admit_line(call, kind, first.line) if first.line else "")
     if len(chain.parts) == 1:
-        return Denial(first.reason, line)
+        shown = admit_line(call, kind, first.line) if first.line else ""
+        return Denial(first.reason, _joined(late, shown))
+    line = _joined(late, admit_line(call, kind, _describe_chain_for_user(chain, answered)))
     sections = [
         "This command did not run: Cognee answered {} of its {} parts in its place.".format(
             len(answered), len(chain.parts)
@@ -430,7 +472,7 @@ def _decide_chain(chain: ReadChain, call: ReadCall):
     gets what memory holds about its searches, ``git log`` and ``git blame``.
 
     Each part gets the rules it would get alone, once per target in this context. The
-    parts' lines are held back (``defer_lines``), so that the call shows one.
+    parts' lines are held back (``defer_lines``), so that the call shows one message.
     """
     quiet = call._replace(defer_lines=True)
     answered, late, recall = [], "", []

@@ -1210,9 +1210,17 @@ can end in `2>/dev/null` and pipe its output into `grep`, `sort`, `uniq`, `head`
 part gets the rules it would get alone, once per context. When at least one part is
 refused or answered, the whole command is refused once. Claude receives the answer for
 each of those parts and the list of parts that did not run, and can run them alone or
-repeat the command to run all of it. The user sees one line, the first part's: after a
-`Read` of `queue.py`, `cat queue.py && grep -n send notes.py` shows `Cognee · skipped a
-repeated read of queue.py (unchanged since you read it)`.
+repeat the command to run all of it. The user gets one message with a line for each
+command: what it is (`read`, `search`, `listing`, `history`) and what happened to it.
+After a `Read` of `queue.py`, `cat queue.py && grep -n send notes.py` shows:
+
+```
+Cognee · cat queue.py · read: skipped a repeated read of queue.py (unchanged since you read it)
+Cognee · grep -n send notes.py · search: not run
+```
+
+The turn counts the message as one line. A command longer than 60 characters is cut
+in the message; Claude gets it whole.
 
 A search piped into a filter (`grep -rn send_batch . | head -20`) gets the same answer
 as the search alone. A read or a listing piped into a filter (`cat queue.py | wc -l`,

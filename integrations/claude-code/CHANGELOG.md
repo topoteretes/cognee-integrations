@@ -20,7 +20,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   once, with each part's answer and the parts that did not run; repeating it runs it
   all. A part can end in `2>/dev/null` and pipe into `grep`, `sort`, `uniq`, `head`,
   `tail`, `wc` or `cut`. A chain that runs anything else goes through, and its searches
-  still get memory with the `graph` lane on. The user still sees one line per call.
+  still get memory with the `graph` lane on. When a chain is refused, the user gets one
+  message with a line for each command, what it is and what happened to it: `Cognee ·
+  cat queue.py · read: skipped a repeated read of queue.py (…)`, then `Cognee · grep -n
+  send notes.py · search: not run`. The turn counts it as one line.
 - **An edit to code other files use is stopped once (SDK-2026b).** Before an edit tool
   changes a function that another file uses, the call is refused once and Claude is
   told to hand the change to the `cognee-edit` subagent; the user sees `Cognee ·

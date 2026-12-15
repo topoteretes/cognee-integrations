@@ -1273,7 +1273,12 @@ def test_a_chain_with_a_repeated_read_is_refused_once(session, claude, temp_home
     session.read("queue.py")
     command = "cat queue.py && grep -n small notes.py"
     refusal = session.bash(command)
-    assert _refused(refusal) and refusal["systemMessage"] == LINE
+    # One line per command, in one message: what it is, and what happened to it.
+    assert _refused(refusal) and refusal["systemMessage"] == (
+        "Cognee · cat queue.py · read: skipped a repeated read of queue.py "
+        "(unchanged since you read it)\n"
+        "Cognee · grep -n small notes.py · search: not run"
+    )
     reason = _reason(refusal)
     assert reason.startswith("This command did not run: Cognee answered 1 of its 2 parts")
     assert "For `cat queue.py`:\nYou already read `{}`".format(repo / "queue.py") in reason
@@ -1285,17 +1290,24 @@ def test_a_chain_with_a_repeated_read_is_refused_once(session, claude, temp_home
     assert session.bash(command) == {}
 
 
-def test_a_chain_answered_in_two_parts_shows_one_line(session, indexed, claude, temp_home, repo):
+def test_a_chain_answered_in_two_parts_shows_one_message(session, indexed, claude, temp_home, repo):
     session.service_url = indexed.url
     session.read("queue.py")
     refusal = session.bash("cat queue.py && grep -rn send_batch .")
-    assert _refused(refusal) and refusal["systemMessage"] == LINE
+    message = (
+        "Cognee · cat queue.py · read: skipped a repeated read of queue.py "
+        "(unchanged since you read it)\n"
+        "Cognee · grep -rn send_batch . · search: " + SEARCH_LINE[len("Cognee · ") :]
+    )
+    assert _refused(refusal) and refusal["systemMessage"] == message
     reason = _reason(refusal)
     assert "Cognee answered 2 of its 2 parts" in reason
     assert "For `grep -rn send_batch .`:\n## Cognee · code index: send_batch" in reason
     assert reason.endswith("Repeat the whole command and every part runs.")
     assert [d["rule"] for d in _gate_events(claude, temp_home, "refused")] == ["repeat", "search"]
-    assert [d["line"] for d in _shown_lines(claude, temp_home)] == [LINE]
+    # The turn counts the message once, as a line of the first part's type.
+    [shown] = _shown_lines(claude, temp_home)
+    assert shown["line"] == message and shown["kind"] == "read_skipped"
     assert session.bash("cat queue.py && grep -rn send_batch .") == {}
 
 
@@ -1313,9 +1325,11 @@ def test_a_chain_with_a_first_read_of_a_large_file_gets_its_map(session, indexed
     command = "cat uploader.py ; sed -n 1,40p notes.py"
     refusal = session.bash(command)
     assert _refused(refusal)
-    assert refusal["systemMessage"].startswith(
-        "Cognee · sent the map of uploader.py instead of the full file"
+    first, second = refusal["systemMessage"].split("\n")
+    assert first.startswith(
+        "Cognee · cat uploader.py · read: sent the map of uploader.py instead of the full file ("
     )
+    assert second == "Cognee · sed -n 1,40p notes.py · read: not run"
     reason = _reason(refusal)
     assert "For `cat uploader.py`:\n## Cognee · map of uploader.py" in reason
     assert "- 6 class Handler0" in reason
@@ -1365,6 +1379,16 @@ def test_a_search_in_a_chain_that_runs_gets_what_memory_holds(session, mock_serv
     calls = _recalls(mock_server)
     assert _search(session, "make && rg send_batch", mock_server.url) == {}
     assert _recalls(mock_server) == calls
+
+
+def test_a_long_command_is_cut_in_the_users_line(session, repo):
+    session.read("queue.py")
+    pattern = "a_rather_long_name_" * 4
+    refusal = session.bash(f"cat queue.py && grep -n {pattern} notes.py")
+    _, second = refusal["systemMessage"].split("\n")
+    command = f"grep -n {pattern} notes.py"
+    assert second == "Cognee · " + command[:59] + "… · search: not run"
+    assert f"`{command}` did not run either" in _reason(refusal), "Claude gets it whole"
 
 
 def test_a_refused_chain_asks_memory_nothing(session, mock_server):
