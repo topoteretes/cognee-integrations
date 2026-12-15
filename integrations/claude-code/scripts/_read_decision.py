@@ -36,6 +36,9 @@ class ReadCall(NamedTuple):
     tool: str
     cwd: str
     deadline: float
+    # The caller shows one line for several decisions (a chain of reads, SDK-2134):
+    # ``admit_line`` hands the line back uncounted, for the caller to admit.
+    defer_lines: bool = False
 
 
 def log_read_event(event: str, **detail) -> None:
@@ -67,7 +70,9 @@ def memory_key(query: str) -> str:
 
 
 def admit_line(call: ReadCall, kind: str, line: str) -> str:
-    """Return the line if the turn admits it now."""
+    """Return the line if the turn admits it now; uncounted when ``call.defer_lines``."""
+    if call.defer_lines:
+        return line
     import _turn_lines
 
     return _turn_lines.admit_chat_line(

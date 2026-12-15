@@ -1146,9 +1146,9 @@ operators such as `|`, `*` or `?`, and text that the capture policy would change
 file. An empty answer adds nothing. The default wait is 2 seconds
 (`COGNEE_HOOK_SERVER_WAIT`). A late recall pauses further memory queries for 60 seconds.
 
-The Bash hook recognises single commands in the forms described here. Pipelines, `;`,
-`&&`, redirects such as `2>&1` or `> file`, a leading `cd` or `VAR=value`, `git -C`,
-and options such as `rg -l`, `rg -C` and `grep -A` pass through unchanged.
+The Bash hook recognises commands in the forms described here, alone or in a chain of
+reads (see **Chains of commands** below). A `VAR=value` prefix, `git -C`, and options
+such as `rg -l`, `rg -C` and `grep -A` pass through unchanged.
 
 **Answers from the code index.** With a local Cognee server that has enola, the code
 analyser, three reads get the index's answer in place of the call, once each per context:
@@ -1203,6 +1203,27 @@ restart the server. With this setting, any client of that server can name a path
 disk for the server to read. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits the folders that
 clients can name. The plugin sets neither variable. After a server refusal, the plugin
 pauses index requests for that checkout for five minutes.
+
+**Chains of commands.** A Bash command can join parts with `&&`, `||` or `;`. Each part
+can end in `2>/dev/null` and pipe its output into `grep`, `sort`, `uniq`, `head`,
+`tail`, `wc` or `cut`. When every part is a read or a search in the forms above, each
+part gets the rules it would get alone, once per context. When at least one part is
+refused or answered, the whole command is refused once. Claude receives the answer for
+each of those parts and the list of parts that did not run, and can run them alone or
+repeat the command to run all of it. The user sees one line, the first part's: after a
+`Read` of `queue.py`, `cat queue.py && grep -n send notes.py` shows `Cognee · skipped a
+repeated read of queue.py (unchanged since you read it)`.
+
+A search piped into a filter (`grep -rn send_batch . | head -20`) gets the same answer
+as the search alone. A read or a listing piped into a filter (`cat queue.py | wc -l`,
+`ls -R | head`) prints less than it reads, so it is neither refused nor answered with a
+map or the overview.
+
+A chain that runs anything else (`pytest -q && cat queue.py`), or that has another
+redirect (`> file`, `2>&1`), runs untouched. With the `graph` lane on, its searches,
+`git log` and `git blame` still get memory. Multi-line commands, `$(…)`, backticks,
+subshells, `{ …; }` groups and an operator in quotes (`grep -n '|' queue.py`) pass
+through. So do the parts after a `cd`, whose paths the hook cannot know.
 
 `COGNEE_CODING_READS=false` turns the area off. It runs with and without coding
 memory. Each refusal is logged as `read.refused`, and each search that was looked up as

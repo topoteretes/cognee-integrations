@@ -121,7 +121,7 @@ def test_git_log_and_blame_are_history(intent, cwd):
 @pytest.mark.parametrize(
     "command",
     [
-        # Shell compositions pass through.
+        # Shell compositions are not one read: classify_read_chain reads them (below).
         "cat ./queue.py | head -50",
         "FORCE_COLOR=0 cat queue.py",
         "sed -n '10,200p' queue.py | head -20",
@@ -262,3 +262,113 @@ def test_two_spellings_of_a_path_are_one_file(intent, cwd):
     queue = os.path.join(cwd, "src", "queue.py")
     for spelling in ("src/queue.py", "./src/../src/queue.py", "link/queue.py", queue):
         assert intent.resolve_path(spelling, cwd) == queue
+
+
+# --- chains of commands (SDK-2134) ---------------------------------------------------
+
+
+def _chain(intent, command: str, cwd: str):
+    return intent.classify_read_chain("Bash", {"command": command}, cwd)
+
+
+def test_a_chain_of_reads_is_read_part_by_part(intent, cwd):
+    chain = _chain(intent, "cat queue.py && grep -n send notes.py; sed -n 1,40p worker.py", cwd)
+    assert chain.read_only
+    assert [part.text for part in chain.parts] == [
+        "cat queue.py",
+        "grep -n send notes.py",
+        "sed -n 1,40p worker.py",
+    ]
+    assert [part.intent for part in chain.parts] == [
+        intent.FileRead(os.path.join(cwd, "queue.py"), 1, 0, True),
+        intent.TextSearch("send", os.path.join(cwd, "notes.py"), "send", False, "grep"),
+        intent.FileRead(os.path.join(cwd, "worker.py"), 1, 40, False),
+    ]
+    assert not any(part.filtered for part in chain.parts)
+    # The chain is not one read: classify_read_intent still leaves it alone.
+    assert _bash(intent, "cat queue.py && grep -n send notes.py", cwd) is None
+
+
+def test_a_search_piped_into_filters_is_the_search(intent, cwd):
+    chain = _chain(intent, "grep -rn send_batch . 2>/dev/null | grep -v tests | head -20", cwd)
+    [part] = chain.parts
+    assert chain.read_only and part.filtered
+    assert part.intent == intent.TextSearch("send_batch", cwd, "send_batch", True, "grep")
+    assert part.text == "grep -rn send_batch . | grep -v tests | head -20"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat queue.py | wc -l",
+        "cat queue.py | grep send | sort | uniq -c",
+        "sed -n 10,80p queue.py | cut -c1-80 | tail -5",
+        "find . -type f | sort -u | head -100",
+        "git log --oneline -3 && grep -rn send_batch .",
+        "cat queue.py || tail -5 queue.py",
+        "cat queue.py 2>/dev/null; rg send_batch",
+        "cat queue.py;",
+    ],
+)
+def test_a_chain_made_only_of_reads_is_read_only(intent, cwd, command):
+    chain = _chain(intent, command, cwd)
+    assert chain.read_only and all(part.intent is not None for part in chain.parts)
+
+
+@pytest.mark.parametrize(
+    ("command", "reads"),
+    [
+        ("pytest -q && cat queue.py", [False, True]),
+        ("cat queue.py && ls", [True, False]),
+        ("cat queue.py || echo missing", [True, False]),
+        ("make build; grep -rn send_batch .", [False, True]),
+        ("grep -rn send_batch . | xargs echo && cat queue.py", [False, True]),
+        ("cat queue.py | tee copy.py; cat notes.py", [False, True]),
+        ("cat queue.py | sort -o sorted.txt; cat notes.py", [False, True]),
+        ("cat queue.py | uniq - out.txt; cat notes.py", [False, True]),
+        ("cat queue.py > copy.py; cat notes.py", [False, True]),
+        ("cat queue.py 2>&1 | head; cat notes.py", [False, True]),
+        ("FORCE_COLOR=0 cat queue.py; cat notes.py", [False, True]),
+        # After a cd the paths of the later parts are not known here.
+        ("cat queue.py && cd src && cat queue.py", [True, False, False]),
+    ],
+)
+def test_a_chain_that_runs_anything_else_is_mixed(intent, cwd, command, reads):
+    chain = _chain(intent, command, cwd)
+    assert not chain.read_only
+    assert [part.intent is not None for part in chain.parts] == reads
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # a single command: classify_read_intent's
+        "cat queue.py",
+        "pytest -q",
+        # no part is a read
+        "pytest -q && echo ok",
+        "grep x notes.py > out.txt",
+        "cd src && cat queue.py",
+        "cat queue.py & cat notes.py",
+        # what this module does not read at all
+        "cat queue.py && cat notes.py\nrm queue.py",
+        "cat queue.py\ncat notes.py",
+        "cat $(ls) && cat queue.py",
+        "cat `ls` && cat queue.py",
+        "(cd src; cat queue.py)",
+        "{ cat queue.py; cat notes.py; } | head",
+        "grep -n '|' queue.py && cat notes.py",
+        'grep -n "&&" queue.py; cat notes.py',
+        "cat queue.py && && cat notes.py",
+        "cat queue.py | | head",
+        "cat 'queue.py && cat notes.py",
+    ],
+)
+def test_a_command_with_no_part_to_read_is_not_a_chain(intent, cwd, command):
+    assert _chain(intent, command, cwd) is None
+
+
+def test_another_tool_or_a_broken_input_is_not_a_chain(intent, cwd):
+    assert intent.classify_read_chain("Read", {"command": "cat a.py && cat b.py"}, cwd) is None
+    assert intent.classify_read_chain("Bash", None, cwd) is None
+    assert intent.classify_read_chain("Bash", {"command": 12}, cwd) is None

@@ -3,8 +3,15 @@
 ``classify_read_intent`` turns a ``Read``, ``Grep``, ``Glob`` or ``Bash`` call into one
 intent: a file read, a search, a layout listing or a history lookup. It returns
 ``None`` for every call it is not sure about, and such a call goes through untouched.
-Only single commands with the flags listed here are classified. Pipes, redirects,
-a leading ``cd`` and variable prefixes pass through.
+Only single commands with the flags listed here are classified.
+
+``classify_read_chain`` reads a Bash command of several parts, joined by ``&&``, ``||``
+or ``;`` (SDK-2134). Each part is one of those commands, which may end in
+``2>/dev/null`` and pipe its output through filters (``| head -20``). The chain is
+read-only when every part is a read; a part that runs anything else, or that has
+any other redirect, makes it a mixed chain. Multi-line commands, ``$(…)``,
+backticks, subshells, groups and an operator in quotes are not classified at all, and the
+parts after a ``cd`` are not read: their paths are not known here.
 
 Standard library only, and it never opens a file: ``resolve_path`` follows symbolic
 links, and that is all it asks the file system.
@@ -64,6 +71,26 @@ class GitHistory(NamedTuple):
 
     kind: str
     path: str
+
+
+class ChainPart(NamedTuple):
+    """One part of a Bash chain, between ``&&``, ``||`` and ``;``.
+
+    ``text`` names the part to Claude. ``intent`` is what its first command reads, or
+    None when the part is not a read. ``filtered`` says that the read's output goes
+    through filters (``| head -20``): the call shows less than it reads.
+    """
+
+    text: str
+    intent: object = None
+    filtered: bool = False
+
+
+class ReadChain(NamedTuple):
+    """The parts of a Bash chain, in order; ``read_only`` when every one is a read."""
+
+    parts: tuple
+    read_only: bool
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -444,6 +471,11 @@ def _classify_bash_command(tool_input: dict, cwd: str):
     words = _split_command(str(tool_input.get("command") or ""))
     if not words or any(_OPERATOR.match(word) for word in words):
         return None
+    return _classify_command_words(words, cwd)
+
+
+def _classify_command_words(words: list, cwd: str):
+    """The intent of one command, given as its words without an operator among them."""
     program, arguments = words[0], words[1:]
     if program in SEARCH_FLAGS:
         intent = _classify_search_command(program, arguments, cwd)
@@ -471,5 +503,108 @@ def classify_read_intent(tool: str, tool_input, cwd: str):
         return None
     try:
         return classify(tool_input, cwd)
+    except (ValueError, TypeError, IndexError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Bash chains
+# ---------------------------------------------------------------------------
+
+_SEPARATORS = ("&&", "||", ";")
+#: The one redirect a part may end in: it drops error messages, and writes nothing.
+_STDERR_DROPPED = ["2", ">", "/dev/null"]
+#: Programs that only cut, sort or count the output piped into them.
+_FILTERS = ("grep", "egrep", "fgrep", "sort", "uniq", "head", "tail", "wc", "cut")
+#: After one of these, the paths of the following parts are not known here.
+_CHANGES_DIRECTORY = ("cd", "pushd", "popd")
+#: The words that open or close a subshell or a group of commands.
+_GROUPING = {"(", ")", "{", "}"}
+#: An operator in quotes is a word for the shell, but the same token here.
+_QUOTED_OPERATOR = re.compile(r"""(['"])[();<>|&]+\1""")
+
+
+def _join_words(words: list) -> str:
+    """The words as one command line, quoted where the shell needs it."""
+    return " ".join(word if _OPERATOR.match(word) else shlex.quote(word) for word in words)
+
+
+def _split_on(words: list, separators) -> list:
+    groups, current = [], []
+    for word in words:
+        if word in separators:
+            groups.append(current)
+            current = []
+        else:
+            current.append(word)
+    groups.append(current)
+    return groups
+
+
+def _drop_stderr_redirect(words: list) -> list:
+    if len(words) > len(_STDERR_DROPPED) and words[-len(_STDERR_DROPPED) :] == _STDERR_DROPPED:
+        return words[: -len(_STDERR_DROPPED)]
+    return words
+
+
+def _is_output_filter(words: list) -> bool:
+    """True for a filter that writes nothing but its output."""
+    program, arguments = words[0], words[1:]
+    if program not in _FILTERS:
+        return False
+    if program == "sort":
+        # ``-o`` writes a file, and ``--compress-program`` runs one.
+        return not any(
+            word.startswith(("--output", "--compress-program"))
+            or (word.startswith("-") and not word.startswith("--") and "o" in word)
+            for word in arguments
+        )
+    if program == "uniq":
+        return all(word.startswith("-") for word in arguments)  # a second name is written
+    return True
+
+
+def _classify_chain_part(words: list, cwd: str) -> ChainPart:
+    commands = [_drop_stderr_redirect(command) for command in _split_on(words, ("|",))]
+    if not all(commands) or any(_OPERATOR.match(word) for command in commands for word in command):
+        return ChainPart(_join_words(words))  # another redirect, ``&``, or an empty command
+    text = " | ".join(_join_words(command) for command in commands)
+    first, filters = commands[0], commands[1:]
+    if not all(_is_output_filter(command) for command in filters):
+        return ChainPart(text)
+    return ChainPart(text, _classify_command_words(first, cwd), bool(filters))
+
+
+def _classify_chain(command: str, cwd: str):
+    if _QUOTED_OPERATOR.search(command):
+        return None
+    words = _split_command(command)
+    if not words or not any(_OPERATOR.match(word) for word in words):
+        return None  # a single command: ``classify_read_intent``
+    if _GROUPING & set(words):
+        return None  # a subshell or a group: what each part reads, and where, is not known here
+    groups = _split_on(words, _SEPARATORS)
+    if len(groups) > 1 and not groups[-1] and words[-1] == ";":
+        groups.pop()  # a ``;`` at the end
+    if not all(groups):
+        return None
+    parts, moved = [], False
+    for group in groups:
+        parts.append(ChainPart(_join_words(group)) if moved else _classify_chain_part(group, cwd))
+        moved = moved or group[0] in _CHANGES_DIRECTORY
+    if all(part.intent is None for part in parts):
+        return None
+    return ReadChain(tuple(parts), all(part.intent is not None for part in parts))
+
+
+def classify_read_chain(tool: str, tool_input, cwd: str):
+    """The parts of a Bash command that ``classify_read_intent`` leaves out, or None.
+
+    None also when no part is a read, so that the call goes through untouched.
+    """
+    if tool != "Bash" or not isinstance(tool_input, dict):
+        return None
+    try:
+        return _classify_chain(str(tool_input.get("command") or ""), cwd)
     except (ValueError, TypeError, IndexError):
         return None

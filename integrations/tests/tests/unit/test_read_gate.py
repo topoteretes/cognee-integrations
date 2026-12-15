@@ -1256,3 +1256,123 @@ def test_without_the_code_index_these_reads_go_through(session, mock_server, rep
         lambda: session.read("uploader.py"),
     ):
         assert run() == {}
+
+
+# --- chains of commands (SDK-2134) -----------------------------------------------------
+
+
+def _reason(output: dict) -> str:
+    return output["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def _shown_lines(suite, home) -> list[dict]:
+    return [d for e, d in hook_events(suite, home) if e == "line" and d["decision"] == "shown"]
+
+
+def test_a_chain_with_a_repeated_read_is_refused_once(session, claude, temp_home, repo):
+    session.read("queue.py")
+    command = "cat queue.py && grep -n small notes.py"
+    refusal = session.bash(command)
+    assert _refused(refusal) and refusal["systemMessage"] == LINE
+    reason = _reason(refusal)
+    assert reason.startswith("This command did not run: Cognee answered 1 of its 2 parts")
+    assert "For `cat queue.py`:\nYou already read `{}`".format(repo / "queue.py") in reason
+    assert "`grep -n small notes.py` did not run either" in reason
+    assert "repeat the whole command and every part runs" in reason
+    [logged] = _gate_events(claude, temp_home, "refused")
+    assert logged["rule"] == "repeat" and logged["tool"] == "Bash"
+    # The same command sent again goes through.
+    assert session.bash(command) == {}
+
+
+def test_a_chain_answered_in_two_parts_shows_one_line(session, indexed, claude, temp_home, repo):
+    session.service_url = indexed.url
+    session.read("queue.py")
+    refusal = session.bash("cat queue.py && grep -rn send_batch .")
+    assert _refused(refusal) and refusal["systemMessage"] == LINE
+    reason = _reason(refusal)
+    assert "Cognee answered 2 of its 2 parts" in reason
+    assert "For `grep -rn send_batch .`:\n## Cognee · code index: send_batch" in reason
+    assert reason.endswith("Repeat the whole command and every part runs.")
+    assert [d["rule"] for d in _gate_events(claude, temp_home, "refused")] == ["repeat", "search"]
+    assert [d["line"] for d in _shown_lines(claude, temp_home)] == [LINE]
+    assert session.bash("cat queue.py && grep -rn send_batch .") == {}
+
+
+def test_a_search_piped_into_a_filter_gets_the_answer_of_the_search(session, indexed):
+    piped = _search(session, "grep -rn send_batch . 2>/dev/null | head -20", indexed.url)
+    assert _refused(piped) and piped["systemMessage"] == SEARCH_LINE
+    # A subagent has its own context: the search alone gets the same answer there.
+    alone = _search(session, "grep -rn send_batch .", indexed.url, agent=AGENT)
+    assert _reason(piped) == _reason(alone)
+    assert _search(session, "grep -rn send_batch . | head -20", indexed.url) == {}
+
+
+def test_a_chain_with_a_first_read_of_a_large_file_gets_its_map(session, indexed):
+    session.service_url = indexed.url
+    command = "cat uploader.py ; sed -n 1,40p notes.py"
+    refusal = session.bash(command)
+    assert _refused(refusal)
+    assert refusal["systemMessage"].startswith(
+        "Cognee · sent the map of uploader.py instead of the full file"
+    )
+    reason = _reason(refusal)
+    assert "For `cat uploader.py`:\n## Cognee · map of uploader.py" in reason
+    assert "- 6 class Handler0" in reason
+    assert "`sed -n 1,40p notes.py` did not run either" in reason
+    assert session.bash(command) == {}
+
+
+def test_a_read_piped_into_a_filter_is_neither_refused_nor_mapped(
+    session, indexed, claude, temp_home
+):
+    # ``wc -l`` or ``grep`` print less than the file: what the context holds, or the
+    # map, is not what they print.
+    session.service_url = indexed.url
+    session.read("queue.py")
+    for command in ("cat queue.py | wc -l", "cat uploader.py | grep -n step", "ls -R | head"):
+        assert session.bash(command) == {}, command
+    assert _gate_events(claude, temp_home, "refused") == []
+    assert not any(c["path"].startswith("/api/v1/enola/") for c in indexed.calls)
+
+
+def test_a_chain_that_runs_anything_else_goes_through(session, claude, temp_home):
+    session.read("queue.py")
+    for command in (
+        "pytest -q && cat queue.py",
+        "git log --oneline -3 && grep -rn x .",
+        "grep x notes.py > out.txt",
+        "cat queue.py | tee copy.py; cat queue.py",
+        "cd app && cat queue.py",
+        "cat queue.py\ncat queue.py",
+        "cat $(echo queue.py) && cat queue.py",
+        "cat `echo queue.py` && cat queue.py",
+    ):
+        assert not _refused(session.bash(command)), command
+    assert _gate_events(claude, temp_home, "refused") == []
+    # Each of them left the repeat of queue.py unused.
+    assert _refused(session.bash("cat queue.py"))
+
+
+def test_a_search_in_a_chain_that_runs_gets_what_memory_holds(session, mock_server):
+    mock_server.set_recall_results(HITS)
+    output = _search(session, "pytest -q && grep -rn send_batch . | head -5", mock_server.url)
+    assert not _refused(output)
+    assert output["systemMessage"] == 'Cognee · added 2 notes from memory about "send_batch"'
+    assert output["hookSpecificOutput"]["additionalContext"].startswith(HEADER)
+    mock_server.assert_called("POST", "/api/v1/recall", query="send_batch")
+    # Once per context, as for the search alone.
+    calls = _recalls(mock_server)
+    assert _search(session, "make && rg send_batch", mock_server.url) == {}
+    assert _recalls(mock_server) == calls
+
+
+def test_a_refused_chain_asks_memory_nothing(session, mock_server):
+    mock_server.set_recall_results(HITS)
+    session.service_url = mock_server.url
+    session.read("queue.py")
+    assert _refused(session.bash("cat queue.py && grep -rn send_batch ."))
+    assert _recalls(mock_server) == 0
+    # The command sent again runs, with what memory holds about its search.
+    output = session.bash("cat queue.py && grep -rn send_batch .")
+    assert not _refused(output) and HEADER in str(output)
