@@ -18,6 +18,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   as Claude Code.
 
 ### Changed
+- **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
+  migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
+  tokens, and who revoked an integration credential). No endpoint the plugin calls was
+  removed and no request field it sends was dropped or newly required; the
+  `postgres-binary`, `neo4j`, `fastembed` and `ollama` extras the plugin probes for are
+  unchanged. The Claude Code, Codex and Antigravity plugins move to 1.6.13 at the same time. The OpenClaw plugin,
+  which shares the venv, moves in its own change: until both are released, a boot by one
+  of them reinstalls the venv at its own version.
 - This plugin still names a project by the path of its folder. The Claude Code and Codex
   plugins now name it by its git remote (SDK-2022) and still read the folder's tag, so
   they read what this plugin stores in the same folder; this plugin does not read what

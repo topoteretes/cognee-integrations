@@ -211,6 +211,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
+  migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
+  tokens, and who revoked an integration credential). No endpoint the plugin calls was
+  removed and no request field it sends was dropped or newly required; the
+  `postgres-binary`, `neo4j`, `fastembed` and `ollama` extras the plugin probes for are
+  unchanged. The Codex, Cursor and Antigravity plugins move to 1.6.13 at the same time. The OpenClaw plugin,
+  which shares the venv, moves in its own change: until both are released, a boot by one
+  of them reinstalls the venv at its own version.
 - **No credit line under the answer (SDK-2027).** The recall hook no longer asks Claude to end
   its answer with `> Cognee · …` (earlier `> Cognee memory: …`), and the Stop hook no longer
   checks for it (the `memory_credit` event is gone). Recalled items keep the mark of the
