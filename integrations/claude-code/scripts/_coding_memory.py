@@ -303,17 +303,32 @@ def doctor_line(dataset: str) -> str:
         try:
             import urllib.parse
 
-            from _plugin_common import _local_api_url, live_server_record, service_url_is_local
+            from _plugin_common import (
+                _local_api_url,
+                live_server_record,
+                service_url_is_local,
+                unowned_server_coding_mode,
+            )
 
             url = _local_api_url()
             if not service_url_is_local(url):
                 return ""
             if "://" not in url:
                 url = "http://" + url
-            record = live_server_record(urllib.parse.urlparse(url).port or 80)
+            port = urllib.parse.urlparse(url).port or 80
+            record = live_server_record(port)
+            if not record:
+                mode = unowned_server_coding_mode(port)
         except Exception:
             return ""
         if not record:
+            if mode is True:
+                return "; local server (not started by the plugin) in coding mode"
+            if mode is False:
+                return (
+                    "; local server (not started by the plugin) not in coding mode: "
+                    "no coding lessons until it restarts with DISTILLATION_MODE=coding"
+                )
             return ""
         stamp = record.get("coding_memory")
         pid = record.get("pid")

@@ -14,8 +14,10 @@ import importlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 from utils.coding_memory import SESSION_KEY, require_coding
@@ -184,6 +186,99 @@ def test_older_pidfile_keeps_the_close_sessions_advice(
     assert "unknown whether it runs coding mode" in note
     assert "stops on its own" in note
     assert "wasn't started by the plugin" not in note
+
+
+# --- a server the plugin did not start: its mode is read from its process ----------------
+
+_LISTENER = (
+    "import socket, sys, time\n"
+    "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen()\n"
+    "print(s.getsockname()[1], flush=True); time.sleep(60)\n"
+)
+
+
+@pytest.fixture
+def unowned_server(tmp_path):
+    """Start a listener standing in for a hand-started server: ``start(env_file,
+    environ)`` writes ``.env`` (when given) into a project directory, starts the
+    listener there with that environment and returns its port."""
+    if sys.platform.startswith("win") or not shutil.which("lsof"):
+        pytest.skip("reads the server process with lsof")
+    children: list = []
+
+    def start(env_file: str | None, environ: dict | None = None) -> int:
+        project = tmp_path / "server"
+        (project / ".git").mkdir(parents=True)  # the project root bounds the .env search
+        if env_file is not None:
+            (project / ".env").write_text(env_file, encoding="utf-8")
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), **(environ or {})}
+        child = subprocess.Popen(
+            [sys.executable, "-c", _LISTENER],
+            cwd=project,
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        children.append(child)
+        return int(child.stdout.readline())
+
+    yield start
+    for child in children:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.parametrize(
+    "env_file, environ, expected",
+    [
+        ("DISTILLATION_MODE=coding\nAUTO_FEEDBACK=false\n", None, True),
+        ('export DISTILLATION_MODE="coding"  \n', None, True),
+        ("DISTILLATION_MODE=coding # the plugin's mode\n", None, True),
+        ("LLM_MODEL=x\n", {"DISTILLATION_MODE": "coding"}, True),
+        ("LLM_MODEL=x\n", None, False),
+        # The .env wins over the process environment, as it does in cognee.
+        ("DISTILLATION_MODE=\n", {"DISTILLATION_MODE": "coding"}, False),
+        # No .env up to the project root: cognee looks beside its package.
+        (None, {"DISTILLATION_MODE": "coding"}, None),
+    ],
+)
+def test_unowned_server_mode_is_read_from_its_process(
+    pc, unowned_server, env_file, environ, expected
+):
+    port = unowned_server(env_file, environ)
+    assert pc.unowned_server_coding_mode(port) is expected
+
+
+def test_unowned_server_mode_follows_cognee_env_file(pc, unowned_server, tmp_path):
+    elsewhere = tmp_path / "elsewhere.env"
+    elsewhere.write_text("DISTILLATION_MODE=coding\n", encoding="utf-8")
+    port = unowned_server("LLM_MODEL=x\n", {"COGNEE_ENV_FILE": str(elsewhere)})
+    assert pc.unowned_server_coding_mode(port) is True
+
+
+def test_unowned_server_env_file_edited_after_start_is_unknown(pc, unowned_server, tmp_path):
+    port = unowned_server("LLM_MODEL=x\n")
+    env_file = tmp_path / "server" / ".env"
+    env_file.write_text("DISTILLATION_MODE=coding\n", encoding="utf-8")
+    later = time.time() + 5
+    os.utime(env_file, (later, later))
+    # The server still holds what the file said when it started.
+    assert pc.unowned_server_coding_mode(port) is None
+
+
+def test_unowned_coding_server_gives_no_note(pc, unowned_server, monkeypatch):
+    port = unowned_server("DISTILLATION_MODE=coding\n")
+    assert pc.coding_server_note(port, True) == ""
+
+
+def test_unowned_normal_server_is_named_as_not_coding(pc, unowned_server):
+    port = unowned_server("LLM_MODEL=x\n")
+    note = pc.coding_server_note(port, True)
+    assert "wasn't started by the plugin and runs without coding mode" in note
+    assert "DISTILLATION_MODE=coding and AUTO_FEEDBACK=false" in note
+    assert "shut it down and restart the plugin" in note
+    assert "unknown" not in note
+    assert pc.coding_server_note(port, False) == ""
 
 
 def _join_remote(session_start, monkeypatch, url: str, *, coding: bool = True) -> dict:
