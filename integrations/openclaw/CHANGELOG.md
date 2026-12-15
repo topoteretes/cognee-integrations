@@ -21,8 +21,14 @@ date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
   tokens, and who revoked an integration credential). No endpoint the plugin calls was
   removed and no request field it sends was dropped or newly required. The Claude Code,
   Codex, Cursor and Antigravity plugins, which share the venv, move to 1.6.13 in their
-  own change: until both are released, a boot by one of them reinstalls the venv at its
-  own version.
+  own change. **Update every Cognee plugin on the machine together.** A Cognee plugin
+  still on an older release can put 1.6.6 back into the shared venv when it starts the
+  server. 1.6.6 cannot start on a database that 1.6.13 has migrated (Alembic reports
+  `Can't locate revision`), so that plugin's local memory stays off until it is updated
+  too.
+- **The shared venv is never downgraded.** When `~/.cognee-plugin/venv` already holds a
+  cognee newer than `COGNEE_VERSION`, the boot script keeps it instead of reinstalling
+  the older pin.
 
 ## [2026.11.3]
 
