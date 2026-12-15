@@ -30,7 +30,6 @@ from _plugin_common import (
     http_api_ready,
     improve_throttle_reason,
     load_resolved,
-    resolve_host_key_outside_hook,
     resolve_session_key_from_payload,
     resolve_user,
     resolved_http_endpoint_auth,
@@ -480,7 +479,7 @@ def main() -> int:
         hook_log("sync_session_key", {"source": session_key_source, "value": session_key_candidate})
     # Imported here: main() imports get_session_key locally further down,
     # which makes the name local to the whole function.
-    from _plugin_common import get_session_key
+    from _plugin_common import get_session_key, resolve_host_key_outside_hook
 
     if not detached_final and not payload_raw.strip() and not get_session_key():
         # Run by hand (the sync skill): no hook payload names the session, so
