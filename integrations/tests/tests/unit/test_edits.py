@@ -950,6 +950,43 @@ def test_the_edit_subagents_change_is_the_handover_and_is_never_stopped(session,
     assert session.try_edit(script, "", "print(1)\n", tool="Write", **checker)[0] == {}
 
 
+def test_the_edit_subagent_in_the_background_edits_for_the_turn_that_started_it(
+    session, claude, temp_home
+):
+    """The hooks of a subagent in the background carry the prompt current when they run.
+    In a real session that was the prompt of a task notification, which never had a
+    Stop: the edit subagent's edit was recorded there, and no review covered it
+    (SDK-2158). Its edits, and the files its commands change, belong to the turn that
+    started it, whose stop they settle as handed."""
+    session.serve("two_symbols")
+    assert _denied(session.try_edit(session.queue, *SHARED)[0])
+    agent = {"subagent_type": "cognee-memory:cognee-edit", "prompt": "skip empty batches"}
+    launched = {"status": "async_launched", "isAsync": True, "agentId": AGENT}
+    session._hook("PostToolUse", "Agent", agent, PROMPT, "edit-handover.py", tool_response=launched)
+    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+
+    assert session.try_edit(session.queue, *SHARED, prompt="prompt-0002", **editor) == ({}, {})
+    session.bash(
+        SED, lambda: session.replace(session.queue, INFO, DEBUG), prompt_id="prompt-0003", **editor
+    )
+
+    record = importlib.import_module("_edit_record")
+    assert [(edit["tool"], edit["agent_id"]) for edit in session.edits(temp_home)] == [
+        ("Edit", AGENT),
+        ("Bash", AGENT),
+    ]
+    assert record.read_turn_edits(SESSION, "prompt-0002") == {}
+    assert record.read_turn_edits(SESSION, "prompt-0003") == {}
+    assert _holds(claude, temp_home) == [("held", ""), ("released", "handed")]
+    # Another subagent's edits stay under the prompt their hook carries.
+    other = {"agent_id": "ab44444444444444d", "agent_type": "general-purpose"}
+    session.index(session.queue)
+    session.try_edit(session.queue, DEBUG, INFO, prompt="prompt-0004", **other)
+    assert [edit["agent_id"] for edit in session.edits(temp_home, "prompt-0004")] == [
+        "ab44444444444444d"
+    ]
+
+
 def test_a_small_edit_is_asked_about_once_before_it_and_goes_through(session, temp_home):
     session.serve("one_symbol")
     before, after = session.try_edit(session.queue, INFO, DEBUG)

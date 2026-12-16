@@ -34,6 +34,10 @@ def main() -> None:
         return
     if not isinstance(payload, dict):
         return
+    import _edit_handover
+
+    # The edit subagent's edits belong to the turn that started it (SDK-2158).
+    payload = _edit_handover.at_launch_turn(payload)
     if payload.get("hook_event_name") == "PreToolUse":
         output = _decide_before_edit(payload)
     else:

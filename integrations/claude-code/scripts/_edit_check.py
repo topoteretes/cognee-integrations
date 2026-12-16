@@ -152,14 +152,15 @@ def build_check_request_after_background_edit(
     changed nothing (SDK-2158).
 
     Asked by the main conversation's hook that tells its return, in a later turn: the
-    edits are those recorded under the turn that started it (``prompt_id``), and
-    ``item`` is what that turn asked of it.
+    edits are the subagent's own, found by its id: under the turn that started it, or,
+    when a hook could not read that launch, under the prompt current then. ``prompt_id``
+    is the turn that started it, whose stopped edits name the files that use the
+    change, and ``item`` is what that turn asked of it.
     """
     session_id = str(payload.get("session_id") or "")
     if payload.get("agent_id") or not (session_id and prompt_id and agent_id):
         return ""
-    edits = _edit_record.read_turn_edits(session_id, prompt_id).get("edits") or []
-    agent_edits = [edit for edit in edits if edit.get("agent_id") == agent_id]
+    agent_edits = _edit_record.list_agent_edits(session_id, agent_id)
     started = {**payload, "prompt_id": prompt_id}
     return _build_check_request(started, session_id, agent_edits, item[:_ITEM_CHARS])
 

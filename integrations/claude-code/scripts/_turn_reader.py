@@ -16,8 +16,11 @@ uuid of the last main-transcript record read; the next call passes it as
 
 The turn starts at the earliest time its records carry. Claude Code writes some
 records without one (``api-request-blob``, ``last-prompt``, ``mode``…), and a
-turn that a subagent's report started often begins with such a record: a turn
-whose records carry no time reads no subagent transcript (SDK-2158).
+turn that a subagent's report started often begins with such a record. The
+subagents' work counts from the time of the record an earlier Stop read last
+(``after``): a subagent in the background works between two turns, before the
+report that starts the next one. Without that mark, from the turn's start, and a
+turn whose records carry no time reads no subagent transcript (SDK-2158).
 """
 
 from __future__ import annotations
@@ -78,8 +81,17 @@ def _is_request(item: dict) -> bool:
     return bool(text) and not text.startswith(_NOT_A_REQUEST)
 
 
-def _since_last_request(transcript: Path, after: str = "") -> list:
-    """The main transcript's records from the user's last request on.
+def _time_at(records: list, index: int) -> str:
+    """The time of ``records[index]``, or of the nearest record before it that has one."""
+    for item in reversed(records[: index + 1]):
+        if item.get("timestamp"):
+            return str(item["timestamp"])
+    return ""
+
+
+def _since_last_request(transcript: Path, after: str = "") -> tuple:
+    """``(records, mark time)``: the main transcript's records from the user's last
+    request on, and the time of the record ``after`` names ("" when it is not found).
 
     ``after`` is the uuid of the last record an earlier Stop read. A turn that a
     task notification or a message from another session started has no request
@@ -95,15 +107,16 @@ def _since_last_request(transcript: Path, after: str = "") -> list:
                 if records[index].get("uuid") == after:
                     mark = index
                     break
+        marked = _time_at(records, mark) if mark >= 0 else ""
         for index in range(len(records) - 1, -1, -1):
             if _is_request(records[index]):
-                return records[max(index, mark + 1) :]
+                return records[max(index, mark + 1) :], marked
             if index <= mark:
-                return records[mark + 1 :]
+                return records[mark + 1 :], marked
         if mark >= 0:
-            return records[mark + 1 :]
+            return records[mark + 1 :], marked
         if whole:
-            return []
+            return [], ""
         window *= WINDOW_GROWTH
 
 
@@ -162,7 +175,7 @@ def read_turn(transcript_path: str, after: str = "") -> dict:
     transcript = Path(str(transcript_path or "")).expanduser()
     if not transcript.is_file():
         return empty
-    main = _since_last_request(transcript, after)
+    main, marked = _since_last_request(transcript, after)
     if not main:
         return empty
     since = _first_time(main)
@@ -171,7 +184,11 @@ def read_turn(transcript_path: str, after: str = "") -> dict:
     uses: dict = {}
     results: dict = {}
     _collect(main, "", texts, uses, results)
-    started = _epoch(since)
+    # The subagents' work counts from where the earlier Stop stopped reading: a
+    # subagent in the background works between two turns, and the turn its report
+    # starts begins after that work (SDK-2158). Without that mark, from the turn's start.
+    subagents_since = marked or since
+    started = _epoch(subagents_since)
     # Without a start, every subagent transcript of the session would count as this turn's.
     for path in _claude_files(transcript)[1:] if started else []:
         try:
@@ -180,7 +197,7 @@ def read_turn(transcript_path: str, after: str = "") -> dict:
         except OSError:
             continue
         records, _whole = _records(path, SUBAGENT_BYTES)
-        _collect(records, since, texts, uses, results)
+        _collect(records, subagents_since, texts, uses, results)
     calls = []
     for tool_id, result in results.items():
         use = uses.get(tool_id)

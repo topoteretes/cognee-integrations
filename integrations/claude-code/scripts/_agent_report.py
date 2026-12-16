@@ -16,12 +16,16 @@ hand-back in that transcript. It also says where the answer was found, for the
 log: ``handback`` (the call's ``handbackReport``), ``content`` (the call's
 ``content``), ``last_message`` (SubagentStop's ``last_assistant_message``) or
 ``transcript``.
+
+``still_working`` says whether Claude Code still lists a subagent at work in the
+background: the edit handover and the review both ask it (SDK-2158).
 """
 
 from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 HANDBACK_TOOL = "SubagentHandback"
@@ -125,21 +129,27 @@ def handback_in_transcript(path: str) -> str:
 
 def answer(text: str, where: str, payload: dict, agent_id: str) -> tuple:
     """``(answer, where)``: ``text``, found at ``where``, when it holds a conclusion
-    list; otherwise the hand-back in the subagent's transcript when that holds one
-    (``transcript``); otherwise ``text`` and ``where`` all the same."""
+    list; otherwise the hand-back in the subagent's transcript, with a list or without
+    (``transcript``): a subagent that handed its answer back has ended, whatever it
+    wrote; otherwise ``text`` and ``where`` all the same."""
     import _conclusions
 
     if _conclusions.parse(text) is not None:
         return text, where
     handed = handback_in_transcript(transcript_path(payload, agent_id))
-    if handed and _conclusions.parse(handed) is not None:
+    if handed:
         return handed, "transcript"
     return text, where
 
 
+#: How many of the ids Claude Code lists at work a log event keeps.
+LISTED_IN_LOG = 20
+
+
 def tasks_at_work(payload: dict):
-    """The subagents Claude Code lists as still at work: ``(ids, agent types)`` from the
-    Stop payload's ``background_tasks``, which holds only work in flight (SDK-2158).
+    """The ids of the work Claude Code lists as still in flight, from the Stop payload's
+    ``background_tasks`` (SDK-2158). A subagent's id there is its agent id, the one its
+    hooks carry: Claude Code's task notifications name it so.
 
     None when the payload has no such list (a Claude Code from before it): each caller
     then decides from what it knows of its own subagents.
@@ -147,7 +157,23 @@ def tasks_at_work(payload: dict):
     tasks = payload.get("background_tasks") if isinstance(payload, dict) else None
     if not isinstance(tasks, list):
         return None
-    listed = [task for task in tasks if isinstance(task, dict)]
-    ids = {str(task.get("id") or "") for task in listed} - {""}
-    types = {str(task.get("agent_type") or "") for task in listed} - {""}
-    return ids, types
+    return {str(task.get("id") or "") for task in tasks if isinstance(task, dict)} - {""}
+
+
+def still_working(payload: dict, agent_id: str, launched: float, limit: float):
+    """Whether one subagent still works in the background: True while Claude Code lists
+    ``agent_id`` at work; False once it does not, or ``limit`` seconds after ``launched``
+    (a subagent that hangs must not keep what waits for it waiting for ever); None when
+    the payload has no such list. By id only: two subagents of one type are two."""
+    ids = tasks_at_work(payload)
+    if ids is None:
+        return None
+    if time.time() - float(launched or 0) > limit:
+        return False
+    return agent_id in ids
+
+
+def listed_for_log(payload: dict):
+    """The ids Claude Code lists at work, for a log event; None without the list."""
+    ids = tasks_at_work(payload)
+    return None if ids is None else sorted(ids)[:LISTED_IN_LOG]

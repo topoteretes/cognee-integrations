@@ -430,9 +430,42 @@ def test_a_subagents_work_counts_once_when_its_reports_start_turns(reader, tmp_p
     assert third["request_time"] == "2026-12-10T10:09:00.000Z"
     assert third["calls"] == []
     assert third["texts"] == ["The check approved it."]
-    # A turn whose records carry no time at all reads no subagent transcript.
+    # A turn whose records carry no time: the subagents' work counts from the mark, and
+    # none came after it.
     write_records(path, records + no_time + [{"type": "attachment", "uuid": "x1"}])
     assert reader.read_turn(str(path), after="a4")["calls"] == []
+
+
+@pytest.mark.parametrize("mark", ["a2", "stop1"])
+def test_a_subagents_work_between_two_turns_counts_in_the_turn_its_report_starts(
+    reader, tmp_path, mark
+):
+    """SDK-2158 review: a subagent in the background works after the Stop that ended the
+    last turn and before the report that starts the next one. Its work counts from the
+    record that Stop read last (or, when that record has no time, the nearest earlier
+    one that has), not from the turn's first time, which is the report's."""
+    path = _transcript(tmp_path / "session.jsonl")
+    folder = tmp_path / "session" / "subagents"
+    folder.mkdir(parents=True)
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    records.append({"type": "system", "subtype": "stop_hook_summary", "uuid": "stop1"})
+    text = 'Another Claude session sent a message:\n<agent-message from="edit">'
+    records.append(user("r1", text, "2026-12-10T10:07:00.000Z", isMeta=True))
+    records.append(said("a3", "The edit subagent is done.", "2026-12-10T10:07:05.000Z"))
+    write_records(path, records)
+    edit = tool(
+        "e1", "edit1", "Edit", {"file_path": "/repo/a.py"}, "ok", "2026-12-10T10:06:00.000Z"
+    )
+    write_records(folder / "agent-edit.jsonl", edit)
+    # Work from before the mark is the earlier turn's.
+    old = tool("o1", "old1", "Bash", {"command": "ls"}, "ok", "2026-12-10T10:05:25.000Z")
+    write_records(folder / "agent-old.jsonl", old)
+
+    turn = reader.read_turn(str(path), after=mark)
+
+    assert [call["id"] for call in turn["calls"]] == ["edit1"]
+    assert turn["request_time"] == "2026-12-10T10:07:00.000Z"
+    assert turn["texts"] == ["The edit subagent is done."]
 
 
 def test_no_transcript_or_no_request_is_an_empty_turn(reader, tmp_path):

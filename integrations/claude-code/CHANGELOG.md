@@ -296,34 +296,51 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - the launch is recorded (`handover.launched`). The subagent's SubagentStop reads its
     answer, and the prompt that brings its report asks for the check or shows the check's
     line. When that prompt comes too early, the turn's Stop does it, and holds the turn
-    once to ask for the check;
+    once to ask for the check. The edit subagent's edits, and the files its commands
+    change, are recorded under the turn that started it, whatever prompt its hooks
+    carry (the one current when they run: in a trial session, a task notification's
+    that never had a Stop, so no review covered the change). The check names them, and
+    what they did to the structure is told with its return, as in the foreground;
   - a Stop while the edit or check subagent still works says so, and the review of the
-    whole change waits for it. It then reviews the edits of every turn that waited;
+    whole change waits for it. It then reviews the edits of every turn that waited. One
+    that no longer works and whose return was never seen is told once: "the edit
+    subagent didn't return". A return whose telling fails is kept, and told by the next
+    prompt or Stop. The turn that started the subagent logs its numbers again at its
+    return (`handover.turn_numbers`), with the change counted as handed;
   - a review whose reviewers still work stays open: the user sees "review running in the
     background", and the review ends at the first Stop after they have returned. A
     reviewer's return is found by its `agent_id`. A turn that ends meanwhile, such as a
     new request, is deferred, and the Stop that ends the review starts the review of the
-    deferred turns; the fixes made in a turn that brings a reviewer's report are not
-    reviewed again, as in a turn the review held. A reviewer Claude Code no longer lists
-    at work is named "didn't return", not "still working";
+    deferred turns; they leave the list only once that review holds its turn. The fixes
+    made in a turn whose prompt brings a reviewer's report (it names the reviewer's id)
+    are not reviewed again, as in a turn the review held. A reviewer Claude Code no
+    longer lists at work is named "didn't return", not "still working". The Stop decides
+    the review's result under the record's lock, from the record as it is then: a
+    reviewer's return written at that moment is in the result, or late, its problems
+    given with the next prompt;
   - the review's instructions no longer ask Claude for the foreground.
 
-  What still works comes from the Stop payload's `background_tasks`; without it, a review
-  ends at the Stop after its hold, as before. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`
-  keeps subagents in the foreground.
+  What still works comes from the Stop payload's `background_tasks`, by agent id, so two
+  subagents of one type are told apart: for at most 30 minutes after the launch of the
+  edit or check subagent, and the review's time and 2 minutes for a reviewer. Without
+  that list, a review ends at the Stop after its hold, as before.
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` keeps subagents in the foreground.
 - **A subagent that stops twice is read at its last stop (SDK-2158).** In auto mode
   Claude Code asks a subagent that ended without handing its answer back to hand it
   back, and the subagent stops a second time. The plugin kept the first stop of the
   edit and check subagents, which can lack the conclusion list, and a reviewer's second
   stop, with no text, replaced the list of its first: the review ended "incomplete".
   Now a stop without a list and without a hand-back waits for the next one
-  (`handover.returned` `final: false`), and a reviewer's later stop keeps the earlier
-  list and is logged with `again`.
+  (`handover.returned` `final: false`); a hand-back ends the subagent, with a list or
+  without. A reviewer that stopped without a list is waited for while Claude Code lists
+  it at work, and its later stop keeps the earlier list and is logged with `again`.
 - **The work of a subagent in the background counts once (SDK-2158).** The turn that a
   subagent's report starts often begins with a transcript record that has no time. The
   Stop hook then read every subagent transcript of the session as that turn's: one
   edit of the edit subagent started a learning run at each of four Stops of a real
-  session. The turn now starts at the earliest time its records carry.
+  session. The turn now starts at the earliest time its records carry, and the
+  subagents' work counts from the last record the earlier Stop read: a subagent in the
+  background works between two turns, before the report that starts the next one.
 - **Edits are classified when enola warns of a stale snapshot, and test files no longer
   hold up the review (SDK-2155).** enola starts its answers with `⚠️ Snapshot may be
   stale: …` after any commit since its last build. The plugin read that line as part of

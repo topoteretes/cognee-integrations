@@ -51,12 +51,27 @@ _VERDICTS = ("problem", "passed", "unchecked")
 _STATE_FILE = "handover.json"
 _AGENTS_KEPT = 32
 _ITEM_CHARS = 600
-#: Without Claude Code's list of background work in the Stop payload (``background_tasks``),
-#: a subagent launched this long ago and never heard of again is taken for gone.
+#: A subagent launched this long ago no longer counts as working, whether Claude Code
+#: still lists it in the Stop payload's ``background_tasks`` (one that hangs) or the
+#: payload has no such list (and it was never heard of again).
 _RUNNING_AT_MOST_SECONDS = 1800.0
-#: How long the prompt that brings a subagent's report waits for that subagent's
-#: SubagentStop, which Claude Code runs at the same moment.
-REPORT_WAIT_SECONDS = 2.5
+#: How many times a return whose telling failed is tried in all before it is dropped.
+_DELIVERY_TRIES = 3
+
+
+def _report_wait_seconds() -> float:
+    """How long the prompt that brings a subagent's report waits for that subagent's
+    SubagentStop, which Claude Code runs at the same moment: 2.5 s. For tests only,
+    ``COGNEE_HANDOVER_REPORT_WAIT`` changes it: the hooks run as their own processes."""
+    import os
+
+    try:
+        return max(float(os.environ.get("COGNEE_HANDOVER_REPORT_WAIT") or 2.5), 0.0)
+    except ValueError:
+        return 2.5
+
+
+REPORT_WAIT_SECONDS = _report_wait_seconds()
 
 
 def _log(event: str, **detail) -> None:
@@ -258,6 +273,38 @@ def _change_state(session_id: str, change):
     return result
 
 
+def at_launch_turn(payload: dict) -> dict:
+    """``payload``, with the ``prompt_id`` of the turn that started the subagent when it is
+    a hook of the edit subagent started in the background. Never raises.
+
+    The hooks of a subagent in the background carry the prompt current when they run: a
+    prompt the user sent meanwhile, or one that brought a subagent's report or a task
+    notification, which may have no Stop at all (seen in a real session, SDK-2158). Its
+    edits belong to the turn that started it, which stays deferred while it works: so
+    the review that covers that turn reviews them, and its stopped edit there ends as
+    handed. The hooks that record edits (``edit-track.py``, and ``context-record.py``
+    after a command) call this first. Anything else is left as it is.
+    """
+    try:
+        agent_id = str(payload.get("agent_id") or "")
+        session_id = str(payload.get("session_id") or "")
+        if not (agent_id and session_id):
+            return payload
+        if find_handover_agent_name(payload.get("agent_type")) != EDIT_AGENT:
+            return payload
+        path = _state_path(session_id)
+        if not path.is_file():
+            return payload
+        launched = _load_state(path)["agents"].get(agent_id)
+        prompt_id = str(launched.get("prompt_id") or "") if isinstance(launched, dict) else ""
+        if not prompt_id or prompt_id == payload.get("prompt_id"):
+            return payload
+        return {**payload, "prompt_id": prompt_id}
+    except Exception as exc:
+        _log("failed", step="launch_turn_of_hook", error=str(exc)[:200])
+        return payload
+
+
 def is_background_launch(response) -> bool:
     """Whether an ``Agent`` call's result is a subagent started in the background, not
     its return: Claude Code answers at once with ``status: async_launched``."""
@@ -297,9 +344,12 @@ def act_on_background_return(payload: dict) -> None:
     background, read its answer and keep what its return has to say. Never raises.
 
     A subagent in the foreground is left to its ``Agent`` call's PostToolUse, which
-    comes after this hook. The SubagentStop of a subagent in the background carries
-    the ``prompt_id`` of the turn that will bring its report: its edits are recorded
-    under the turn that started it, kept with its launch.
+    comes after this hook. The hooks of a subagent in the background carry the
+    ``prompt_id`` of the prompt current when they run, not of the turn that started
+    it: its SubagentStop carries the turn that will bring its report. So its return
+    is kept with the turn of its launch, where its edits are recorded too
+    (``at_launch_turn``), and they are found by its id
+    (``_edit_record.list_agent_edits``).
 
     In auto mode a subagent that ends without handing its answer back is asked to
     hand it back, and stops a second time (seen in a real session, SDK-2158). A stop
@@ -362,8 +412,45 @@ def act_on_background_return(payload: dict) -> None:
         )
         if final:
             _edit_record.add_agent_return(session_id, prompt_id, entry)
+            _settle_launch_turn(session_id, prompt_id, agent_id, name)
     except Exception as exc:
         _log("failed", step="background_return", error=str(exc)[:200])
+
+
+def _settle_launch_turn(session_id: str, prompt_id: str, agent_id: str, name: str) -> None:
+    """After a subagent's return in the background: the numbers of the turn that started
+    it, logged again now that they hold the return (SDK-2158).
+
+    That turn's Stop logged them before the subagent had changed anything. And after a
+    return of the edit subagent, the stops of that turn for the files it changed end as
+    handed, should its edits not have settled them: they do, being recorded under that
+    turn (``at_launch_turn``), unless a hook could not read the launch.
+    """
+    try:
+        if name == EDIT_AGENT:
+            _mark_stops_handed(session_id, prompt_id, agent_id)
+        log_turn_numbers(session_id, prompt_id)
+    except Exception as exc:
+        _log("failed", step="launch_turn", prompt_id=prompt_id, error=str(exc)[:200])
+
+
+def _mark_stops_handed(session_id: str, prompt_id: str, agent_id: str) -> None:
+    """End as handed the stops of turn ``prompt_id`` that are still open, for the files
+    edit subagent ``agent_id`` changed."""
+    import _hold
+
+    stops = {
+        str(path) for path in _edit_record.read_turn_edits(session_id, prompt_id).get("stops") or []
+    }
+    changed = {
+        str(edit.get("path") or "") for edit in _edit_record.list_agent_edits(session_id, agent_id)
+    }
+    for path in sorted(stops & changed):
+        key = build_hold_key(path)
+        if _hold.held(session_id, prompt_id, key) and not _hold.read_hold_outcome(
+            session_id, prompt_id, key
+        ):
+            _hold.release(session_id, prompt_id, key, HANDED)
 
 
 def _settle_stopped_early(session_id: str, agent_ids) -> None:
@@ -381,13 +468,21 @@ def _settle_stopped_early(session_id: str, agent_ids) -> None:
                 continue
             agent["returned"] = time.time()
             record["pending"].append(early["item"])
-            settled.append((str(agent.get("prompt_id") or ""), early.get("entry")))
+            settled.append(
+                (
+                    str(agent.get("prompt_id") or ""),
+                    early.get("entry"),
+                    agent_id,
+                    agent.get("agent"),
+                )
+            )
 
     if agent_ids:
         _change_state(session_id, settle)
-    for prompt_id, entry in settled:
+    for prompt_id, entry, agent_id, name in settled:
         if isinstance(entry, dict):
             _edit_record.add_agent_return(session_id, prompt_id, entry)
+        _settle_launch_turn(session_id, prompt_id, agent_id, str(name or ""))
 
 
 def _take_pending(session_id: str) -> list:
@@ -403,31 +498,98 @@ def _take_pending(session_id: str) -> list:
     return [item for item in _change_state(session_id, take) if isinstance(item, dict)]
 
 
+def _put_back(session_id: str, items: list) -> None:
+    """Put ``items`` back among the returns waiting to be told, each at most
+    ``_DELIVERY_TRIES`` times: one whose telling keeps failing is dropped, and logged
+    (``delivery_failed``)."""
+    if not items:
+        return
+    dropped: list = []
+
+    def back(record: dict) -> None:
+        for item in items:
+            tries = int(item.get("tries") or 0) + 1
+            if tries >= _DELIVERY_TRIES:
+                dropped.append(item)
+            else:
+                record["pending"].append({**item, "tries": tries})
+
+    try:
+        _change_state(session_id, back)
+    except Exception as exc:
+        ids = [str(item.get("agent_id") or "") for item in items]
+        _log("failed", step="put_back", agent_ids=ids, error=str(exc)[:200])
+        return
+    for item in dropped:
+        _log(
+            "delivery_failed",
+            agent=str(item.get("agent") or ""),
+            agent_id=str(item.get("agent_id") or ""),
+            tries=_DELIVERY_TRIES,
+        )
+
+
+def _take_and_use(session_id: str, use):
+    """``use(items)`` on the returns waiting to be told, taken from the record once.
+
+    ``use`` gives ``(result, kept)``: ``kept``, the items it could not tell, go back to
+    the record (``_put_back``), and so do all of them when ``use`` raises. A step that
+    fails thus loses no return: the next prompt or Stop tells it (SDK-2158 review).
+    """
+    items = _take_pending(session_id)
+    try:
+        result, kept = use(items)
+    except Exception:
+        _put_back(session_id, items)
+        raise
+    _put_back(session_id, kept)
+    return result
+
+
 def _deliver(payload: dict, items: list, hook: str) -> tuple:
-    """``(lines, contexts)`` the main conversation's hook gives for these returns."""
-    lines, contexts = [], []
+    """``(lines, contexts, kept)`` the main conversation's hook gives for these returns;
+    ``kept``, those whose part could not be built, to be told later.
+
+    After a return of the edit subagent, also what its edits did to the structure:
+    its own hooks compared, and kept what they found for the main conversation, as
+    when it returns in the foreground (``act_on_subagent_return``)."""
+    lines, contexts, kept = [], [], []
+    if any(str(item.get("agent") or "") == EDIT_AGENT for item in items):
+        import _edit_after
+
+        try:
+            finding = _edit_after.collect_structure_finding_now(payload)
+        except Exception as exc:
+            finding = None
+            _log("failed", step="structure_finding", error=str(exc)[:200])
+        if finding:
+            lines.append(finding.line)
+            contexts.append(finding.context)
     for item in items:
         agent = str(item.get("agent") or "")
-        if agent == CHECK_AGENT and item.get("line"):
-            kind = str(item.get("kind") or "problem")
-            lines.append(_admit_chat_line_from_payload(payload, kind, str(item["line"])))
-        elif agent == EDIT_AGENT:
-            request = _edit_check.build_check_request_after_background_edit(
-                payload,
-                str(item.get("agent_id") or ""),
-                str(item.get("prompt_id") or ""),
-                str(item.get("item") or ""),
-            )
-            if request:
-                contexts.append(request)
+        agent_id = str(item.get("agent_id") or "")
+        try:
+            if agent == CHECK_AGENT and item.get("line"):
+                kind = str(item.get("kind") or "problem")
+                lines.append(_admit_chat_line_from_payload(payload, kind, str(item["line"])))
+            elif agent == EDIT_AGENT:
+                request = _edit_check.build_check_request_after_background_edit(
+                    payload, agent_id, str(item.get("prompt_id") or ""), str(item.get("item") or "")
+                )
+                if request:
+                    contexts.append(request)
+        except Exception as exc:
+            kept.append(item)
+            _log("failed", step="deliver", agent=agent, agent_id=agent_id, error=str(exc)[:200])
+            continue
         _log(
             "delivered",
             agent=agent,
-            agent_id=str(item.get("agent_id") or ""),
+            agent_id=agent_id,
             hook=hook,
             prompt_id=str(payload.get("prompt_id") or ""),
         )
-    return [line for line in lines if line], contexts
+    return [line for line in lines if line], contexts, kept
 
 
 def deliver_at_prompt(payload: dict):
@@ -460,13 +622,16 @@ def deliver_at_prompt(payload: dict):
             agents = _load_state(path)["agents"]
             awaited = [key for key in awaited if not (agents.get(key) or {}).get("returned")]
         _settle_stopped_early(session_id, awaited)
-        items = _take_pending(session_id)
-        if not items:
-            return None
-        import _edit_after
 
-        lines, contexts = _deliver(payload, items, "UserPromptSubmit")
-        return _edit_after.build_hook_output(lines, contexts, event="UserPromptSubmit")
+        def tell(items: list) -> tuple:
+            if not items:
+                return None, []
+            import _edit_after
+
+            lines, contexts, kept = _deliver(payload, items, "UserPromptSubmit")
+            return _edit_after.build_hook_output(lines, contexts, event="UserPromptSubmit"), kept
+
+        return _take_and_use(session_id, tell)
     except Exception as exc:
         _log("failed", step="deliver_at_prompt", error=str(exc)[:200])
         return None
@@ -485,31 +650,100 @@ def _at_work(payload: dict, agents: dict) -> list:
     """The ids of the subagents launched in the background that have not returned and
     still work.
 
-    Claude Code's ``background_tasks`` says which are still at work
-    (``_agent_report.tasks_at_work``, which the review reads too). Without it, one
-    launched less than ``_RUNNING_AT_MOST_SECONDS`` ago counts, unless it has stopped:
-    unlike a reviewer, a subagent recorded here was seen to start in the background,
-    so it may well still work after the turn that started it.
+    Claude Code's ``background_tasks`` says which are still at work, by agent id
+    (``_agent_report.still_working``, which the review asks too), for at most
+    ``_RUNNING_AT_MOST_SECONDS`` after the launch. Without that list, one launched less
+    than that ago counts, unless it has stopped: unlike a reviewer, a subagent recorded
+    here was seen to start in the background, so it may well still work after the turn
+    that started it.
     """
     import _agent_report
 
-    tasks = _agent_report.tasks_at_work(payload)
-    names = set()
-    if tasks is not None:
-        names = {find_handover_agent_name(kind) for kind in tasks[1]} - {"", None}
     now, ids = time.time(), []
     for agent_id, agent in agents.items():
         if not isinstance(agent, dict) or agent.get("returned"):
             continue
-        name = str(agent.get("agent") or "")
-        if tasks is None:
-            recent = now - float(agent.get("launched") or 0) < _RUNNING_AT_MOST_SECONDS
+        launched = float(agent.get("launched") or 0)
+        running = _agent_report.still_working(payload, agent_id, launched, _RUNNING_AT_MOST_SECONDS)
+        if running is None:
+            recent = now - launched < _RUNNING_AT_MOST_SECONDS
             running = recent and not agent.get("stopped_early")
-        else:
-            running = agent_id in tasks[0] or name in names
         if running:
             ids.append(agent_id)
     return ids
+
+
+def _short_name(name: str) -> str:
+    return name[len("cognee-") :] if name.startswith("cognee-") else name
+
+
+def _tell_waiting(payload: dict, waiting: list, at_work: list) -> str:
+    """The line for the subagents still at work in the background, and its log event."""
+    import _agent_report
+    import _messages
+
+    who = " and ".join("the {} subagent".format(_short_name(name)) for name in waiting)
+    line = _messages.line(
+        "{} {} still working in the background".format(who, "is" if len(waiting) == 1 else "are"),
+        reason="the review of the whole change waits for it",
+    )
+    listed = _agent_report.listed_for_log(payload)
+    _log(
+        "waiting",
+        agents=waiting,
+        agent_ids=list(at_work),
+        prompt_id=str(payload.get("prompt_id") or ""),
+        **({"listed": listed} if listed is not None else {}),
+    )
+    return _admit_chat_line_from_payload(payload, "handover_waiting", line)
+
+
+def _tell_gone(payload: dict, session_id: str, agents: dict, at_work: list) -> list:
+    """The lines for the subagents launched in the background that no longer work and
+    whose return was never seen: Claude Code stopped them, or the hook that reads a
+    return could not write it. Each is told once (``gone``); a return that comes after
+    all is still told (SDK-2158 review)."""
+
+    def unseen(agent) -> bool:
+        return (
+            isinstance(agent, dict)
+            and not agent.get("returned")
+            and not agent.get("stopped_early")
+            and not agent.get("gone")
+        )
+
+    candidates = [key for key, agent in agents.items() if unseen(agent) and key not in at_work]
+    if not candidates:
+        return []
+    marked: list = []
+
+    def mark(record: dict) -> None:
+        for key in candidates:
+            agent = record["agents"].get(key)
+            if unseen(agent):
+                agent["gone"] = time.time()
+                marked.append(
+                    (key, str(agent.get("agent") or ""), str(agent.get("prompt_id") or ""))
+                )
+
+    _change_state(session_id, mark)
+    import _agent_report
+    import _messages
+
+    listed = _agent_report.tasks_at_work(payload) is not None
+    lines = []
+    for agent_id, name, launched_in in marked:
+        line = _messages.line("the {} subagent didn't return".format(_short_name(name)))
+        lines.append(_admit_chat_line_from_payload(payload, "handover_gone", line))
+        _log(
+            "gone",
+            agent=name,
+            agent_id=agent_id,
+            prompt_id=launched_in,
+            stopped_in=str(payload.get("prompt_id") or ""),
+            listed=listed,
+        )
+    return lines
 
 
 def at_stop(payload: dict) -> AtStop:
@@ -519,7 +753,8 @@ def at_stop(payload: dict) -> AtStop:
     A return of the edit subagent holds the turn, with the request for the check as the
     reason: Claude goes on and starts it. A check's line is only shown. While one of
     the two still works, the line says so and ``waiting`` names it: the review of the
-    whole change waits for it.
+    whole change waits for it. One that no longer works and never returned is told
+    once: "didn't return" (``_tell_gone``).
     """
     try:
         session_id = str(payload.get("session_id") or "")
@@ -533,31 +768,23 @@ def at_stop(payload: dict) -> AtStop:
             if isinstance(agent, dict) and agent.get("stopped_early") and key not in at_work
         ]
         _settle_stopped_early(session_id, early)
-        items = _take_pending(session_id)
-        lines, contexts = _deliver(payload, items, "Stop") if items else ([], [])
-        if contexts:
-            return AtStop(lines=tuple(lines), block="\n\n".join(contexts))
-        waiting = []
-        for key in at_work:
-            name = str(agents[key].get("agent") or "")
-            if name not in waiting:
-                waiting.append(name)
-        if waiting:
-            import _messages
+        gone = _tell_gone(payload, session_id, agents, at_work)
 
-            short = [
-                name[len("cognee-") :] if name.startswith("cognee-") else name for name in waiting
-            ]
-            who = " and ".join("the {} subagent".format(name) for name in short)
-            line = _messages.line(
-                "{} {} still working in the background".format(
-                    who, "is" if len(waiting) == 1 else "are"
-                ),
-                reason="the review of the whole change waits for it",
-            )
-            lines.append(_admit_chat_line_from_payload(payload, "handover_waiting", line))
-            _log("waiting", agents=waiting, prompt_id=str(payload.get("prompt_id") or ""))
-        return AtStop(lines=tuple(line for line in lines if line), waiting=tuple(waiting))
+        def tell(items: list) -> tuple:
+            told, contexts, kept = _deliver(payload, items, "Stop") if items else ([], [], [])
+            lines = [*gone, *told]
+            if contexts:
+                return AtStop(lines=tuple(lines), block="\n\n".join(contexts)), kept
+            waiting = []
+            for key in at_work:
+                name = str(agents[key].get("agent") or "")
+                if name not in waiting:
+                    waiting.append(name)
+            if waiting:
+                lines.append(_tell_waiting(payload, waiting, at_work))
+            return AtStop(lines=tuple(line for line in lines if line), waiting=tuple(waiting)), kept
+
+        return _take_and_use(session_id, tell)
     except Exception as exc:
         _log("failed", step="at_stop", error=str(exc)[:200])
         return AtStop()

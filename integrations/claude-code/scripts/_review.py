@@ -19,11 +19,12 @@ A hook cannot start a subagent, it can only tell Claude to.
 
 Claude Code runs subagents in the background (SDK-2158): the turn ends while the
 reviewers work, and each one's report reaches Claude as a message in a turn of its
-own. The Stop payload's ``background_tasks`` says which still work. While a reviewer
-does, the review stays open (``waiting``) instead of ending "incomplete", and the
-first Stop after they have all returned closes it, in whichever turn. A reviewer's
-return is found by its ``agent_id``, since its SubagentStop carries the prompt of the
-turn that brings its report. While the edit or the check subagent of a handed change
+own. The Stop payload's ``background_tasks`` says which still work, by agent id. While
+a reviewer does, the review stays open (``waiting``) instead of ending "incomplete",
+and the first Stop after they have all returned closes it, in whichever turn. A
+reviewer's return is found by its ``agent_id``, since its SubagentStop carries the
+prompt current when it stops; a turn is a report turn only when its prompt names a
+reviewer (``note_report_turn``). While the edit or the check subagent of a handed change
 still works (``waiting``, from ``_edit_handover``), the review is not decided: the turn
 is deferred, and reviewed with the turn that ends after they have returned.
 
@@ -44,6 +45,7 @@ nothing shown.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -668,6 +670,10 @@ def _start_review(
 
     def start(record: dict) -> None:
         record["turns"][prompt_id] = state
+        # The turns this review covers are decided here, in the write that holds the
+        # turn, and only once the hold was taken: a hold that fails leaves them
+        # deferred, for the next review.
+        record["deferred"] = [each for each in record.get("deferred") or [] if each not in covered]
         order = [p for p in record.get("order") or [] if p in record["turns"] and p != prompt_id]
         order.append(prompt_id)
         for old in order[:-_TURNS_KEPT]:
@@ -820,29 +826,35 @@ def _result(state: dict, gone=()) -> tuple:
 def _reviewers_at_work(payload: dict, state: dict) -> list:
     """The names of this review's reviewers that still work in the background.
 
-    From the Stop payload's ``background_tasks`` (``_agent_report.tasks_at_work``, which
-    the edit handover reads too): a reviewer that has not returned and whose agent is
-    listed there. Without that list (an older Claude Code), none: the review ends at
-    this Stop, as one whose reviewers ran in the foreground, the only way such a Claude
-    Code runs them in a held turn.
+    A reviewer works while Claude Code lists one of its runs at work in the Stop
+    payload's ``background_tasks``, by agent id (``_agent_report.still_working``, which
+    the edit handover asks too), for at most the review's time and
+    ``_STATUS_GRACE_SECONDS`` after the run started. A run that stopped with a
+    conclusion list has ended, listed or not. One that stopped without a list has not
+    while it is listed: in auto mode Claude Code sends it back to hand its answer in,
+    and it stops a second time (SDK-2158). Without that list (an older Claude Code),
+    none: the review ends at this Stop, as one whose reviewers ran in the foreground,
+    the only way such a Claude Code runs them in a held turn.
     """
     import _agent_report
 
-    tasks = _agent_report.tasks_at_work(payload)
-    if tasks is None:
+    if _agent_report.tasks_at_work(payload) is None:
         return []
-    ids = tasks[0]
-    names = {reviewer_name(kind) for kind in tasks[1]} - {""}
-    agents = [(key, a) for key, a in (state.get("agents") or {}).items() if isinstance(a, dict)]
+    limit = limit_seconds() + _STATUS_GRACE_SECONDS
     working = []
-    for name in [*(state.get("reviewers") or []), *(a.get("type") for _k, a in agents)]:
-        own = [(key, a) for key, a in agents if a.get("type") == name]
-        if own and all(a.get("stopped") for _k, a in own):
+    for key, agent in (state.get("agents") or {}).items():
+        if not isinstance(agent, dict) or agent.get("list"):
             continue
-        if name in names or any(key in ids for key, a in own if not a.get("stopped")):
-            if name not in working:
-                working.append(str(name))
-    return working
+        started = float(agent.get("started") or state.get("started_at") or 0)
+        name = str(agent.get("type") or "")
+        if (
+            name
+            and name not in working
+            and _agent_report.still_working(payload, key, started, limit)
+        ):
+            working.append(name)
+    order = list(state.get("reviewers") or [])
+    return sorted(working, key=lambda name: order.index(name) if name in order else len(order))
 
 
 def _after_hold(
@@ -853,48 +865,51 @@ def _after_hold(
     While a reviewer still works in the background, the review stays open
     (``waiting``), up to ``_STATUS_GRACE_SECONDS`` after its time: the first such Stop
     says so, and the review ends at a later one. ``shown_in`` is the turn whose Stop
-    this is, when the review is an earlier turn's: the line counts there. A record
-    that cannot be written now still ends the turn: the hold is released and the
-    result shown, so that the rest of the turn's end runs.
+    this is, when the review is an earlier turn's: the line counts there.
+
+    The decision is made and written in one step under the record's lock, from the
+    record as it is then (``_decide_after_hold``): a reviewer whose return is written at
+    the same moment is either in the result, or returns after it and is ``late``, its
+    problems given with the next prompt (SDK-2158 review). A record that cannot be
+    written now still ends the turn: the decision is made from ``state``, the hold is
+    released and the result shown, so that the rest of the turn's end runs.
     """
     if state.get("outcome"):
         return Stop()
     here = shown_in or prompt_id
     elsewhere = {"stop_of": here} if here != prompt_id else {}
-    agents = state.get("agents") or {}
-    working = _reviewers_at_work(payload or {}, state) if agents else []
-    if working and time.time() < float(state.get("deadline") or 0) + _STATUS_GRACE_SECONDS:
-        first = not state.get("waiting")
 
-        def wait(turn: dict) -> None:
-            turn["waiting"] = True
+    def decide(turn: dict):
+        return _decide_after_hold(turn, payload or {}, here)
 
-        try:
-            _change_turn(session_id, prompt_id, wait)
-        except Exception as exc:
-            _log("failed", step="wait", prompt_id=prompt_id, error=str(exc)[:200])
-        _log("waiting", prompt_id=prompt_id, reviewers=working, **elsewhere)
+    try:
+        decided = _change_turn(session_id, prompt_id, decide)
+    except Exception as exc:
+        decided = _decide_after_hold(copy.deepcopy(state), payload or {}, here)
+        step = "wait" if decided and decided[0] == "waiting" else "close"
+        _log("failed", step=step, prompt_id=prompt_id, error=str(exc)[:200])
+    if decided is None:
+        # The record no longer holds the turn: the hold is still released.
+        decided = _decide_after_hold(copy.deepcopy(state), payload or {}, here)
+    if decided[0] == "closed_before":
+        return Stop()
+    if decided[0] == "waiting":
+        _kind, working, first = decided
+        import _agent_report
+
+        listed = _agent_report.listed_for_log(payload or {})
+        _log(
+            "waiting",
+            prompt_id=prompt_id,
+            reviewers=working,
+            **elsewhere,
+            **({"listed": listed} if listed is not None else {}),
+        )
         if not first:
             return Stop()
         line = _messages.line("review running in the background", reason=", ".join(working))
         return Stop(lines=_admit(session_id, here, "review_waiting", line), closed=True)
-    if not agents:
-        outcome, kind = "no_review", "review_incomplete"
-        line = _messages.line("review didn't run: Claude started no reviewer")
-    else:
-        # A reviewer Claude Code no longer lists at work has ended without a report.
-        listed = isinstance((payload or {}).get("background_tasks"), list)
-        gone = set(_by_reviewer(state)) - set(working) if listed else set()
-        outcome, kind, line = _result(state, gone)
-
-    def close(turn: dict) -> None:
-        turn["outcome"] = outcome
-        turn["closed_in"] = here
-
-    try:
-        _change_turn(session_id, prompt_id, close)
-    except Exception as exc:
-        _log("failed", step="close", prompt_id=prompt_id, error=str(exc)[:200])
+    _kind, outcome, kind, line, agents, limit_hit = decided
     _hold.release(session_id, prompt_id, HOLD_KEY, outcome)
     returned = sum(1 for agent in agents.values() if agent.get("stopped"))
     _log(
@@ -903,11 +918,42 @@ def _after_hold(
         outcome=outcome,
         reviewers_started=len(agents),
         reviewers_returned=returned,
-        limit_hit=bool(state.get("limit_hit")),
+        limit_hit=limit_hit,
         **_totals(agents),
         **elsewhere,
     )
     return Stop(lines=_admit(session_id, here, kind, line), closed=True)
+
+
+def _decide_after_hold(turn: dict, payload: dict, here: str):
+    """What the Stop after the hold does with ``turn``, the held turn as the record holds
+    it, which it changes to match:
+
+    - ``("closed_before",)``: another Stop ended the review already;
+    - ``("waiting", reviewers, first)``: a reviewer still works, and the review stays
+      open (``waiting``); ``first``, whether this is the first Stop that says so;
+    - ``("closed", outcome, line type, line, agents, limit_hit)``: the review ends here
+      (``outcome``, ``closed_in``).
+    """
+    if turn.get("outcome"):
+        return ("closed_before",)
+    agents = copy.deepcopy(turn.get("agents") or {})
+    working = _reviewers_at_work(payload, turn) if agents else []
+    if working and time.time() < float(turn.get("deadline") or 0) + _STATUS_GRACE_SECONDS:
+        first = not turn.get("waiting")
+        turn["waiting"] = True
+        return ("waiting", working, first)
+    if not agents:
+        outcome, kind = "no_review", "review_incomplete"
+        line = _messages.line("review didn't run: Claude started no reviewer")
+    else:
+        # A reviewer Claude Code no longer lists at work has ended without a report.
+        listed = isinstance(payload.get("background_tasks"), list)
+        gone = set(_by_reviewer(turn)) - set(working) if listed else set()
+        outcome, kind, line = _result(turn, gone)
+    turn["outcome"] = outcome
+    turn["closed_in"] = here
+    return ("closed", outcome, kind, line, agents, bool(turn.get("limit_hit")))
 
 
 def _open_review(session_id: str, prompt_id: str):
@@ -1092,7 +1138,7 @@ def _decide(
             _defer(session_id, prompt_id)
         _log("decided", prompt_id=prompt_id, decision="not_held", reason="stop_hook_active")
         return Stop()
-    _settle_deferred(session_id, covered)
+    # The deferred turns leave the list with the hold itself (``_start_review``).
     return _start_review(session_id, prompt_id, root, turn, end, refreshed, payload, covered)
 
 
@@ -1178,7 +1224,7 @@ def reviewer_returned(payload: dict) -> None:
 
     def returned(record: dict):
         # By the reviewer's own id first: in the background its SubagentStop carries the
-        # prompt of the turn that brings its report, not of the turn it reviews.
+        # prompt current when it stops, not the turn it reviews.
         key, turn = prompt_id, None
         for each in reversed(record.get("order") or []):
             other = record["turns"].get(each)
@@ -1190,10 +1236,6 @@ def reviewer_returned(payload: dict) -> None:
         if not isinstance(turn, dict):
             return None
         found.append(key)
-        if key != prompt_id:
-            # This turn brings the report: it handles the review's results (``at_stop``).
-            reports = [each for each in turn.get("report_turns") or [] if each != prompt_id]
-            turn["report_turns"] = [*reports, prompt_id][-_TURNS_KEPT:]
         agent = turn.setdefault("agents", {}).setdefault(agent_id, {"type": name})
         # This reviewer stopped before; its list, if it had one, is kept.
         listed_before = "stopped" in agent and bool(agent.get("list"))
@@ -1244,6 +1286,52 @@ def reviewer_returned(payload: dict) -> None:
         return  # the problems of its list were logged at its earlier stop
     for problem in problems:
         _log("problem", prompt_id=reviewed, reviewer=name, agent_id=agent_id, **problem)
+
+
+def note_report_turn(payload: dict) -> None:
+    """UserPromptSubmit: a prompt that brings a reviewer's report starts a report turn of
+    the open review that reviewer works for (``at_stop``): what Claude changes there
+    handles the review's results.
+
+    Claude Code brings a background subagent's report as a prompt of its own, which
+    names the subagent by its id (``<agent-message from="…">``, or a task notification).
+    Only such a prompt: a reviewer's SubagentStop carries the prompt current when it
+    stops, and that can be a request of the user's, whose edits are to be reviewed
+    (SDK-2158).
+    """
+    session_id, prompt_id = (
+        str(payload.get("session_id") or ""),
+        str(payload.get("prompt_id") or ""),
+    )
+    prompt = str(payload.get("prompt") or "")
+    if payload.get("agent_id") or not (session_id and prompt_id and prompt):
+        return
+    if not _path(session_id).is_file():
+        return
+
+    def names_reviewer(turn) -> bool:
+        if not (isinstance(turn, dict) and turn.get("held") and not turn.get("outcome")):
+            return False
+        return any(key and key in prompt for key in turn.get("agents") or {})
+
+    def mark(record: dict) -> list:
+        marked = []
+        for key, turn in record["turns"].items():
+            if key != prompt_id and names_reviewer(turn):
+                reports = [each for each in turn.get("report_turns") or [] if each != prompt_id]
+                turn["report_turns"] = [*reports, prompt_id][-_TURNS_KEPT:]
+                marked.append(key)
+        return marked
+
+    try:
+        if not any(names_reviewer(turn) for turn in _load(_path(session_id))["turns"].values()):
+            return
+        marked = _change(session_id, mark)
+    except Exception as exc:
+        _log("failed", step="report_turn", prompt_id=prompt_id, error=str(exc)[:200])
+        return
+    for key in marked:
+        _log("report_turn", prompt_id=prompt_id, review_of=key)
 
 
 def close_interrupted(payload: dict) -> None:

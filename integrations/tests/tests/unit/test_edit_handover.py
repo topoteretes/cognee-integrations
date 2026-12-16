@@ -250,10 +250,12 @@ def _ends(hook, agent: str, agent_id: str, text: str, prompt_id=LATER, **more) -
     )
 
 
-def _report(hook, agent_id: str, prompt_id=LATER) -> dict:
-    """The prompt that brings the subagent's report."""
+def _report(hook, agent_id: str, prompt_id=LATER, wait=None) -> dict:
+    """The prompt that brings the subagent's report; ``wait``, how long it waits for
+    the subagent's return (the hook's own 2.5 s when None)."""
     prompt = REPORT.format(agent_id)
-    return hook("edit-handover.py", "UserPromptSubmit", prompt=prompt, prompt_id=prompt_id)
+    env = {**NO_REVIEW, "COGNEE_HANDOVER_REPORT_WAIT": str(wait)} if wait is not None else None
+    return hook("edit-handover.py", "UserPromptSubmit", env=env, prompt=prompt, prompt_id=prompt_id)
 
 
 def _edited_by(root, agent_id: str) -> None:
@@ -322,7 +324,8 @@ def test_the_prompt_waits_for_the_subagentstop_that_runs_at_the_same_moment(
     _launch(agent_call, "cognee-edit", EDITOR)
     _edited_by(root, EDITOR)
     told = []
-    prompt = threading.Thread(target=lambda: told.append(_report(hook, EDITOR)))
+    # A wait far longer than the SubagentStop takes: the prompt ends when it comes.
+    prompt = threading.Thread(target=lambda: told.append(_report(hook, EDITOR, wait=30)))
     prompt.start()
     time.sleep(0.3)
     _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
@@ -371,10 +374,13 @@ def test_a_stop_while_a_subagent_works_in_the_background_says_so(
     assert stop(PROMPT, background_tasks=working) == {"systemMessage": WAITING}
     # Without Claude Code's list, a subagent launched minutes ago still counts.
     assert stop(LATER) == {"systemMessage": WAITING}
-    # Claude Code lists it no longer: it ended without a report (stopped), nothing to say.
-    assert stop("prompt-0003", background_tasks=[]) == {}
-    [first, *_] = _events(claude, temp_home, "waiting")
-    assert first["agents"] == ["cognee-edit"]
+    listed, unlisted = _events(claude, temp_home, "waiting")
+    assert (listed["agents"], listed["agent_ids"], listed["listed"]) == (
+        ["cognee-edit"],
+        [EDITOR],
+        [EDITOR],
+    )
+    assert unlisted["agent_ids"] == [EDITOR] and "listed" not in unlisted
 
 
 def test_a_subagent_asked_to_hand_its_answer_back_is_read_at_its_second_stop(
@@ -418,10 +424,10 @@ def test_a_stop_without_a_list_is_the_answer_when_no_other_comes(
     _ends(hook, "cognee-check", CHECKER, "I could not run the checks.")
     started = time.monotonic()
 
-    told = _report(hook, CHECKER)
+    told = _report(hook, CHECKER, wait=0.5)
 
     # The prompt waited for another stop that did not come.
-    assert time.monotonic() - started >= 2
+    assert time.monotonic() - started >= 0.5
     assert told == {"systemMessage": "Cognee · check gave no result (no conclusion list)"}
 
     _launch(agent_call, "cognee-edit", EDITOR)
@@ -431,6 +437,205 @@ def test_a_stop_without_a_list_is_the_answer_when_no_other_comes(
     assert held["decision"] == "block" and "`cognee-check` subagent" in held["reason"]
     [told_at_stop] = [e for e in _events(claude, temp_home, "delivered") if e["hook"] == "Stop"]
     assert told_at_stop["agent_id"] == EDITOR
+
+
+def test_a_handback_without_a_list_is_the_answer_at_once(
+    agent_call, hook, claude, temp_home, tmp_path
+):
+    """A subagent that handed its answer back has ended, list or not: its stop is the
+    last, and the prompt that brings its report does not wait (SDK-2158 review)."""
+    _launch(agent_call, "cognee-check", CHECKER)
+    transcript = tmp_path / "session-1.jsonl"
+    subagent = tmp_path / "session-1" / "subagents" / f"agent-{CHECKER}.jsonl"
+    handback_transcript(subagent, "I could not run the checks.")
+    _ends(hook, "cognee-check", CHECKER, "", transcript_path=str(transcript))
+
+    # A wait the test would notice: the prompt does not wait, the return is there.
+    started = time.monotonic()
+    told = _report(hook, CHECKER, wait=30)
+
+    assert time.monotonic() - started < 15
+    assert told == {"systemMessage": "Cognee · check gave no result (no conclusion list)"}
+    [logged] = _returned(claude, temp_home)
+    assert (logged["list"], logged["found_in"], logged["final"]) == (False, "transcript", True)
+
+
+def test_two_subagents_of_one_type_are_told_apart_by_their_id(agent_call, hook, claude, temp_home):
+    """Claude Code lists the work still at work by id: a check subagent that stopped is
+    not taken for at work because another check subagent is (SDK-2158 review)."""
+    other = "ab33333333333333c"
+    _launch(agent_call, "cognee-check", CHECKER)
+    _launch(agent_call, "cognee-check", other)
+    _ends(hook, "cognee-check", CHECKER, "I could not run the checks.")
+    check = "cognee-memory:cognee-check"
+    working = [{"id": other, "type": "subagent", "status": "running", "agent_type": check}]
+
+    told = hook("turn-summary.py", "Stop", prompt_id=LATER, background_tasks=working)
+
+    assert "check gave no result (no conclusion list)" in told["systemMessage"]
+    assert WAITING.replace("edit", "check") in told["systemMessage"]
+    [waiting] = _events(claude, temp_home, "waiting")
+    assert waiting["agent_ids"] == [other]
+    [delivered] = _events(claude, temp_home, "delivered")
+    assert delivered["agent_id"] == CHECKER
+
+
+def test_a_subagent_listed_past_the_limit_no_longer_counts(
+    agent_call, hook, claude, root, temp_home
+):
+    """One that hangs, listed at work long after its launch, does not keep the review
+    waiting for ever: past the limit it is no longer at work (SDK-2158 review)."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    handover = state_dir(claude, temp_home) / "sessions" / SESSION / "handover.json"
+    state = json.loads(handover.read_text(encoding="utf-8"))
+    state["agents"][EDITOR]["launched"] -= 1801
+    handover.write_text(json.dumps(state), encoding="utf-8")
+    working = [{"id": EDITOR, "type": "subagent", "status": "running"}]
+
+    assert hook("turn-summary.py", "Stop", prompt_id=LATER, background_tasks=working) == {
+        "systemMessage": "Cognee · the edit subagent didn't return"
+    }
+    assert _events(claude, temp_home, "waiting") == []
+    [gone] = _events(claude, temp_home, "gone")
+    assert (gone["agent_id"], gone["listed"]) == (EDITOR, True)
+
+
+def test_the_check_of_a_background_edit_names_the_files_it_changed_after_a_new_prompt(
+    agent_call, hook, claude, root, temp_home
+):
+    """The hooks of a subagent in the background carry the prompt current when they run:
+    an edit it makes after the user sent another prompt is recorded under that prompt,
+    and its check names it all the same (SDK-2158 review)."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    record = importlib.import_module("_edit_record")
+    later = {"path": str(root / "src" / "worker.py"), "agent_id": EDITOR, "verdict": "nontrivial"}
+    record.add_edits(SESSION, LATER, [later], [False])
+    # Another subagent's edit, under the same prompt, is not this one's.
+    mine_not = {"path": str(root / "src" / "cli.py"), "agent_id": CHECKER, "verdict": "trivial"}
+    record.add_edits(SESSION, LATER, [mine_not], [False])
+    _ends(
+        hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")), "prompt-0003"
+    )
+
+    output = _report(hook, EDITOR, prompt_id="prompt-0003")
+
+    request = output["hookSpecificOutput"]["additionalContext"]
+    assert "the files that changed: src/queue.py, src/worker.py." in request
+
+
+def test_what_a_background_edit_did_to_the_structure_is_told_with_its_return(
+    agent_call, hook, claude, root, temp_home
+):
+    """As in the foreground: the edit subagent's hooks kept what its edits did to the
+    structure, and the hook that tells its return in the background says it (SDK-2158
+    review)."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    structure = importlib.import_module("_edit_structure")
+    cycle = structure.Regression(
+        "Cyclic dependency detected (2 modules)",
+        "The following modules form a dependency cycle: app -> tools -> app. More.",
+    )
+    structure._keep_finding_for_main_conversation(SESSION, ["/work/app/queue.py"], [cycle])
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
+
+    output = _report(hook, EDITOR)
+
+    assert output["systemMessage"] == (
+        "Cognee · the edit to queue.py added a dependency cycle: app → tools → app (sent to Claude)"
+    )
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "this change added a problem to the structure of the code" in context
+    assert "`cognee-check` subagent" in context
+
+
+def test_a_subagent_that_ended_without_a_return_seen_is_told_once(
+    agent_call, hook, claude, root, temp_home
+):
+    """Claude Code lists it no longer, and its return was never seen: Claude Code stopped
+    it, or the hook that reads a return could not write it. The user is told once, and a
+    return that comes after all is still told (SDK-2158 review)."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+
+    def stop(prompt_id: str) -> dict:
+        return hook("turn-summary.py", "Stop", prompt_id=prompt_id, background_tasks=[])
+
+    assert stop(LATER) == {"systemMessage": "Cognee · the edit subagent didn't return"}
+    assert stop("prompt-0003") == {}
+    [gone] = _events(claude, temp_home, "gone")
+    assert (gone["agent"], gone["prompt_id"], gone["stopped_in"]) == ("cognee-edit", PROMPT, LATER)
+
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
+    output = _report(hook, EDITOR, prompt_id="prompt-0004")
+    assert "`cognee-check` subagent" in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_return_whose_telling_fails_is_told_later(
+    agent_call, hook, claude, root, temp_home, monkeypatch
+):
+    """The returns waiting to be told are taken from the record, used, and put back when
+    a step fails: a return is not lost to it. One that keeps failing is dropped after
+    three tries, and logged (SDK-2158 review)."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
+    handover = importlib.import_module("_edit_handover")
+
+    def broken(*_args):
+        raise OSError("the checkout cannot be read")
+
+    monkeypatch.setattr(handover._edit_check, "build_check_request_after_background_edit", broken)
+    payload = {"session_id": SESSION, "prompt_id": LATER, "cwd": str(root), "prompt": "go on"}
+    assert handover.deliver_at_prompt(payload) is None
+    assert handover.at_stop({**payload, "background_tasks": []}) == handover.AtStop()
+    [first, second] = [e for e in _events(claude, temp_home, "failed") if e["step"] == "deliver"]
+    assert first["agent_id"] == second["agent_id"] == EDITOR
+    assert _events(claude, temp_home, "delivered") == []
+
+    # Told by the next hook that can (a hook of its own: the broken step is this process's).
+    output = _report(hook, EDITOR, prompt_id="prompt-0003")
+    assert "`cognee-check` subagent" in output["hookSpecificOutput"]["additionalContext"]
+    [told] = _events(claude, temp_home, "delivered")
+    assert told["prompt_id"] == "prompt-0003"
+
+    # A return whose telling fails three times is dropped, and that is logged.
+    _launch(agent_call, "cognee-edit", "ab66666666666666f")
+    _ends(hook, "cognee-edit", "ab66666666666666f", _answer(("ok", "passed")))
+    for _ in range(3):
+        handover.deliver_at_prompt(payload)
+    [dropped] = _events(claude, temp_home, "delivery_failed")
+    assert (dropped["agent_id"], dropped["tries"]) == ("ab66666666666666f", 3)
+    assert handover._take_pending(SESSION) == []
+
+
+def test_a_background_return_logs_again_the_numbers_of_the_turn_that_started_it(
+    agent_call, hook, claude, root, temp_home
+):
+    """The Stop of the turn that started the edit subagent logs that turn's numbers before
+    the subagent has changed anything. Its return logs them again, with the change
+    handed and its run counted, also when its edit was recorded under a later prompt of
+    the user's (seen in a real session: handed 0 and edit_runs 0; SDK-2158)."""
+    hold = importlib.import_module("_hold")
+    record = importlib.import_module("_edit_record")
+    path = str(root / "src" / "queue.py")
+    assert hold.hold(SESSION, PROMPT, "edit:" + path)
+    record.add_stopped_edit(SESSION, PROMPT, path)
+    _launch(agent_call, "cognee-edit", EDITOR)
+    working = [{"id": EDITOR, "type": "subagent", "status": "running"}]
+    hook("turn-summary.py", "Stop", prompt_id=PROMPT, background_tasks=working)
+    # The user sent another prompt: the subagent's edit is recorded under it.
+    edit = {"path": path, "agent_id": EDITOR, "verdict": "nontrivial", "users": ["src/cli.py"]}
+    record.add_edits(SESSION, LATER, [edit], [False])
+
+    _ends(hook, "cognee-edit", EDITOR, _answer(("skipped", "passed")), "prompt-0003")
+
+    before, after = _events(claude, temp_home, "turn_numbers")
+    numbers = ("prompt_id", "stopped", "handed", "edit_runs")
+    assert tuple(before[key] for key in numbers) == (PROMPT, 1, 0, 0)
+    assert tuple(after[key] for key in numbers) == (PROMPT, 1, 1, 1)
+    assert hold.read_hold_outcome(SESSION, PROMPT, "edit:" + path) == "handed"
 
 
 def test_a_subagent_in_the_foreground_is_left_to_its_agent_call(hook, claude, temp_home):

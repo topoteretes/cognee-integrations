@@ -52,9 +52,11 @@ def test_every_kind_of_line_has_a_group_and_its_words_for_the_summary(turn):
         "lesson_learned",
         "memory_added",
     }
+    # SDK-2158: an edit or check subagent that ended in the background without a return.
     assert {kind for kind, group in groups.items() if group == "problem"} == {
         "problem",
         *REVIEW_SHOWN,
+        "handover_gone",
     }
 
 

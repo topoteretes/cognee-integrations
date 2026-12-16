@@ -1362,7 +1362,9 @@ request for the check, or the check's line. In auto mode a subagent that ends wi
 handing its answer back is asked to and ends a second time: its answer is read then. While one of them still works when a turn
 ends, the user sees `Cognee · the edit subagent is still working in the background (the
 review of the whole change waits for it)`: the review of the whole change comes at the
-end of the first turn after they have returned, and covers the turns that waited.
+end of the first turn after they have returned, and covers the turns that waited. One
+still at work 30 minutes after it started is no longer waited for, and one that ended
+without a return the plugin saw is told once: `Cognee · the edit subagent didn't return`.
 Only the plugin's own two agents are treated this way (`cognee-memory:cognee-edit`, or
 the name alone): another plugin's agent of the same name is left alone.
 

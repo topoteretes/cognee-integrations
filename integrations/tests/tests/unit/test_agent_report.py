@@ -9,6 +9,7 @@ tool call.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from utils.coding_memory import handback_transcript
@@ -102,9 +103,12 @@ def test_the_answer_is_the_first_place_that_holds_a_list(report, tmp_path):
     assert report.answer("", "last_message", payload, AGENT) == from_transcript
     # A list in the message is taken before the transcript is read.
     assert report.answer(own, "last_message", payload, AGENT) == (own, "last_message")
-    # A hand-back without a list does not replace the message.
+    # A hand-back without a list is the answer all the same: the subagent has ended.
     handback_transcript(subagents / f"agent-{AGENT}.jsonl", "All good, I think.")
-    assert report.answer(DELIVERED, "content", payload, AGENT) == (DELIVERED, "content")
+    assert report.answer(DELIVERED, "content", payload, AGENT) == (
+        "All good, I think.",
+        "transcript",
+    )
 
 
 def test_the_subagents_still_at_work_are_read_from_the_stop_payload(report):
@@ -115,11 +119,29 @@ def test_the_subagents_still_at_work_are_read_from_the_stop_payload(report):
         "not a task",
         {"type": "subagent", "agent_type": ""},
     ]
-    assert report.tasks_at_work({"background_tasks": tasks}) == (
-        {"ab1", "b2"},
-        {"cognee-memory:x"},
-    )
-    assert report.tasks_at_work({"background_tasks": []}) == (set(), set())
+    assert report.tasks_at_work({"background_tasks": tasks}) == {"ab1", "b2"}
+    assert report.tasks_at_work({"background_tasks": []}) == set()
     # Without the list (a Claude Code from before it), the caller decides.
     assert report.tasks_at_work({}) is None
     assert report.tasks_at_work({"background_tasks": "none"}) is None
+
+
+def test_a_subagent_is_still_at_work_while_claude_code_lists_its_id(report):
+    """By id, never by type: two subagents of one type are two (SDK-2158 review)."""
+    now = time.time()
+    listed = {"background_tasks": [{"id": "ab1", "type": "subagent", "agent_type": "x"}]}
+    assert report.still_working(listed, "ab1", now, 60) is True
+    # Another subagent of the same type is not at work because "ab1" is.
+    assert report.still_working(listed, "cd2", now, 60) is False
+    # Listed past the limit: one that hangs does not keep anything waiting for ever.
+    assert report.still_working(listed, "ab1", now - 61, 60) is False
+    # Without the list, the caller decides.
+    assert report.still_working({}, "ab1", now, 60) is None
+
+
+def test_the_log_keeps_a_bounded_sorted_list_of_the_ids_at_work(report):
+    tasks = [{"id": "t{:02d}".format(n)} for n in range(30, 0, -1)]
+    kept = report.listed_for_log({"background_tasks": tasks})
+    assert kept == ["t{:02d}".format(n) for n in range(1, report.LISTED_IN_LOG + 1)]
+    assert report.listed_for_log({"background_tasks": []}) == []
+    assert report.listed_for_log({}) is None

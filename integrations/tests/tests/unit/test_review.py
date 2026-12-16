@@ -1198,6 +1198,49 @@ def test_the_turn_whose_stop_ends_the_review_is_reviewed_at_that_stop(turn):
     assert "covered" not in turn.events("decided")[-1]
 
 
+def test_the_result_is_decided_from_the_record_as_it_is_under_its_lock(turn, review):
+    """A reviewer leaves Claude Code's list a moment before its SubagentStop writes its
+    return. A Stop that read the record before that write decides under the record's
+    lock, from the record as it is then: the return is in the result, not lost as
+    "didn't return" with problems never given (SDK-2158 review)."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    read_before = turn.review()["turns"][PROMPT]
+    turn.returns(CROSS, "cross-system", ("worker.py reads a gone field", "problem"))
+
+    stop = review._after_hold(SESSION, PROMPT, read_before, {"background_tasks": []})
+
+    assert stop.closed and stop.lines[0].startswith("Cognee · review found 1 problem · ")
+    result = turn.events("result")[-1]
+    assert (result["outcome"], result["reviewers_returned"], result["problem"]) == (
+        "reviewed",
+        2,
+        1,
+    )
+    # The record holds the outcome decided with it.
+    assert turn.review()["turns"][PROMPT]["outcome"] == "reviewed"
+
+
+def test_a_return_written_after_the_result_is_late(turn, review):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    state = turn.review()["turns"][PROMPT]
+
+    stop = review._after_hold(SESSION, PROMPT, state, {"background_tasks": []})
+    turn.returns(CROSS, "cross-system", ("worker.py reads a gone field", "problem"))
+
+    assert "cross-system didn't return" in stop.lines[0]
+    [late] = turn.review()["late"]
+    assert late["conclusion"] == "worker.py reads a gone field"
+    # The same Stop again, from its old copy, does not end the review a second time.
+    assert review._after_hold(SESSION, PROMPT, state, {"background_tasks": []}).lines == ()
+    assert len(turn.events("result")) == 1
+
+
 def _stops(turn, agent_id: str, name: str, prompt_id: str, text: str) -> None:
     """A reviewer's SubagentStop with ``text`` as its last message."""
     turn.hook(
@@ -1239,6 +1282,65 @@ def test_a_reviewer_asked_to_hand_its_answer_back_counts_once(turn):
     assert [problem["reviewer"] for problem in turn.events("problem")] == ["behaviour"]
     result = turn.events("result")[-1]
     assert (result["reviewers_returned"], result["problem"], result["passed"]) == (2, 1, 1)
+
+
+def test_a_reviewer_that_stopped_without_a_list_works_while_it_is_listed(turn):
+    """In auto mode a reviewer that stopped without handing its answer back is sent back
+    to hand it in: between its two stops Claude Code still lists it, and the review
+    waits for its second stop (seen in a real session; SDK-2158 review). A run that
+    stopped with its list has ended, even while Claude Code still lists it."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(CROSS, "cross-system", ("cli.py still parses", "passed"))
+    working = _at_work((BEHAVIOUR, "cognee-review-behaviour"))
+    assert turn.stop(active=True, background_tasks=working) == {
+        "systemMessage": "Cognee · review running in the background (behaviour)"
+    }
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", "The batch is sent in order.")
+
+    assert turn.stop(prompt_id="prompt-0002", background_tasks=working) == {}
+    assert turn.events("result") == []
+
+    listed = answer(("the batch is sent in order", "passed"))
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0003", listed)
+    output = turn.stop(prompt_id="prompt-0003", background_tasks=working)
+
+    assert output["systemMessage"] == (
+        "Cognee · review passed · 2 conclusions tested (behaviour, cross-system)"
+    )
+    assert turn.events("result")[-1]["stop_of"] == "prompt-0003"
+
+
+def test_a_request_during_which_a_reviewer_stops_is_reviewed_after_the_review(turn):
+    """A reviewer's SubagentStop carries the prompt current when it stops. When that is
+    a request of the user's, its turn is no report turn: its edits are deferred, and
+    reviewed once the open review ends (SDK-2158 review). Only a prompt that names a
+    reviewer starts a report turn."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    one = _at_work((CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+
+    # The user's request; the behaviour reviewer stops while Claude works on it.
+    assert turn.hook("UserPromptSubmit", prompt_id="prompt-0002", prompt="add a retry") == {}
+    turn.edits(("worker.py", "nontrivial"), prompt="prompt-0002")
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", answer(("sent in order", "passed")))
+    assert turn.stop(prompt_id="prompt-0002", background_tasks=one) == {}
+
+    deferred = turn.events("decided")[-1]
+    assert (deferred["decision"], deferred["reason"]) == ("deferred", "review_running")
+    assert turn.events("report_turn") == []
+
+    _report(turn, CROSS, "cross-system", "prompt-0003", ("cli.py still parses", "passed"))
+    output = turn.stop(prompt_id="prompt-0003", background_tasks=[])
+
+    assert output["decision"] == "block"
+    assert turn.events("decided")[-1]["covered"] == ["prompt-0002"]
+    [marked] = turn.events("report_turn")
+    assert (marked["prompt_id"], marked["review_of"]) == ("prompt-0003", PROMPT)
 
 
 def test_a_late_problem_is_waited_for_once_when_its_reviewer_stops_twice(turn):
@@ -1323,6 +1425,33 @@ def test_the_review_waits_for_the_handed_change_and_covers_the_turns_that_waited
     assert inputs["prompts"] == [PROMPT, "prompt-0002", "prompt-0003"]
     assert sorted(inputs["files"]) == ["src/sender.py", "src/worker.py"]
     assert turn.review().get("deferred") == []
+
+
+def test_a_review_whose_hold_fails_leaves_the_deferred_turns_for_the_next(
+    turn, claude, isolated_modules
+):
+    """The deferred turns leave the list with the hold that covers them: when this
+    Stop cannot hold its turn, the next review still covers them (SDK-2158 review)."""
+    turn.edits(("worker.py", "nontrivial"))
+    _launch(turn, "cognee-edit", EDITOR, PROMPT)
+    turn.stop(background_tasks=_at_work((EDITOR, "cognee-edit")))
+    assert turn.review()["deferred"] == [PROMPT]
+    # The next turn is held already: this Stop cannot hold it.
+    assert isolated_modules(claude, "_hold").hold(SESSION, "prompt-0002", "review")
+    turn.edits(("sender.py", "nontrivial"), prompt="prompt-0002")
+
+    output = turn.stop(prompt_id="prompt-0002", background_tasks=[])
+
+    assert "decision" not in output
+    assert turn.events("decided")[-1]["decision"] == "already_held"
+    assert turn.review()["deferred"] == [PROMPT]
+
+    turn.edits(("queue.py", "nontrivial"), prompt="prompt-0003")
+    reviewed = turn.stop(prompt_id="prompt-0003", background_tasks=[])
+
+    assert reviewed["decision"] == "block"
+    assert turn.events("decided")[-1]["covered"] == [PROMPT, "prompt-0003"]
+    assert turn.review()["deferred"] == []
 
 
 # -- The time limit, and what a reviewer may do -----------------------------------------------

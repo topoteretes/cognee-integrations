@@ -35,6 +35,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_review:reviewer_started` | `review.reviewer_started` |
 | `_review:reviewer_returned` | `review.reviewer_returned` |
 | `_review:waiting` | `review.waiting` |
+| `_review:report_turn` | `review.report_turn` |
 | `_review:problem` | `review.problem` |
 | `_review:late_problems_given` | `review.late_problems_given` |
 | `_review:refused` | `review.refused` |
@@ -56,6 +57,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edit_handover:launched` | `handover.launched` |
 | `_edit_handover:delivered` | `handover.delivered` |
 | `_edit_handover:waiting` | `handover.waiting` |
+| `_edit_handover:gone` | `handover.gone` |
+| `_edit_handover:delivery_failed` | `handover.delivery_failed` |
 | `_edit_check:refused` | `handover.refused` |
 | `_edit_handover:failed` | `handover.failed` |
 | `_edit_handover:turn_numbers` | `handover.turn_numbers` |
@@ -729,26 +732,50 @@ In the background (SDK-2158): `handover.launched`, the `Agent` call started the
 subagent in the background and returned at once (`agent`, `agent_id`, `prompt_id`);
 its `handover.returned` comes from its SubagentStop, with `background: true`, no cost
 (Claude Code does not give it there), `found_in` `last_message` or `transcript`,
-`prompt_id` the turn that started it and `returned_in` the turn that brings its report.
-`final` false: the subagent stopped without a conclusion list and without handing its
-answer back. In auto mode Claude Code then asks it to hand the answer back, and it stops
-a second time, with its own `handover.returned`. When no second stop comes, the answer
-it stopped with is told at the prompt that brings its report, after its wait, or at the
-first Stop where it no longer works.
+`prompt_id` the turn that started it and `returned_in` the prompt current when it stopped
+(a subagent's hooks carry that prompt, not the one that started it: usually the one
+that brings its report). `final` false: the subagent stopped without a conclusion list
+and without handing its answer back; a hand-back ends it, with a list or without
+(`found_in` `transcript`). In auto mode Claude Code then asks it to hand the answer
+back, and it stops a second time, with its own `handover.returned`. When no second stop
+comes, the answer it stopped with is told at the prompt that brings its report, after
+its wait (2.5 s), or at the first Stop where it no longer works.
 `handover.delivered`: what the return has to say was told (`hook`: `UserPromptSubmit`,
 the prompt that brings the report, or `Stop`, which holds the turn once to ask for the
-check), with the `prompt_id` of the turn that heard it. `handover.waiting`: at Stop, the
-`agents` still at work in the background, from the payload's `background_tasks` (without
-it, launched less than 30 min ago and not returned): the line says so, and the review
-waits (`review.decided` `deferred`).
+check), with the `prompt_id` of the turn that heard it. The check it asks for names
+the edit subagent's edits, and what they did to the structure is told with it
+(`structure.finding`), as in the foreground. The edits of the edit subagent started in
+the background, and the files its commands change, are recorded under the turn that
+started it (their `edit.classified` has its `prompt_id`), whatever prompt its hooks
+carry: a prompt the user sent meanwhile, or one that brought a report or a task
+notification and may never have a Stop. That turn stays deferred while the subagent
+works, so the review that covers it reviews them.
+`handover.waiting`: at Stop, the `agents` still at work in the background (`agent_ids`):
+those the payload's `background_tasks` lists by agent id, for at most 30 min after
+their launch (without that list, those launched less than 30 min ago that have not
+returned and did not stop without a list). `listed`: the ids the payload lists at work,
+sorted, at most 20 (absent without the list). The line says so, and the review waits
+(`review.decided` `deferred`). `handover.gone`: at Stop, a subagent launched in the
+background no longer works and its return was never seen (Claude Code stopped it, or
+the hook that reads a return could not write it): the user sees "the edit subagent
+didn't return", once. `agent`, `agent_id`, `prompt_id` the turn that started it,
+`stopped_in` the turn whose Stop saw it, `listed` whether the payload had
+`background_tasks`. A return that comes after all is still told.
+A return is taken from the record to be told, and put back when telling it fails
+(`handover.failed`, `step` `deliver`), for the next prompt or Stop.
+`handover.delivery_failed`: one whose telling failed three times (`tries`) is not tried
+again, and is lost.
 
 `handover.turn_numbers`: at the end of a turn that had an edit stopped or a subagent of
 a handed change, its numbers: edits `stopped` (each one, also two to one file), of which
 `handed` to the edit subagent and `repeated` by Claude; `edit_runs` and `check_runs`; `checks_approved`,
 `checks_with_problems` and `checks_without_result`; `agent_tokens` and `agent_ms`, the
 sum of what those subagents cost. Not the main conversation's own tokens. Logged again
-when a turn ends more than once with other numbers: the last event of a `prompt_id`
-holds its totals.
+with other numbers when a turn ends more than once, or when a subagent it started
+returns in the background (its Stop came before the subagent changed anything): the
+last event of a `prompt_id` holds its totals. Such a return of the edit subagent also
+ends as `handed` the stops of that turn for the files it changed, which its own edits
+settle only under the prompt current when they run.
 
 `structure.finding`: the code index compared the code before and after an edit and
 found something new in its structure (`_edit_structure.py`), such as a dependency cycle:
@@ -779,15 +806,16 @@ compares with came from: `start` for the one the prompt hook recorded for this p
 check-script runs the review's inputs hold); `no_review` (every edit trivial);
 `review_unknown` (no non-trivial edit, and some that could not be checked); `not_held`
 (a non-trivial edit in a turn a Stop hook had already continued, `reason`
-`stop_hook_active`; or a turn that brings the report of a reviewer of an earlier turn's
-review that still waits for its other reviewers, `reason` `review_running`: what Claude
-changes there handles the review's results and is reviewed by nothing, as in a held
-turn after its hold); `deferred` (the turn's edits are reviewed with those of a later
+`stop_hook_active`; or a turn whose prompt brought the report of a reviewer of an earlier
+turn's review that still waits for its other reviewers (`review.report_turn`), `reason`
+`review_running`: what Claude changes there handles the review's results and is
+reviewed by nothing, as in a held turn after its hold); `deferred` (the turn's edits are reviewed with those of a later
 turn: the edit or check subagent of a handed change still works in the background,
 `waiting` names it, or an earlier turn's review waits for its reviewers, `reason`
 `review_running`. The Stop that ends that review starts the review of the deferred
 turns, with the result's line before its own); `already_held`;
-`hold_failed` (the record of holds could not be changed, so the turn was not held);
+`hold_failed` (the record of holds could not be changed, so the turn was not held).
+With either, the turns deferred before stay deferred, for the next review;
 `off` (no indexed checkout this server reads from disk). `review_unknown` and
 `no_review` have `edits` and `late`: whether the index was behind and did not catch up
 in the Stop's time. A `hold` that reviews deferred turns has `covered`, their
@@ -813,19 +841,30 @@ secrets masked), `took_s` (from its start to its return) and `late` (it returned
 turn had ended and proved a problem, which the next prompt hands to Claude:
 `review.late_problems_given`, with `problems`, a count). A reviewer's return is kept
 with the review that started it, found by its `agent_id`: in the background its
-SubagentStop comes with the prompt that brings its report, named by `returned_in`.
+SubagentStop comes with the prompt current when it stops, named by `returned_in`
+(usually the one that brings its report, but it can be a request of the user's).
 `again`: the reviewer had stopped before. In auto mode Claude Code asks a reviewer that
 ended without handing its answer back to hand it back, and it stops a second time. The
 later return replaces the earlier one, unless it holds no list where the earlier one
 did; its problems are logged (`review.problem`) and waited for once.
 
-`review.waiting`: at Stop, reviewers of a held turn still work in the background
-(`reviewers`, by name, from the payload's `background_tasks`), so the review stays
-open: the first such Stop shows "review running in the background", and the first Stop
-after they have returned ends the review, in whichever turn (`stop_of`, when that is
-not the held one). The review stays open at most 2 min past its time limit. A Claude
-Code that does not send `background_tasks` ends the review at the Stop after the hold,
-as before.
+`review.waiting`: at Stop, reviewers of a held turn still work in the background, so
+the review stays open: the first such Stop shows "review running in the background",
+and the first Stop after they have returned ends the review, in whichever turn
+(`stop_of`, when that is not the held one). `reviewers`, by name: those with a run the
+payload's `background_tasks` lists by agent id that has not stopped with a conclusion
+list. A run that stopped without one is at work while it is listed: in auto mode Claude
+Code sends it back to hand its answer in, and it stops again. `listed`: the ids the
+payload lists at work, sorted, at most 20. The review stays open at most 2 min past its
+time limit. A Claude Code that does not send `background_tasks` ends the review at the
+Stop after the hold, as before.
+
+`review.report_turn`: a prompt names a reviewer of an open review by its agent id, as
+Claude Code's message that brings a background subagent's report does
+(`<agent-message from="…">`, or a task notification). Its turn is a report turn of
+that review (`review_of`, the held turn's `prompt_id`): `review.decided` gives it
+`not_held`, not `deferred`. Only such a prompt: a request of the user's during which a
+reviewer stops is reviewed after the open review ends.
 
 `review.problem`: one problem a reviewer proved with a test: `reviewer`, `conclusion`,
 `command` and `output`, each cut at 600 characters.

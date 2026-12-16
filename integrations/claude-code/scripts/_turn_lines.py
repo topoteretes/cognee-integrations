@@ -80,6 +80,8 @@ LINE_KINDS = {
         "review running in the background",
         "reviews running in the background",
     ),
+    # SDK-2158: the edit or check subagent ended in the background without a return seen.
+    "handover_gone": (PROBLEM, "subagent that didn't return", "subagents that didn't return"),
     "small_edit": (ROUTINE, "small edit", "small edits"),
     "check_approved": (ROUTINE, "check approved", "checks approved"),
     "read_skipped": (ROUTINE, "repeated read skipped", "repeated reads skipped"),
