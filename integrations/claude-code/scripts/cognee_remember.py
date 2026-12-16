@@ -14,7 +14,9 @@ Usage:
             The extension is the server's routing signal: code files
             (.py/.ts/.go/...) ride the zero-LLM code-graph route on
             cognee >= 1.5.x; anything else flows through its normal loader.
-            With --file, positional <content> is not required.
+            --file replaces <content>; passing both is an error.
+--stdin:    in place of <content>, read the text from stdin (UTF-8), where
+            nothing in it can be taken for an option.
 
 Configuration:
   Resolves auth from env/api_key.json.
@@ -50,14 +52,15 @@ def _runtime() -> dict:
         or "http://localhost:8011"
     ).strip()
     api_key = (os.environ.get("COGNEE_API_KEY") or "").strip() or _cached_api_key(service_url)
-    dataset = _configured_dataset()
     dataset_id = ""
     # The launch record wins (dataset chosen with switch-dataset.py, its
     # canonical UUID under shared memory, the plugin-agent key the hooks use).
     # The opt-out keeps _plugin_common from re-execing this write into the
-    # plugin venv, which would run it twice.
+    # plugin venv, which would run it twice. It is set before
+    # _configured_dataset(), whose import of _plugin_common is the first one.
     previous = os.environ.get("COGNEE_PLUGIN_IN_VENV")
     os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
+    dataset = _configured_dataset()
     try:
         import _plugin_common
 
@@ -113,7 +116,9 @@ def main(argv: list[str]) -> int:
     dataset_explicit = False
     args = list(argv)
     if args and args[0] != "--file":
-        content = args.pop(0)
+        from cognee_search import text_argument
+
+        content = text_argument(args.pop(0))
     i = 0
     while i < len(args):
         arg = args[i]
@@ -139,6 +144,10 @@ def main(argv: list[str]) -> int:
             file_path = args[i] if i < len(args) else ""
         i += 1
 
+    # One source per call: the text or the file.
+    if content and file_path:
+        print("Error: pass either text or --file, not both", file=sys.stderr)
+        return 2
     if file_path and not os.path.isfile(file_path):
         print(f"Error: --file path not found: {file_path}", file=sys.stderr)
         return 1

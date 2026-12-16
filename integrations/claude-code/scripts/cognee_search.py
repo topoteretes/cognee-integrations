@@ -26,6 +26,8 @@ Usage:
            dataset is searched only with --user-picked: the person named it
            or chose it in the picker. Without it the search refuses (exit 2).
 --user-picked: the --dataset/--dataset-id target is the person's own choice.
+--stdin:   in place of <query>, read the query from stdin (UTF-8), where
+           nothing in it can be taken for an option.
 No flag:   same as --graph. Memory is read from the graph and the code graph
            only; the session cache is written, never searched.
 
@@ -56,6 +58,14 @@ load_env_file()
 UNREACHABLE = "UNREACHABLE"
 
 
+def text_argument(arg: str) -> str:
+    """The free text a call carries: ``arg`` itself, or stdin when it is --stdin.
+
+    Text on stdin can never be read as an option, whatever it contains.
+    """
+    return sys.stdin.buffer.read().decode("utf-8") if arg == "--stdin" else arg
+
+
 def _configured_dataset() -> str:
     """COGNEE_PLUGIN_DATASET, with the reserved "auto" read as unset.
 
@@ -82,16 +92,17 @@ def _runtime() -> dict:
     ).strip()
     api_key = (os.environ.get("COGNEE_API_KEY") or "").strip()
     session_id = ""
-    dataset = _configured_dataset()
     dataset_ids = ""
     recall_auto = ""
     # The launch record wins (dataset + session chosen with switch-dataset.py,
     # the dataset UUIDs under shared memory, the plugin-agent key the hooks use).
     # The opt-out keeps _plugin_common from re-execing this search into the
-    # plugin venv: nothing here needs it.
+    # plugin venv: nothing here needs it. It is set before _configured_dataset(),
+    # whose import of _plugin_common is the first one.
     https_context = None
     previous = os.environ.get("COGNEE_PLUGIN_IN_VENV")
     os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
+    dataset = _configured_dataset()
     try:
         import _plugin_common
 
@@ -217,7 +228,7 @@ def main(argv: list[str]) -> int:
     active_dataset = rt["dataset"]
     active_dataset_ids = rt["dataset_ids"]
 
-    query = argv[0] if argv else ""
+    query = text_argument(argv[0]) if argv else ""
     top_k = argv[1] if len(argv) > 1 else "5"
     mode = "graph"
     code_query = ""
