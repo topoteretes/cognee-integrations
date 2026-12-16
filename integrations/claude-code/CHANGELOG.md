@@ -283,12 +283,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   hold up the review (SDK-2155).** enola starts its answers with `⚠️ Snapshot may be
   stale: …` after any commit since its last build. The plugin read that line as part of
   the answer, so every edit got `enola_unparseable`, nothing was stopped and no review
-  started. The line is now taken off every enola answer, `cognee-enola`'s included. enola
+  started. The line is now taken off every enola answer, `cognee-enola`'s included. With it
+  gone, two features work again in such a checkout: a search for a name the index knows is
+  refused once and answered from the index, and a dependency cycle or other structure
+  problem an edit added is given to Claude. Both were quiet there before. enola
   also leaves test files out of its index, and the plugin took such a file for one the index
   was behind on: Stop waited 10 s for it and ended with "the code index didn't catch up in
   time". A file a finished build has no code of, although that build started after the file
   last changed, is now `not_indexed` and is not waited for, at Stop or by `cognee-enola`;
-  `review.index_waited` counts these files as `left_out`.
+  `review.index_waited` counts these files as `left_out`. Right after an edit no build has
+  seen it yet, so the edit itself is still logged `index_behind`. A file moved or copied by
+  a command keeps its old modification time; its status-change time tells it apart from a
+  file the index left out.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

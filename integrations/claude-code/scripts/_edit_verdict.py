@@ -81,11 +81,17 @@ def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> st
 
 
 def read_changed_at(path: str):
-    """When the file last changed (its modification time); None for no such file."""
+    """When the file last changed, or came to be at its path; None for no such file.
+
+    The later of its modification and status-change times: a command that moves or
+    copies a file (``mv``, ``git mv``, ``cp -p``) keeps its old modification time. On
+    Linux and macOS it still sets the other one to now, which nothing can set back.
+    """
     try:
-        return os.stat(path).st_mtime
+        stat = os.stat(path)
     except OSError:
         return None
+    return max(stat.st_mtime, stat.st_ctime)
 
 
 def is_left_out_of_index(state: dict, path: str, changed_at) -> bool:
@@ -108,15 +114,14 @@ def is_left_out_of_index(state: dict, path: str, changed_at) -> bool:
     return indexed_at > changed_at
 
 
-def explain_missing_side(state: dict, path: str = "") -> Verdict:
-    """The verdict when the index holds neither side of the change to ``path``: it
-    cannot be asked, it leaves the file out, or it is behind."""
+def explain_missing_side(state: dict) -> Verdict:
+    """The verdict when the index holds neither side: it is behind, or cannot be asked.
+
+    Right after an edit no build has seen it yet, so a file the index leaves out is
+    told apart only at the end of the turn (``is_left_out_of_index``).
+    """
     unavailable = state.get("last_error") and not any((state.get("hashes") or {}).values())
-    if unavailable:
-        return Verdict(UNKNOWN, "enola_unavailable")
-    if path and is_left_out_of_index(state, path, read_changed_at(path)):
-        return Verdict(UNKNOWN, NOT_INDEXED)
-    return Verdict(UNKNOWN, INDEX_BEHIND)
+    return Verdict(UNKNOWN, "enola_unavailable" if unavailable else INDEX_BEHIND)
 
 
 def parse_changed_symbols(text: str):

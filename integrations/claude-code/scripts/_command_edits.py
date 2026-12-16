@@ -185,7 +185,7 @@ def _classify_changed_code(file: ChangedFile, call, root: str, state, deadline):
     if state is None:
         return _edits.build_unknown("too_many_files")
     if verdicts.find_side_index_holds(state, file.path, None, file.content_hash) != "new":
-        return _edits.Classified(verdicts.explain_missing_side(state, file.path))
+        return _edits.Classified(verdicts.explain_missing_side(state))
     return _edits.Classified(_edits.classify_file_against_git_diff(call, root, deadline))
 
 

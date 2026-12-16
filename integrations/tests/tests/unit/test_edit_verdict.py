@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import time
 from pathlib import Path
 
@@ -257,21 +258,36 @@ def test_a_file_the_finished_index_has_no_code_of_is_left_out_not_behind(verdict
     verdict = verdicts[0]
     test_file = tmp_path / "test_queue.py"
     test_file.write_text("def test_x():\n    pass\n", encoding="utf-8")
-    path, changed = str(test_file), test_file.stat().st_mtime
+    path = str(test_file)
+    changed = verdict.read_changed_at(path)
 
-    def reason(**state) -> str:
+    def left_out(**state) -> bool:
         state = {"hashes": {path: None}, "refreshing": False, "last_error": None, **state}
-        return verdict.explain_missing_side(state, path).reason
+        return verdict.is_left_out_of_index(state, path, changed)
 
     # Built after the file last changed, and the build is over: no build will add it.
-    assert reason(indexed_at=changed + 5) == "not_indexed"
+    assert left_out(indexed_at=changed + 5)
     # Any doubt, and the index may still catch up: a build runs or failed, the file
     # changed after the build started, or the server does not say when it started.
-    assert reason(indexed_at=changed + 5, refreshing=True) == "index_behind"
-    assert reason(indexed_at=changed - 5) == "index_behind"
-    assert reason(indexed_at=None) == "index_behind"
-    assert reason(indexed_at=changed + 5, hashes={path: "0" * 64}) == "index_behind"
-    assert reason(indexed_at=changed + 5, last_error="load failed") == "enola_unavailable"
+    assert not left_out(indexed_at=changed + 5, refreshing=True)
+    assert not left_out(indexed_at=changed + 5, last_error="load failed")
+    assert not left_out(indexed_at=changed - 5)
+    assert not left_out(indexed_at=None)
+    assert not left_out(indexed_at=changed + 5, hashes={path: "0" * 64})
+    assert verdict.read_changed_at(str(tmp_path / "gone.py")) is None
+    # Right after an edit no build has seen it: the edit hooks still say "behind".
     state = {"hashes": {path: None}, "indexed_at": changed + 5}
     assert verdict.explain_missing_side(state).reason == "index_behind"
-    assert not verdict.is_left_out_of_index(state, str(tmp_path / "gone.py"), None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows gives the creation time instead")
+def test_a_file_moved_with_its_old_modification_time_is_not_taken_for_left_out(verdicts, tmp_path):
+    # mv, git mv and cp -p keep a file's modification time: a build that started a
+    # moment ago has not seen the file at its new path, although it is "newer".
+    verdict = verdicts[0]
+    moved = tmp_path / "orders.py"
+    moved.write_text("def total():\n    return 0\n", encoding="utf-8")
+    month_ago = time.time() - 30 * 86400
+    os.utime(moved, (month_ago, month_ago))
+    state = {"hashes": {str(moved): None}, "refreshing": False, "indexed_at": time.time() - 60}
+    assert not verdict.is_left_out_of_index(state, str(moved), verdict.read_changed_at(str(moved)))

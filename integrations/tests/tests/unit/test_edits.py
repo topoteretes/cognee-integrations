@@ -23,6 +23,8 @@ CODING = {"COGNEE_CODING_MEMORY": "true", "COGNEE_HOOK_SERVER_WAIT": "20"}
 CALL, REFRESH = "/api/v1/enola/call", "/api/v1/enola/refresh"
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "enola_edit_answers.json"
 SMALL = "Cognee · small edit to queue.py: nothing outside it uses _send"
+#: The line enola puts first after a commit since its last build (SDK-2155).
+STALE = "\u26a0\ufe0f Snapshot may be stale: app (commit moved). Run generate_snapshot.\n\n"
 INFO, DEBUG = 'logger.info("sending', 'logger.debug("sending'
 #: app/queue.py of the repository enola's answers were recorded over.
 QUEUE = '''"""A small upload queue."""
@@ -467,6 +469,32 @@ def test_only_what_the_command_itself_changed_is_recorded(session, temp_home):
     count = len(session.edits(temp_home))
     session.bash("git commit -qam more", lambda: git(session.root, "commit", "-qam", "more"))
     assert len(session.edits(temp_home)) == count
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows gives the creation time instead")
+def test_a_module_a_command_moves_is_waited_for_not_taken_for_left_out(
+    session, temp_home, monkeypatch
+):
+    # git mv keeps the module's old modification time, earlier than the last build.
+    # That build has not seen the new path: the index is behind on it, and the turn's
+    # end waits for it and classifies it, as before (SDK-2155).
+    session.server.set_enola_answers({})
+    month_ago = time.time() - 30 * 86400
+    os.utime(session.queue, (month_ago, month_ago))
+    held = {"app/queue.py": _hash(session.queue)}
+    session.server.set_enola_index(held, indexed_at=time.time() - 60)
+    billing = session.root / "app" / "billing.py"
+    move = lambda: git(session.root, "mv", "app/queue.py", "app/billing.py")  # noqa: E731
+    session.bash("git mv app/queue.py app/billing.py", move)
+    assert billing.stat().st_mtime < time.time() - 86400, "the move kept the old time"
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found["billing.py"] == ("unknown", "index_behind")
+    # At the end of the turn the same build, with no hash for the new path: still behind.
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(billing)], seconds=5)
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found["billing.py"] == ("unknown", "index_behind")
 
 
 def test_a_command_that_only_reads_or_a_reviewers_command_is_not_compared(
@@ -1013,6 +1041,17 @@ def test_a_cycle_an_edit_added_is_given_to_claude_once_the_index_has_the_edit(
     session.edit(session.queue, DEBUG, INFO, prompt="prompt-0002")
     session.index(session.queue)
     assert session.edit(readme, "again", "once more", prompt="prompt-0002") == {}
+
+
+def test_a_cycle_is_found_under_enolas_stale_snapshot_line(session, recorded):
+    # Before SDK-2155 the comparison could not be read with that line first, and the
+    # structure check said nothing in a checkout with a commit since enola's build.
+    cycle = recorded["diff_snapshot:cycle"]
+    session.serve("one_symbol", diff_snapshot={**cycle, "text": STALE + cycle["text"]})
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    session.index(session.queue)
+    readme = session.root / "README.md"
+    assert session.edit(readme, "hello", "hello there")["systemMessage"] == CYCLE
 
 
 def test_an_edit_that_adds_nothing_to_the_structure_says_nothing(session, temp_home, recorded):

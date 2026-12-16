@@ -683,7 +683,10 @@ unknown verdict its `reason`: `index_behind` (the code index holds neither the f
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 `enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
 file: it does not read its language, or its index leaves the file out, as it does test
-files, which a finished build that started after the file last changed shows),
+files. Right after the edit no build has seen it, so such a file is `index_behind` at the
+edit, and is logged again with `not_indexed` and the tool `diff` once the Stop's wait
+finds a finished build that started after the file last changed and has no code of it.
+Counted per edit, its last reason is the one that holds),
 `outside_symbols` (the change is outside every function and class),
 `too_many_symbols`, `no_diff` (the file's text was not kept: too large, not text, or a
 sensitive path), `failed` (the verdict itself failed, with an `edit.failed` beside it),
