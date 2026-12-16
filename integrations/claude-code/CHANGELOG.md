@@ -279,6 +279,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **The end of a turn is shown again when the plugin venv is installed (SDK-2156).** The
+  Stop hook read its payload and only then imported `_plugin_common`, which re-execs a
+  hook into the plugin venv. The new process found stdin empty and did nothing: the
+  review's result ("review passed", "review found 1 problem", "review incomplete"), the
+  lessons the turn applied and its other lines never reached the chat, and no learning run
+  started from that Stop. On one machine 60 of 79 Stops were lost. The Stop hook now
+  stays under the interpreter that read its payload, as before SDK-2027; re-execing it
+  before the read would risk its output on Windows (SDK-1010). `_plugin_common` also no
+  longer re-execs any hook that has already read its payload: the hook goes on under the
+  host's interpreter, and `venv.reexec_skipped` names it.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
