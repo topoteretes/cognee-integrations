@@ -19,6 +19,7 @@ the wrong symbols, without an error.
 from __future__ import annotations
 
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
@@ -35,14 +36,29 @@ _CHECK_SCRIPTS = ".cognee/adhoc/"
 _USER = re.compile(r"^- (?P<name>.+?) \((?P<kind>\w+)\) — (?P<file>.+?)(?::\d+)?$")
 
 
+#: How much of an answer that could not be read is logged, from its first line.
+ANSWER_START_CHARS = 80
+#: How much of that line a verdict keeps. Secrets are masked on the line before it is
+#: cut to ``ANSWER_START_CHARS``, so that no secret is cut short of its pattern.
+_ANSWER_LINE_CHARS = 1000
+
+
 class Verdict(NamedTuple):
     """``users`` are the other files that use what changed. ``symbols`` are the symbols
-    that changed; for a non-trivial verdict, those of them that other files use."""
+    that changed; for a non-trivial verdict, those of them that other files use.
+    ``answer_start``, for ``enola_unparseable``, is the first line of the answer that
+    could not be read (``_read_answer_start``), so the log says what enola wrote instead."""
 
     verdict: str
     reason: str = ""
     users: tuple = ()
     symbols: tuple = ()
+    answer_start: str = ""
+
+
+def _read_answer_start(text) -> str:
+    """The first line of an answer that could not be read, at most ``_ANSWER_LINE_CHARS``."""
+    return str(text or "").lstrip().split("\n", 1)[0][:_ANSWER_LINE_CHARS]
 
 
 class ChangedSymbols(NamedTuple):
@@ -62,6 +78,9 @@ class DirectUsers(NamedTuple):
 
 #: The reason of an edit the index had neither side of: the end of the turn settles it.
 INDEX_BEHIND = "index_behind"
+#: The reason of an edit to a file enola has no code of: a language it does not read,
+#: or a file its index leaves out (test files, among others). No build will add it.
+NOT_INDEXED = "not_indexed"
 
 
 def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> str:
@@ -76,8 +95,54 @@ def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> st
     return "old" if held and held == before_hash else ""
 
 
+def read_changed_at(path: str):
+    """When the file last changed, or came to be at its path; None for no such file.
+
+    The later of its modification and status-change times: a command that moves or
+    copies a file (``mv``, ``git mv``, ``cp -p``) keeps its old modification time. On
+    Linux and macOS it still sets the other one to now, which nothing can set back.
+    On Windows ``st_ctime`` is the creation time, which a move keeps.
+    """
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return max(stat.st_mtime, stat.st_ctime)
+
+
+def is_left_out_of_index(state: dict, path: str, changed_at) -> bool:
+    """Whether the index leaves ``path`` out, rather than being behind it.
+
+    ``state`` is ``_enola.index_state``'s answer and ``changed_at`` when the file last
+    changed. True when the index holds no content of the file although its build
+    started after that change and has finished: enola left the file out (it leaves out
+    test files, among others), and no later build will add it. False while a build
+    runs or is asked for, after a failed one, and when the server does not say when
+    its build started: the index may still catch up then.
+
+    A file a command moved keeps its old modification time, so ``changed_at`` must come
+    from ``read_changed_at``. That tells such a file apart on Linux and macOS only: on
+    Windows a move keeps every time the rule reads. There a moved file is still waited
+    for, but only because the hook that recorded the move asked for a new build
+    (``refreshing``). If that request is lost, the file can be taken for one the
+    index leaves out.
+    """
+    if (state.get("hashes") or {}).get(path):
+        return False
+    if state.get("refreshing") or state.get("last_error"):
+        return False
+    indexed_at = state.get("indexed_at")
+    if not isinstance(indexed_at, (int, float)) or changed_at is None:
+        return False
+    return indexed_at > changed_at
+
+
 def explain_missing_side(state: dict) -> Verdict:
-    """The verdict when the index holds neither side: it is behind, or cannot be asked."""
+    """The verdict when the index holds neither side: it is behind, or cannot be asked.
+
+    Right after an edit no build has seen it yet, so a file the index leaves out is
+    told apart only at the end of the turn (``is_left_out_of_index``).
+    """
     unavailable = state.get("last_error") and not any((state.get("hashes") or {}).values())
     return Verdict(UNKNOWN, "enola_unavailable" if unavailable else INDEX_BEHIND)
 
@@ -129,16 +194,23 @@ def _explain_missing_answer(questions) -> Verdict:
 _NO_ANSWER = object()
 
 
+class _Unread(NamedTuple):
+    """``_ask_who_uses``'s result for an answer that is not a list of users."""
+
+    start: str
+
+
 def _ask_who_uses(questions, name: str):
-    """A symbol's direct users; None when enola's answer is not a list of them, and
-    ``_NO_ANSWER`` when enola gave no answer."""
+    """A symbol's direct users; ``_Unread`` when enola's answer is not a list of them,
+    and ``_NO_ANSWER`` when enola gave no answer."""
     answer = questions.ask(
         "impact_analysis",
         {"target": name, "max_depth": 1, "max_nodes": _MAX_USERS, "output_mode": "compact"},
     )
     if not answer.available:
         return _NO_ANSWER
-    return None if answer.is_error else parse_direct_users(answer.text)
+    users = None if answer.is_error else parse_direct_users(answer.text)
+    return _Unread(_read_answer_start(answer.text)) if users is None else users
 
 
 def _is_other_code(file: str, rel_path: str) -> bool:
@@ -167,7 +239,9 @@ def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict
     if any(answer is _NO_ANSWER for answer in answers):
         return _explain_missing_answer(questions)._replace(symbols=names)
     if len(listed) < len(names) or not all(answer.complete for answer in listed):
-        return Verdict(UNKNOWN, "enola_unparseable", symbols=names)
+        unread = [answer.start for answer in answers if isinstance(answer, _Unread)]
+        start = unread[0] if unread else ""  # a list enola cut has no text to show
+        return Verdict(UNKNOWN, "enola_unparseable", symbols=names, answer_start=start)
     return Verdict(TRIVIAL, "", symbols=names)
 
 
@@ -182,9 +256,9 @@ def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
         return _explain_missing_answer(questions)
     changed = None if located.is_error else parse_changed_symbols(located.text)
     if changed is None:
-        return Verdict(UNKNOWN, "enola_unparseable")
+        return Verdict(UNKNOWN, "enola_unparseable", answer_start=_read_answer_start(located.text))
     if not changed.indexed:
-        return Verdict(UNKNOWN, "not_indexed")
+        return Verdict(UNKNOWN, NOT_INDEXED)
     if not changed.names:
         # Lines outside every function and class (an import, a constant): enola
         # does not say who uses those.

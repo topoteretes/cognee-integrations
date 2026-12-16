@@ -887,6 +887,19 @@ def test_a_search_goes_through_when_locate_fails_and_is_answered_when_it_works(s
     assert _refused(refusal) and refusal["systemMessage"] == SEARCH_LINE.replace("grep", "rg")
 
 
+def test_a_search_is_answered_under_enolas_stale_snapshot_line(session, indexed):
+    # After a commit since enola's last build its answers start with this line. Before
+    # SDK-2155 the answer could not be read then, and every search went through.
+    stale = "\u26a0\ufe0f Snapshot may be stale: app (commit moved). Run generate_snapshot.\n\n"
+    answers = dict(indexed._enola_answers)
+    answers["locate"] = {**answers["locate"], "text": stale + answers["locate"]["text"]}
+    indexed.set_enola_answers(answers)
+    refusal = _search(session, "grep -rn send_batch .", indexed.url)
+    assert _refused(refusal) and refusal["systemMessage"] == SEARCH_LINE
+    answer = refusal["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "`send_batch` is defined in app/queue.py:24 (function)." in answer
+
+
 def test_a_name_the_index_does_not_settle_is_searched_as_text(session, indexed):
     # Defined in two places, not known at all, or narrowed to a folder:
     # a text search is the better tool, and it gets what memory holds.

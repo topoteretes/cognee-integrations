@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,8 @@ CODING = {"COGNEE_CODING_MEMORY": "true", "COGNEE_HOOK_SERVER_WAIT": "20"}
 CALL, REFRESH = "/api/v1/enola/call", "/api/v1/enola/refresh"
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "enola_edit_answers.json"
 SMALL = "Cognee · small edit to queue.py: nothing outside it uses _send"
+#: The line enola puts first after a commit since its last build (SDK-2155).
+STALE = "\u26a0\ufe0f Snapshot may be stale: app (commit moved). Run generate_snapshot.\n\n"
 INFO, DEBUG = 'logger.info("sending', 'logger.debug("sending'
 #: app/queue.py of the repository enola's answers were recorded over.
 QUEUE = '''"""A small upload queue."""
@@ -250,6 +253,27 @@ def test_an_edit_nothing_outside_its_file_uses_shows_the_small_edit_line_once(
     }
 
 
+def test_an_answer_enola_could_not_be_read_for_is_logged_by_its_first_line(
+    session, claude, temp_home
+):
+    # enola's stale line is matched by its words (SDK-2155). Under a notice worded
+    # otherwise the answer is unreadable, and the log says what stood in the way: the
+    # notice's first line, masked and then cut, so a secret across the cut stays hidden.
+    notice = "ℹ️ A new notice from enola, about " + "sk-ant-api03-" + "a" * 60
+    located = session.recorded["locate:old:one_symbol"]["text"]
+    session.serve(
+        "one_symbol", **{"locate:old": {"is_error": False, "text": notice + "\n\n" + located}}
+    )
+    session.edit(session.queue, INFO, DEBUG)
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "enola_unparseable")
+    [logged] = _classified(claude, temp_home)
+    start = logged["answer_start"]
+    assert start.startswith("ℹ️ A new notice from enola, about ") and len(start) <= 80
+    assert "sk-ant" not in start and "aaaaaaaaaaaaaaaa" not in start, start
+    assert DEBUG not in json.dumps(logged), "the content of an edit is never logged"
+
+
 def test_with_the_stop_off_an_edit_to_code_other_files_use_is_only_recorded(
     session, claude, temp_home
 ):
@@ -468,6 +492,32 @@ def test_only_what_the_command_itself_changed_is_recorded(session, temp_home):
     assert len(session.edits(temp_home)) == count
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows gives the creation time instead")
+def test_a_module_a_command_moves_is_waited_for_not_taken_for_left_out(
+    session, temp_home, monkeypatch
+):
+    # git mv keeps the module's old modification time, earlier than the last build.
+    # That build has not seen the new path: the index is behind on it, and the turn's
+    # end waits for it and classifies it, as before (SDK-2155).
+    session.server.set_enola_answers({})
+    month_ago = time.time() - 30 * 86400
+    os.utime(session.queue, (month_ago, month_ago))
+    held = {"app/queue.py": _hash(session.queue)}
+    session.server.set_enola_index(held, indexed_at=time.time() - 60)
+    billing = session.root / "app" / "billing.py"
+    move = lambda: git(session.root, "mv", "app/queue.py", "app/billing.py")  # noqa: E731
+    session.bash("git mv app/queue.py app/billing.py", move)
+    assert billing.stat().st_mtime < time.time() - 86400, "the move kept the old time"
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found["billing.py"] == ("unknown", "index_behind")
+    # At the end of the turn the same build, with no hash for the new path: still behind.
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(billing)], seconds=5)
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found["billing.py"] == ("unknown", "index_behind")
+
+
 def test_a_command_that_only_reads_or_a_reviewers_command_is_not_compared(
     session, claude, temp_home
 ):
@@ -618,6 +668,55 @@ def test_the_verdicts_at_the_end_of_a_turn_share_one_time_limit(
     session.index(session.queue, other)
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
     assert "unknown" not in [each["verdict"] for each in session.edits(temp_home)]
+
+
+def test_a_file_the_index_leaves_out_is_not_indexed_rather_than_behind(
+    session, claude, temp_home, monkeypatch
+):
+    # enola leaves test files out of its index. Seen with a real server: each such
+    # edit stayed "index_behind", and the review waited for a build that never came.
+    test_file = session.root / "tests" / "test_queue.py"
+    session.serve("one_symbol", side="new")
+    session.server.set_enola_index({}, indexed_at=time.time() - 60)
+    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    session.edit(session.queue, INFO, DEBUG)
+    # At the edit the last build is older than the file: the index may be behind.
+    assert [each["reason"] for each in session.edits(temp_home)][0] == "index_behind"
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "20")
+    paths = [str(test_file), str(session.queue)]
+    # A build that started after the edits, and is over, has no code of the test file.
+    # A second later: on Windows st_ctime is the file's creation time, and time.time()
+    # ticks every 15.6 ms there, so "now" can equal the moment the file was written.
+    later = time.time() + 1
+    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, indexed_at=later)
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found == {"test_queue.py": ("unknown", "not_indexed"), "queue.py": ("trivial", "")}
+    logged = [(e["path"], e["reason"], e["tool"]) for e in _classified(claude, temp_home)]
+    assert ("tests/test_queue.py", "not_indexed", "diff") in logged
+    asked = [call["json"] for call in session.server.calls if call["path"] == CALL]
+    diffs = [each["arguments"].get("diff", "") for each in asked]
+    assert diffs and not [diff for diff in diffs if "test_queue.py" in diff], "never asked about"
+
+
+def test_a_file_the_caller_knows_is_left_out_is_not_asked_about_while_a_build_runs(
+    session, temp_home, monkeypatch
+):
+    test_file = session.root / "tests" / "test_queue.py"
+    session.server.set_enola_index({}, indexed_at=time.time() - 60)
+    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    # A build runs: the index cannot tell a file it leaves out from one it is behind on.
+    session.server.set_enola_index({}, refreshing=True, indexed_at=time.time())
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(test_file)], seconds=0)
+    assert [e["reason"] for e in session.edits(temp_home)] == ["index_behind"]
+    # The caller saw it left out before that build was asked for (relative paths work too).
+    known = ["tests/test_queue.py"]
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), known, left_out=known)
+    assert [e["reason"] for e in session.edits(temp_home)] == ["not_indexed"]
 
 
 # -- After the second review -------------------------------------------------------------------
@@ -966,6 +1065,17 @@ def test_a_cycle_an_edit_added_is_given_to_claude_once_the_index_has_the_edit(
     session.edit(session.queue, DEBUG, INFO, prompt="prompt-0002")
     session.index(session.queue)
     assert session.edit(readme, "again", "once more", prompt="prompt-0002") == {}
+
+
+def test_a_cycle_is_found_under_enolas_stale_snapshot_line(session, recorded):
+    # Before SDK-2155 the comparison could not be read with that line first, and the
+    # structure check said nothing in a checkout with a commit since enola's build.
+    cycle = recorded["diff_snapshot:cycle"]
+    session.serve("one_symbol", diff_snapshot={**cycle, "text": STALE + cycle["text"]})
+    assert session.edit(session.queue, INFO, DEBUG) == {"systemMessage": SMALL}
+    session.index(session.queue)
+    readme = session.root / "README.md"
+    assert session.edit(readme, "hello", "hello there")["systemMessage"] == CYCLE
 
 
 def test_an_edit_that_adds_nothing_to_the_structure_says_nothing(session, temp_home, recorded):
