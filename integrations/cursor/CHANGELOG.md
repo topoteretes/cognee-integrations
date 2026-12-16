@@ -53,6 +53,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
+  1.6.13 answers a git URL with HTTP 403 unless the server runs with
+  `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
+  COGNEE_API_KEY"; it now quotes the server, which names the setting. The plugin still sets
+  neither `ALLOW_HTTP_REQUESTS` nor `ACCEPT_LOCAL_FILE_PATH` on the server it starts.
 - **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in the plugin's logs
   comes from one helper, `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so lines
   written in the same second keep their order.

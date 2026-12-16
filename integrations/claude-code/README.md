@@ -644,16 +644,14 @@ stopped. The limit is below the 120 seconds after which Claude Code's shell tool
 The command refuses a script that git tracks: it
 came with the repository, so nobody in this checkout wrote it. It also refuses when git cannot
 say, for example with a damaged index. The reviewers of the whole change (below) write and
-run check scripts; the question that offers the rules below comes with the edit
-feature. Until then nothing is asked, and each script asks for permission as usual.
-`cognee-adhoc --allow` adds allow rules to the
-repository's `.claude/settings.local.json` (run `cognee-adhoc` and `cognee-enola`; write files under
-`.cognee/adhoc/`; when the plugin creates that file it also adds it to `.git/info/exclude`),
-which let Claude and its subagents write and run any script there without asking. Each command
-has two rules: one with its path from `~`, as the subagents type it, and one with its path from
-the root folder. Claude Code compares a command with a rule as text and does not expand `~`, so
-each spelling needs its own rule. The rules stay after the plugin is removed; remove them to undo
-it. `cognee-adhoc --decline` records a no.
+run check scripts, and each run asks for permission as usual: the plugin writes no permission
+rules. The first check script in a project gets Claude Code's own prompt, and its "Yes, and don't
+ask again" answer saves `Bash(~/.cognee-plugin/claude-code/bin/cognee-adhoc *)`, which covers the
+later ones there; `cognee-enola` is asked about once in the same way. The first session start in
+coding mode on a machine says so in one line: `Cognee · reviewers ask once per project to
+run their check scripts ("don't ask again" in that prompt covers the later ones)`. Versions before 1.8.17 offered `cognee-adhoc --allow`, which added allow rules to the
+repository's `.claude/settings.local.json`; in a checkout where it was used, session start takes
+out exactly those rules once and leaves every other rule and setting alone.
 
 **Review of the whole change.** When Claude is about to finish a turn that changed code other
 files use (a non-trivial edit), the plugin holds the end of the turn once and tells Claude to
