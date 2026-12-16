@@ -8,9 +8,8 @@ cognee-adhoc [--timeout SECONDS] <script> [args...]
     100); a stopped script exits 124. When this command is itself told to stop,
     it stops the script first. A run a Claude Code session started is added to that
     session's manifest (script, arguments, exit code, duration, turn), never its output.
-cognee-adhoc --allow | --decline
-    The user's answer to the session-start question: add the allow rules to
-    .claude/settings.local.json, or not. Either answer is remembered.
+
+Each run asks for permission as usual: the plugin writes no permission rules.
 """
 
 from __future__ import annotations
@@ -98,7 +97,7 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
         )
         return 2
     if tracked:
-        # The allow rule covers scripts written here, not ones a clone brought along.
+        # A check script is written here, not brought along by a clone.
         print(
             f"cognee-adhoc: {script.name} is tracked by git, and cognee-adhoc runs only "
             "scripts that git does not track (run it directly instead)",
@@ -145,26 +144,8 @@ def _wait_for_script(process: subprocess.Popen, name: str, timeout: float) -> in
         return 124
 
 
-def apply_allow_answer(root: str, allow: bool) -> int:
-    try:
-        _adhoc.exclude_adhoc_from_git(root)
-        if allow:
-            _adhoc.add_allow_rules(root)
-        _adhoc.record_allow_decision(root, "allowed" if allow else "declined")
-    except Exception as exc:
-        print(f"cognee-adhoc: the answer was not saved: {exc}", file=sys.stderr)
-        return 1
-    if allow:
-        print("Check scripts in .cognee/adhoc/ now run without a permission prompt.")
-    else:
-        print("Check scripts will ask for permission each time; not asked again here.")
-    return 0
-
-
 def main(argv: list) -> int:
     root = _adhoc.git_root(os.getcwd()) or os.getcwd()
-    if argv[:1] in (["--allow"], ["--decline"]):
-        return apply_allow_answer(root, argv[0] == "--allow")
     try:
         timeout = float(os.environ.get("COGNEE_ADHOC_TIMEOUT") or DEFAULT_TIMEOUT_SECONDS)
         if argv[:1] == ["--timeout"]:

@@ -291,6 +291,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   because the first process had already locked the byte, and Python raised `PermissionError`.
   The second process now skips the write and waits for the lock.
 
+## [1.8.17]
+
+### Removed
+- **The plugin writes no permission rules.** `cognee-adhoc --allow` and `--decline` are
+  gone. `--allow` added rules to the checkout's `.claude/settings.local.json` that ran
+  `cognee-adhoc` and `cognee-enola` and wrote under `.cognee/adhoc/` without a prompt.
+  `cognee-adhoc` runs any script, so those rules approved whatever a script did. Check
+  scripts now ask for permission each time. In a checkout where `--allow` was used, session
+  start takes out exactly the rules it wrote, once, and keeps every other rule and setting;
+  it logs `adhoc.allow_rules_removed`.
+
 ## [1.8.16]
 
 ### Changed
