@@ -705,7 +705,7 @@ result:
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
 | `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits |
 | `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify, a file its index leaves out among them (enola leaves out test files) |
-| `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit, and the index was behind for some. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for |
+| `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit, and the index was behind for some. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for, nor named here |
 
 The review's start and every result but "passed" are always shown, whatever else the turn showed.
 When the user interrupts a turn while its review runs, the next prompt closes that review

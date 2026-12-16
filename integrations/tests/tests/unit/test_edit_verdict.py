@@ -254,6 +254,25 @@ def test_only_enolas_own_first_line_is_taken_off_an_answer(verdicts):
     )
 
 
+def test_an_answer_under_an_unknown_first_line_says_what_stood_in_the_way(
+    verdicts, mock_server, recorded
+):
+    # The stale line is matched by its words. Should enola word a notice otherwise, the
+    # verdict is still unreadable, and keeps the notice's line for the log.
+    notice = "ℹ️ Snapshot may be outdated: app (commit moved). " + "x" * 80
+    under = {"is_error": False, "text": notice + "\n\n" + recorded["locate:old:one_symbol"]["text"]}
+    located = _classify(verdicts, mock_server, recorded, "one_symbol", **{"locate:old": under})
+    assert (located.reason, located.answer_start) == ("enola_unparseable", notice)
+    # The same for the answer about a symbol's users.
+    impact = {"is_error": False, "text": "ℹ️ Something new.\n\n# Impact: app/queue._send"}
+    users = _classify(
+        verdicts, mock_server, recorded, "one_symbol", **{"impact_analysis:app/queue._send": impact}
+    )
+    assert (users.reason, users.answer_start) == ("enola_unparseable", "ℹ️ Something new.")
+    # An answer that was read leaves nothing to show.
+    assert _classify(verdicts, mock_server, recorded, "one_symbol").answer_start == ""
+
+
 def test_a_file_the_finished_index_has_no_code_of_is_left_out_not_behind(verdicts, tmp_path):
     verdict = verdicts[0]
     test_file = tmp_path / "test_queue.py"

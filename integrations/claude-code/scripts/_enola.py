@@ -53,6 +53,10 @@ _NO_FACTS = "No facts matching"
 #: then blank lines. The receipt is one file for the whole machine
 #: (``~/.enola/receipt.json``), and the line stays after the server's own index has
 #: caught up. The plugin knows what the index holds from ``index_state`` instead.
+#: A stopgap: the line is matched by its words, so other words or another notice of
+#: this kind make answers unreadable again. Then ``edit.classified`` logs the line in
+#: ``answer_start``. The lasting fix is for the server or enola to return such notices
+#: in a field of their own, outside the answer text.
 _STALE_WARNING = re.compile(
     r"\A[ \t]*\u26a0\ufe0f?[ \t]*Snapshot may be stale:[^\n]*(?:\n|\Z)(?:[ \t]*\n)*"
 )

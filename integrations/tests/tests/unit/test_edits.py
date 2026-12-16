@@ -253,6 +253,27 @@ def test_an_edit_nothing_outside_its_file_uses_shows_the_small_edit_line_once(
     }
 
 
+def test_an_answer_enola_could_not_be_read_for_is_logged_by_its_first_line(
+    session, claude, temp_home
+):
+    # enola's stale line is matched by its words (SDK-2155). Under a notice worded
+    # otherwise the answer is unreadable, and the log says what stood in the way: the
+    # notice's first line, masked and then cut, so a secret across the cut stays hidden.
+    notice = "ℹ️ A new notice from enola, about " + "sk-ant-api03-" + "a" * 60
+    located = session.recorded["locate:old:one_symbol"]["text"]
+    session.serve(
+        "one_symbol", **{"locate:old": {"is_error": False, "text": notice + "\n\n" + located}}
+    )
+    session.edit(session.queue, INFO, DEBUG)
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "enola_unparseable")
+    [logged] = _classified(claude, temp_home)
+    start = logged["answer_start"]
+    assert start.startswith("ℹ️ A new notice from enola, about ") and len(start) <= 80
+    assert "sk-ant" not in start and "aaaaaaaaaaaaaaaa" not in start, start
+    assert DEBUG not in json.dumps(logged), "the content of an edit is never logged"
+
+
 def test_with_the_stop_off_an_edit_to_code_other_files_use_is_only_recorded(
     session, claude, temp_home
 ):

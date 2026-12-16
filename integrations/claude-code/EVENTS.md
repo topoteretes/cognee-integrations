@@ -681,7 +681,9 @@ verdict was made at the end of the turn from the file's whole diff), `verdict`
 changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for an
 unknown verdict its `reason`: `index_behind` (the code index holds neither the file
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
-`enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
+`enola_unavailable`, `enola_unparseable` (with `answer_start`: the first line of the
+answer that could not be read, at most 80 characters, secrets masked; absent when enola
+only cut its list of users), `not_indexed` (enola has no code of this
 file: it does not read its language, or its index leaves the file out, as it does test
 files. Right after the edit no build has seen it, so such a file is `index_behind` at the
 edit, and is logged again with `not_indexed` and the tool `diff` once the Stop's wait
