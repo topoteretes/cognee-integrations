@@ -688,8 +688,10 @@ seen. The reviewers run with the session's model, and at most 30 turns each. In 
 Claude Code's default (see [the edit and check subagents](#edits-of-a-turn)), Claude's turn ends
 while they work: the user sees `Cognee · review running in the background (behaviour,
 cross-system)`, each reviewer's report reaches Claude as a message, and the review's result is
-shown at the end of the first turn after they have all returned. Edits made meanwhile, such as
-fixes, are not reviewed again, as in a turn the review held.
+shown at the end of the first turn after they have all returned. A turn that ends while the
+review waits, such as a new request, is reviewed after it: the turn that shows the result
+starts the review of those turns. Not the fixes Claude makes when a reviewer's report comes:
+they handle the review's results, as in a turn the review held.
 A review has 5 minutes (`COGNEE_REVIEW_LIMIT`, in seconds). Each Bash call of a reviewer is
 stopped when that time is over, and so is each `cognee-adhoc` run in it; after it, every tool
 call of a reviewer is refused, with the instruction to write its conclusion list and to mark what
@@ -705,7 +707,7 @@ result:
 | `Cognee · review passed · 5 conclusions tested (behaviour, cross-system)` | every reviewer returned, none proved a problem, and at least one conclusion was tested |
 | `Cognee · review found 2 problems · "retries stop after the first failure" (behaviour, cross-system)` | the count and the first problem |
 | `Cognee · review reached its 5 min limit · 1 problem, 2 passed, 3 unchecked` | a reviewer's tool call was refused at the limit |
-| `Cognee · review incomplete · cross-system passed, behaviour gave no readable list` | a reviewer did not return, was not started (`didn't run`), or ended without a conclusion list the plugin could read. Each reviewer that was asked for is named with its outcome. A problem a late reviewer proves is given to Claude with the next prompt |
+| `Cognee · review incomplete · cross-system passed, behaviour gave no readable list` | a reviewer did not return (`still working`, or `didn't return` when Claude Code no longer lists it at work in the background), was not started (`didn't run`), or ended without a conclusion list the plugin could read. Each reviewer that was asked for is named with its outcome. A problem a late reviewer proves is given to Claude with the next prompt |
 | `Cognee · review incomplete · no conclusions tested` | every reviewer returned a list, but none of them tested anything: each conclusion is unchecked, or the lists are empty |
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
 | `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits |

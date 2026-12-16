@@ -958,9 +958,10 @@ def test_a_review_whose_reviewers_are_no_longer_at_work_ends_at_that_stop(turn):
     turn.start(BEHAVIOUR, "behaviour")
     turn.start(CROSS, "cross-system")
     turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
-    # Claude Code lists no reviewer at work: the other one was stopped.
+    # Claude Code lists no reviewer at work: the other one was stopped, and the line says
+    # so (not "still working", which it said while the plugin could not know better).
     assert turn.stop(active=True, background_tasks=[]) == {
-        "systemMessage": "Cognee · review incomplete · behaviour passed, cross-system still working"
+        "systemMessage": "Cognee · review incomplete · behaviour passed, cross-system didn't return"
     }
 
 
@@ -979,6 +980,68 @@ def test_a_review_waits_for_its_reviewers_no_longer_than_its_time(turn):
         "Cognee · review incomplete · behaviour still working"
     )
     assert turn.events("result")[-1]["stop_of"] == "prompt-0002"
+
+
+def test_a_turn_that_ends_while_the_review_waits_is_reviewed_after_it(turn):
+    """While the reviewers work in the background the user can go on: a new request that
+    changes shared code ends before the review does. Its edits were reviewed by
+    nothing. Now its turn is deferred, and the Stop that ends the review starts the
+    next one. A turn that brings a reviewer's report is not: what Claude fixes there
+    handles the review's results, as in a turn the review held."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    one = _at_work((CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+
+    # A new request, whose turn ends while both reviewers work.
+    turn.edits(("worker.py", "nontrivial"), prompt="prompt-0002")
+    assert turn.stop(prompt_id="prompt-0002", background_tasks=both) == {}
+    deferred = turn.events("decided")[-1]
+    assert (deferred["decision"], deferred["reason"]) == ("deferred", "review_running")
+
+    # The first report, and a fix Claude makes in that turn.
+    _report(turn, BEHAVIOUR, "behaviour", "prompt-0003", ("the batch is sent in order", "passed"))
+    turn.edits(("cli.py", "nontrivial"), prompt="prompt-0003")
+    assert turn.stop(prompt_id="prompt-0003", background_tasks=one) == {}
+    not_held = turn.events("decided")[-1]
+    assert (not_held["decision"], not_held["reason"]) == ("not_held", "review_running")
+
+    # The last report: its Stop ends the review and starts the next, of the request.
+    _report(turn, CROSS, "cross-system", "prompt-0004", ("cli.py still parses", "passed"))
+    output = turn.stop(prompt_id="prompt-0004", background_tasks=[])
+
+    assert output["decision"] == "block"
+    assert output["systemMessage"] == (
+        "Cognee · review passed · 2 conclusions tested (behaviour, cross-system)\n"
+        "Cognee · reviewing 1 changed file before Claude finishes (behaviour, cross-system)"
+    )
+    assert output["reason"].splitlines()[1].startswith("The last turns changed code")
+    assert turn.events("result")[-1]["stop_of"] == "prompt-0004"
+    decided = turn.events("decided")[-1]
+    assert (decided["prompt_id"], decided["covered"]) == ("prompt-0004", ["prompt-0002"])
+    inputs = json.loads(Path(turn.review()["turns"]["prompt-0004"]["inputs"]).read_text())
+    assert (inputs["prompts"], inputs["files"]) == (["prompt-0002"], ["src/worker.py"])
+    assert turn.review().get("deferred") == []
+
+
+def test_the_turn_whose_stop_ends_the_review_is_reviewed_at_that_stop(turn):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    turn.returns(CROSS, "cross-system", ("cli.py still parses", "passed"))
+    turn.edits(("worker.py", "nontrivial"), prompt="prompt-0002")
+
+    output = turn.stop(prompt_id="prompt-0002", background_tasks=[])
+
+    assert output["decision"] == "block"
+    assert output["systemMessage"].splitlines()[0].startswith("Cognee · review passed")
+    assert output["reason"].splitlines()[1].startswith("This turn changed code")
+    assert "covered" not in turn.events("decided")[-1]
 
 
 def _stops(turn, agent_id: str, name: str, prompt_id: str, text: str) -> None:

@@ -485,28 +485,28 @@ def _at_work(payload: dict, agents: dict) -> list:
     """The ids of the subagents launched in the background that have not returned and
     still work.
 
-    Claude Code's ``background_tasks`` says which are still at work; without it, one
-    launched less than ``_RUNNING_AT_MOST_SECONDS`` ago counts, unless it has stopped.
+    Claude Code's ``background_tasks`` says which are still at work
+    (``_agent_report.tasks_at_work``, which the review reads too). Without it, one
+    launched less than ``_RUNNING_AT_MOST_SECONDS`` ago counts, unless it has stopped:
+    unlike a reviewer, a subagent recorded here was seen to start in the background,
+    so it may well still work after the turn that started it.
     """
-    tasks = payload.get("background_tasks")
-    listed = None
-    if isinstance(tasks, list):
-        listed = {str(task.get("id") or "") for task in tasks if isinstance(task, dict)}
-        listed |= {
-            "type:" + find_handover_agent_name(task.get("agent_type"))
-            for task in tasks
-            if isinstance(task, dict) and find_handover_agent_name(task.get("agent_type"))
-        }
+    import _agent_report
+
+    tasks = _agent_report.tasks_at_work(payload)
+    names = set()
+    if tasks is not None:
+        names = {find_handover_agent_name(kind) for kind in tasks[1]} - {"", None}
     now, ids = time.time(), []
     for agent_id, agent in agents.items():
         if not isinstance(agent, dict) or agent.get("returned"):
             continue
         name = str(agent.get("agent") or "")
-        if listed is None:
+        if tasks is None:
             recent = now - float(agent.get("launched") or 0) < _RUNNING_AT_MOST_SECONDS
             running = recent and not agent.get("stopped_early")
         else:
-            running = agent_id in listed or "type:" + name in listed
+            running = agent_id in tasks[0] or name in names
         if running:
             ids.append(agent_id)
     return ids

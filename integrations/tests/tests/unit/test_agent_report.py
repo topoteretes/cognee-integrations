@@ -105,3 +105,21 @@ def test_the_answer_is_the_first_place_that_holds_a_list(report, tmp_path):
     # A hand-back without a list does not replace the message.
     handback_transcript(subagents / f"agent-{AGENT}.jsonl", "All good, I think.")
     assert report.answer(DELIVERED, "content", payload, AGENT) == (DELIVERED, "content")
+
+
+def test_the_subagents_still_at_work_are_read_from_the_stop_payload(report):
+    """SDK-2158: one reader of ``background_tasks`` for the edit handover and the review."""
+    tasks = [
+        {"id": "ab1", "type": "subagent", "status": "running", "agent_type": "cognee-memory:x"},
+        {"id": "b2", "type": "shell", "status": "running", "command": "sleep 9"},
+        "not a task",
+        {"type": "subagent", "agent_type": ""},
+    ]
+    assert report.tasks_at_work({"background_tasks": tasks}) == (
+        {"ab1", "b2"},
+        {"cognee-memory:x"},
+    )
+    assert report.tasks_at_work({"background_tasks": []}) == (set(), set())
+    # Without the list (a Claude Code from before it), the caller decides.
+    assert report.tasks_at_work({}) is None
+    assert report.tasks_at_work({"background_tasks": "none"}) is None

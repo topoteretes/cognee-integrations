@@ -301,7 +301,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
     whole change waits for it. It then reviews the edits of every turn that waited;
   - a review whose reviewers still work stays open: the user sees "review running in the
     background", and the review ends at the first Stop after they have returned. A
-    reviewer's return is found by its `agent_id`;
+    reviewer's return is found by its `agent_id`. A turn that ends meanwhile, such as a
+    new request, is deferred, and the Stop that ends the review starts the review of the
+    deferred turns; the fixes made in a turn that brings a reviewer's report are not
+    reviewed again, as in a turn the review held. A reviewer Claude Code no longer lists
+    at work is named "didn't return", not "still working";
   - the review's instructions no longer ask Claude for the foreground.
 
   What still works comes from the Stop payload's `background_tasks`; without it, a review

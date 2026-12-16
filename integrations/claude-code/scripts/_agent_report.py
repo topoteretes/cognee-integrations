@@ -135,3 +135,19 @@ def answer(text: str, where: str, payload: dict, agent_id: str) -> tuple:
     if handed and _conclusions.parse(handed) is not None:
         return handed, "transcript"
     return text, where
+
+
+def tasks_at_work(payload: dict):
+    """The subagents Claude Code lists as still at work: ``(ids, agent types)`` from the
+    Stop payload's ``background_tasks``, which holds only work in flight (SDK-2158).
+
+    None when the payload has no such list (a Claude Code from before it): each caller
+    then decides from what it knows of its own subagents.
+    """
+    tasks = payload.get("background_tasks") if isinstance(payload, dict) else None
+    if not isinstance(tasks, list):
+        return None
+    listed = [task for task in tasks if isinstance(task, dict)]
+    ids = {str(task.get("id") or "") for task in listed} - {""}
+    types = {str(task.get("agent_type") or "") for task in listed} - {""}
+    return ids, types

@@ -766,17 +766,21 @@ compares with came from: `start` for the one the prompt hook recorded for this p
 check-script runs the review's inputs hold); `no_review` (every edit trivial);
 `review_unknown` (no non-trivial edit, and some that could not be checked); `not_held`
 (a non-trivial edit in a turn a Stop hook had already continued, `reason`
-`stop_hook_active`; or any turn while an earlier turn's review waits for its reviewers
-in the background, `reason` `review_running`: its edits are reviewed by nothing, as
-those made in a held turn after its hold); `deferred` (the edit or check subagent of a
-handed change still works in the background, `waiting` names it: the turn's edits are
-reviewed with those of the turn that ends after it has returned); `already_held`;
+`stop_hook_active`; or a turn that brings the report of a reviewer of an earlier turn's
+review that still waits for its other reviewers, `reason` `review_running`: what Claude
+changes there handles the review's results and is reviewed by nothing, as in a held
+turn after its hold); `deferred` (the turn's edits are reviewed with those of a later
+turn: the edit or check subagent of a handed change still works in the background,
+`waiting` names it, or an earlier turn's review waits for its reviewers, `reason`
+`review_running`. The Stop that ends that review starts the review of the deferred
+turns, with the result's line before its own); `already_held`;
 `hold_failed` (the record of holds could not be changed, so the turn was not held);
 `off` (no indexed checkout this server reads from disk). `review_unknown` and
 `no_review` have `edits` and `late`: whether the index was behind and did not catch up
-in the Stop's time. A `hold` that also reviews deferred turns has `covered`, their
-`prompt_id`s, oldest first; the review's inputs then hold the commit the oldest one
-started from, and the check-script runs of them all.
+in the Stop's time. A `hold` that reviews deferred turns has `covered`, their
+`prompt_id`s, oldest first, with the held turn's last unless it brought a reviewer's
+report; the review's inputs then hold the commit the oldest one started from, and the
+check-script runs of them all.
 
 `review.index_waited`: before deciding, Stop waited for the code index to hold edits
 that could not be classified because it was behind. `files`, `current` (whether it
