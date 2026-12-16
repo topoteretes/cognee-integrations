@@ -507,7 +507,11 @@ def do_index_repo(
             detail = str(payload.get("detail") or payload.get("error") or "")[:300]
         except Exception:
             pass
-        if e.code in (401, 403):
+        if e.code == 403 and "ALLOW_HTTP_REQUESTS" in detail:
+            # Not a credentials problem: the server may not fetch the URL
+            # (cognee >= 1.6.13 refuses it unless ALLOW_HTTP_REQUESTS is set).
+            msg = "server refused to clone the repository (HTTP 403) — " + detail
+        elif e.code in (401, 403):
             msg = "unauthorized (HTTP %s) — check COGNEE_API_KEY / credentials" % e.code
         elif e.code == 400 and "unsupported content_type" in detail.lower():
             # An older server rejects the content_type value outright, and says

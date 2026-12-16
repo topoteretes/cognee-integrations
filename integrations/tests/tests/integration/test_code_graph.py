@@ -131,6 +131,21 @@ def test_a_current_server_400_is_not_blamed_on_the_server_version(cg, mock_serve
     assert detail in res["error"]
 
 
+def test_a_clone_refusal_is_not_blamed_on_credentials(cg, mock_server):
+    """cognee >= 1.6.13 answers a git URL with 403 unless ALLOW_HTTP_REQUESTS
+    is set. Reporting that as "check COGNEE_API_KEY" sent users after a key
+    that was fine; the server's own words name the setting."""
+    detail = (
+        "Outbound HTTP requests are disabled by default for API requests because "
+        "ALLOW_HTTP_REQUESTS is unset."
+    )
+    mock_server.force_response("POST", REMEMBER, 403, {"detail": detail})
+    res = cg.do_index_repo(mock_server.url, "", "https://github.com/org/repo", "ds")
+    assert res["status"] == 403
+    assert "COGNEE_API_KEY" not in res["error"]
+    assert detail in res["error"]
+
+
 @pytest.mark.parametrize("code", [401, 403, 500])
 def test_http_error_is_not_unreachable(cg, mock_server, code):
     """Reachable-but-failing must stay distinguishable from absent: there is no
