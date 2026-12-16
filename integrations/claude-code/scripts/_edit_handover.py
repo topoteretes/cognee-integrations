@@ -300,6 +300,13 @@ def act_on_background_return(payload: dict) -> None:
     comes after this hook. The SubagentStop of a subagent in the background carries
     the ``prompt_id`` of the turn that will bring its report: its edits are recorded
     under the turn that started it, kept with its launch.
+
+    In auto mode a subagent that ends without handing its answer back is asked to
+    hand it back, and stops a second time (seen in a real session, SDK-2158). A stop
+    without a conclusion list and without a hand-back is kept aside
+    (``stopped_early``): the next stop replaces it. When none comes, it is the
+    answer, told at the prompt that brings the report or at the first Stop where the
+    subagent no longer works (``_settle_stopped_early``).
     """
     try:
         name = find_handover_agent_name(payload.get("agent_type"))
@@ -324,13 +331,20 @@ def act_on_background_return(payload: dict) -> None:
         item["item"] = str(launched.get("item") or "")
         if name == CHECK_AGENT:
             item["kind"], item["line"] = _describe_check(session_id, agent_id, parsed)
+        # The last stop: it holds a list, or the subagent handed its answer back.
+        final = parsed is not None or found_in != "last_message"
+        entry = {"agent": name, **counts, "tokens": None, "duration_ms": None}
 
         def returned(record: dict) -> bool:
             agent = record["agents"].get(agent_id)
             if not isinstance(agent, dict) or agent.get("returned"):
                 return False
-            agent["returned"] = time.time()
-            record["pending"].append(item)
+            if final:
+                agent.pop("stopped_early", None)
+                agent["returned"] = time.time()
+                record["pending"].append(item)
+            else:
+                agent["stopped_early"] = {"at": time.time(), "item": item, "entry": entry}
             return True
 
         if not _change_state(session_id, returned):
@@ -344,11 +358,36 @@ def act_on_background_return(payload: dict) -> None:
             prompt_id=prompt_id,
             returned_in=str(payload.get("prompt_id") or ""),
             agent_id=agent_id,
+            final=final,
         )
-        entry = {"agent": name, **counts, "tokens": None, "duration_ms": None}
-        _edit_record.add_agent_return(session_id, prompt_id, entry)
+        if final:
+            _edit_record.add_agent_return(session_id, prompt_id, entry)
     except Exception as exc:
         _log("failed", step="background_return", error=str(exc)[:200])
+
+
+def _settle_stopped_early(session_id: str, agent_ids) -> None:
+    """Take as returned the subagents among ``agent_ids`` that stopped without a list
+    and did not stop again: the answer they stopped with is the one there is."""
+    settled: list = []
+
+    def settle(record: dict) -> None:
+        for agent_id in agent_ids:
+            agent = record["agents"].get(agent_id)
+            if not isinstance(agent, dict) or agent.get("returned"):
+                continue
+            early = agent.pop("stopped_early", None)
+            if not isinstance(early, dict) or not isinstance(early.get("item"), dict):
+                continue
+            agent["returned"] = time.time()
+            record["pending"].append(early["item"])
+            settled.append((str(agent.get("prompt_id") or ""), early.get("entry")))
+
+    if agent_ids:
+        _change_state(session_id, settle)
+    for prompt_id, entry in settled:
+        if isinstance(entry, dict):
+            _edit_record.add_agent_return(session_id, prompt_id, entry)
 
 
 def _take_pending(session_id: str) -> list:
@@ -397,7 +436,9 @@ def deliver_at_prompt(payload: dict):
 
     The prompt that brings a subagent's report comes at the moment its SubagentStop
     runs: when the prompt names a subagent that has not returned yet, the hook waits
-    up to ``REPORT_WAIT_SECONDS`` for its return. What comes later is told at Stop.
+    up to ``REPORT_WAIT_SECONDS`` for its return. What comes later is told at Stop. A
+    named subagent that stopped without a list and did not stop again is taken as
+    returned with the answer it stopped with.
     """
     try:
         session_id = str(payload.get("session_id") or "")
@@ -418,6 +459,7 @@ def deliver_at_prompt(payload: dict):
             time.sleep(0.1)
             agents = _load_state(path)["agents"]
             awaited = [key for key in awaited if not (agents.get(key) or {}).get("returned")]
+        _settle_stopped_early(session_id, awaited)
         items = _take_pending(session_id)
         if not items:
             return None
@@ -439,11 +481,12 @@ class AtStop(NamedTuple):
     waiting: tuple = ()
 
 
-def _still_working(payload: dict, agents: dict) -> list:
-    """The names of the subagents launched in the background that have not returned.
+def _at_work(payload: dict, agents: dict) -> list:
+    """The ids of the subagents launched in the background that have not returned and
+    still work.
 
     Claude Code's ``background_tasks`` says which are still at work; without it, one
-    launched less than ``_RUNNING_AT_MOST_SECONDS`` ago counts.
+    launched less than ``_RUNNING_AT_MOST_SECONDS`` ago counts, unless it has stopped.
     """
     tasks = payload.get("background_tasks")
     listed = None
@@ -454,18 +497,19 @@ def _still_working(payload: dict, agents: dict) -> list:
             for task in tasks
             if isinstance(task, dict) and find_handover_agent_name(task.get("agent_type"))
         }
-    now, names = time.time(), []
+    now, ids = time.time(), []
     for agent_id, agent in agents.items():
         if not isinstance(agent, dict) or agent.get("returned"):
             continue
         name = str(agent.get("agent") or "")
         if listed is None:
-            running = now - float(agent.get("launched") or 0) < _RUNNING_AT_MOST_SECONDS
+            recent = now - float(agent.get("launched") or 0) < _RUNNING_AT_MOST_SECONDS
+            running = recent and not agent.get("stopped_early")
         else:
             running = agent_id in listed or "type:" + name in listed
-        if running and name not in names:
-            names.append(name)
-    return names
+        if running:
+            ids.append(agent_id)
+    return ids
 
 
 def at_stop(payload: dict) -> AtStop:
@@ -481,11 +525,23 @@ def at_stop(payload: dict) -> AtStop:
         session_id = str(payload.get("session_id") or "")
         if payload.get("agent_id") or not session_id or not _state_path(session_id).is_file():
             return AtStop()
+        agents = _load_state(_state_path(session_id))["agents"]
+        at_work = _at_work(payload, agents)
+        early = [
+            key
+            for key, agent in agents.items()
+            if isinstance(agent, dict) and agent.get("stopped_early") and key not in at_work
+        ]
+        _settle_stopped_early(session_id, early)
         items = _take_pending(session_id)
         lines, contexts = _deliver(payload, items, "Stop") if items else ([], [])
         if contexts:
             return AtStop(lines=tuple(lines), block="\n\n".join(contexts))
-        waiting = _still_working(payload, _load_state(_state_path(session_id))["agents"])
+        waiting = []
+        for key in at_work:
+            name = str(agents[key].get("agent") or "")
+            if name not in waiting:
+                waiting.append(name)
         if waiting:
             import _messages
 

@@ -1355,7 +1355,8 @@ keeps them in the foreground, for the whole session. In the background the call 
 at once, Claude's turn can end, and the subagent's report reaches Claude later as a
 message, in a turn of its own. The plugin reads the subagent's answer when it ends, and
 tells it at the start of that turn, or else at its end, which it then holds once: the
-request for the check, or the check's line. While one of them still works when a turn
+request for the check, or the check's line. In auto mode a subagent that ends without
+handing its answer back is asked to and ends a second time: its answer is read then. While one of them still works when a turn
 ends, the user sees `Cognee · the edit subagent is still working in the background (the
 review of the whole change waits for it)`: the review of the whole change comes at the
 end of the first turn after they have returned, and covers the turns that waited.

@@ -237,7 +237,7 @@ def _launch(agent_call, agent: str, agent_id: str, prompt_id=PROMPT) -> dict:
     )
 
 
-def _ends(hook, agent: str, agent_id: str, text: str, prompt_id=LATER) -> dict:
+def _ends(hook, agent: str, agent_id: str, text: str, prompt_id=LATER, **more) -> dict:
     """The subagent's SubagentStop: in the background, with the turn that brings its report."""
     return hook(
         "edit-handover.py",
@@ -246,6 +246,7 @@ def _ends(hook, agent: str, agent_id: str, text: str, prompt_id=LATER) -> dict:
         agent_type="cognee-memory:" + agent,
         last_assistant_message=text,
         prompt_id=prompt_id,
+        **more,
     )
 
 
@@ -374,6 +375,62 @@ def test_a_stop_while_a_subagent_works_in_the_background_says_so(
     assert stop("prompt-0003", background_tasks=[]) == {}
     [first, *_] = _events(claude, temp_home, "waiting")
     assert first["agents"] == ["cognee-edit"]
+
+
+def test_a_subagent_asked_to_hand_its_answer_back_is_read_at_its_second_stop(
+    agent_call, hook, claude, temp_home, tmp_path
+):
+    """In auto mode a subagent that ends without handing its answer back is asked to,
+    and stops a second time (seen in a real session): its first stop, without a
+    list, is not its answer."""
+    _launch(agent_call, "cognee-check", CHECKER)
+    _ends(hook, "cognee-check", CHECKER, "I checked the change: one problem.")
+    # Between its two stops it still works: a Stop says so and tells nothing else.
+    working = [{"id": CHECKER, "status": "running", "agent_type": "cognee-memory:cognee-check"}]
+    assert hook("turn-summary.py", "Stop", prompt_id=LATER, background_tasks=working) == {
+        "systemMessage": WAITING.replace("edit", "check")
+    }
+    transcript = tmp_path / "session-1.jsonl"
+    subagent = tmp_path / "session-1" / "subagents" / f"agent-{CHECKER}.jsonl"
+    handback_transcript(subagent, _answer(("worker sends an empty batch", "problem")))
+    _ends(hook, "cognee-check", CHECKER, "", "prompt-0003", transcript_path=str(transcript))
+
+    assert _report(hook, CHECKER, prompt_id="prompt-0003") == {
+        "systemMessage": "Cognee · check found 1 problem: worker sends an empty batch "
+        "(cognee-adhoc check.py)"
+    }
+    logged = _returned(claude, temp_home)
+    assert [(each["list"], each["found_in"], each["final"]) for each in logged] == [
+        (False, "last_message", False),
+        (True, "transcript", True),
+    ]
+    # A later stop of a subagent that has returned changes nothing.
+    _ends(hook, "cognee-check", CHECKER, "Report delivered.", "prompt-0004")
+    assert len(_returned(claude, temp_home)) == 2
+
+
+def test_a_stop_without_a_list_is_the_answer_when_no_other_comes(
+    agent_call, hook, claude, root, temp_home
+):
+    """Outside auto mode nothing asks the subagent again: the answer it stopped with is
+    told once it no longer works, at the prompt that brings its report or at Stop."""
+    _launch(agent_call, "cognee-check", CHECKER)
+    _ends(hook, "cognee-check", CHECKER, "I could not run the checks.")
+    started = time.monotonic()
+
+    told = _report(hook, CHECKER)
+
+    # The prompt waited for another stop that did not come.
+    assert time.monotonic() - started >= 2
+    assert told == {"systemMessage": "Cognee · check gave no result (no conclusion list)"}
+
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    _ends(hook, "cognee-edit", EDITOR, "Done, the batches are skipped.", "prompt-0003")
+    held = hook("turn-summary.py", "Stop", prompt_id="prompt-0003", background_tasks=[])
+    assert held["decision"] == "block" and "`cognee-check` subagent" in held["reason"]
+    [told_at_stop] = [e for e in _events(claude, temp_home, "delivered") if e["hook"] == "Stop"]
+    assert told_at_stop["agent_id"] == EDITOR
 
 
 def test_a_subagent_in_the_foreground_is_left_to_its_agent_call(hook, claude, temp_home):

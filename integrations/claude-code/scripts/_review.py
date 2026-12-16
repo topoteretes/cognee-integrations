@@ -1044,6 +1044,11 @@ def reviewer_returned(payload: dict) -> None:
 
     A reviewer that returns after its turn has ended is kept with that turn all
     the same, and a problem it proved waits for the next prompt (``late_context``).
+
+    In auto mode a reviewer that ends without handing its answer back is asked to hand
+    it back, and stops a second time (SDK-2158). The later stop replaces the earlier
+    one, unless it holds no list where the earlier one did; a problem is waited for
+    once (``again`` in the log).
     """
     session_id, prompt_id = (
         str(payload.get("session_id") or ""),
@@ -1079,6 +1084,8 @@ def reviewer_returned(payload: dict) -> None:
 
     took: list = []
     found: list = []
+    # One entry when this reviewer stopped before: whether that stop held a list.
+    again: list = []
 
     def returned(record: dict):
         # By the reviewer's own id first: in the background its SubagentStop carries the
@@ -1095,6 +1102,12 @@ def reviewer_returned(payload: dict) -> None:
             return None
         found.append(key)
         agent = turn.setdefault("agents", {}).setdefault(agent_id, {"type": name})
+        # This reviewer stopped before; its list, if it had one, is kept.
+        listed_before = "stopped" in agent and bool(agent.get("list"))
+        if "stopped" in agent:
+            again.append(listed_before)
+        if listed_before and parsed is None:
+            return False
         agent.update(
             stopped=time.time(),
             list=parsed is not None,
@@ -1103,7 +1116,7 @@ def reviewer_returned(payload: dict) -> None:
             lessons=lessons,
         )
         took.append(round(agent["stopped"] - float(agent.get("started") or agent["stopped"]), 1))
-        late = bool(turn.get("outcome")) and bool(problems)
+        late = bool(turn.get("outcome")) and bool(problems) and not listed_before
         if late:
             waiting = record.setdefault("late", [])
             for problem in problems:
@@ -1132,7 +1145,10 @@ def reviewer_returned(payload: dict) -> None:
         took_s=took[0] if took else None,
         problems=[problem["conclusion"] for problem in problems],
         **counts,
+        **({"again": True} if again else {}),
     )
+    if again and again[0]:
+        return  # the problems of its list were logged at its earlier stop
     for problem in problems:
         _log("problem", prompt_id=reviewed, reviewer=name, agent_id=agent_id, **problem)
 

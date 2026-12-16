@@ -717,6 +717,11 @@ subagent in the background and returned at once (`agent`, `agent_id`, `prompt_id
 its `handover.returned` comes from its SubagentStop, with `background: true`, no cost
 (Claude Code does not give it there), `found_in` `last_message` or `transcript`,
 `prompt_id` the turn that started it and `returned_in` the turn that brings its report.
+`final` false: the subagent stopped without a conclusion list and without handing its
+answer back. In auto mode Claude Code then asks it to hand the answer back, and it stops
+a second time, with its own `handover.returned`. When no second stop comes, the answer
+it stopped with is told at the prompt that brings its report, after its wait, or at the
+first Stop where it no longer works.
 `handover.delivered`: what the return has to say was told (`hook`: `UserPromptSubmit`,
 the prompt that brings the report, or `Stop`, which holds the turn once to ask for the
 check), with the `prompt_id` of the turn that heard it. `handover.waiting`: at Stop, the
@@ -791,6 +796,10 @@ turn had ended and proved a problem, which the next prompt hands to Claude:
 `review.late_problems_given`, with `problems`, a count). A reviewer's return is kept
 with the review that started it, found by its `agent_id`: in the background its
 SubagentStop comes with the prompt that brings its report, named by `returned_in`.
+`again`: the reviewer had stopped before. In auto mode Claude Code asks a reviewer that
+ended without handing its answer back to hand it back, and it stops a second time. The
+later return replaces the earlier one, unless it holds no list where the earlier one
+did; its problems are logged (`review.problem`) and waited for once.
 
 `review.waiting`: at Stop, reviewers of a held turn still work in the background
 (`reviewers`, by name, from the payload's `background_tasks`), so the review stays

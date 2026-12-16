@@ -307,6 +307,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   What still works comes from the Stop payload's `background_tasks`; without it, a review
   ends at the Stop after its hold, as before. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`
   keeps subagents in the foreground.
+- **A subagent that stops twice is read at its last stop (SDK-2158).** In auto mode
+  Claude Code asks a subagent that ended without handing its answer back to hand it
+  back, and the subagent stops a second time. The plugin kept the first stop of the
+  edit and check subagents, which can lack the conclusion list, and a reviewer's second
+  stop, with no text, replaced the list of its first: the review ended "incomplete".
+  Now a stop without a list and without a hand-back waits for the next one
+  (`handover.returned` `final: false`), and a reviewer's later stop keeps the earlier
+  list and is logged with `again`.
+- **The work of a subagent in the background counts once (SDK-2158).** The turn that a
+  subagent's report starts often begins with a transcript record that has no time. The
+  Stop hook then read every subagent transcript of the session as that turn's: one
+  edit of the edit subagent started a learning run at each of four Stops of a real
+  session. The turn now starts at the earliest time its records carry.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

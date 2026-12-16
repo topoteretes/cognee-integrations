@@ -393,6 +393,48 @@ def test_a_turn_without_a_request_of_its_own_reads_only_what_came_after(reader, 
     assert "The env is missing [L-bbbbbb]." in reader.read_turn(str(path))["texts"]
 
 
+def test_a_subagents_work_counts_once_when_its_reports_start_turns(reader, tmp_path):
+    """SDK-2158: Claude Code writes records without a time (``api-request-blob``,
+    ``last-prompt``…), and the turn a subagent's report starts often begins with one.
+    Such a turn read every subagent transcript of the session again: one edit an edit
+    subagent made in the background started a learning run at each later Stop."""
+    path = _transcript(tmp_path / "session.jsonl")
+    folder = tmp_path / "session" / "subagents"
+    folder.mkdir(parents=True)
+    no_time = [{"type": "api-request-blob", "message": {"content": [{"type": "text"}]}}]
+    no_time += [{"type": "last-prompt"}, {"type": "mode"}]
+    stop = {"type": "system", "subtype": "stop_hook_summary", "uuid": "stop1"}
+
+    def report(uid, agent, stamp):
+        text = f'Another Claude session sent a message:\n<agent-message from="{agent}">'
+        return user(uid, text, stamp, isMeta=True)
+
+    first = reader.read_turn(str(path))
+    # The turn has ended; in the background a subagent edits a file, then reports.
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    records.append({**stop, "timestamp": "2026-12-10T10:05:31.000Z"})
+    records += no_time + [report("r1", "edit", "2026-12-10T10:07:00.000Z")]
+    records.append(said("a3", "The edit subagent is done.", "2026-12-10T10:07:05.000Z"))
+    write_records(path, records)
+    write_records(
+        folder / "agent-edit.jsonl",
+        tool("e1", "edit1", "Edit", {"file_path": "/repo/a.py"}, "ok", "2026-12-10T10:06:00.000Z"),
+    )
+    second = reader.read_turn(str(path), after=first["last_record"])
+    assert [call["id"] for call in second["calls"]] == ["edit1"]
+    # The next report: a turn that begins with records without a time.
+    records += no_time + [report("r2", "check", "2026-12-10T10:09:00.000Z")]
+    records.append(said("a4", "The check approved it.", "2026-12-10T10:09:05.000Z"))
+    write_records(path, records)
+    third = reader.read_turn(str(path), after=second["last_record"])
+    assert third["request_time"] == "2026-12-10T10:09:00.000Z"
+    assert third["calls"] == []
+    assert third["texts"] == ["The check approved it."]
+    # A turn whose records carry no time at all reads no subagent transcript.
+    write_records(path, records + no_time + [{"type": "attachment", "uuid": "x1"}])
+    assert reader.read_turn(str(path), after="a4")["calls"] == []
+
+
 def test_no_transcript_or_no_request_is_an_empty_turn(reader, tmp_path):
     empty = {"request_time": "", "texts": [], "calls": [], "last_record": ""}
     assert reader.read_turn(str(tmp_path / "missing.jsonl")) == empty

@@ -981,6 +981,64 @@ def test_a_review_waits_for_its_reviewers_no_longer_than_its_time(turn):
     assert turn.events("result")[-1]["stop_of"] == "prompt-0002"
 
 
+def _stops(turn, agent_id: str, name: str, prompt_id: str, text: str) -> None:
+    """A reviewer's SubagentStop with ``text`` as its last message."""
+    turn.hook(
+        "SubagentStop",
+        prompt_id=prompt_id,
+        agent_id=agent_id,
+        agent_type=f"cognee-memory:cognee-review-{name}",
+        last_assistant_message=text,
+    )
+
+
+def test_a_reviewer_asked_to_hand_its_answer_back_counts_once(turn):
+    """In auto mode a reviewer that ends without handing its answer back is asked to,
+    and stops a second time: a real session logged its return twice (SDK-2158). The
+    later stop replaces the earlier one, unless it lost the earlier one's list."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+    # A list at its first stop; its hand-back stop ends on the tool call, with no text.
+    listed = answer(("worker.py reads a gone field", "problem"))
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", listed)
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", "")
+    # No list at its first stop; the list comes with the second.
+    _stops(turn, CROSS, "cross-system", "prompt-0003", "Nothing breaks outside sender.py.")
+    _stops(turn, CROSS, "cross-system", "prompt-0003", answer(("cli.py still parses", "passed")))
+
+    output = turn.stop(prompt_id="prompt-0003", background_tasks=[])
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    returned = turn.events("reviewer_returned")
+    assert [(each["reviewer"], each["list"], each.get("again")) for each in returned] == [
+        ("behaviour", True, None),
+        ("behaviour", False, True),
+        ("cross-system", False, None),
+        ("cross-system", True, True),
+    ]
+    assert [problem["reviewer"] for problem in turn.events("problem")] == ["behaviour"]
+    result = turn.events("result")[-1]
+    assert (result["reviewers_returned"], result["problem"], result["passed"]) == (2, 1, 1)
+
+
+def test_a_late_problem_is_waited_for_once_when_its_reviewer_stops_twice(turn):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    turn.stop(active=True, background_tasks=[])  # ends incomplete: cross-system is not listed
+    listed = answer(("worker.py reads a gone field", "problem"))
+
+    _stops(turn, CROSS, "cross-system", "prompt-0002", listed)
+    _stops(turn, CROSS, "cross-system", "prompt-0002", listed)
+
+    waiting = turn.review()["late"]
+    assert [late["conclusion"] for late in waiting] == ["worker.py reads a gone field"]
+
+
 def _handover(turn, event: str, prompt_id: str, **more) -> dict:
     return turn._run("edit-handover.py", {"hook_event_name": event, "prompt_id": prompt_id, **more})
 

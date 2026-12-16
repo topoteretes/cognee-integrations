@@ -13,6 +13,11 @@ first. ``exit_code`` is 0 for a call that did not fail and None when a failure
 names none (a call that never ran: denied or blocked). ``last_record`` is the
 uuid of the last main-transcript record read; the next call passes it as
 ``after`` and reads only what came later.
+
+The turn starts at the earliest time its records carry. Claude Code writes some
+records without one (``api-request-blob``, ``last-prompt``, ``mode``…), and a
+turn that a subagent's report started often begins with such a record: a turn
+whose records carry no time reads no subagent transcript (SDK-2158).
 """
 
 from __future__ import annotations
@@ -141,6 +146,12 @@ def _collect(records: list, since: str, texts: list, uses: dict, results: dict) 
                     }
 
 
+def _first_time(records: list) -> str:
+    """The earliest timestamp of ``records``; records without one are left out."""
+    stamps = [str(item.get("timestamp") or "") for item in records]
+    return min((stamp for stamp in stamps if stamp), default="")
+
+
 def read_turn(transcript_path: str, after: str = "") -> dict:
     """The texts and tool calls of the turn that just ended; see the module docstring.
 
@@ -154,14 +165,15 @@ def read_turn(transcript_path: str, after: str = "") -> dict:
     main = _since_last_request(transcript, after)
     if not main:
         return empty
-    since = str(main[0].get("timestamp") or "")
+    since = _first_time(main)
     last_record = next((str(item["uuid"]) for item in reversed(main) if item.get("uuid")), after)
     texts: list = []
     uses: dict = {}
     results: dict = {}
     _collect(main, "", texts, uses, results)
     started = _epoch(since)
-    for path in _claude_files(transcript)[1:]:
+    # Without a start, every subagent transcript of the session would count as this turn's.
+    for path in _claude_files(transcript)[1:] if started else []:
         try:
             if started and os.path.getmtime(path) < started - 1:
                 continue
