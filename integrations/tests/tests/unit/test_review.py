@@ -25,6 +25,7 @@ from utils.coding_memory import git
 from utils.hooklog import hook_events
 from utils.isolation import build_env
 from utils.suites import state_dir
+from utils.venv_stub import install_venv_stub, read_starts
 
 SESSION, PROMPT = "session-review-1", "prompt-0001"
 BEHAVIOUR, CROSS, SECURITY = "ab11111111111111a", "ab22222222222222b", "ab33333333333333c"
@@ -805,6 +806,27 @@ def test_a_review_without_problems_passes(turn):
         "systemMessage": "Cognee · review passed · 2 conclusions tested · 1 unchecked "
         "(behaviour, cross-system)"
     }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.execv starts a new process on Windows (SDK-1010)")
+def test_the_review_line_reaches_the_user_with_the_plugin_venv_installed(turn):
+    # Seen on a real machine (SDK-2156): with the plugin venv installed, the Stop that
+    # closed the review re-execed into it after reading its payload, and the new
+    # process, with nothing to read, printed nothing.
+    received = install_venv_stub(turn.home, run=True)
+    held(turn)
+    for agent_id, name in ((BEHAVIOUR, "behaviour"), (CROSS, "cross-system")):
+        turn.start(agent_id, name)
+    turn.returns(BEHAVIOUR, "behaviour", ("retries stop after the first failure", "problem"))
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+
+    into_venv = {"COGNEE_PLUGIN_IN_VENV": "0", "COGNEE_LEARNING_SIGNALS": "log"}
+    output = turn.stop(active=True, env=into_venv)
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    assert read_starts(received) == [], "the hook stays where it read its payload"
+    # The rest of the turn's end ran too: the proved problem is its learning signal.
+    assert [d["signal"] for d in turn.events("coding_learning_signal")] == ["review_problem"]
 
 
 @pytest.mark.parametrize(

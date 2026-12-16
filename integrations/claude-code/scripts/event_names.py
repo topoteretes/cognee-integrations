@@ -355,6 +355,7 @@ EVENT_NAMES = {
     "hook:venv_install_lock_unlink_failed": "venv.install_lock_unlink_failed",
     "hook:venv_ready_write_failed": "venv.ready_write_failed",
     "hook:venv_reexec_failed": "venv.reexec_failed",
+    "hook:venv_reexec_skipped": "venv.reexec_skipped",
     "hook:warmup_drain_backoff": "warmup.drain_backoff",
     "hook:warmup_drain_budget_exceeded": "warmup.drain_budget_exceeded",
     "hook:warmup_drain_error": "warmup.drain_error",

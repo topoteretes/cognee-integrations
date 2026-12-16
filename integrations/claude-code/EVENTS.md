@@ -382,6 +382,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:venv_install_lock_unlink_failed` | `venv.install_lock_unlink_failed` |
 | `hook:venv_ready_write_failed` | `venv.ready_write_failed` |
 | `hook:venv_reexec_failed` | `venv.reexec_failed` |
+| `hook:venv_reexec_skipped` | `venv.reexec_skipped` |
 | `hook:warmup_drain_backoff` | `warmup.drain_backoff` |
 | `hook:warmup_drain_budget_exceeded` | `warmup.drain_budget_exceeded` |
 | `hook:warmup_drain_error` | `warmup.drain_error` |
@@ -517,7 +518,12 @@ finishes, whatever its outcome. Its `detail`:
   (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, with
   milliseconds like every line of `hook.log`; order runs by `started_at`.
 - `duration_ms`: from `started_at` to the end of the hook, including a re-exec into the
-  plugin venv (`reexec: true`), not the interpreter's own start-up.
+  plugin venv (`reexec: true`), not the interpreter's own start-up. A hook that re-execs
+  does it before it reads its payload, which the new process could not read again. A
+  hook that loads `_plugin_common` only after the read stays under the host's
+  interpreter: the Stop hook does so on purpose (`_plugin_loader`), and any other hook
+  that does is named by `venv.reexec_skipped`, with its `script` (SDK-2156). Before, such
+  a hook started again with nothing to read, and its run had no `hook`.
 - `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
 - What the host received: `shown` (the top-level `systemMessage`, the only one the
   user sees: one inside `hookSpecificOutput` is not shown and not recorded),

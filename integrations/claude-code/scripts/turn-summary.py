@@ -11,6 +11,12 @@ signal starts a detached learning run (``_coding_learning.end_of_turn``). Then t
 turn's record: the lines that waited for the end of the turn and fit its budget, and
 one summary line when a line was not shown. Silent otherwise; a failure only reaches
 hook.log.
+
+The hook stays under the interpreter that read its payload. ``_plugin_common``, which
+the lessons and the learning step import, would otherwise re-exec it into the plugin
+venv after the read, and the new process would start again with nothing on stdin
+(SDK-2156). Re-execing before the read is no better on Windows, where the hook's
+output can be lost to the re-exec (SDK-1010), and the review's hold is printed here.
 """
 
 from __future__ import annotations
@@ -122,6 +128,13 @@ def main() -> None:
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
         return
+    try:
+        import _plugin_loader
+
+        # The payload is read: a re-exec now would lose it (SDK-2156).
+        _plugin_loader.load_plugin_common_without_reexec()
+    except Exception as exc:
+        _log("failed", step="load_common", error=str(exc)[:200])
     _log_handover_numbers(session_id, prompt_id)
     review = _review_at_stop(payload)
     if review is not None:
