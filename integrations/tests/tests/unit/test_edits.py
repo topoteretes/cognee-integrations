@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -618,6 +619,52 @@ def test_the_verdicts_at_the_end_of_a_turn_share_one_time_limit(
     session.index(session.queue, other)
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
     assert "unknown" not in [each["verdict"] for each in session.edits(temp_home)]
+
+
+def test_a_file_the_index_leaves_out_is_not_indexed_rather_than_behind(
+    session, claude, temp_home, monkeypatch
+):
+    # enola leaves test files out of its index. Seen with a real server: each such
+    # edit stayed "index_behind", and the review waited for a build that never came.
+    test_file = session.root / "tests" / "test_queue.py"
+    session.serve("one_symbol", side="new")
+    session.server.set_enola_index({}, indexed_at=time.time() - 60)
+    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    session.edit(session.queue, INFO, DEBUG)
+    # At the edit the last build is older than the file: the index may be behind.
+    assert [each["reason"] for each in session.edits(temp_home)][0] == "index_behind"
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "20")
+    paths = [str(test_file), str(session.queue)]
+    # A build that started after the edits, and is over, has no code of the test file.
+    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, indexed_at=time.time())
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
+    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
+    assert found == {"test_queue.py": ("unknown", "not_indexed"), "queue.py": ("trivial", "")}
+    logged = [(e["path"], e["reason"], e["tool"]) for e in _classified(claude, temp_home)]
+    assert ("tests/test_queue.py", "not_indexed", "diff") in logged
+    asked = [call["json"] for call in session.server.calls if call["path"] == CALL]
+    diffs = [each["arguments"].get("diff", "") for each in asked]
+    assert diffs and not [diff for diff in diffs if "test_queue.py" in diff], "never asked about"
+
+
+def test_a_file_the_caller_knows_is_left_out_is_not_asked_about_while_a_build_runs(
+    session, temp_home, monkeypatch
+):
+    test_file = session.root / "tests" / "test_queue.py"
+    session.server.set_enola_index({}, indexed_at=time.time() - 60)
+    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    # A build runs: the index cannot tell a file it leaves out from one it is behind on.
+    session.server.set_enola_index({}, refreshing=True, indexed_at=time.time())
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(test_file)], seconds=0)
+    assert [e["reason"] for e in session.edits(temp_home)] == ["index_behind"]
+    # The caller saw it left out before that build was asked for (relative paths work too).
+    known = ["tests/test_queue.py"]
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), known, left_out=known)
+    assert [e["reason"] for e in session.edits(temp_home)] == ["not_indexed"]
 
 
 # -- After the second review -------------------------------------------------------------------

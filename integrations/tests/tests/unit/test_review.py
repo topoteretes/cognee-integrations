@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -312,6 +313,77 @@ def test_the_review_keeps_to_its_budget_at_one_stop(turn):
 
     assert time.monotonic() - started < 8
     assert output == {"systemMessage": NOT_IN_TIME}
+
+
+def _test_file(turn, changed_ago: float = 60) -> str:
+    """A test file of ``src/``, last changed ``changed_ago`` seconds ago: enola leaves
+    such files out of its index (SDK-2155)."""
+    path = turn.root / "src" / "test_sender.py"
+    path.write_text("def test_sender():\n    assert True\n", encoding="utf-8")
+    then = time.time() - changed_ago
+    os.utime(path, (then, then))
+    return path.name
+
+
+def _reasons(turn) -> dict:
+    edits = turn.records.read_turn_edits(SESSION, PROMPT)["edits"]
+    return {Path(edit["path"]).name: (edit["verdict"], edit["reason"]) for edit in edits}
+
+
+def test_a_file_the_index_leaves_out_is_not_waited_for(turn):
+    # Seen with a real server: three Stops in a row waited 10 s for a test file and
+    # ended with "the code index didn't catch up in time for tests/test_orders.py".
+    name = _test_file(turn)
+    turn.edits((name, "unknown", "index_behind"), ("queue.py", "trivial"))
+    # The last build started after the file changed, is over, and has no code of it.
+    turn.server.set_enola_index({}, indexed_at=time.time())
+    turn.replace(verdicts={})
+
+    started = time.monotonic()
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+
+    assert time.monotonic() - started < 5
+    assert output == {
+        "systemMessage": "Cognee · no review: couldn't check who uses the edits in " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "not_indexed")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (True, 1)
+    assert turn.events("decided")[-1]["late"] is False
+
+
+def test_an_edit_to_a_test_file_does_not_keep_a_shared_change_from_its_review(turn):
+    name = _test_file(turn)
+    turn.edits(("sender.py", "unknown", "index_behind"), (name, "unknown", "index_behind"))
+    sender = turn.root / "src" / "sender.py"
+    turn.server.set_enola_index({"src/sender.py": _hash(sender)}, indexed_at=time.time())
+    turn.replace(verdicts={"sender.py": "nontrivial"})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+
+    assert output["decision"] == "block"
+    assert _reasons(turn) == {
+        "sender.py": ("nontrivial", ""),
+        name: ("unknown", "not_indexed"),
+    }
+
+
+def test_a_file_changed_after_the_last_build_is_still_waited_for(turn):
+    name = _test_file(turn, changed_ago=0)
+    turn.edits((name, "unknown", "index_behind"))
+    # The build started before the change: a new one may still hold it.
+    turn.server.set_enola_index({}, indexed_at=time.time() - 60)
+    turn.replace(verdicts={})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "0.6"})
+
+    assert output == {
+        "systemMessage": "Cognee · no review: the code index didn't catch up in time for " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "index_behind")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (False, 0)
+    assert waited["waited_s"] >= 0.5
 
 
 def test_a_turn_a_stop_hook_already_continued_is_never_held(turn):

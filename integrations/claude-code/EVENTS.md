@@ -682,7 +682,9 @@ changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for a
 unknown verdict its `reason`: `index_behind` (the code index holds neither the file
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 `enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
-file, or does not read its language), `outside_symbols` (the change is outside every function and class),
+file: it does not read its language, or its index leaves the file out, as it does test
+files, which a finished build that started after the file last changed shows),
+`outside_symbols` (the change is outside every function and class),
 `too_many_symbols`, `no_diff` (the file's text was not kept: too large, not text, or a
 sensitive path), `failed` (the verdict itself failed, with an `edit.failed` beside it),
 `not_kept` (the hook before the edit kept nothing of the
@@ -747,7 +749,8 @@ behind and did not catch up in the Stop's time.
 
 `review.index_waited`: before deciding, Stop waited for the code index to hold edits
 that could not be classified because it was behind. `files`, `current` (whether it
-caught up) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s, and within the
+caught up), `left_out` (how many of the files the index leaves out: those are not
+waited for, and are classified `not_indexed`) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s, and within the
 15 s the review has at one Stop).
 
 `review.reviewer_started` and `review.reviewer_returned`: a reviewer's run, with

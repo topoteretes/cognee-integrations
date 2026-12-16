@@ -19,6 +19,7 @@ the wrong symbols, without an error.
 from __future__ import annotations
 
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
@@ -62,6 +63,9 @@ class DirectUsers(NamedTuple):
 
 #: The reason of an edit the index had neither side of: the end of the turn settles it.
 INDEX_BEHIND = "index_behind"
+#: The reason of an edit to a file enola has no code of: a language it does not read,
+#: or a file its index leaves out (test files, among others). No build will add it.
+NOT_INDEXED = "not_indexed"
 
 
 def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> str:
@@ -76,10 +80,43 @@ def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> st
     return "old" if held and held == before_hash else ""
 
 
-def explain_missing_side(state: dict) -> Verdict:
-    """The verdict when the index holds neither side: it is behind, or cannot be asked."""
+def read_changed_at(path: str):
+    """When the file last changed (its modification time); None for no such file."""
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
+def is_left_out_of_index(state: dict, path: str, changed_at) -> bool:
+    """Whether the index leaves ``path`` out, rather than being behind it.
+
+    ``state`` is ``_enola.index_state``'s answer and ``changed_at`` when the file last
+    changed. True when the index holds no content of the file although its build
+    started after that change and has finished: enola left the file out (it leaves out
+    test files, among others), and no later build will add it. False while a build
+    runs or is asked for, after a failed one, and when the server does not say when
+    its build started: the index may still catch up then.
+    """
+    if (state.get("hashes") or {}).get(path):
+        return False
+    if state.get("refreshing") or state.get("last_error"):
+        return False
+    indexed_at = state.get("indexed_at")
+    if not isinstance(indexed_at, (int, float)) or changed_at is None:
+        return False
+    return indexed_at > changed_at
+
+
+def explain_missing_side(state: dict, path: str = "") -> Verdict:
+    """The verdict when the index holds neither side of the change to ``path``: it
+    cannot be asked, it leaves the file out, or it is behind."""
     unavailable = state.get("last_error") and not any((state.get("hashes") or {}).values())
-    return Verdict(UNKNOWN, "enola_unavailable" if unavailable else INDEX_BEHIND)
+    if unavailable:
+        return Verdict(UNKNOWN, "enola_unavailable")
+    if path and is_left_out_of_index(state, path, read_changed_at(path)):
+        return Verdict(UNKNOWN, NOT_INDEXED)
+    return Verdict(UNKNOWN, INDEX_BEHIND)
 
 
 def parse_changed_symbols(text: str):
@@ -184,7 +221,7 @@ def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
     if changed is None:
         return Verdict(UNKNOWN, "enola_unparseable")
     if not changed.indexed:
-        return Verdict(UNKNOWN, "not_indexed")
+        return Verdict(UNKNOWN, NOT_INDEXED)
     if not changed.names:
         # Lines outside every function and class (an import, a constant): enola
         # does not say who uses those.

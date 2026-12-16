@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import os
 import posixpath
+import re
 import time
 import urllib.error
 from pathlib import Path
@@ -47,6 +48,14 @@ REFRESH_PATH = "/api/v1/enola/refresh"
 STATUS_PATH = "/api/v1/enola/refresh/status"
 # Beginning of enola's explore answer for an unknown name.
 _NO_FACTS = "No facts matching"
+#: The line enola puts before an answer when its receipt says the snapshot may be old:
+#: "⚠️ Snapshot may be stale: shop (commit moved). Run generate_snapshot to refresh.",
+#: then blank lines. The receipt is one file for the whole machine
+#: (``~/.enola/receipt.json``), and the line stays after the server's own index has
+#: caught up. The plugin knows what the index holds from ``index_state`` instead.
+_STALE_WARNING = re.compile(
+    r"\A[ \t]*\u26a0\ufe0f?[ \t]*Snapshot may be stale:[^\n]*(?:\n|\Z)(?:[ \t]*\n)*"
+)
 
 
 class EnolaAnswer(NamedTuple):
@@ -69,6 +78,19 @@ class EnolaAnswer(NamedTuple):
 class RefreshResult(NamedTuple):
     took: bool
     reason: str = ""
+
+
+def strip_stale_warning(text: str) -> str:
+    """``text`` without the stale-snapshot line enola may put before its answer.
+
+    Every reader of enola's answers parses them: JSON, or markdown that starts with a
+    heading. With that line first, none of them can.
+    """
+    return _STALE_WARNING.sub("", text, count=1)
+
+
+def _read_answer_text(body: dict) -> str:
+    return strip_stale_warning(str(body.get("text") or ""))
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +213,7 @@ def ask_enola(
     return EnolaAnswer(
         True,
         bool(body.get("is_error")),
-        str(body.get("text") or ""),
+        _read_answer_text(body),
         indexed_at=float(indexed_at) if isinstance(indexed_at, (int, float)) else 0.0,
     )
 
@@ -213,7 +235,7 @@ def ask_enola_for_command_line(checkout: str, tool: str, arguments: dict, second
     if not (isinstance(body, dict) and body.get("available")):
         reason = str(body.get("reason") or "") if isinstance(body, dict) else ""
         return EnolaAnswer(), reason[:200] or "the code index is not available"
-    return EnolaAnswer(True, bool(body.get("is_error")), str(body.get("text") or "")), ""
+    return EnolaAnswer(True, bool(body.get("is_error")), _read_answer_text(body)), ""
 
 
 class EnolaCheckoutClient:

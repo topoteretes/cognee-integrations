@@ -282,35 +282,71 @@ def _classify_once_index_is_current(session_id: str, prompt_id: str, root: str, 
 
     For a turn whose edits could not be classified because the index was behind and
     that has no non-trivial edit: the one case where Stop waits before it decides.
+    A file the index leaves out is not waited for: it gets ``not_indexed``.
     Both steps keep to the Stop's budget, which ends at ``end`` (monotonic).
     Returns the turn's edits now, and whether time ran out before the index held
     them all (``late``).
     """
+    import _edit_verdict as verdicts
     import _edits
     import _enola
     import _server_wait
 
     paths = sorted({str(edit["path"]) for edit in edits})
-    _enola.request_enola_refresh(root)
+    changed_at = {
+        path: verdicts.read_changed_at(path if os.path.isabs(path) else os.path.join(root, path))
+        for path in paths
+    }
+    # Files the index leaves out (test files, among others): no build adds them, so
+    # they are not waited for. Kept once seen, since the index cannot tell them from
+    # files it is behind on while a build runs.
+    left_out: set = set()
+
+    def settled(state: dict) -> bool:
+        """Whether the index holds every file as it is on disk, or leaves it out."""
+        left_out.update(
+            path for path in paths if verdicts.is_left_out_of_index(state, path, changed_at[path])
+        )
+        hashes = state.get("hashes") or {}
+        return all(path in left_out or hashes.get(path) == _file_hash(root, path) for path in paths)
+
     wait_end = min(end, time.monotonic() + _seconds(ENV_INDEX_WAIT, INDEX_WAIT_SECONDS))
     started = time.monotonic()
+    # Before a new build is asked for, the last finished one says what it left out.
+    first = min(_server_wait.wait_seconds(), max(wait_end - time.monotonic(), 0.05))
+    settled(_enola.index_state(root, paths, first) or {})
+    _enola.request_enola_refresh(root)
     current, error = False, ""
     while True:
         left = wait_end - time.monotonic()
         if left <= 0:
             break
         state = _enola.index_state(root, paths, min(_server_wait.wait_seconds(), left)) or {}
-        hashes = state.get("hashes") or {}
-        current = all(hashes.get(path) == _file_hash(root, path) for path in paths)
+        current = settled(state)
         error = str(state.get("last_error") or "")
         if current or error:
             break
         time.sleep(min(0.25, max(wait_end - time.monotonic(), 0)))
     waited = round(time.monotonic() - started, 3)
-    _log("index_waited", prompt_id=prompt_id, files=len(paths), current=current, waited_s=waited)
+    _log(
+        "index_waited",
+        prompt_id=prompt_id,
+        files=len(paths),
+        current=current,
+        left_out=len(left_out),
+        waited_s=waited,
+    )
     left = end - time.monotonic()
     if current and left > 0:
-        _edits.classify_from_diff(session_id, prompt_id, root, paths, seconds=left)
+        _edits.classify_from_diff(
+            session_id, prompt_id, root, paths, seconds=left, left_out=sorted(left_out)
+        )
+    elif left_out:
+        # No time left, or a file is still behind: the files the index leaves out get
+        # their reason all the same, so that the line names only the files behind.
+        _edits.classify_from_diff(
+            session_id, prompt_id, root, sorted(left_out), seconds=0, left_out=sorted(left_out)
+        )
     now = _list_edits(turn_edits(session_id, prompt_id))
     still_behind = [
         e for e in now if e.get("verdict") == UNKNOWN and e.get("reason") == INDEX_BEHIND

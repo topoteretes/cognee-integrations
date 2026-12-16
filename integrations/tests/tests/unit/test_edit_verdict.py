@@ -214,3 +214,64 @@ def test_the_wrong_side_of_a_diff_names_other_symbols_without_an_error(recorded,
     assert parse(recorded["locate:old:deleted_symbol"]["text"]).names == ("app/queue.run",)
     wrong = parse(recorded["locate:old_after_refresh:deleted_symbol"]["text"])
     assert wrong.names == ("app/queue._backoff",)
+
+
+# The line enola puts first when the checkout moved after its last build (SDK-2155).
+STALE = "⚠️ Snapshot may be stale: app (commit moved). Run generate_snapshot to refresh.\n\n"
+
+
+def test_an_answer_under_enolas_stale_snapshot_line_is_still_read(verdicts, mock_server, recorded):
+    # Seen with a real server: every answer started with this line, and each edit
+    # was "enola_unparseable" although the answer under it was whole.
+    def stale(key: str) -> dict:
+        return {"is_error": False, "text": STALE + recorded[key]["text"]}
+
+    verdict = _classify(
+        verdicts,
+        mock_server,
+        recorded,
+        "two_symbols",
+        **{
+            "locate:old": stale("locate:old:two_symbols"),
+            "impact_analysis:app/queue.send_batch": stale("impact:app/queue.send_batch"),
+            "impact_analysis:app/queue._send": stale("impact:app/queue._send"),
+        },
+    )
+    assert (verdict.verdict, verdict.reason) == ("nontrivial", "")
+    assert verdict.users == ("app/cli.py", "app/worker.py", "tests/test_queue.py")
+
+
+def test_only_enolas_own_first_line_is_taken_off_an_answer(verdicts):
+    enola = verdicts[1]
+    assert enola.strip_stale_warning(STALE + "# Impact: x") == "# Impact: x"
+    assert enola.strip_stale_warning(STALE.replace("️", "")) == ""
+    # The same words anywhere else are the answer's own.
+    inside = "# Impact: x\n\n" + STALE
+    assert enola.strip_stale_warning(inside) == inside
+    assert enola.strip_stale_warning("Snapshot may be stale: no sign") == (
+        "Snapshot may be stale: no sign"
+    )
+
+
+def test_a_file_the_finished_index_has_no_code_of_is_left_out_not_behind(verdicts, tmp_path):
+    verdict = verdicts[0]
+    test_file = tmp_path / "test_queue.py"
+    test_file.write_text("def test_x():\n    pass\n", encoding="utf-8")
+    path, changed = str(test_file), test_file.stat().st_mtime
+
+    def reason(**state) -> str:
+        state = {"hashes": {path: None}, "refreshing": False, "last_error": None, **state}
+        return verdict.explain_missing_side(state, path).reason
+
+    # Built after the file last changed, and the build is over: no build will add it.
+    assert reason(indexed_at=changed + 5) == "not_indexed"
+    # Any doubt, and the index may still catch up: a build runs or failed, the file
+    # changed after the build started, or the server does not say when it started.
+    assert reason(indexed_at=changed + 5, refreshing=True) == "index_behind"
+    assert reason(indexed_at=changed - 5) == "index_behind"
+    assert reason(indexed_at=None) == "index_behind"
+    assert reason(indexed_at=changed + 5, hashes={path: "0" * 64}) == "index_behind"
+    assert reason(indexed_at=changed + 5, last_error="load failed") == "enola_unavailable"
+    state = {"hashes": {path: None}, "indexed_at": changed + 5}
+    assert verdict.explain_missing_side(state).reason == "index_behind"
+    assert not verdict.is_left_out_of_index(state, str(tmp_path / "gone.py"), None)

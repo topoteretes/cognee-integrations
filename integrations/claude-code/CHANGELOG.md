@@ -279,6 +279,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **Edits are classified when enola warns of a stale snapshot, and test files no longer
+  hold up the review (SDK-2155).** enola starts its answers with `⚠️ Snapshot may be
+  stale: …` after any commit since its last build. The plugin read that line as part of
+  the answer, so every edit got `enola_unparseable`, nothing was stopped and no review
+  started. The line is now taken off every enola answer, `cognee-enola`'s included. enola
+  also leaves test files out of its index, and the plugin took such a file for one the index
+  was behind on: Stop waited 10 s for it and ended with "the code index didn't catch up in
+  time". A file a finished build has no code of, although that build started after the file
+  last changed, is now `not_indexed` and is not waited for, at Stop or by `cognee-enola`;
+  `review.index_waited` counts these files as `left_out`.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

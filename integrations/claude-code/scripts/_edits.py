@@ -324,7 +324,7 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
     state = _enola.index_state(root, [call.path], _server_wait.seconds_left(deadline))
     side = verdicts.find_side_index_holds(state, call.path, kept["before_hash"], after_hash)
     if not side:
-        return Classified(verdicts.explain_missing_side(state), diff)
+        return Classified(verdicts.explain_missing_side(state, call.path), diff)
     if side == "old" and state.get("refreshing"):
         # A build is under way, and it reads the file as it is now. enola answers from
         # the new index a moment before the server changes its hashes (cognee #7141):
@@ -530,45 +530,68 @@ def classify_file_against_git_diff(call: EditCall, root: str, deadline: float | 
     return verdicts.classify_change(questions, rel_path, diff, "new")
 
 
-def _find_files_index_holds(root: str, files: list, seconds: float) -> list:
-    """Those of ``files`` the index holds as they are on disk now."""
+def _find_files_index_holds(root: str, files: list, seconds: float) -> tuple:
+    """``(held, left_out)``: those of ``files`` the index holds as they are on disk
+    now, and those it leaves out (``_edit_verdict.is_left_out_of_index``)."""
     import _edit_verdict as verdicts
     import _enola
 
-    state, held = _enola.index_state(root, files, seconds), []
+    state, held, left_out = _enola.index_state(root, files, seconds), [], []
     for path in files:
         content = read_file_bytes(path)
         on_disk = None if content is None else hash_content(content)
         if verdicts.find_side_index_holds(state, path, None, on_disk) == "new":
             held.append(path)
-    return held
+        elif verdicts.is_left_out_of_index(state, path, verdicts.read_changed_at(path)):
+            left_out.append(path)
+    return held, left_out
 
 
 def classify_from_diff(
-    session_id: str, prompt_id: str, checkout: str, paths, seconds: float | None = None
+    session_id: str,
+    prompt_id: str,
+    checkout: str,
+    paths,
+    seconds: float | None = None,
+    left_out=(),
 ) -> None:
     """Give the turn's unknown edits of ``paths`` a verdict, from each file's whole diff.
 
     For the review, at the end of the turn. ``paths`` are absolute, or relative to
-    ``checkout``. Only a file the index holds as it is now is asked about: the others
-    stay unknown. A symbol such an edit deleted is not seen: the index no longer has
-    it.
+    ``checkout``. Only a file the index holds as it is now is asked about. A file the
+    index leaves out gets ``not_indexed``, and the others stay unknown. ``left_out``
+    names files the caller already knows the index leaves out: while a new build runs,
+    the index cannot say so. A symbol such an edit deleted is not seen: the index no
+    longer has it.
 
     All the files together have ``seconds`` (``FROM_DIFF_SECONDS`` by default), and
     each at most the limit of one hook. The caller runs inside a hook with a limit of
     its own: files there was no time for stay unknown, and are logged as ``stopped``.
     """
+    import _edit_verdict as verdicts
     import _enola
     import _server_wait
 
+    def absolute(each) -> list:
+        named = [p if os.path.isabs(p) else os.path.join(checkout, p) for p in map(str, each)]
+        return list(dict.fromkeys(os.path.normpath(path) for path in named))
+
     try:
-        files = [p if os.path.isabs(p) else os.path.join(checkout, p) for p in map(str, paths)]
-        files = list(dict.fromkeys(os.path.normpath(path) for path in files))
+        files, known_left_out = absolute(paths), absolute(left_out)
         end = time.monotonic() + (FROM_DIFF_SECONDS if seconds is None else max(seconds, 0.0))
         root = _enola.find_checkout(checkout)
         left = _server_wait.seconds_left(end)
-        held = _find_files_index_holds(root, files, left) if root and files and left > 0 else []
+        asked = [path for path in files if path not in known_left_out]
+        held, found_left_out = (
+            _find_files_index_holds(root, asked, left) if root and asked and left > 0 else ([], [])
+        )
         found = {}
+        for path in dict.fromkeys([*known_left_out, *found_left_out]):
+            # No build will hold it: nothing waits for it, and it is not "behind".
+            verdict = Verdict(UNKNOWN, verdicts.NOT_INDEXED)
+            named = name_file_in_checkout(root or checkout, path)
+            _log_verdict(verdict, named, "diff", prompt_id=prompt_id)
+            found[path] = {"verdict": verdict.verdict, "reason": verdict.reason, "users": []}
         for path in held:
             if _server_wait.seconds_left(end) <= 0:
                 break
