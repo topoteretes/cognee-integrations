@@ -466,7 +466,8 @@ def test_a_server_without_the_lessons_request_is_named_at_start(
     monkeypatch.setattr(lessons, "at_start", lambda *a: pytest.fail("no lessons to ask for"))
     _fake_start(session_start, monkeypatch, {})
     result = _run_main(session_start, monkeypatch, capsys, {"session_id": "s1"})
-    assert result["systemMessage"] == (
+    # The second line, on a machine's first coding-mode start, is the check-script notice.
+    assert result["systemMessage"].splitlines()[0] == (
         "Cognee · lessons are off (this Cognee server has no lesson store; update cognee)"
     )
 

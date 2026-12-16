@@ -64,8 +64,8 @@ def test_a_script_outside_the_folder_is_not_run(claude, run_hook, repo):
 
 
 def test_a_script_that_came_with_the_repository_is_not_run(claude, run_hook, repo):
-    # The allow rule is for scripts written here. One that git tracks was written by
-    # whoever committed it, so a clone must not run it without a permission prompt.
+    # A check script is written here. One that git tracks was written by whoever
+    # committed it, so cognee-adhoc does not run it.
     _script(repo, "shipped.py", "open('ran', 'w').close()\n")
     subprocess.run(["git", "add", "-f", ".cognee/adhoc/shipped.py"], cwd=repo, check=True)
     result = run_hook(claude, "cognee-adhoc.py", "shipped.py", cwd=repo)
@@ -156,35 +156,14 @@ def test_the_default_limit_is_below_the_shell_tool_s(claude, hook_module):
     assert adhoc.DEFAULT_TIMEOUT_SECONDS < 120
 
 
-def test_a_settings_file_the_plugin_creates_stays_out_of_git(claude, run_hook, repo):
-    assert run_hook(claude, "cognee-adhoc.py", "--allow", cwd=repo).returncode == 0
-    assert (repo / ".claude" / "settings.local.json").exists()
-    assert _git_status(repo) == "", "it holds paths of this machine"
-
-
-def test_allow_adds_the_rules_and_keeps_the_user_s_settings(claude, run_hook, repo, temp_home):
-    settings = repo / ".claude" / "settings.local.json"
-    settings.parent.mkdir()
-    settings.write_text(json.dumps({"permissions": {"allow": ["Bash(npm test *)"]}, "env": {}}))
-    for _ in range(2):
-        assert run_hook(claude, "cognee-adhoc.py", "--allow", cwd=repo).returncode == 0
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
-    assert data["permissions"]["allow"] == [
-        "Bash(npm test *)",
-        f"Bash({launcher} *)",
-        # Forward slashes on every system: that is how a permission rule names a path.
-        f"Edit(/{repo.as_posix()}/.cognee/adhoc/**)",
-        # cognee-enola, which a subagent asks the code index with (SDK-2026a).
-        f"Bash({launcher.with_name('cognee-enola')} *)",
-        # The spelling the subagents type: Claude Code does not expand "~" in a rule.
-        "Bash(~/.cognee-plugin/claude-code/bin/cognee-adhoc *)",
-        "Bash(~/.cognee-plugin/claude-code/bin/cognee-enola *)",
-    ]
-    assert data["env"] == {}
-    # The file was the user's before: whether git lists it stays their decision.
-    exclude = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
-    assert "settings.local.json" not in exclude
+def test_the_plugin_offers_no_allow_rules(claude, run_hook, repo):
+    # A rule that runs cognee-adhoc without a prompt approves whatever a script does.
+    for flag in ("--allow", "--decline"):
+        assert run_hook(claude, "cognee-adhoc.py", flag, cwd=repo).returncode != 0
+    assert not (repo / ".claude").exists()
+    sources = [claude.scripts_dir / name for name in ("_adhoc.py", "cognee-adhoc.py")]
+    for source in sources:
+        assert "def add_allow_rules" not in source.read_text(encoding="utf-8")
 
 
 def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
@@ -205,35 +184,91 @@ def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
     assert "AskUserQuestion" not in source.split("def _prepare_check_scripts")[1].split("\ndef ")[0]
 
 
-def test_a_checkout_that_allowed_check_scripts_gets_the_rule_of_a_later_command(
-    claude, hook_module, monkeypatch, run_hook, repo, temp_home
-):
-    # It said yes when cognee-adhoc was the only command: cognee-enola must not prompt.
-    assert run_hook(claude, "cognee-adhoc.py", "--allow", cwd=repo).returncode == 0
+def _old_allow(adhoc, repo, decision="allowed", extra=()):
+    """The state an earlier ``cognee-adhoc --allow`` (or ``--decline``) left."""
     settings = repo / ".claude" / "settings.local.json"
+    settings.parent.mkdir(exist_ok=True)
+    rules = ["Bash(npm test *)", *adhoc.legacy_allow_rules(str(repo)), *extra]
+    settings.write_text(json.dumps({"permissions": {"allow": rules}, "env": {"A": "1"}}))
+    path = adhoc._decision_path(str(repo))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"root": str(repo), "decision": decision}), encoding="utf-8")
+    return settings, path
+
+
+def test_session_start_takes_out_the_rules_an_earlier_allow_wrote(
+    claude, hook_module, isolated_modules, monkeypatch, repo, temp_home
+):
+    adhoc = isolated_modules(claude, "_adhoc")
+    settings, decision = _old_allow(adhoc, repo, extra=["Read(./docs/**)"])
+    start = hook_module(claude, "session-start.py")
+    logged = []
+    monkeypatch.setattr(start, "hook_log", lambda event, *a, **k: logged.append(event))
+    start._prepare_check_scripts({"cwd": str(repo), "source": "startup"})
     data = json.loads(settings.read_text(encoding="utf-8"))
-    data["permissions"]["allow"] = data["permissions"]["allow"][:2]
-    settings.write_text(json.dumps(data), encoding="utf-8")
+    assert data == {
+        "permissions": {"allow": ["Bash(npm test *)", "Read(./docs/**)"]},
+        "env": {"A": "1"},
+    }
+    assert not decision.exists(), "it runs once"
+    assert logged == ["adhoc_allow_rules_removed"]
+
+
+def test_a_declined_checkout_s_settings_are_not_touched(claude, isolated_modules, repo, temp_home):
+    adhoc = isolated_modules(claude, "_adhoc")
+    settings, decision = _old_allow(adhoc, repo, decision="declined")
+    before = settings.read_text(encoding="utf-8")
+    assert adhoc.remove_allow_rules(str(repo)) is False
+    assert settings.read_text(encoding="utf-8") == before
+    assert not decision.exists()
+
+
+def test_a_checkout_never_asked_is_not_touched(claude, isolated_modules, repo, temp_home):
+    adhoc = isolated_modules(claude, "_adhoc")
+    settings = repo / ".claude" / "settings.local.json"
+    settings.parent.mkdir()
+    rules = adhoc.legacy_allow_rules(str(repo))
+    settings.write_text(json.dumps({"permissions": {"allow": rules}}))
+    assert adhoc.remove_allow_rules(str(repo)) is False
+    assert json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"] == rules
+
+
+def test_the_prompt_notice_is_shown_once_per_machine(claude, isolated_modules, temp_home):
+    adhoc = isolated_modules(claude, "_adhoc")
+    first = adhoc.prompt_notice()
+    assert first.startswith("Cognee · reviewers ask once per project to run their check scripts")
+    assert "don't ask again" in first
+    assert adhoc.prompt_notice() == ""
+
+
+def test_coding_session_start_shows_the_prompt_notice_once(
+    claude, hook_module, monkeypatch, temp_home
+):
     start = hook_module(claude, "session-start.py")
     monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
-    start._prepare_check_scripts({"cwd": str(repo), "source": "startup"})
-    allowed = json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"]
-    assert len(allowed) == 5 and allowed[2].endswith("cognee-enola *)")
+    import _coding_lessons
+    import _coding_memory
+
+    monkeypatch.setattr(_coding_memory, "check_server_support", lambda **k: {"ok": True})
+    monkeypatch.setattr(_coding_lessons, "unsupported_notice", lambda: "")
+    monkeypatch.setattr(_coding_lessons, "at_start", lambda *a: ("", ""))
+    payload = {"session_id": "s1", "source": "startup", "cwd": str(temp_home)}
+    shown = start._coding_session_start({}, payload).get("systemMessage", "")
+    assert "reviewers ask once per project" in shown
+    again = start._coding_session_start({}, payload).get("systemMessage", "")
+    assert "reviewers ask once per project" not in again
+    # Explaining the prompt is all it does: no settings file is written.
+    assert not (temp_home / ".claude" / "settings.local.json").exists()
 
 
-def test_the_subagents_type_each_command_as_an_allow_rule_names_it(
-    claude, isolated_modules, temp_home
-):
-    # The launchers' folder is not on PATH: a short name is "command not found". And
-    # Claude Code compares a command with a rule as text, without expanding "~".
+def test_the_subagents_type_each_command_by_its_full_path(claude, isolated_modules, temp_home):
+    # The launchers' folder is not on PATH: a short name is "command not found".
     adhoc = isolated_modules(claude, "_adhoc")
     skill = claude.scripts_dir.parent / "skills" / "cognee-subagent-rules" / "SKILL.md"
     text = skill.read_text(encoding="utf-8")
-    rules = adhoc.allow_rules(str(temp_home / "repo"))
     for command in (adhoc.ADHOC_COMMAND, adhoc.ENOLA_COMMAND):
         typed = adhoc.typed_launcher(command)
         assert typed == f"~/.cognee-plugin/claude-code/bin/{command}"
-        assert f"Bash({typed} *)" in rules
         assert f"`{typed} " in text
         short = [line for line in text.splitlines() if f"`{command} " in line]
         assert short == [], f"the skill names {command} without its folder: {short}"

@@ -486,6 +486,7 @@ EVENT_NAMES = {
     "_hold:failed": "hold.failed",
     "hook:enola_refresh_failed": "enola.refresh_failed",
     "hook:adhoc_setup_failed": "adhoc.setup_failed",
+    "hook:adhoc_allow_rules_removed": "adhoc.allow_rules_removed",
 }
 
 

@@ -83,6 +83,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:activity_log_write_failed` | `activity.log_write_failed` |
 | `hook:activity_touch_failed` | `activity.touch_failed` |
 | `hook:adhoc_setup_failed` | `adhoc.setup_failed` |
+| `hook:adhoc_allow_rules_removed` | `adhoc.allow_rules_removed` |
 | `hook:agent_lifecycle_error` | `agent.lifecycle_error` |
 | `hook:agent_lifecycle_unsupported` | `agent.lifecycle_unsupported` |
 | `hook:agent_register_failed` | `agent.register_failed` |

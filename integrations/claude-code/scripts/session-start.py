@@ -3533,9 +3533,9 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
     and ``cognee-enola``.
 
     A check script is a throwaway test run with ``cognee-adhoc``. At every start the
-    folder is excluded and the launcher is pointed at this plugin version. Nothing is
-    asked here: ``cognee-adhoc --allow`` adds the allow rules, and the question that
-    offers it comes with the first feature that writes a check script.
+    folder is excluded and the launcher is pointed at this plugin version. The plugin
+    writes no permission rules: a checkout where an earlier version's
+    ``cognee-adhoc --allow`` added some has those rules taken out, once.
     """
     import _adhoc
 
@@ -3548,9 +3548,8 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
         scripts = Path(__file__).resolve().parent
         _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
         _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)
-        if _adhoc.read_allow_decision(root) == "allowed":
-            # A checkout that allowed check scripts before cognee-enola existed.
-            _adhoc.add_allow_rules(root)
+        if _adhoc.remove_allow_rules(root):
+            hook_log("adhoc_allow_rules_removed", {})
     except Exception as exc:
         hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})
 
@@ -3729,6 +3728,14 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
                         hso["additionalContext"] = f"{existing}\n\n{block}" if existing else block
     except Exception as exc:
         hook_log("coding_session_start_failed", {"error": str(exc)[:200]})
+    try:
+        import _adhoc
+
+        first_time = _adhoc.prompt_notice()
+        if first_time:
+            notice = f"{notice}\n{first_time}".strip()
+    except Exception as exc:
+        hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})
     if notice:
         top = str(result.get("systemMessage") or "").strip()
         result["systemMessage"] = f"{top}\n{notice}".strip()
