@@ -666,7 +666,10 @@ def test_a_file_the_index_leaves_out_is_not_indexed_rather_than_behind(
     monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "20")
     paths = [str(test_file), str(session.queue)]
     # A build that started after the edits, and is over, has no code of the test file.
-    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, indexed_at=time.time())
+    # A second later: on Windows st_ctime is the file's creation time, and time.time()
+    # ticks every 15.6 ms there, so "now" can equal the moment the file was written.
+    later = time.time() + 1
+    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, indexed_at=later)
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), paths)
     found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
     assert found == {"test_queue.py": ("unknown", "not_indexed"), "queue.py": ("trivial", "")}

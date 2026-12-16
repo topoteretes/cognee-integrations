@@ -165,7 +165,9 @@ def test_a_file_the_index_leaves_out_is_not_waited_for(
     then = time.time() - 60
     os.utime(test_file, (then, then))
     # The last build started after that change, is over, and has no code of the file.
-    mock_server.set_enola_index({}, indexed_at=time.time())
+    # A second later: on Windows st_ctime is the file's creation time, and time.time()
+    # ticks every 15.6 ms there, so "now" can equal the moment the file was written.
+    mock_server.set_enola_index({}, indexed_at=time.time() + 1)
     _session_edited(claude, run_hook, repo, temp_home, mock_server, changed="tests/test_queue.py")
     # enola's own line about its snapshot says nothing of this session's edits.
     stale = "\u26a0\ufe0f Snapshot may be stale: proj (commit moved). Run generate_snapshot.\n\n"

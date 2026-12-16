@@ -336,7 +336,9 @@ def test_a_file_the_index_leaves_out_is_not_waited_for(turn):
     name = _test_file(turn)
     turn.edits((name, "unknown", "index_behind"), ("queue.py", "trivial"))
     # The last build started after the file changed, is over, and has no code of it.
-    turn.server.set_enola_index({}, indexed_at=time.time())
+    # A second later: on Windows st_ctime is the file's creation time, and time.time()
+    # ticks every 15.6 ms there, so "now" can equal the moment the file was written.
+    turn.server.set_enola_index({}, indexed_at=time.time() + 1)
     turn.replace(verdicts={})
 
     started = time.monotonic()
@@ -356,7 +358,8 @@ def test_an_edit_to_a_test_file_does_not_keep_a_shared_change_from_its_review(tu
     name = _test_file(turn)
     turn.edits(("sender.py", "unknown", "index_behind"), (name, "unknown", "index_behind"))
     sender = turn.root / "src" / "sender.py"
-    turn.server.set_enola_index({"src/sender.py": _hash(sender)}, indexed_at=time.time())
+    # A second later than the test file's creation (see the test above).
+    turn.server.set_enola_index({"src/sender.py": _hash(sender)}, indexed_at=time.time() + 1)
     turn.replace(verdicts={"sender.py": "nontrivial"})
 
     output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
