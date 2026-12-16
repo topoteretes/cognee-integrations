@@ -279,6 +279,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A subagent's handed-back answer is read (SDK-2158).** Since Claude Code 2.1.271, in auto
+  mode, a subagent ends by handing its answer back with the `SubagentHandback` tool. The
+  `Agent` call's `content` then only says that the answer was delivered as a message, and
+  SubagentStop's `last_assistant_message` is empty. The plugin found no conclusion list
+  there: a check "gave no result", and a review ended "incomplete" although its
+  reviewers had finished. `_agent_report` now reads the answer from the call's
+  `handbackReport`, or else from the hand-back in the subagent's transcript.
+  `handover.returned` and `review.reviewer_returned` say where it was found (`found_in`).
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

@@ -10,7 +10,7 @@ import importlib
 import json
 
 import pytest
-from utils.coding_memory import git
+from utils.coding_memory import git, handback_transcript
 from utils.hooklog import hook_events
 from utils.suites import state_dir
 
@@ -165,6 +165,37 @@ def test_the_check_subagents_list_becomes_the_users_line(agent_call, claude, tem
         ("cognee-check", True, 1),
         ("cognee-check", True, 0),
         ("cognee-check", False, 0),
+    ]
+
+
+def test_an_answer_the_subagent_handed_back_is_read(agent_call, claude, temp_home, tmp_path):
+    """Newer Claude Code versions have a subagent hand its answer back with the
+    ``SubagentHandback`` tool: the call's ``content`` then only says the answer was
+    delivered as a message (seen in a real session, where every check gave no result)."""
+    delivered = [{"type": "text", "text": "This agent's report was delivered to you as a message."}]
+
+    def check(prompt_id: str, **response) -> dict:
+        # One turn each: a turn shows a line it already showed once.
+        response = {"content": delivered, "agentId": CHECKER, **response}
+        session = str(tmp_path / "session-1.jsonl")
+        call = {"tool_response": response, "transcript_path": session, "prompt_id": prompt_id}
+        return agent_call("PostToolUse", "cognee-memory:cognee-check", **call)
+
+    approved = {"systemMessage": "Cognee · check approved (0 check scripts run)"}
+    # The answer in the call's result,
+    handed = {"text": _answer(("skipped", "passed"))}
+    assert check("prompt-0001", handbackReport=handed) == approved
+    # or, when the result does not have it, in the subagent's transcript.
+    nothing = {"systemMessage": "Cognee · check gave no result (no conclusion list)"}
+    assert check("prompt-0002") == nothing
+    transcript = tmp_path / "session-1" / "subagents" / f"agent-{CHECKER}.jsonl"
+    handback_transcript(transcript, _answer(("skipped", "passed")))
+    assert check("prompt-0003") == approved
+    logged = _returned(claude, temp_home)
+    assert [(each["list"], each["found_in"]) for each in logged] == [
+        (True, "handback"),
+        (False, "content"),
+        (True, "transcript"),
     ]
 
 

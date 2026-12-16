@@ -887,7 +887,14 @@ def reviewer_returned(payload: dict) -> None:
     name, agent_id = reviewer_name(payload.get("agent_type")), str(payload.get("agent_id") or "")
     if not (session_id and prompt_id and name and agent_id):
         return
-    parsed = _conclusions.parse(str(payload.get("last_assistant_message") or ""))
+    import _agent_report
+
+    # A reviewer that hands its answer back (SubagentHandback) ends on that tool call:
+    # its last message is then empty, and the answer is in its transcript.
+    text, found_in = _agent_report.answer(
+        str(payload.get("last_assistant_message") or ""), "last_message", payload, agent_id
+    )
+    parsed = _conclusions.parse(text)
     conclusions = [c for c in (parsed or {}).get("conclusions") or [] if isinstance(c, dict)]
     counts = {"problem": 0, "passed": 0, "unchecked": 0}
     problems = []
@@ -941,6 +948,7 @@ def reviewer_returned(payload: dict) -> None:
         reviewer=name,
         agent_id=agent_id,
         list=parsed is not None,
+        found_in=found_in,
         held=late is not None,
         late=bool(late),
         took_s=took[0] if took else None,

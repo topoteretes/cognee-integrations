@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 import pytest
-from utils.coding_memory import git
+from utils.coding_memory import git, handback_transcript
 from utils.hooklog import hook_events
 from utils.isolation import build_env
 from utils.suites import state_dir
@@ -763,6 +763,37 @@ def test_reviewers_that_return_no_list_give_no_result(turn):
         "cross-system gave no readable list"
     }
     assert [event["list"] for event in turn.events("reviewer_returned")] == [False, False]
+
+
+def test_a_reviewer_that_handed_its_answer_back_is_read(turn, tmp_path):
+    """Newer Claude Code versions have a subagent hand its answer back with the
+    ``SubagentHandback`` tool, so its last message is that call and SubagentStop's
+    ``last_assistant_message`` is empty (seen in a real session, where every reviewer
+    "gave no readable list"). The answer is in the reviewer's transcript. A reviewer
+    that ends on its own text is read from that text, as before."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    verdicts = (("worker.py accepts it", "passed"), ("api", "unchecked"))
+    turn.start(CROSS, "cross-system")
+    transcript = handback_transcript(tmp_path / f"agent-{CROSS}.jsonl", answer(*verdicts))
+    turn.hook(
+        "SubagentStop",
+        agent_id=CROSS,
+        agent_type="cognee-memory:cognee-review-cross-system",
+        last_assistant_message="",
+        agent_transcript_path=str(transcript),
+    )
+
+    assert turn.stop(active=True) == {
+        "systemMessage": "Cognee · review passed · 2 conclusions tested · 1 unchecked "
+        "(behaviour, cross-system)"
+    }
+    returned = turn.events("reviewer_returned")
+    assert [(each["list"], each["found_in"]) for each in returned] == [
+        (True, "last_message"),
+        (True, "transcript"),
+    ]
 
 
 def test_a_list_the_parser_refuses_is_not_a_passed_review(turn):

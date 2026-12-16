@@ -697,8 +697,12 @@ an edit failed, with `step` and `error`; the edit itself is never affected.
 with the outcome `handed` (the edit subagent made the change) or `repeated` (Claude sent
 the edit again and made it itself). `handover.returned`: the edit or the check subagent returned (`_edit_handover.py`), with
 `agent` (`cognee-edit`, `cognee-check`), `agent_id`, `prompt_id`, whether its answer
-ended with a conclusion `list`, the counts `problem`, `passed` and `unchecked`, and what
-it cost: `tokens` and `duration_ms`, as Claude Code reports them. `handover.rewritten`:
+ended with a conclusion `list`, `found_in` (where the answer was read: `handback`, the
+call's `handbackReport`, when the subagent handed its answer back with Claude Code's
+`SubagentHandback` tool; `content`, the call's text; or `transcript`, the hand-back in
+the subagent's own transcript, read when neither held a list), the counts `problem`,
+`passed` and `unchecked`, and what it cost: `tokens` and `duration_ms`, as Claude Code
+reports them. `handover.rewritten`:
 its `Agent` call was made to run in the foreground. `handover.refused`: the check
 subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step failed, with
 `step` and `error`; the call went through unchanged.
@@ -753,7 +757,10 @@ caught up) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s, and within 
 `review.reviewer_started` and `review.reviewer_returned`: a reviewer's run, with
 `reviewer` (`behaviour`, `cross-system` or `security`) and `agent_id`. `held` is false
 for a reviewer started in a turn that was not held. A return has `list` (whether the
-answer ended with a conclusion list that could be read), the counts `problem`, `passed`
+answer ended with a conclusion list that could be read), `found_in` (`last_message`,
+SubagentStop's `last_assistant_message`, or `transcript`, the hand-back in the reviewer's
+transcript: a reviewer that hands its answer back ends on that tool call, and its last
+message is empty), the counts `problem`, `passed`
 and `unchecked`, `problems` (the conclusions it proved wrong, in its own words with
 secrets masked), `took_s` (from its start to its return) and `late` (it returned after its
 turn had ended and proved a problem, which the next prompt hands to Claude:

@@ -73,6 +73,7 @@ ISOLATED_MODULES = (
     "_edit_checkout",
     "_run_notes",
     "_conclusions",
+    "_agent_report",
     "_read_answers",
     "_read_memory",
     "_turn_lines",

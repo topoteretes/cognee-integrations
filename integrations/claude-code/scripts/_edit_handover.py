@@ -86,16 +86,24 @@ def keep_agent_in_foreground(payload: dict):
 
 
 def _read_agent_answer(payload: dict) -> dict:
-    """What a foreground ``Agent`` call returned: the answer's text, the subagent's id,
-    and what it cost."""
+    """What a foreground ``Agent`` call returned: the answer's text, where it was
+    found, the subagent's id, and what it cost.
+
+    A subagent that hands its answer back (``SubagentHandback``) leaves the call's
+    ``content`` without it: ``_agent_report`` finds it in the result's
+    ``handbackReport`` or in the subagent's transcript."""
+    import _agent_report
+
     response = payload.get("tool_response")
     response = response if isinstance(response, dict) else {}
-    content = response.get("content")
-    if isinstance(content, list):
-        content = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+    agent_id = str(response.get("agentId") or "")
+    text, found_in = _agent_report.answer(
+        *_agent_report.read_tool_response(response), payload, agent_id
+    )
     return {
-        "text": content if isinstance(content, str) else "",
-        "agent_id": str(response.get("agentId") or ""),
+        "text": text,
+        "found_in": found_in,
+        "agent_id": agent_id,
         "tokens": response.get("totalTokens"),
         "duration_ms": response.get("totalDurationMs"),
     }
@@ -167,6 +175,7 @@ def act_on_subagent_return(payload: dict):
             agent=name,
             **counts,
             **cost,
+            found_in=answer["found_in"],
             prompt_id=prompt_id,
             agent_id=answer["agent_id"],
         )
