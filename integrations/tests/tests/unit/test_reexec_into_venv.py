@@ -15,6 +15,7 @@ subprocess.call / os.execv.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import pytest
 from utils.hooklog import hook_events
+from utils.isolation import build_env
 
 
 def _no_execv(*args: object, **kwargs: object) -> None:
@@ -152,3 +154,33 @@ def test_reexec_on_posix_logs_oserror(suite, isolated_modules, temp_home, tmp_pa
     failed = [detail for event, detail in events if event == "venv_reexec_failed"]
     assert failed, events
     assert "Permission denied" in failed[-1]["error"]
+
+
+def test_real_reexec_keeps_an_argument_whole(suite, temp_home, tmp_path):
+    """No stubs: a real process re-execs into a real venv on this platform."""
+    venv = temp_home / ".cognee-plugin" / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=300
+    )
+    script = tmp_path / "show_argv.py"
+    script.write_text(
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(suite.scripts_dir)!r})\n"
+        "import _plugin_common\n"
+        "print(json.dumps([sys.prefix, sys.argv[1:]]))\n",
+        encoding="utf-8",
+    )
+    env = build_env(suite, temp_home, extra={"COGNEE_PLUGIN_IN_VENV": ""})
+
+    ran = subprocess.run(
+        [sys.executable, str(script), "two words --file x"],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+
+    assert ran.returncode == 0, ran.stderr
+    prefix, argv = json.loads(ran.stdout)
+    assert Path(prefix).resolve() == venv.resolve()
+    assert argv == ["two words --file x"]

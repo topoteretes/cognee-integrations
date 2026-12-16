@@ -826,7 +826,7 @@ async function runPython($: any, args: string[], init: { stdin?: string; timeout
 // plugin's own Python (recall-trim.py); when it cannot run, the raw answer is
 // shown rather than nothing.
 async function runSearch($: any, query: string, args: string[]): Promise<Ran | null> {
-  const ran = await runPython($, [`${$.plugin.root}/scripts/cognee_search.py`, query, ...args], { timeoutMs: SEARCH_TIMEOUT_MS })
+  const ran = await runPython($, [`${$.plugin.root}/scripts/cognee_search.py`, '--stdin', ...args], { stdin: query, timeoutMs: SEARCH_TIMEOUT_MS })
   if (ran === 'timeout') return null
   if (!ran || ran.exitCode !== 0 || !ran.stdout.trimStart().startsWith('[')) return ran
   const trimmedRun = await runPython($, [`${$.plugin.root}/scripts/recall-trim.py`, '--query', query], {
@@ -1268,8 +1268,10 @@ export const register: Register = (on, options) => {
     setActive($, activity('remembering'))
     let shown
     try {
-      const args = file ? ['--file', file, '--node-set', nodeSet] : [content, '--node-set', nodeSet]
-      const ran = await runPython($, [`${$.plugin.root}/scripts/cognee_remember.py`, ...args], { timeoutMs: REMEMBER_TIMEOUT_MS })
+      // The text travels on stdin, where nothing in it can be read as an option.
+      const args = file ? ['--file', file, '--node-set', nodeSet] : ['--stdin', '--node-set', nodeSet]
+      const init = { ...(file ? {} : { stdin: content }), timeoutMs: REMEMBER_TIMEOUT_MS }
+      const ran = await runPython($, [`${$.plugin.root}/scripts/cognee_remember.py`, ...args], init)
       if (ran === 'timeout') {
         // The POST may have landed; a resubmit would pay for a second cognify.
         shown = {

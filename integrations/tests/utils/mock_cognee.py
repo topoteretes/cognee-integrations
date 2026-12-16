@@ -219,6 +219,9 @@ class MockCogneeServer:
                 entry["form"] = dict(req.form)
                 entry["files"] = list(req.files.keys())
                 entry["filenames"] = [f.filename for f in req.files.values()]
+                entry["file_bodies"] = [f.read() for f in req.files.values()]
+                for f in req.files.values():
+                    f.seek(0)
             elif "application/x-www-form-urlencoded" in ctype:
                 entry["form"] = dict(req.form)
         except Exception:  # pragma: no cover - defensive

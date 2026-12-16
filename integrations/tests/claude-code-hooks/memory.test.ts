@@ -209,7 +209,8 @@ test('the search tool runs the search script and hands the model the hits as tex
   const argv = argvOf(calls, 'cognee_search.py')
   expect(argv).toBeDefined()
   expect(argv![0]).toBe('python3')
-  expect(argsAfter(argv!, 'cognee_search.py')).toEqual(['how does tempo replicate?', '5', '--graph'])
+  expect(argsAfter(argv!, 'cognee_search.py')).toEqual(['--stdin', '5', '--graph'])
+  expect(calls.find(c => argvOf([c], 'cognee_search.py'))!.stdin).toBe('how does tempo replicate?')
 
   const shown = resultText(ran)
   expect(shown.isError).toBe(false)
@@ -228,15 +229,15 @@ test('the search tool reads another dataset by id and the code graph by scope', 
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft', dataset_id: 'd2' })
-  expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['raft', '10', '--graph', '--dataset-id', 'd2'])
+  expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['--stdin', '10', '--graph', '--dataset-id', 'd2'])
 
   calls.length = 0
   await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'raft', dataset_id: 'd2', user_picked: true })
-  expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['raft', '10', '--graph', '--dataset-id', 'd2', '--user-picked'])
+  expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['--stdin', '10', '--graph', '--dataset-id', 'd2', '--user-picked'])
 
   calls.length = 0
   const ran = await $.tool.call({ tool: `mcp__${PLUGIN}__search`, query: 'process_payment', scope: 'code' })
-  expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['process_payment', '10', '--code'])
+  expect(argsAfter(argvOf(calls, 'cognee_search.py')!, 'cognee_search.py')).toEqual(['--stdin', '10', '--code'])
   expect(resultText(ran).text).toContain('from the code graph')
 })
 
@@ -280,11 +281,8 @@ test('the remember tool maps the category to its node set and reports the write'
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 
   const ran = await $.tool.call({ tool: `mcp__${PLUGIN}__remember`, content: 'The retry budget lives in the client.', category: 'project' })
-  expect(argsAfter(argvOf(calls, 'cognee_remember.py')!, 'cognee_remember.py')).toEqual([
-    'The retry budget lives in the client.',
-    '--node-set',
-    'project_docs',
-  ])
+  expect(argsAfter(argvOf(calls, 'cognee_remember.py')!, 'cognee_remember.py')).toEqual(['--stdin', '--node-set', 'project_docs'])
+  expect(calls.find(c => argvOf([c], 'cognee_remember.py'))!.stdin).toBe('The retry budget lives in the client.')
   const shown = resultText(ran)
   expect(shown.isError).toBe(false)
   expect(shown.text).toContain('Stored in agent_sessions')
