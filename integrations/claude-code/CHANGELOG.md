@@ -287,6 +287,26 @@ project adheres to [Semantic Versioning](https://semver.org/).
   reviewers had finished. `_agent_report` now reads the answer from the call's
   `handbackReport`, or else from the hand-back in the subagent's transcript.
   `handover.returned` and `review.reviewer_returned` say where it was found (`found_in`).
+- **The edit, check and review subagents work in the background (SDK-2158).** Claude Code
+  2.1.198 and later start subagents in the background and no longer read the plugin's
+  request to run them in the foreground. The `Agent` call returned at once, and the plugin
+  took that for the subagent's return: no check was asked for. The review ended
+  "incomplete" two seconds after its reviewers started, and their returns, which come with
+  the turn that brings their report, were lost. Now:
+  - the launch is recorded (`handover.launched`). The subagent's SubagentStop reads its
+    answer, and the prompt that brings its report asks for the check or shows the check's
+    line. When that prompt comes too early, the turn's Stop does it, and holds the turn
+    once to ask for the check;
+  - a Stop while the edit or check subagent still works says so, and the review of the
+    whole change waits for it. It then reviews the edits of every turn that waited;
+  - a review whose reviewers still work stays open: the user sees "review running in the
+    background", and the review ends at the first Stop after they have returned. A
+    reviewer's return is found by its `agent_id`;
+  - the review's instructions no longer ask Claude for the foreground.
+
+  What still works comes from the Stop payload's `background_tasks`; without it, a review
+  ends at the Stop after its hold, as before. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`
+  keeps subagents in the foreground.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

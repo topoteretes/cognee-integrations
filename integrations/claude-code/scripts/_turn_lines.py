@@ -61,6 +61,11 @@ LINE_KINDS = {
     "map_sent": (INFO, "overview or file map sent", "overviews or file maps sent"),
     "memory_added": (INFO, "search given memory", "searches given memory"),
     "change_handed": (INFO, "change handed to a subagent", "changes handed to a subagent"),
+    "handover_waiting": (
+        INFO,
+        "subagent still working in the background",
+        "subagents still working in the background",
+    ),
     "edit_stopped": (INFO, "edit to shared code stopped", "edits to shared code stopped"),
     # The result of a check of a handed change is information, with a place among the
     # turn's four lines. ``check_approved`` below is the routine kind SDK-2022
@@ -70,6 +75,11 @@ LINE_KINDS = {
     "review_problems": (PROBLEM, "review with problems", "reviews with problems"),
     "review_limit": (PROBLEM, "review at its time limit", "reviews at their time limit"),
     "review_incomplete": (PROBLEM, "review not finished", "reviews not finished"),
+    "review_waiting": (
+        PROBLEM,
+        "review running in the background",
+        "reviews running in the background",
+    ),
     "small_edit": (ROUTINE, "small edit", "small edits"),
     "check_approved": (ROUTINE, "check approved", "checks approved"),
     "read_skipped": (ROUTINE, "repeated read skipped", "repeated reads skipped"),

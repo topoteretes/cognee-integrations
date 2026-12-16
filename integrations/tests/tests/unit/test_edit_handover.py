@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
+import time
 
 import pytest
 from utils.coding_memory import git, handback_transcript
@@ -197,6 +199,190 @@ def test_an_answer_the_subagent_handed_back_is_read(agent_call, claude, temp_hom
         (False, "content"),
         (True, "transcript"),
     ]
+
+
+# -- In the background (SDK-2158) --------------------------------------------------------------
+
+LATER = "prompt-0002"
+LAUNCHED = {"status": "async_launched", "isAsync": True, "description": "change"}
+# Claude Code's words when the report comes, as the prompt of a turn of its own.
+REPORT = '<agent-message from="{}">\n[Subagent hand-back] The text below is the final report'
+WAITING = (
+    "Cognee · the edit subagent is still working in the background "
+    "(the review of the whole change waits for it)"
+)
+# The review of the whole change is left out here: test_review.py has it with a handover.
+NO_REVIEW = {**CODING, "COGNEE_CODING_REVIEW": "false"}
+
+
+@pytest.fixture
+def hook(claude, run_hook, root, closed_port_url):
+    """Run one of the plugin's hooks on a payload of this session."""
+
+    def call(script: str, event: str, env=None, **more) -> dict:
+        payload = {"hook_event_name": event, "session_id": SESSION, "cwd": str(root), **more}
+        result = run_hook(
+            claude, script, stdin=payload, env=env or NO_REVIEW, service_url=closed_port_url
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout) if result.stdout.strip() else {}
+
+    return call
+
+
+def _launch(agent_call, agent: str, agent_id: str, prompt_id=PROMPT) -> dict:
+    response = {**LAUNCHED, "agentId": agent_id}
+    return agent_call(
+        "PostToolUse", "cognee-memory:" + agent, tool_response=response, prompt_id=prompt_id
+    )
+
+
+def _ends(hook, agent: str, agent_id: str, text: str, prompt_id=LATER) -> dict:
+    """The subagent's SubagentStop: in the background, with the turn that brings its report."""
+    return hook(
+        "edit-handover.py",
+        "SubagentStop",
+        agent_id=agent_id,
+        agent_type="cognee-memory:" + agent,
+        last_assistant_message=text,
+        prompt_id=prompt_id,
+    )
+
+
+def _report(hook, agent_id: str, prompt_id=LATER) -> dict:
+    """The prompt that brings the subagent's report."""
+    prompt = REPORT.format(agent_id)
+    return hook("edit-handover.py", "UserPromptSubmit", prompt=prompt, prompt_id=prompt_id)
+
+
+def _edited_by(root, agent_id: str) -> None:
+    record = importlib.import_module("_edit_record")
+    edit = {"path": str(root / "src" / "queue.py"), "agent_id": agent_id, "verdict": "nontrivial"}
+    edit["users"] = ["src/cli.py", "src/worker.py"]
+    record.add_edits(SESSION, PROMPT, [edit], [False])
+
+
+def _events(claude, home, name: str) -> list:
+    return [detail for event, detail in hook_events(claude, home) if event == name]
+
+
+def test_a_subagent_started_in_the_background_is_launched_not_returned(
+    agent_call, claude, temp_home
+):
+    """Claude Code 2.1.198 and later start a subagent in the background: the ``Agent``
+    call returns at once, before the subagent has done anything (seen in a real
+    session, where its "return" was logged at its launch, with no list)."""
+    assert _launch(agent_call, "cognee-edit", EDITOR) == {}
+    assert _returned(claude, temp_home) == []
+    [launched] = _events(claude, temp_home, "launched")
+    assert (launched["agent"], launched["agent_id"], launched["prompt_id"]) == (
+        "cognee-edit",
+        EDITOR,
+        PROMPT,
+    )
+
+
+def test_the_edit_subagents_report_brings_the_request_for_the_check(
+    agent_call, hook, claude, root, temp_home
+):
+    """The edit subagent ends after the turn that started it: its SubagentStop reads
+    the answer, and the prompt that brings its report asks Claude for the check of
+    what it changed, recorded under the turn that started it."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    assert (
+        _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed"))) == {}
+    )
+
+    output = _report(hook, EDITOR)
+
+    request = output["hookSpecificOutput"]["additionalContext"]
+    assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert "`cognee-check` subagent" in request and ITEM in request
+    assert "the files that changed: src/queue.py." in request
+    [logged] = _returned(claude, temp_home)
+    assert (logged["background"], logged["list"], logged["found_in"]) == (
+        True,
+        True,
+        "last_message",
+    )
+    assert (logged["prompt_id"], logged["returned_in"]) == (PROMPT, LATER)
+    [told] = _events(claude, temp_home, "delivered")
+    assert (told["hook"], told["prompt_id"]) == ("UserPromptSubmit", LATER)
+    # Told once.
+    assert _report(hook, EDITOR, prompt_id="prompt-0003") == {}
+
+
+def test_the_prompt_waits_for_the_subagentstop_that_runs_at_the_same_moment(
+    agent_call, hook, claude, root, temp_home
+):
+    """Claude Code runs the SubagentStop and the prompt that brings the report at once
+    (same millisecond in a real session): the prompt waits a moment for the return."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    told = []
+    prompt = threading.Thread(target=lambda: told.append(_report(hook, EDITOR)))
+    prompt.start()
+    time.sleep(0.3)
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
+    prompt.join()
+    assert "`cognee-check` subagent" in told[0]["hookSpecificOutput"]["additionalContext"]
+
+
+def test_the_check_subagents_report_shows_its_line(agent_call, hook, claude, temp_home):
+    _launch(agent_call, "cognee-check", CHECKER)
+    _ends(hook, "cognee-check", CHECKER, _answer(("worker sends an empty batch", "problem")))
+
+    assert _report(hook, CHECKER) == {
+        "systemMessage": "Cognee · check found 1 problem: worker sends an empty batch "
+        "(cognee-adhoc check.py)"
+    }
+
+
+def test_a_report_the_prompt_did_not_get_is_told_at_stop_once(
+    agent_call, hook, claude, root, temp_home
+):
+    """A return that came after the prompt hook is told at the turn's Stop: the turn is
+    held once, so that Claude starts the check."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
+
+    held = hook("turn-summary.py", "Stop", prompt_id=LATER, stop_hook_active=False)
+
+    assert held["decision"] == "block"
+    assert "`cognee-check` subagent" in held["reason"] and "src/queue.py" in held["reason"]
+    assert hook("turn-summary.py", "Stop", prompt_id=LATER, stop_hook_active=True) == {}
+    [told] = _events(claude, temp_home, "delivered")
+    assert told["hook"] == "Stop"
+
+
+def test_a_stop_while_a_subagent_works_in_the_background_says_so(
+    agent_call, hook, claude, temp_home
+):
+    _launch(agent_call, "cognee-edit", EDITOR)
+    task = {"id": EDITOR, "type": "subagent", "status": "running", "description": "change"}
+    working = [{**task, "agent_type": "cognee-memory:cognee-edit"}]
+
+    def stop(prompt_id: str, **more) -> dict:
+        return hook("turn-summary.py", "Stop", prompt_id=prompt_id, **more)
+
+    assert stop(PROMPT, background_tasks=working) == {"systemMessage": WAITING}
+    # Without Claude Code's list, a subagent launched minutes ago still counts.
+    assert stop(LATER) == {"systemMessage": WAITING}
+    # Claude Code lists it no longer: it ended without a report (stopped), nothing to say.
+    assert stop("prompt-0003", background_tasks=[]) == {}
+    [first, *_] = _events(claude, temp_home, "waiting")
+    assert first["agents"] == ["cognee-edit"]
+
+
+def test_a_subagent_in_the_foreground_is_left_to_its_agent_call(hook, claude, temp_home):
+    """Its SubagentStop comes before the ``Agent`` call's PostToolUse, which acts on it."""
+    assert _ends(hook, "cognee-check", CHECKER, _answer(("ok", "passed")), prompt_id=PROMPT) == {}
+    assert _returned(claude, temp_home) == []
+    # A session that never started one in the background has nothing to tell a prompt.
+    assert _report(hook, CHECKER) == {}
+    assert not (state_dir(claude, temp_home) / "sessions" / SESSION / "handover.json").exists()
 
 
 def test_the_end_of_a_turn_logs_what_its_stopped_edits_cost(

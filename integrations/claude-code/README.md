@@ -684,7 +684,12 @@ command that changes the project as its words show: a git command that changes t
 or git state (`git stash`, `checkout`, `restore`, `reset`, `commit`, …), `sed -i` or `perl -i`,
 and `>`, `>>` or `tee` into a file outside `.cognee/adhoc/`. That check reads the command's text,
 so it is not a sandbox: a script that writes files, or a command inside `bash -c "…"`, is not
-seen. The reviewers run in the foreground, with the session's model, and at most 30 turns each.
+seen. The reviewers run with the session's model, and at most 30 turns each. In the background,
+Claude Code's default (see [the edit and check subagents](#edits-of-a-turn)), Claude's turn ends
+while they work: the user sees `Cognee · review running in the background (behaviour,
+cross-system)`, each reviewer's report reaches Claude as a message, and the review's result is
+shown at the end of the first turn after they have all returned. Edits made meanwhile, such as
+fixes, are not reviewed again, as in a turn the review held.
 A review has 5 minutes (`COGNEE_REVIEW_LIMIT`, in seconds). Each Bash call of a reviewer is
 stopped when that time is over, and so is each `cognee-adhoc` run in it; after it, every tool
 call of a reviewer is refused, with the instruction to write its conclusion list and to mark what
@@ -727,14 +732,15 @@ verdicts (trivial, non-trivial or unknown), so it also needs the edits area
 | Hook | Behavior |
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
-| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) for the prompt instead of the lookup; `review-hook.py` closes a review whose turn was interrupted and hands Claude a problem a reviewer proved after its turn had ended |
+| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) for the prompt instead of the lookup; `review-hook.py` closes a review whose turn was interrupted and hands Claude a problem a reviewer proved after its turn had ended; `edit-handover.py` tells Claude what an [edit or check subagent](#edits-of-a-turn) that worked in the background returned |
 | `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext`. In [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) stamped on the file instead, also with a refusal or a map |
 | `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and, with the `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES`, adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
 | `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory-opt-in), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
 | `SubagentStart`, `SubagentStop` (reviewers) | `review-hook.py` records which reviewer is working and the conclusion list it returned |
+| `PreToolUse`, `PostToolUse` (`Agent`), `SubagentStop` (`cognee-edit`, `cognee-check`) | in [coding memory](#coding-memory-opt-in), `edit-handover.py` asks for the edit and check subagents to run in the foreground, asks for the check when the edit subagent returns and shows the check's result; for a subagent in the background it reads the answer when the subagent ends |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `PreToolUse` and `PostToolUse` (`Edit`, `Write`, `NotebookEdit`, `MultiEdit`) | [edits](#edits-of-a-turn): `edit-track.py` keeps the file before an edit and records the change with its verdict after it (Claude Code waits for both). For Bash the same is done inside `read-gate.py` and `context-record.py`, so that a command starts no third hook |
-| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once for the review of the whole change |
+| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once to ask for the check of a change an edit subagent made in the background, or for the review of the whole change |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
 
@@ -1342,10 +1348,19 @@ run for the turn, the check is asked for right after the edit. When it returns, 
 When Claude starts the edit subagent, the user sees `Cognee · handed a change to shared
 code to the edit subagent`.
 
-Both subagents run in the foreground: the plugin sets that on Claude's `Agent` call,
-since it can only act when the call returns. Only the plugin's own two agents are
-treated this way (`cognee-memory:cognee-edit`, or the name alone): another plugin's
-agent of the same name is left alone.
+The plugin asks for both subagents to run in the foreground, on Claude's `Agent` call.
+Claude Code 2.1.198 and later start subagents in the background and no longer read that
+request: only `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, set before Claude Code starts,
+keeps them in the foreground, for the whole session. In the background the call returns
+at once, Claude's turn can end, and the subagent's report reaches Claude later as a
+message, in a turn of its own. The plugin reads the subagent's answer when it ends, and
+tells it at the start of that turn, or else at its end, which it then holds once: the
+request for the check, or the check's line. While one of them still works when a turn
+ends, the user sees `Cognee · the edit subagent is still working in the background (the
+review of the whole change waits for it)`: the review of the whole change comes at the
+end of the first turn after they have returned, and covers the turns that waited.
+Only the plugin's own two agents are treated this way (`cognee-memory:cognee-edit`, or
+the name alone): another plugin's agent of the same name is left alone.
 
 #### What an edit did to the structure
 

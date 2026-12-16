@@ -17,6 +17,16 @@ A hook cannot start a subagent, it can only tell Claude to.
   after its turn had ended, and ``close_interrupted`` ends a review whose turn the
   user interrupted.
 
+Claude Code runs subagents in the background (SDK-2158): the turn ends while the
+reviewers work, and each one's report reaches Claude as a message in a turn of its
+own. The Stop payload's ``background_tasks`` says which still work. While a reviewer
+does, the review stays open (``waiting``) instead of ending "incomplete", and the
+first Stop after they have all returned closes it, in whichever turn. A reviewer's
+return is found by its ``agent_id``, since its SubagentStop carries the prompt of the
+turn that brings its report. While the edit or the check subagent of a handed change
+still works (``waiting``, from ``_edit_handover``), the review is not decided: the turn
+is deferred, and reviewed with the turn that ends after they have returned.
+
 The state is ``sessions/<id>/review.json``: the last few turns by ``prompt_id``,
 under a lock, since the hooks of one turn run at the same time. The review's
 inputs are ``sessions/<id>/review-inputs/<sha256 of prompt_id>.json``, written
@@ -110,7 +120,8 @@ class Stop(NamedTuple):
 
     block: str = ""
     lines: tuple = ()
-    #: This Stop ended a review: the turn that was held is over now.
+    #: This Stop ends a turn a review held: its review ended, or goes on in the
+    #: background. Or it ends an earlier turn's review.
     closed: bool = False
 
 
@@ -439,8 +450,9 @@ def _hold_reason(session_id: str, state: dict) -> str:
             _messages.header("review of the whole change"),
             "This turn changed code that other files use, so reviewers test the whole "
             "change before you answer.",
-            "1. In one message, start these subagents with the Agent tool: {}. Run them in "
-            "the foreground, not in the background, and wait for all of them.".format(agents),
+            "1. In one message, start these subagents with the Agent tool: {}. Wait for all "
+            "of them: when they run in the background, each one's report reaches you as a "
+            "message of its own.".format(agents),
             "2. Give each of them the user's request of this turn, word for word, and the "
             "path of the review's inputs: {}. That file holds the commit the turn started "
             "from, every changed file ({}) and this turn's check-script runs.".format(
@@ -499,10 +511,10 @@ def _base_commit(payload: dict, prompt_id: str, root: str, seconds: float) -> tu
     return (head, "head") if head else (None, "none")
 
 
-def _turn_runs(session_id: str, prompt_id: str) -> tuple:
-    """``(runs, dropped)``: this turn's finished ``cognee-adhoc`` runs, oldest first.
+def _turn_runs(session_id: str, prompt_ids) -> tuple:
+    """``(runs, dropped)``: these turns' finished ``cognee-adhoc`` runs, oldest first.
 
-    From the session's manifest, read once: the rows of this session and prompt
+    From the session's manifest, read once: the rows of this session and prompts
     with an exit code (124 for a script stopped at its time limit). A row without
     one is a launcher that ended before its script did: running it again would
     compare with nothing. Rows that cannot be read are skipped. The last
@@ -520,7 +532,7 @@ def _turn_runs(session_id: str, prompt_id: str) -> tuple:
             continue
         if not isinstance(row, dict):
             continue
-        if row.get("session_id") != session_id or row.get("prompt_id") != prompt_id:
+        if row.get("session_id") != session_id or row.get("prompt_id") not in prompt_ids:
             continue
         code, script, args = row.get("exit_code"), row.get("script"), row.get("args")
         if not isinstance(code, int) or isinstance(code, bool):
@@ -553,7 +565,11 @@ def _start_review(
     end: float,
     refreshed: bool,
     payload: dict,
+    covered: tuple = (),
 ) -> Stop:
+    """Hold the turn for the review of ``turn``, the edits of the turns ``covered``:
+    this one, and those deferred while a subagent of a handed change worked."""
+    covered = tuple(covered) or (prompt_id,)
     if not refreshed:
         try:
             import _enola
@@ -563,7 +579,7 @@ def _start_review(
         except Exception as exc:
             _log("failed", step="refresh", error=str(exc)[:200])
     files = [_relative(root, path) for path in _changed_files(turn)]
-    base, base_from = _base_commit(payload, prompt_id, root, _git_seconds(end))
+    base, base_from = _base_commit(payload, covered[0], root, _git_seconds(end))
     security = security_reasons(root, files, _git_seconds(end), base)
     reviewers = [BEHAVIOUR, CROSS_SYSTEM] + ([SECURITY] if security else [])
     path = inputs_path(session_id, prompt_id)
@@ -583,9 +599,10 @@ def _start_review(
         decision = "already_held" if _hold.held(session_id, prompt_id, HOLD_KEY) else "hold_failed"
         _log("decided", prompt_id=prompt_id, decision=decision)
         return Stop()
-    runs, dropped = _turn_runs(session_id, prompt_id)
+    runs, dropped = _turn_runs(session_id, covered)
     inputs = {
         "prompt_id": prompt_id,
+        "prompts": list(covered),
         "root": root,
         "base_commit": base,
         "base": base_from,
@@ -628,6 +645,7 @@ def _start_review(
         security=security,
         base=base_from,
         runs=len(runs),
+        **({"covered": list(covered)} if len(covered) > 1 else {}),
     )
     line = _messages.line(
         "reviewing {} before Claude finishes".format(_count(len(files), "changed file")),
@@ -744,15 +762,64 @@ def _result(state: dict) -> tuple:
     )
 
 
-def _after_hold(session_id: str, prompt_id: str, state: dict) -> Stop:
+def _reviewers_at_work(payload: dict, state: dict) -> list:
+    """The names of this review's reviewers that still work in the background.
+
+    From the Stop payload's ``background_tasks``: a reviewer that has not returned and
+    whose agent is listed there. Without that list (an older Claude Code), none: the
+    review ends at this Stop, as one whose reviewers ran in the foreground.
+    """
+    tasks = payload.get("background_tasks")
+    if not isinstance(tasks, list):
+        return []
+    listed = [task for task in tasks if isinstance(task, dict)]
+    ids = {str(task.get("id") or "") for task in listed}
+    names = {reviewer_name(task.get("agent_type")) for task in listed} - {""}
+    agents = [(key, a) for key, a in (state.get("agents") or {}).items() if isinstance(a, dict)]
+    working = []
+    for name in [*(state.get("reviewers") or []), *(a.get("type") for _k, a in agents)]:
+        own = [(key, a) for key, a in agents if a.get("type") == name]
+        if own and all(a.get("stopped") for _k, a in own):
+            continue
+        if name in names or any(key in ids for key, a in own if not a.get("stopped")):
+            if name not in working:
+                working.append(str(name))
+    return working
+
+
+def _after_hold(
+    session_id: str, prompt_id: str, state: dict, payload=None, shown_in: str = ""
+) -> Stop:
     """The Stop after the hold: the result, an unfinished review, or no review. Never a hold.
 
-    A record that cannot be written now still ends the turn: the hold is released
-    and the result shown, so that the rest of the turn's end runs.
+    While a reviewer still works in the background, the review stays open
+    (``waiting``), up to ``_STATUS_GRACE_SECONDS`` after its time: the first such Stop
+    says so, and the review ends at a later one. ``shown_in`` is the turn whose Stop
+    this is, when the review is an earlier turn's: the line counts there. A record
+    that cannot be written now still ends the turn: the hold is released and the
+    result shown, so that the rest of the turn's end runs.
     """
     if state.get("outcome"):
         return Stop()
+    here = shown_in or prompt_id
+    elsewhere = {"stop_of": here} if here != prompt_id else {}
     agents = state.get("agents") or {}
+    working = _reviewers_at_work(payload or {}, state) if agents else []
+    if working and time.time() < float(state.get("deadline") or 0) + _STATUS_GRACE_SECONDS:
+        first = not state.get("waiting")
+
+        def wait(turn: dict) -> None:
+            turn["waiting"] = True
+
+        try:
+            _change_turn(session_id, prompt_id, wait)
+        except Exception as exc:
+            _log("failed", step="wait", prompt_id=prompt_id, error=str(exc)[:200])
+        _log("waiting", prompt_id=prompt_id, reviewers=working, **elsewhere)
+        if not first:
+            return Stop()
+        line = _messages.line("review running in the background", reason=", ".join(working))
+        return Stop(lines=_admit(session_id, here, "review_waiting", line), closed=True)
     if not agents:
         outcome, kind = "no_review", "review_incomplete"
         line = _messages.line("review didn't run: Claude started no reviewer")
@@ -761,6 +828,7 @@ def _after_hold(session_id: str, prompt_id: str, state: dict) -> Stop:
 
     def close(turn: dict) -> None:
         turn["outcome"] = outcome
+        turn["closed_in"] = here
 
     try:
         _change_turn(session_id, prompt_id, close)
@@ -776,11 +844,77 @@ def _after_hold(session_id: str, prompt_id: str, state: dict) -> Stop:
         reviewers_returned=returned,
         limit_hit=bool(state.get("limit_hit")),
         **_totals(agents),
+        **elsewhere,
     )
-    return Stop(lines=_admit(session_id, prompt_id, kind, line), closed=True)
+    return Stop(lines=_admit(session_id, here, kind, line), closed=True)
 
 
-def at_stop(payload: dict) -> Stop:
+def _open_review(session_id: str, prompt_id: str):
+    """``(prompt_id, state)`` of an earlier turn's review that waits for reviewers in the
+    background, or None."""
+    try:
+        record = _load(_path(session_id))
+    except (OSError, ValueError):
+        return None
+    for key in reversed(record.get("order") or []):
+        turn = record["turns"].get(key)
+        if key == prompt_id or not isinstance(turn, dict):
+            continue
+        if turn.get("held") and turn.get("waiting") and not turn.get("outcome"):
+            return key, turn
+    return None
+
+
+def _read_deferred(session_id: str) -> list:
+    """The turns deferred while a subagent of a handed change worked, oldest first."""
+    path = _path(session_id)
+    if not path.is_file():
+        return []
+    try:
+        deferred = _load(path).get("deferred")
+    except (OSError, ValueError):
+        return []
+    return [str(each) for each in deferred if each] if isinstance(deferred, list) else []
+
+
+def _defer(session_id: str, prompt_id: str) -> None:
+    def add(record: dict) -> None:
+        kept = [each for each in record.get("deferred") or [] if each != prompt_id]
+        record["deferred"] = [*kept, prompt_id][-_TURNS_KEPT:]
+
+    try:
+        _change(session_id, add)
+    except Exception as exc:
+        _log("failed", step="defer", prompt_id=prompt_id, error=str(exc)[:200])
+
+
+def _settle_deferred(session_id: str, covered) -> None:
+    """The deferred turns among ``covered`` are decided now."""
+    if not set(_read_deferred(session_id)) & set(covered):
+        return
+
+    def settle(record: dict) -> None:
+        record["deferred"] = [each for each in record.get("deferred") or [] if each not in covered]
+
+    try:
+        _change(session_id, settle)
+    except Exception as exc:
+        _log("failed", step="settle_deferred", error=str(exc)[:200])
+
+
+def _merge_turns(session_id: str, covered) -> dict:
+    """The edits and changed files of the turns ``covered``, each edit with its ``_turn``."""
+    merged: dict = {"edits": [], "changed_files": []}
+    for prompt_id in covered:
+        turn = turn_edits(session_id, prompt_id)
+        merged["edits"].extend({**edit, "_turn": prompt_id} for edit in _list_edits(turn))
+        for path in turn.get("changed_files") or []:
+            if path and path not in merged["changed_files"]:
+                merged["changed_files"].append(path)
+    return merged
+
+
+def at_stop(payload: dict, waiting=()) -> Stop:
     """Stop: hold the turn once for a review, or say why there is none.
 
     Every edit trivial: ``no review needed``. No non-trivial edit and some that
@@ -788,6 +922,14 @@ def at_stop(payload: dict) -> Stop:
     it was only behind. A non-trivial edit: the hold, unless the turn was already
     continued by a Stop hook (``stop_hook_active``), when it is never held. All of
     it within ``STOP_SECONDS``.
+
+    In the background (SDK-2158): a review an earlier turn left open is ended at the
+    first Stop after its reviewers have returned. Until then no other review starts:
+    the edits made meanwhile, such as fixes of what a reviewer proved, are reviewed by
+    nothing, as those made in a held turn after its hold. ``waiting`` names the
+    subagents of a handed change that still work: the turn is deferred, and the
+    edits of the deferred turns are reviewed with those of the turn that ends after
+    they have returned.
     """
     end = time.monotonic() + STOP_SECONDS
     session_id = str(payload.get("session_id") or "")
@@ -796,13 +938,26 @@ def at_stop(payload: dict) -> Stop:
         return Stop()
     state = read_turn(session_id, prompt_id)
     if state.get("held"):
-        return _after_hold(session_id, prompt_id, state)
-    turn = turn_edits(session_id, prompt_id)
+        return _after_hold(session_id, prompt_id, state, payload)
+    earlier = _open_review(session_id, prompt_id)
+    if earlier:
+        stop = _after_hold(session_id, earlier[0], earlier[1], payload, shown_in=prompt_id)
+        if not stop.closed:
+            _log("decided", prompt_id=prompt_id, decision="not_held", reason="review_running")
+        return stop
+    if waiting:
+        _defer(session_id, prompt_id)
+        _log("decided", prompt_id=prompt_id, decision="deferred", waiting=list(waiting))
+        return Stop()
+    covered = (*(each for each in _read_deferred(session_id) if each != prompt_id), prompt_id)
+    turn = _merge_turns(session_id, covered)
     edits = _list_edits(turn)
     if not edits:
+        _settle_deferred(session_id, covered)
         return Stop()
     root = checkout(str(payload.get("cwd") or os.getcwd()), session_id)
     if not root:
+        _settle_deferred(session_id, covered)
         _log("decided", prompt_id=prompt_id, decision="off")
         return Stop()
     refreshed = late = False
@@ -811,13 +966,19 @@ def at_stop(payload: dict) -> Stop:
         if behind:
             refreshed = True
             try:
-                edits, late = _classify_once_index_is_current(
-                    session_id, prompt_id, root, behind, end
-                )
+                for each in covered:
+                    own = [edit for edit in behind if edit.get("_turn") == each]
+                    if own:
+                        _now, own_late = _classify_once_index_is_current(
+                            session_id, each, root, own, end
+                        )
+                        late = late or own_late
             except Exception as exc:
                 _log("failed", step="index_wait", error=str(exc)[:200])
-            turn = turn_edits(session_id, prompt_id) or turn
+            turn = _merge_turns(session_id, covered)
+            edits = _list_edits(turn)
     if not _with(edits, NONTRIVIAL):
+        _settle_deferred(session_id, covered)
         unchecked = [edit for edit in edits if edit.get("verdict") != TRIVIAL]
         if unchecked:
             names = list(dict.fromkeys(os.path.basename(str(e["path"])) for e in unchecked))
@@ -837,9 +998,13 @@ def at_stop(payload: dict) -> Stop:
         _log("decided", prompt_id=prompt_id, decision=kind, edits=len(edits), late=late)
         return Stop(lines=_admit(session_id, prompt_id, kind, line))
     if payload.get("stop_hook_active"):
+        if len(covered) > 1:
+            # A deferred change still has its review to come: this turn joins it.
+            _defer(session_id, prompt_id)
         _log("decided", prompt_id=prompt_id, decision="not_held", reason="stop_hook_active")
         return Stop()
-    return _start_review(session_id, prompt_id, root, turn, end, refreshed, payload)
+    _settle_deferred(session_id, covered)
+    return _start_review(session_id, prompt_id, root, turn, end, refreshed, payload, covered)
 
 
 # -- The reviewers' runs ----------------------------------------------------------------------
@@ -913,11 +1078,22 @@ def reviewer_returned(payload: dict) -> None:
     lessons = [str(lesson) for lesson in (parsed or {}).get("lessons") or []][:50]
 
     took: list = []
+    found: list = []
 
     def returned(record: dict):
-        turn = record["turns"].get(prompt_id)
+        # By the reviewer's own id first: in the background its SubagentStop carries the
+        # prompt of the turn that brings its report, not of the turn it reviews.
+        key, turn = prompt_id, None
+        for each in reversed(record.get("order") or []):
+            other = record["turns"].get(each)
+            if isinstance(other, dict) and agent_id in (other.get("agents") or {}):
+                key, turn = each, other
+                break
+        if turn is None:
+            turn = record["turns"].get(prompt_id)
         if not isinstance(turn, dict):
             return None
+        found.append(key)
         agent = turn.setdefault("agents", {}).setdefault(agent_id, {"type": name})
         agent.update(
             stopped=time.time(),
@@ -933,7 +1109,7 @@ def reviewer_returned(payload: dict) -> None:
             for problem in problems:
                 waiting.append(
                     {
-                        "prompt_id": prompt_id,
+                        "prompt_id": key,
                         "reviewer": name,
                         "conclusion": problem["conclusion"],
                         "files": list(turn.get("files") or [])[:_FILES_SHOWN],
@@ -942,9 +1118,11 @@ def reviewer_returned(payload: dict) -> None:
         return late
 
     late = _change(session_id, returned)
+    reviewed = found[0] if found else prompt_id
     _log(
         "reviewer_returned",
-        prompt_id=prompt_id,
+        prompt_id=reviewed,
+        **({"returned_in": prompt_id} if reviewed != prompt_id else {}),
         reviewer=name,
         agent_id=agent_id,
         list=parsed is not None,
@@ -956,7 +1134,7 @@ def reviewer_returned(payload: dict) -> None:
         **counts,
     )
     for problem in problems:
-        _log("problem", prompt_id=prompt_id, reviewer=name, agent_id=agent_id, **problem)
+        _log("problem", prompt_id=reviewed, reviewer=name, agent_id=agent_id, **problem)
 
 
 def close_interrupted(payload: dict) -> None:
@@ -964,7 +1142,9 @@ def close_interrupted(payload: dict) -> None:
 
     Claude Code runs no Stop after the user interrupts a turn, so a review held in
     it would stay open: its hold, and the status row's "working". A new prompt
-    closes it as ``interrupted``.
+    closes it as ``interrupted``. Not a review left open for its reviewers in the
+    background (``waiting``): the prompt that brings a reviewer's report is not an
+    interruption, and the next Stop ends that review.
     """
     session_id, prompt_id = (
         str(payload.get("session_id") or ""),
@@ -976,19 +1156,25 @@ def close_interrupted(payload: dict) -> None:
         record = _load(_path(session_id))
     except (OSError, ValueError):
         return
-    if not any(
-        isinstance(turn, dict) and turn.get("held") and not turn.get("outcome") and key != prompt_id
-        for key, turn in record["turns"].items()
-    ):
+
+    def interrupted(key: str, turn) -> bool:
+        return (
+            isinstance(turn, dict)
+            and bool(turn.get("held"))
+            and not turn.get("outcome")
+            and not turn.get("waiting")
+            and key != prompt_id
+        )
+
+    if not any(interrupted(key, turn) for key, turn in record["turns"].items()):
         return
 
     def close(record: dict) -> list:
         closed = []
         for key, turn in record["turns"].items():
-            if isinstance(turn, dict) and turn.get("held") and not turn.get("outcome"):
-                if key != prompt_id:
-                    turn["outcome"] = "interrupted"
-                    closed.append((key, turn))
+            if interrupted(key, turn):
+                turn["outcome"] = "interrupted"
+                closed.append((key, turn))
         return closed
 
     try:
@@ -1302,7 +1488,17 @@ def learning_signal(session_id: str, prompt_id: str):
     Shaped as ``_coding_learning``'s own signals, which call this next to
     ``command_fixed`` and ``change_reached``.
     """
-    agents = (read_turn(session_id, prompt_id).get("agents") or {}).values()
+    try:
+        record = _load(_path(session_id))
+    except (OSError, ValueError):
+        return None
+    # The review of this turn, or one an earlier turn left open that ended at this Stop.
+    reviews = [
+        turn
+        for key, turn in record["turns"].items()
+        if isinstance(turn, dict) and (key == prompt_id or turn.get("closed_in") == prompt_id)
+    ]
+    agents = [agent for turn in reviews for agent in (turn.get("agents") or {}).values()]
     proved = [(agent.get("type"), len(agent.get("problems") or [])) for agent in agents]
     proved = [(name, count) for name, count in proved if count]
     if not proved:

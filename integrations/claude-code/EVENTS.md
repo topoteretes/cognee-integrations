@@ -34,6 +34,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_review:result` | `review.result` |
 | `_review:reviewer_started` | `review.reviewer_started` |
 | `_review:reviewer_returned` | `review.reviewer_returned` |
+| `_review:waiting` | `review.waiting` |
 | `_review:problem` | `review.problem` |
 | `_review:late_problems_given` | `review.late_problems_given` |
 | `_review:refused` | `review.refused` |
@@ -52,6 +53,9 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edits:refused` | `edit.refused` |
 | `_edit_handover:rewritten` | `handover.rewritten` |
 | `_edit_handover:returned` | `handover.returned` |
+| `_edit_handover:launched` | `handover.launched` |
+| `_edit_handover:delivered` | `handover.delivered` |
+| `_edit_handover:waiting` | `handover.waiting` |
 | `_edit_check:refused` | `handover.refused` |
 | `_edit_handover:failed` | `handover.failed` |
 | `_edit_handover:turn_numbers` | `handover.turn_numbers` |
@@ -703,9 +707,22 @@ call's `handbackReport`, when the subagent handed its answer back with Claude Co
 the subagent's own transcript, read when neither held a list), the counts `problem`,
 `passed` and `unchecked`, and what it cost: `tokens` and `duration_ms`, as Claude Code
 reports them. `handover.rewritten`:
-its `Agent` call was made to run in the foreground. `handover.refused`: the check
+its `Agent` call was asked to run in the foreground; Claude Code 2.1.198 and later no
+longer read that request. `handover.refused`: the check
 subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step failed, with
 `step` and `error`; the call went through unchanged.
+
+In the background (SDK-2158): `handover.launched`, the `Agent` call started the
+subagent in the background and returned at once (`agent`, `agent_id`, `prompt_id`);
+its `handover.returned` comes from its SubagentStop, with `background: true`, no cost
+(Claude Code does not give it there), `found_in` `last_message` or `transcript`,
+`prompt_id` the turn that started it and `returned_in` the turn that brings its report.
+`handover.delivered`: what the return has to say was told (`hook`: `UserPromptSubmit`,
+the prompt that brings the report, or `Stop`, which holds the turn once to ask for the
+check), with the `prompt_id` of the turn that heard it. `handover.waiting`: at Stop, the
+`agents` still at work in the background, from the payload's `background_tasks` (without
+it, launched less than 30 min ago and not returned): the line says so, and the review
+waits (`review.decided` `deferred`).
 
 `handover.turn_numbers`: at the end of a turn that had an edit stopped or a subagent of
 a handed change, its numbers: edits `stopped` (each one, also two to one file), of which
@@ -744,10 +761,17 @@ compares with came from: `start` for the one the prompt hook recorded for this p
 check-script runs the review's inputs hold); `no_review` (every edit trivial);
 `review_unknown` (no non-trivial edit, and some that could not be checked); `not_held`
 (a non-trivial edit in a turn a Stop hook had already continued, `reason`
-`stop_hook_active`); `already_held`; `hold_failed` (the record of holds could not be
-changed, so the turn was not held); `off` (no indexed checkout this server reads from
-disk). `review_unknown` and `no_review` have `edits` and `late`: whether the index was
-behind and did not catch up in the Stop's time.
+`stop_hook_active`; or any turn while an earlier turn's review waits for its reviewers
+in the background, `reason` `review_running`: its edits are reviewed by nothing, as
+those made in a held turn after its hold); `deferred` (the edit or check subagent of a
+handed change still works in the background, `waiting` names it: the turn's edits are
+reviewed with those of the turn that ends after it has returned); `already_held`;
+`hold_failed` (the record of holds could not be changed, so the turn was not held);
+`off` (no indexed checkout this server reads from disk). `review_unknown` and
+`no_review` have `edits` and `late`: whether the index was behind and did not catch up
+in the Stop's time. A `hold` that also reviews deferred turns has `covered`, their
+`prompt_id`s, oldest first; the review's inputs then hold the commit the oldest one
+started from, and the check-script runs of them all.
 
 `review.index_waited`: before deciding, Stop waited for the code index to hold edits
 that could not be classified because it was behind. `files`, `current` (whether it
@@ -764,7 +788,17 @@ message is empty), the counts `problem`, `passed`
 and `unchecked`, `problems` (the conclusions it proved wrong, in its own words with
 secrets masked), `took_s` (from its start to its return) and `late` (it returned after its
 turn had ended and proved a problem, which the next prompt hands to Claude:
-`review.late_problems_given`, with `problems`, a count).
+`review.late_problems_given`, with `problems`, a count). A reviewer's return is kept
+with the review that started it, found by its `agent_id`: in the background its
+SubagentStop comes with the prompt that brings its report, named by `returned_in`.
+
+`review.waiting`: at Stop, reviewers of a held turn still work in the background
+(`reviewers`, by name, from the payload's `background_tasks`), so the review stays
+open: the first such Stop shows "review running in the background", and the first Stop
+after they have returned ends the review, in whichever turn (`stop_of`, when that is
+not the held one). The review stays open at most 2 min past its time limit. A Claude
+Code that does not send `background_tasks` ends the review at the Stop after the hold,
+as before.
 
 `review.problem`: one problem a reviewer proved with a test: `reviewer`, `conclusion`,
 `command` and `output`, each cut at 600 characters.
@@ -781,9 +815,10 @@ was changed before it ran. `what`: `bash_time_left` (a reviewer's Bash call, and
 for returned a readable list), `incomplete` (a reviewer was still running, was not
 started, or returned no readable list), `no_review` (Claude started none), or
 `interrupted` (written at the next prompt: the user interrupted the turn, so its last
-Stop never came).
+Stop never came; never for a review waiting for reviewers in the background).
 `reviewers_started`, `reviewers_returned`, `limit_hit`, and the counts `problem`,
-`passed` and `unchecked`.
+`passed` and `unchecked`. `stop_of`: the turn whose Stop ended the review, when it is
+not the held one.
 
 `review.failed`, `review.hook_failed` and `review.stop_failed`: a step of the review
 failed (`step` or `hook`, `error`); the turn, the tool call or the prompt went on as if

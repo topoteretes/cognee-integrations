@@ -4,7 +4,8 @@ After a change to code that other files use was made, the plugin tells Claude to
 start the check subagent, which tests the change. One request, asked at three
 moments, each by the hook that sees it:
 
-- the edit subagent returned (``build_check_request_after_edit_agent``);
+- the edit subagent returned (``build_check_request_after_edit_agent``), or returned
+  in the background (``build_check_request_after_background_edit``, SDK-2158);
 - Claude sent a stopped edit again and made the change itself
   (``build_check_request_after_own_change``), when no review follows at the end of
   the turn;
@@ -142,6 +143,25 @@ def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     item = str(tool_input.get("prompt") or "")[:_ITEM_CHARS]
     return _build_check_request(payload, session_id, agent_edits, item)
+
+
+def build_check_request_after_background_edit(
+    payload: dict, agent_id: str, prompt_id: str, item: str
+) -> str:
+    """The check of what an edit subagent changed in the background, or "" when it
+    changed nothing (SDK-2158).
+
+    Asked by the main conversation's hook that tells its return, in a later turn: the
+    edits are those recorded under the turn that started it (``prompt_id``), and
+    ``item`` is what that turn asked of it.
+    """
+    session_id = str(payload.get("session_id") or "")
+    if payload.get("agent_id") or not (session_id and prompt_id and agent_id):
+        return ""
+    edits = _edit_record.read_turn_edits(session_id, prompt_id).get("edits") or []
+    agent_edits = [edit for edit in edits if edit.get("agent_id") == agent_id]
+    started = {**payload, "prompt_id": prompt_id}
+    return _build_check_request(started, session_id, agent_edits, item[:_ITEM_CHARS])
 
 
 #: The review of the whole change at the end of a turn (SDK-2028), and the key of its

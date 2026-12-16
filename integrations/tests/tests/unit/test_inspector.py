@@ -1694,6 +1694,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     decided index_waited late_problems_given problem result reviewer_returned
     reviewer_started rewritten
     returned
+    launched delivered waiting
     turn_numbers
     finding
     """.split()
