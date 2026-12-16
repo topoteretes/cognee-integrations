@@ -1587,6 +1587,19 @@ def _https_context() -> ssl.SSLContext:
     return ctx
 
 
+def _stdin_already_read() -> bool:
+    """Whether the hook already took its payload from stdin.
+
+    hook_runner.py's ``sys.stdin`` keeps what the hook read (``text()``). Without
+    the runner nothing tells, and the answer is False.
+    """
+    read = getattr(sys.stdin, "text", None)
+    try:
+        return callable(read) and bool(read())
+    except Exception:
+        return False
+
+
 def _reexec_into_venv() -> None:
     """Re-exec the current hook under the plugin-owned venv interpreter.
 
@@ -1594,7 +1607,8 @@ def _reexec_into_venv() -> None:
     python3 is on PATH — which has neither cognee nor aiohttp. The runtime
     lives in ``~/.cognee-plugin/venv``. Once that venv exists, re-exec into it
     so every import resolves there. No-op before the venv exists (cold start,
-    pre-install) or when already running inside it.
+    pre-install) or when already running inside it, and never after the hook read
+    its payload from stdin: the new process could not read it again.
 
     "Already inside" is judged by ``sys.prefix``, never by comparing
     interpreter files: a venv's ``bin/python`` is a symlink to its base
@@ -1616,6 +1630,12 @@ def _reexec_into_venv() -> None:
             return  # already running inside the plugin venv
     except OSError:
         pass
+    if _stdin_already_read():
+        # The hook read its payload before it imported this module. Re-execed now, it
+        # would start again with nothing on stdin and do nothing (SDK-2156). It goes
+        # on under this interpreter instead, as _plugin_loader lets a hook do.
+        hook_log("venv_reexec_skipped", {"script": os.path.basename(sys.argv[0])})
+        return
     os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
     # A hook launched through hook_runner.py re-execs through it too, so a crash
     # under the venv interpreter is still logged instead of exiting 1.

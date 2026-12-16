@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -23,6 +25,7 @@ from utils.coding_memory import git, handback_transcript
 from utils.hooklog import hook_events
 from utils.isolation import build_env
 from utils.suites import state_dir
+from utils.venv_stub import install_venv_stub, read_starts
 
 SESSION, PROMPT = "session-review-1", "prompt-0001"
 BEHAVIOUR, CROSS, SECURITY = "ab11111111111111a", "ab22222222222222b", "ab33333333333333c"
@@ -263,7 +266,8 @@ def test_an_edit_the_index_was_behind_for_is_classified_once_the_index_holds_it(
 
     assert output["decision"] == "block"
     assert "reviewing 2 changed files" in output["systemMessage"]
-    # One refresh for the wait, none again for the hold.
+    # One refresh, for the reviewers: the index already held the file at the wait's first
+    # look, so the wait asked for none, and the hold did.
     assert turn.asked() == [{"checkout": str(turn.root)}]
     assert turn.asked(STATUS)[0]["files"] == ["src/sender.py"]
     assert turn.events("index_waited")[-1]["current"] is True
@@ -313,6 +317,135 @@ def test_the_review_keeps_to_its_budget_at_one_stop(turn):
 
     assert time.monotonic() - started < 8
     assert output == {"systemMessage": NOT_IN_TIME}
+
+
+def _test_file(turn, changed_ago: float = 60) -> str:
+    """A test file of ``src/``, last changed ``changed_ago`` seconds ago: enola leaves
+    such files out of its index (SDK-2155)."""
+    path = turn.root / "src" / "test_sender.py"
+    path.write_text("def test_sender():\n    assert True\n", encoding="utf-8")
+    then = time.time() - changed_ago
+    os.utime(path, (then, then))
+    return path.name
+
+
+def _reasons(turn) -> dict:
+    edits = turn.records.read_turn_edits(SESSION, PROMPT)["edits"]
+    return {Path(edit["path"]).name: (edit["verdict"], edit["reason"]) for edit in edits}
+
+
+def test_a_file_the_index_leaves_out_is_not_waited_for(turn):
+    # Seen with a real server: three Stops in a row waited 10 s for a test file and
+    # ended with "the code index didn't catch up in time for tests/test_orders.py".
+    name = _test_file(turn)
+    turn.edits((name, "unknown", "index_behind"), ("queue.py", "trivial"))
+    # The last build started after the file changed, is over, and has no code of it.
+    # A second later: on Windows st_ctime is the file's creation time, and time.time()
+    # ticks every 15.6 ms there, so "now" can equal the moment the file was written.
+    turn.server.set_enola_index({}, indexed_at=time.time() + 1)
+    turn.replace(verdicts={})
+
+    started = time.monotonic()
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+
+    assert time.monotonic() - started < 5
+    assert output == {
+        "systemMessage": "Cognee · no review: couldn't check who uses the edits in " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "not_indexed")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (True, 1)
+    assert turn.events("decided")[-1]["late"] is False
+    # The first look settled every file: no build is asked for, since nothing would read it.
+    assert turn.asked() == []
+
+
+def test_an_edit_to_a_test_file_does_not_keep_a_shared_change_from_its_review(turn):
+    name = _test_file(turn)
+    turn.edits(("sender.py", "unknown", "index_behind"), (name, "unknown", "index_behind"))
+    sender = turn.root / "src" / "sender.py"
+    # A second later than the test file's creation (see the test above).
+    turn.server.set_enola_index({"src/sender.py": _hash(sender)}, indexed_at=time.time() + 1)
+    turn.replace(verdicts={"sender.py": "nontrivial"})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+
+    assert output["decision"] == "block"
+    assert _reasons(turn) == {
+        "sender.py": ("nontrivial", ""),
+        name: ("unknown", "not_indexed"),
+    }
+
+
+def test_a_file_changed_after_the_last_build_is_still_waited_for(turn):
+    name = _test_file(turn, changed_ago=0)
+    turn.edits((name, "unknown", "index_behind"))
+    # The build started before the change: a new one may still hold it.
+    turn.server.set_enola_index({}, indexed_at=time.time() - 60)
+    turn.replace(verdicts={})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "0.6"})
+
+    assert output == {
+        "systemMessage": "Cognee · no review: the code index didn't catch up in time for " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "index_behind")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (False, 0)
+    assert waited["waited_s"] >= 0.5
+
+
+def test_a_build_that_ends_during_the_wait_shows_the_file_left_out(turn):
+    # The ordinary case in a large checkout: a build runs at Stop's first look, and
+    # while it runs the server cannot tell a file it leaves out from one it is behind on.
+    name = _test_file(turn)
+    turn.edits((name, "unknown", "index_behind"))
+    turn.server.set_enola_index({}, refreshing=True, indexed_at=time.time() - 60)
+    turn.replace(verdicts={})
+
+    def end_the_build() -> None:
+        # Once Stop has looked and asked for its build, the build ends: it started after
+        # the file changed (a second later, see the test above), and has no code of it.
+        give_up = time.monotonic() + 10
+        while not turn.asked() and time.monotonic() < give_up:
+            time.sleep(0.05)
+        turn.server.set_enola_index({}, indexed_at=time.time() + 1)
+
+    build = threading.Thread(target=end_the_build, daemon=True)
+    build.start()
+    started = time.monotonic()
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+    build.join(timeout=10)
+
+    assert time.monotonic() - started < 5
+    assert output == {
+        "systemMessage": "Cognee · no review: couldn't check who uses the edits in " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "not_indexed")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (True, 1)
+    assert len(turn.asked()) == 1
+
+
+def test_the_line_names_only_the_files_still_behind(turn):
+    # sender.py stays behind (the index holds an older version), and the wait runs out;
+    # the test file the index leaves out still gets its reason, and is not named.
+    name = _test_file(turn)
+    turn.edits(("sender.py", "unknown", "index_behind"), (name, "unknown", "index_behind"))
+    turn.server.set_enola_index({"src/sender.py": "0" * 64}, indexed_at=time.time() + 1)
+    turn.replace(verdicts={})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "0.6"})
+
+    assert output == {
+        "systemMessage": "Cognee · no review: the code index didn't catch up in time for sender.py"
+    }
+    assert _reasons(turn) == {
+        "sender.py": ("unknown", "index_behind"),
+        name: ("unknown", "not_indexed"),
+    }
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (False, 1)
 
 
 def test_a_turn_a_stop_hook_already_continued_is_never_held(turn):
@@ -674,6 +807,27 @@ def test_a_review_without_problems_passes(turn):
         "systemMessage": "Cognee · review passed · 2 conclusions tested · 1 unchecked "
         "(behaviour, cross-system)"
     }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.execv starts a new process on Windows (SDK-1010)")
+def test_the_review_line_reaches_the_user_with_the_plugin_venv_installed(turn):
+    # Seen on a real machine (SDK-2156): with the plugin venv installed, the Stop that
+    # closed the review re-execed into it after reading its payload, and the new
+    # process, with nothing to read, printed nothing.
+    received = install_venv_stub(turn.home, run=True)
+    held(turn)
+    for agent_id, name in ((BEHAVIOUR, "behaviour"), (CROSS, "cross-system")):
+        turn.start(agent_id, name)
+    turn.returns(BEHAVIOUR, "behaviour", ("retries stop after the first failure", "problem"))
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+
+    into_venv = {"COGNEE_PLUGIN_IN_VENV": "0", "COGNEE_LEARNING_SIGNALS": "log"}
+    output = turn.stop(active=True, env=into_venv)
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    assert read_starts(received) == [], "the hook stays where it read its payload"
+    # The rest of the turn's end ran too: the proved problem is its learning signal.
+    assert [d["signal"] for d in turn.events("coding_learning_signal")] == ["review_problem"]
 
 
 @pytest.mark.parametrize(

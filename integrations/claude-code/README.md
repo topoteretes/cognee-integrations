@@ -711,8 +711,8 @@ result:
 | `Cognee · review incomplete · no conclusions tested` | every reviewer returned a list, but none of them tested anything: each conclusion is unchecked, or the lists are empty |
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
 | `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits |
-| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify |
-| `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit, and the index was behind for some. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit |
+| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify, a file its index leaves out among them (enola leaves out test files) |
+| `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit, and the index was behind for some. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for, nor named here |
 
 The review's start and every result but "passed" are always shown, whatever else the turn showed.
 When the user interrupts a turn while its review runs, the next prompt closes that review
@@ -1304,7 +1304,8 @@ session start beside each other in `~/.cognee-plugin/claude-code/bin/`. That fol
 - `cognee-enola <tool> [json-arguments]` asks the code index from a command line and
   prints the answer. Right after an edit it waits until the index has the session's
   changes of that turn, up to 20 seconds (`COGNEE_ENOLA_INDEX_WAIT`), and otherwise says
-  on stderr that the answer may be older.
+  on stderr that the answer may be older. A file the index leaves out, such as a test
+  file, is not waited for.
 
 None of this happens with Cognee Cloud, in a checkout that is not indexed, or without
 coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is logged as

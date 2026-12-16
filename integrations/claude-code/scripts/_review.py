@@ -60,7 +60,7 @@ import _conclusions
 import _edit_record
 import _hold
 import _messages
-from _edit_verdict import INDEX_BEHIND, NONTRIVIAL, TRIVIAL, UNKNOWN
+from _edit_verdict import INDEX_BEHIND, NONTRIVIAL, NOT_INDEXED, TRIVIAL, UNKNOWN
 from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
 from _logfiles import append_event
@@ -293,41 +293,81 @@ def _classify_once_index_is_current(session_id: str, prompt_id: str, root: str, 
 
     For a turn whose edits could not be classified because the index was behind and
     that has no non-trivial edit: the one case where Stop waits before it decides.
+    A file the index leaves out is not waited for: it gets ``not_indexed``.
     Both steps keep to the Stop's budget, which ends at ``end`` (monotonic).
-    Returns the turn's edits now, and whether time ran out before the index held
-    them all (``late``).
+    Returns the turn's edits now, whether time ran out before the index held them all
+    (``late``), and whether a new build was asked for: none is when the index already
+    holds or leaves out every file, and the review's hold then asks for it instead.
     """
+    import _edit_verdict as verdicts
     import _edits
     import _enola
     import _server_wait
 
     paths = sorted({str(edit["path"]) for edit in edits})
-    _enola.request_enola_refresh(root)
+    changed_at = {
+        path: verdicts.read_changed_at(path if os.path.isabs(path) else os.path.join(root, path))
+        for path in paths
+    }
+    # Files the index leaves out (test files, among others): no build adds them, so
+    # they are not waited for. Kept once seen, since the index cannot tell them from
+    # files it is behind on while a build runs.
+    left_out: set = set()
+
+    def settled(state: dict) -> bool:
+        """Whether the index holds every file as it is on disk, or leaves it out."""
+        left_out.update(
+            path for path in paths if verdicts.is_left_out_of_index(state, path, changed_at[path])
+        )
+        hashes = state.get("hashes") or {}
+        return all(path in left_out or hashes.get(path) == _file_hash(root, path) for path in paths)
+
     wait_end = min(end, time.monotonic() + _seconds(ENV_INDEX_WAIT, INDEX_WAIT_SECONDS))
     started = time.monotonic()
-    current, error = False, ""
-    while True:
+    # Before a new build is asked for, the last finished one says what it left out.
+    # When it already holds or leaves out every file (a turn whose only unclassified
+    # edits are test files), the wait asks for no build: nothing it does would read one.
+    first = min(_server_wait.wait_seconds(), max(wait_end - time.monotonic(), 0.05))
+    current, error = settled(_enola.index_state(root, paths, first) or {}), ""
+    asked = not current
+    if asked:
+        _enola.request_enola_refresh(root)
+    while not current:
         left = wait_end - time.monotonic()
         if left <= 0:
             break
         state = _enola.index_state(root, paths, min(_server_wait.wait_seconds(), left)) or {}
-        hashes = state.get("hashes") or {}
-        current = all(hashes.get(path) == _file_hash(root, path) for path in paths)
+        current = settled(state)
         error = str(state.get("last_error") or "")
         if current or error:
             break
         time.sleep(min(0.25, max(wait_end - time.monotonic(), 0)))
     waited = round(time.monotonic() - started, 3)
-    _log("index_waited", prompt_id=prompt_id, files=len(paths), current=current, waited_s=waited)
+    _log(
+        "index_waited",
+        prompt_id=prompt_id,
+        files=len(paths),
+        current=current,
+        left_out=len(left_out),
+        waited_s=waited,
+    )
     left = end - time.monotonic()
     if current and left > 0:
-        _edits.classify_from_diff(session_id, prompt_id, root, paths, seconds=left)
+        _edits.classify_from_diff(
+            session_id, prompt_id, root, paths, seconds=left, left_out=sorted(left_out)
+        )
+    elif left_out:
+        # No time left, or a file is still behind: the files the index leaves out get
+        # their reason all the same, so that the line names only the files behind.
+        _edits.classify_from_diff(
+            session_id, prompt_id, root, sorted(left_out), seconds=0, left_out=sorted(left_out)
+        )
     now = _list_edits(turn_edits(session_id, prompt_id))
     still_behind = [
         e for e in now if e.get("verdict") == UNKNOWN and e.get("reason") == INDEX_BEHIND
     ]
     late = bool(still_behind) and not error
-    return now, late
+    return now, late, asked
 
 
 # -- Does the diff call for the security reviewer? -------------------------------------------
@@ -935,6 +975,13 @@ def _merge_turns(session_id: str, covered) -> dict:
     return merged
 
 
+def _name_files(edits: list) -> str:
+    """The files of ``edits`` for a line: three names at most, then how many more."""
+    names = list(dict.fromkeys(os.path.basename(str(e["path"])) for e in edits))
+    more = " and {} more".format(len(names) - 3) if len(names) > 3 else ""
+    return ", ".join(names[:3]) + more
+
+
 def at_stop(payload: dict, waiting=()) -> Stop:
     """Stop: hold the turn once for a review, or say why there is none.
 
@@ -1006,15 +1053,15 @@ def _decide(
     if not _with(edits, NONTRIVIAL):
         behind = [e for e in _with(edits, UNKNOWN) if e.get("reason") == INDEX_BEHIND]
         if behind:
-            refreshed = True
             try:
                 for each in covered:
                     own_behind = [edit for edit in behind if edit.get("_turn") == each]
                     if own_behind:
-                        _now, own_late = _classify_once_index_is_current(
+                        _now, own_late, own_asked = _classify_once_index_is_current(
                             session_id, each, root, own_behind, end
                         )
                         late = late or own_late
+                        refreshed = refreshed or own_asked
             except Exception as exc:
                 _log("failed", step="index_wait", error=str(exc)[:200])
             turn = _merge_turns(session_id, covered)
@@ -1023,17 +1070,17 @@ def _decide(
         _settle_deferred(session_id, covered)
         unchecked = [edit for edit in edits if edit.get("verdict") != TRIVIAL]
         if unchecked:
-            names = list(dict.fromkeys(os.path.basename(str(e["path"])) for e in unchecked))
-            shown = ", ".join(names[:3]) + (
-                " and {} more".format(len(names) - 3) if len(names) > 3 else ""
-            )
             kind = "review_unknown"
             if late:
+                # A file the index leaves out is not one it failed to catch up with.
+                behind = [e for e in unchecked if e.get("reason") != NOT_INDEXED] or unchecked
                 line = _messages.line(
-                    "no review: the code index didn't catch up in time for " + shown
+                    "no review: the code index didn't catch up in time for " + _name_files(behind)
                 )
             else:
-                line = _messages.line("no review: couldn't check who uses the edits in " + shown)
+                line = _messages.line(
+                    "no review: couldn't check who uses the edits in " + _name_files(unchecked)
+                )
         else:
             kind = "no_review"
             line = _messages.line("no review needed: every edit stayed inside its file")

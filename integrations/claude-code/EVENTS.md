@@ -386,6 +386,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:venv_install_lock_unlink_failed` | `venv.install_lock_unlink_failed` |
 | `hook:venv_ready_write_failed` | `venv.ready_write_failed` |
 | `hook:venv_reexec_failed` | `venv.reexec_failed` |
+| `hook:venv_reexec_skipped` | `venv.reexec_skipped` |
 | `hook:warmup_drain_backoff` | `warmup.drain_backoff` |
 | `hook:warmup_drain_budget_exceeded` | `warmup.drain_budget_exceeded` |
 | `hook:warmup_drain_error` | `warmup.drain_error` |
@@ -521,7 +522,12 @@ finishes, whatever its outcome. Its `detail`:
   (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, with
   milliseconds like every line of `hook.log`; order runs by `started_at`.
 - `duration_ms`: from `started_at` to the end of the hook, including a re-exec into the
-  plugin venv (`reexec: true`), not the interpreter's own start-up.
+  plugin venv (`reexec: true`), not the interpreter's own start-up. A hook that re-execs
+  does it before it reads its payload, which the new process could not read again. A
+  hook that loads `_plugin_common` only after the read stays under the host's
+  interpreter: the Stop hook does so on purpose (`_plugin_loader`), and any other hook
+  that does is named by `venv.reexec_skipped`, with its `script` (SDK-2156). Before, such
+  a hook started again with nothing to read, and its run had no `hook`.
 - `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
 - What the host received: `shown` (the top-level `systemMessage`, the only one the
   user sees: one inside `hookSpecificOutput` is not shown and not recorded),
@@ -685,8 +691,15 @@ verdict was made at the end of the turn from the file's whole diff), `verdict`
 changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for an
 unknown verdict its `reason`: `index_behind` (the code index holds neither the file
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
-`enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
-file, or does not read its language), `outside_symbols` (the change is outside every function and class),
+`enola_unavailable`, `enola_unparseable` (with `answer_start`: the first line of the
+answer that could not be read, at most 80 characters, secrets masked; absent when enola
+only cut its list of users), `not_indexed` (enola has no code of this
+file: it does not read its language, or its index leaves the file out, as it does test
+files. Right after the edit no build has seen it, so such a file is `index_behind` at the
+edit, and is logged again with `not_indexed` and the tool `diff` once the Stop's wait
+finds a finished build that started after the file last changed and has no code of it.
+Counted per edit, its last reason is the one that holds),
+`outside_symbols` (the change is outside every function and class),
 `too_many_symbols`, `no_diff` (the file's text was not kept: too large, not text, or a
 sensitive path), `failed` (the verdict itself failed, with an `edit.failed` beside it),
 `not_kept` (the hook before the edit kept nothing of the
@@ -784,7 +797,8 @@ check-script runs of them all.
 
 `review.index_waited`: before deciding, Stop waited for the code index to hold edits
 that could not be classified because it was behind. `files`, `current` (whether it
-caught up) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s, and within the
+caught up), `left_out` (how many of the files the index leaves out: those are not
+waited for, and are classified `not_indexed`) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s, and within the
 15 s the review has at one Stop).
 
 `review.reviewer_started` and `review.reviewer_returned`: a reviewer's run, with

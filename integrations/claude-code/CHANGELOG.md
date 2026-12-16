@@ -324,6 +324,36 @@ project adheres to [Semantic Versioning](https://semver.org/).
   Stop hook then read every subagent transcript of the session as that turn's: one
   edit of the edit subagent started a learning run at each of four Stops of a real
   session. The turn now starts at the earliest time its records carry.
+- **Edits are classified when enola warns of a stale snapshot, and test files no longer
+  hold up the review (SDK-2155).** enola starts its answers with `⚠️ Snapshot may be
+  stale: …` after any commit since its last build. The plugin read that line as part of
+  the answer, so every edit got `enola_unparseable`, nothing was stopped and no review
+  started. The line is now taken off every enola answer, `cognee-enola`'s included. With it
+  gone, two features work again in such a checkout: a search for a name the index knows is
+  refused once and answered from the index, and a dependency cycle or other structure
+  problem an edit added is given to Claude. Both were quiet there before. The line is
+  matched by its words; should enola word it otherwise, `edit.classified` logs the start
+  of the answer it could not read in `answer_start`. enola
+  also leaves test files out of its index, and the plugin took such a file for one the index
+  was behind on: Stop waited 10 s for it and ended with "the code index didn't catch up in
+  time". A file a finished build has no code of, although that build started after the file
+  last changed, is now `not_indexed` and is not waited for, at Stop or by `cognee-enola`;
+  `review.index_waited` counts these files as `left_out`. Right after an edit no build has
+  seen it yet, so the edit itself is still logged `index_behind`. A file moved or copied by
+  a command keeps its old modification time; on Linux and macOS its status-change time
+  tells it apart from a file the index left out. On Windows that time is the creation
+  time, which a move keeps, so there a moved file is told apart only by the build the
+  command's hook asks for.
+- **The end of a turn is shown again when the plugin venv is installed (SDK-2156).** The
+  Stop hook read its payload and only then imported `_plugin_common`, which re-execs a
+  hook into the plugin venv. The new process found stdin empty and did nothing: the
+  review's result ("review passed", "review found 1 problem", "review incomplete"), the
+  lessons the turn applied and its other lines never reached the chat, and no learning run
+  started from that Stop. On one machine 60 of 79 Stops were lost. The Stop hook now
+  stays under the interpreter that read its payload, as before SDK-2027; re-execing it
+  before the read would risk its output on Windows (SDK-1010). `_plugin_common` also no
+  longer re-execs any hook that has already read its payload: the hook goes on under the
+  host's interpreter, and `venv.reexec_skipped` names it.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

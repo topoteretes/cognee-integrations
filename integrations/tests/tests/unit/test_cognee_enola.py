@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import time
 
@@ -80,9 +81,9 @@ def test_enolas_own_no_and_a_server_that_cannot_be_asked_have_their_exit_codes(c
         assert usage.returncode == 2 and "cognee-enola <tool>" in usage.stderr, wrong
 
 
-def _session_edited(claude, run_hook, repo, home, mock_server) -> None:
-    """A session edited app/queue.py, and now runs cognee-enola through Bash."""
-    record = {"order": [PROMPT], "turns": {PROMPT: {"changed_files": [str(repo / "app/queue.py")]}}}
+def _session_edited(claude, run_hook, repo, home, mock_server, changed="app/queue.py") -> None:
+    """A session edited ``changed`` (app/queue.py), and now runs cognee-enola through Bash."""
+    record = {"order": [PROMPT], "turns": {PROMPT: {"changed_files": [str(repo / changed)]}}}
     folder = state_dir(claude, home) / "sessions" / SESSION
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "edits.json").write_text(json.dumps(record), encoding="utf-8")
@@ -151,3 +152,29 @@ def test_only_the_files_of_the_turn_that_runs_it_are_waited_for(
     result = cli("explore", EXPLORE)
     assert (result.stdout, result.stderr) == (TEXT + "\n", "")
     assert _paths(mock_server) == [CALL]
+
+
+def test_a_file_the_index_leaves_out_is_not_waited_for(
+    cli, claude, run_hook, repo, temp_home, mock_server
+):
+    # enola leaves test files out of its index (SDK-2155): the command waited its
+    # 20 s for one, then said the index might not have the session's edits.
+    test_file = repo / "tests" / "test_queue.py"
+    test_file.parent.mkdir()
+    test_file.write_text("def test_send():\n    assert True\n", encoding="utf-8")
+    then = time.time() - 60
+    os.utime(test_file, (then, then))
+    # The last build started after that change, is over, and has no code of the file.
+    # A second later: on Windows st_ctime is the file's creation time, and time.time()
+    # ticks every 15.6 ms there, so "now" can equal the moment the file was written.
+    mock_server.set_enola_index({}, indexed_at=time.time() + 1)
+    _session_edited(claude, run_hook, repo, temp_home, mock_server, changed="tests/test_queue.py")
+    # enola's own line about its snapshot says nothing of this session's edits.
+    stale = "\u26a0\ufe0f Snapshot may be stale: proj (commit moved). Run generate_snapshot.\n\n"
+    mock_server.set_enola_answers({"explore:send_batch": {"is_error": False, "text": stale + TEXT}})
+    del mock_server.calls[:]
+    started = time.monotonic()
+    result = cli("explore", EXPLORE, COGNEE_ENOLA_INDEX_WAIT="10")
+    assert time.monotonic() - started < 5
+    assert (result.returncode, result.stdout, result.stderr) == (0, TEXT + "\n", "")
+    assert _paths(mock_server) == [STATUS, CALL]
