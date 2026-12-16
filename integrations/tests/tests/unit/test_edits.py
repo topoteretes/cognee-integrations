@@ -868,6 +868,72 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
     assert sorted(files) == [os.path.join(root, "app", "a.py"), os.path.join(root, "app", "new.py")]
 
 
+# -- The lines a change added and removed, for the review of a large change (SDK-2161) ---------
+
+SCRIPT = "deploy() {\n  echo ok\n}\n"
+#: 120 lines, put in place of SCRIPT's middle line: 121 lines added and removed.
+STEPS = "".join(f"  echo step {n}\n" for n in range(120))
+
+
+def _why_review(edits: list) -> list:
+    return importlib.import_module("_review").why_review(edits)
+
+
+def test_an_edit_to_code_enola_does_not_read_counts_its_lines(session, temp_home):
+    # No diff is made for enola here: the lines come from the text kept before the edit,
+    # and a change of more than 100 is reviewed although nobody can say who uses it.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_text(SCRIPT, encoding="utf-8")
+    session.edit(script, "  echo ok\n", STEPS)
+    [edit] = session.edits(temp_home)
+    assert (edit["reason"], edit["lines"], edit["lines_from"]) == ("not_indexed", 121, "edit")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_the_lines_of_a_file_an_edit_creates_never_make_the_change_large(session, temp_home):
+    session.server.set_enola_answers({})
+    session.edit(session.root / "deploy.sh", "", STEPS, tool="Write")
+    [edit] = session.edits(temp_home)
+    assert (edit["lines"], edit["lines_from"]) == (120, "new_file")
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_a_file_a_command_changed_counts_all_it_differs_from_the_last_commit(session, temp_home):
+    session.server.set_enola_answers({})
+    script, setup = session.root / "deploy.sh", session.root / "setup.sh"
+    script.write_text(SCRIPT, encoding="utf-8")
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+    def change():
+        session.replace(script, "step 0\n", "first\n")
+        setup.write_text(STEPS, encoding="utf-8")
+
+    # The command's change holds the edit's: against the last commit, still 121 lines,
+    # not 121 and 2 more. setup.sh is not in the last commit: new, so 0.
+    session.bash("sed -i s/step 0/first/ deploy.sh && ./make-setup", change)
+    found = {Path(e["path"]).name: e for e in session.edits(temp_home) if e["tool"] == "Bash"}
+    assert {name: (e["lines"], e["lines_from"]) for name, e in found.items()} == {
+        "deploy.sh": (121, "last_commit"),
+        "setup.sh": (0, "last_commit"),
+    }
+    assert _why_review(session.edits(temp_home)) == ["large"]
+    # Put back as the last commit has it: nothing left of the large change.
+    restore = lambda: git(session.root, "checkout", "--", "deploy.sh")  # noqa: E731
+    session.bash("git checkout -- deploy.sh", restore)
+    assert session.edits(temp_home)[-1]["lines"] == 0
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_the_lines_git_counts_are_read_per_file(claude, isolated_modules):
+    commands = isolated_modules(claude, "_command_edits")
+    listed = "3\t1\tapp/a.py\x00-\t-\tapp/logo.png\x00120\t0\tapp/a b.py\x00"
+    assert commands._read_numstat(listed) == {"app/a.py": 4, "app/logo.png": 0, "app/a b.py": 120}
+
+
 # -- Stopping an edit to shared code (SDK-2026b) -----------------------------------------------
 
 SHARED = ("    if not items:\n", "    if items is None or not items:\n")

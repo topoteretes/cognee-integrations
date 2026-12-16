@@ -291,15 +291,22 @@ def why_review(edits: list) -> list:
     ``shared``: an edit changed code another file uses. ``large``: an edit changed more
     symbols than are asked about and none of those has a user elsewhere
     (``too_many_symbols``), or a code file's edits add and remove more than
-    ``LARGE_CHANGE_LINES`` lines. Files that are not code never count.
+    ``LARGE_CHANGE_LINES`` lines. Files that are not code never count, and neither do
+    the lines of a file an edit created. A command's change counts as all the file
+    differs from the last commit: that takes the place of what was counted before it.
     """
     import _edits
 
     why = [SHARED] if _with(edits, NONTRIVIAL) else []
     lines: dict = {}
-    for edit in edits:
+    for edit in edits:  # in the order they were made
         path = str(edit["path"])
-        if _edits.name_kind_of_file(path) != _edits.NOT_CODE:
+        if _edits.name_kind_of_file(path) == _edits.NOT_CODE:
+            continue
+        counted = edit.get("lines_from")
+        if counted == _edits.LINES_SINCE_COMMIT:
+            lines[path] = _count_lines(edit)
+        elif counted != _edits.LINES_OF_NEW_FILE:
             lines[path] = lines.get(path, 0) + _count_lines(edit)
     many = [edit for edit in edits if edit.get("reason") == TOO_MANY_SYMBOLS]
     if many or any(count > LARGE_CHANGE_LINES for count in lines.values()):

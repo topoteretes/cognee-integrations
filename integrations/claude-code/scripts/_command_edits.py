@@ -32,7 +32,7 @@ from typing import NamedTuple
 import _edit_area
 import _edit_record
 import _edits
-from _edit_checkout import TrackedCheckout, find_tracked_checkout
+from _edit_checkout import TrackedCheckout, find_tracked_checkout, name_file_in_checkout
 from _injection_ledger import atomic_json
 
 #: git has this long to list the changed files, before and after a command.
@@ -211,6 +211,52 @@ def _classify_changed_file(file: ChangedFile, call, root: str, state, deadline):
         return _edits.build_unknown("failed")
 
 
+def _read_numstat(listed: str) -> dict:
+    """``{path as git names it: lines added and removed}`` from ``git diff --numstat -z``."""
+    counts = {}
+    for entry in listed.split("\0"):
+        added, removed, name = (entry.split("\t", 2) + ["", "", ""])[:3]
+        if name:
+            # "-" for a file git takes for binary: no lines to count.
+            counts[name] = sum(int(n) for n in (added, removed) if n.isdigit())
+    return counts
+
+
+def _count_lines_since_commit(root: str, files: list, deadline: float) -> dict:
+    """``{path: lines}``: what each code file a command changed adds and removes against
+    the last commit (SDK-2161), or {} when git cannot say.
+
+    The command leaves nothing to compare with but the last commit, so the count holds
+    any earlier change to the file that is not committed. A file git lists nothing for
+    is as the last commit has it, or not in it: a new file, whose lines do not count.
+    """
+    import _index_age
+    import _server_wait
+
+    code = [f.path for f in files if _edits.name_kind_of_file(f.path) != _edits.NOT_CODE]
+    if not code:
+        return {}
+    named = {name_file_in_checkout(root, path): path for path in code}
+    try:
+        listed = _index_age.run_git_or_raise(
+            root,
+            min(_GIT_SECONDS, _server_wait.seconds_left(deadline)),
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "diff",
+            "--numstat",
+            "--no-renames",
+            "-z",
+            "HEAD",
+            "--",
+            *named,
+        )
+    except OSError:
+        return {}  # no commit yet, or git too late: the lines stay uncounted
+    counts = _read_numstat(listed)
+    return {path: counts.get(name, 0) for name, path in named.items()}
+
+
 def _track_changed_files(payload: dict, root: str, files: list) -> str:
     """Record the files a command changed, each with its verdict; the line to show, or "".
 
@@ -225,11 +271,19 @@ def _track_changed_files(payload: dict, root: str, files: list) -> str:
     except Exception as exc:
         _edits.log_edit_failure("index_state", exc)
         state = None
+    try:
+        lines = _count_lines_since_commit(root, files, deadline)
+    except Exception as exc:
+        _edits.log_edit_failure("count_lines", exc)
+        lines = {}
     changes = []
     for file in files:
         call = _edits.build_edit_call(payload, file.path)
         classified = _classify_changed_file(file, call, root, state, deadline)
-        changes.append(_edits.Change(call, classified, None, file.content_hash))
+        change = _edits.Change(call, classified, None, file.content_hash)
+        if file.path in lines:
+            change = change._replace(lines=lines[file.path], lines_from=_edits.LINES_SINCE_COMMIT)
+        changes.append(change)
     line = _edits.record_changes(changes, root, started)
     if any(_edits.name_kind_of_file(file.path) == _edits.READ_CODE for file in files):
         _edits.request_new_index(root)

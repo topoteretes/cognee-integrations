@@ -300,9 +300,16 @@ def test_a_code_file_changed_by_more_than_100_lines_in_a_turn_is_reviewed(turn):
 
 def test_what_makes_a_change_large(review, checkout):
     def why(*edits):
+        """``(file, verdict, reason, lines[, lines_from])`` for each edit, in order."""
         rows = [
-            {"path": str(checkout / name), "verdict": verdict, "reason": reason, "lines": lines}
-            for name, verdict, reason, lines in edits
+            {
+                "path": str(checkout / name),
+                "verdict": verdict,
+                "reason": reason,
+                "lines": lines,
+                **({"lines_from": more[0]} if more else {}),
+            }
+            for name, verdict, reason, lines, *more in edits
         ]
         return review.why_review(rows)
 
@@ -315,6 +322,15 @@ def test_what_makes_a_change_large(review, checkout):
     assert why(("a.py", "nontrivial", "", 101)) == ["shared", "large"]
     assert why(("a.py", "unknown", "index_behind", 0)) == []
     assert why(("a.py", "trivial", "", None)) == [], "an edit recorded without its lines"
+    assert why(("a.py", "unknown", "index_behind", 300, "new_file")) == [], "a file it created"
+    # A command's count is the file against the last commit: it takes the place of the
+    # edits before it, and the edits after it add to it.
+    restored = ("a.py", "unknown", "restored", 0, "last_commit")
+    assert why(("a.py", "trivial", "", 150, "edit"), restored) == []
+    behind = ("a.py", "unknown", "index_behind", 30, "last_commit")
+    assert why(("a.py", "trivial", "", 90, "edit"), behind, ("a.py", "trivial", "", 71)) == [
+        "large"
+    ]
 
 
 def test_an_edit_the_index_was_behind_for_is_classified_once_the_index_holds_it(turn):

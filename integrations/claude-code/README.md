@@ -659,7 +659,10 @@ start reviewers: subagents that test the change as a whole before Claude answers
 `Cognee · reviewing 3 changed files before Claude finishes (behaviour, cross-system)`. A large
 change is reviewed too, whatever its verdicts: a code file whose edits in the turn add and
 remove more than 100 lines, counted together, or an edit that changed more symbols than the
-plugin asks about (64) without one of those it asked about being used in another file.
+plugin asks about (64) without one of those it asked about being used in another file. The
+lines of a file an edit creates do not count. A file a Bash command changed counts as all it
+differs from the last commit, changes from earlier turns that are not committed included,
+and a file the last commit does not have counts 0.
 
 Each reviewer gets the user's request and the review's inputs, a file the hook writes once when
 it holds the turn (`sessions/<id>/review-inputs/<hash>.json`): the commit the turn started from,

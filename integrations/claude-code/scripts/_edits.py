@@ -91,13 +91,22 @@ class Classified(NamedTuple):
     late_line: str = ""
 
 
+#: How a change's ``lines`` were counted (SDK-2161): the change an edit tool made; the
+#: whole of a file an edit tool created, which never makes a change large; or, for a
+#: file a command changed, all it differs from the last commit.
+LINES_OF_EDIT, LINES_OF_NEW_FILE, LINES_SINCE_COMMIT = "edit", "new_file", "last_commit"
+
+
 class Change(NamedTuple):
-    """One file's change, ready to record: hashes of its content before and after."""
+    """One file's change, ready to record: hashes of its content before and after, and
+    the lines it added and removed, counted as ``lines_from`` says."""
 
     call: EditCall
     classified: Classified
     before_hash: object
     after_hash: object
+    lines: int = 0
+    lines_from: str = LINES_OF_EDIT
 
 
 def _log(event: str, **detail) -> None:
@@ -295,6 +304,23 @@ def _count_changed_lines(diff: str) -> int:
     return sum(1 for line in changes if line.startswith(("+", "-")))
 
 
+def count_lines_of_edit(path: str, classified: Classified, kept, after: bytes) -> int:
+    """The lines an edit tool's change to a code file added and removed: from the diff
+    made for enola, else from the text kept before the edit, as for code enola does not
+    read. 0 when neither is there, and for a file that is not code."""
+    if classified.diff:
+        return _count_changed_lines(classified.diff)
+    if name_kind_of_file(path) == NOT_CODE:
+        return 0
+    before = _read_text_before_edit(kept)
+    if before is None:
+        return 0
+    try:
+        return _count_changed_lines(build_diff("file", before, after.decode("utf-8")))
+    except UnicodeDecodeError:
+        return 0
+
+
 def _read_text_before_edit(kept) -> str | None:
     """The file's text before the edit; None when it was not kept, so there is no diff."""
     if kept is None:
@@ -372,7 +398,8 @@ def _describe_edit(change: Change) -> dict:
         "path": change.call.path,
         "tool": change.call.tool,
         "agent_id": change.call.agent_id,
-        "lines": _count_changed_lines(change.classified.diff),
+        "lines": change.lines,
+        "lines_from": change.lines_from,
         "before_hash": change.before_hash,
         "after_hash": change.after_hash,
         "verdict": verdict.verdict,
@@ -497,7 +524,10 @@ def track_edit(payload: dict) -> str:
             return ""
         started = time.monotonic()
         classified = _classify_edit(call, checkout.root, kept, after)
-        change = Change(call, classified, before_hash, hash_content(after))
+        lines = count_lines_of_edit(path, classified, kept, after)
+        created = bool(kept) and not kept["existed"]
+        lines_from = LINES_OF_NEW_FILE if created else LINES_OF_EDIT
+        change = Change(call, classified, before_hash, hash_content(after), lines, lines_from)
         line = record_changes([change], checkout.root, started)
         if name_kind_of_file(path) == READ_CODE:
             request_new_index(checkout.root)

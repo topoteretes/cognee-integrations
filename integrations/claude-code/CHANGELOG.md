@@ -289,8 +289,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   another file makes the edit non-trivial, and it is stopped as any other. A change that is
   still `too_many_symbols`, or a code file whose edits in the turn add and remove more than
   100 lines counted together, now starts the review of the whole change, as SDK-2026 had it.
-  `review.decided` says why (`why`: `shared`, `large`), and the review's instructions say
-  "a lot of code" when no edit is known to change shared code.
+  Lines are counted for code enola does not read too, from the text kept before the edit.
+  The lines of a file an edit creates do not count, and a file a Bash command changed
+  counts as all it differs from the last commit. `review.decided` says why (`why`: `shared`,
+  `large`), and the review's instructions say "a lot of code" when no edit is known to change
+  shared code.
 - **A subagent's handed-back answer is read (SDK-2158).** Since Claude Code 2.1.271, in auto
   mode, a subagent ends by handing its answer back with the `SubagentHandback` tool. The
   `Agent` call's `content` then only says that the answer was delivered as a message, and
