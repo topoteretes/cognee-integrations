@@ -3728,6 +3728,14 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
                         hso["additionalContext"] = f"{existing}\n\n{block}" if existing else block
     except Exception as exc:
         hook_log("coding_session_start_failed", {"error": str(exc)[:200]})
+    try:
+        import _adhoc
+
+        first_time = _adhoc.prompt_notice()
+        if first_time:
+            notice = f"{notice}\n{first_time}".strip()
+    except Exception as exc:
+        hook_log("adhoc_setup_failed", {"error": str(exc)[:200]})
     if notice:
         top = str(result.get("systemMessage") or "").strip()
         result["systemMessage"] = f"{top}\n{notice}".strip()

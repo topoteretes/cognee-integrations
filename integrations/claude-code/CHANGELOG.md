@@ -302,6 +302,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   start takes out exactly the rules it wrote, once, and keeps every other rule and setting;
   it logs `adhoc.allow_rules_removed`.
 
+### Added
+- **One line about the check-script prompt.** The first session start in coding mode on a
+  machine shows `Cognee · reviewers ask once per project to run their check scripts
+  ("don't ask again" in that prompt covers the later ones)`. That answer in Claude Code's own
+  prompt saves a rule for the launcher, so later check scripts in the project run without
+  asking; the user makes that choice, not the plugin.
+
 ## [1.8.16]
 
 ### Changed

@@ -233,6 +233,34 @@ def test_a_checkout_never_asked_is_not_touched(claude, isolated_modules, repo, t
     assert json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"] == rules
 
 
+def test_the_prompt_notice_is_shown_once_per_machine(claude, isolated_modules, temp_home):
+    adhoc = isolated_modules(claude, "_adhoc")
+    first = adhoc.prompt_notice()
+    assert first.startswith("Cognee · reviewers ask once per project to run their check scripts")
+    assert "don't ask again" in first
+    assert adhoc.prompt_notice() == ""
+
+
+def test_coding_session_start_shows_the_prompt_notice_once(
+    claude, hook_module, monkeypatch, temp_home
+):
+    start = hook_module(claude, "session-start.py")
+    monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
+    import _coding_lessons
+    import _coding_memory
+
+    monkeypatch.setattr(_coding_memory, "check_server_support", lambda **k: {"ok": True})
+    monkeypatch.setattr(_coding_lessons, "unsupported_notice", lambda: "")
+    monkeypatch.setattr(_coding_lessons, "at_start", lambda *a: ("", ""))
+    payload = {"session_id": "s1", "source": "startup", "cwd": str(temp_home)}
+    shown = start._coding_session_start({}, payload).get("systemMessage", "")
+    assert "reviewers ask once per project" in shown
+    again = start._coding_session_start({}, payload).get("systemMessage", "")
+    assert "reviewers ask once per project" not in again
+    # Explaining the prompt is all it does: no settings file is written.
+    assert not (temp_home / ".claude" / "settings.local.json").exists()
+
+
 def test_the_subagents_type_each_command_by_its_full_path(claude, isolated_modules, temp_home):
     # The launchers' folder is not on PATH: a short name is "command not found".
     adhoc = isolated_modules(claude, "_adhoc")

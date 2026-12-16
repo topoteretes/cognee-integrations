@@ -16,6 +16,7 @@ import os
 import shlex
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 ADHOC = Path(".cognee") / "adhoc"
@@ -163,6 +164,35 @@ def _drop_rules(path: Path, root: str) -> bool:
         stream.write("\n")
     os.replace(temporary, path)
     return True
+
+
+def _prompt_notice_path() -> Path:
+    return state_dir() / "adhoc" / "prompt-notice-shown"
+
+
+def prompt_notice() -> str:
+    """The line that tells the user about the check-script prompt, once per machine.
+
+    The first check script a reviewer runs in a project gets Claude Code's own
+    permission prompt. Its "don't ask again" answer names the launcher, so it
+    covers every later check script in that project. The plugin writes no rule:
+    this line only says what the prompt is. "" after the first time, or when the
+    marker cannot be written (the line is then not repeated each session).
+    """
+    import _messages
+
+    path = _prompt_notice_path()
+    if path.exists():
+        return ""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(datetime.now(timezone.utc).isoformat(timespec="seconds"), encoding="utf-8")
+    except OSError:
+        return ""
+    return _messages.line(
+        "reviewers ask once per project to run their check scripts",
+        reason='"don\'t ask again" in that prompt covers the later ones',
+    )
 
 
 # ---------------------------------------------------------------------------

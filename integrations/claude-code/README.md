@@ -645,7 +645,11 @@ The command refuses a script that git tracks: it
 came with the repository, so nobody in this checkout wrote it. It also refuses when git cannot
 say, for example with a damaged index. The reviewers of the whole change (below) write and
 run check scripts, and each run asks for permission as usual: the plugin writes no permission
-rules. Versions before 1.8.17 offered `cognee-adhoc --allow`, which added allow rules to the
+rules. The first check script in a project gets Claude Code's own prompt, and its "Yes, and don't
+ask again" answer saves `Bash(~/.cognee-plugin/claude-code/bin/cognee-adhoc *)`, which covers the
+later ones there; `cognee-enola` is asked about once in the same way. The first session start in
+coding mode on a machine says so in one line: `Cognee · reviewers ask once per project to
+run their check scripts ("don't ask again" in that prompt covers the later ones)`. Versions before 1.8.17 offered `cognee-adhoc --allow`, which added allow rules to the
 repository's `.claude/settings.local.json`; in a checkout where it was used, session start takes
 out exactly those rules once and leaves every other rule and setting alone.
 
