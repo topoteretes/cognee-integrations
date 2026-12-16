@@ -103,14 +103,22 @@ def _coding_lines(
             set_session_key(candidate)
         # Read only what came after the record the previous Stop read: a turn
         # that a task notification started must not count the earlier turn again.
+        # The same for the subagents' transcripts, from where that Stop's read ended.
         state = _coding_lessons.read_state(session_id) if session_id else {}
         mark = str(state.get("turn_mark") or "")
-        turn = read_turn(str(payload.get("transcript_path") or ""), after=mark)
-        if session_id and turn.get("last_record") and turn["last_record"] != mark:
+        turn = read_turn(
+            str(payload.get("transcript_path") or ""),
+            after=mark,
+            subagents_after=str(state.get("subagents_read_until") or ""),
+        )
+        read = {
+            "turn_mark": turn.get("last_record"),
+            "subagents_read_until": turn.get("subagents_until"),
+        }
+        changed = {key: value for key, value in read.items() if value and value != state.get(key)}
+        if session_id and changed:
             try:
-                _coding_lessons._update_state(
-                    session_id, lambda data: data.update(turn_mark=turn["last_record"])
-                )
+                _coding_lessons._update_state(session_id, lambda data: data.update(changed))
             except OSError:
                 pass  # a busy state: the next Stop reads from the last request
         answer = str(payload.get("last_assistant_message") or "")

@@ -338,9 +338,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   subagent's report starts often begins with a transcript record that has no time. The
   Stop hook then read every subagent transcript of the session as that turn's: one
   edit of the edit subagent started a learning run at each of four Stops of a real
-  session. The turn now starts at the earliest time its records carry, and the
-  subagents' work counts from the last record the earlier Stop read: a subagent in the
-  background works between two turns, before the report that starts the next one.
+  session. The turn now starts at the earliest time its records carry. A subagent in the
+  background works between two turns, and after the last record of the turn that
+  started it: each Stop reads the subagents' transcripts up to 2 seconds before it runs,
+  keeps that time (`subagents_read_until`, next to the turn's mark), and the next Stop
+  reads from there. A subagent's call counts in the one turn that holds its result's
+  time, a call that runs across that time included.
 - **Edits are classified when enola warns of a stale snapshot, and test files no longer
   hold up the review (SDK-2155).** enola starts its answers with `⚠️ Snapshot may be
   stale: …` after any commit since its last build. The plugin read that line as part of
