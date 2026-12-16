@@ -5,9 +5,10 @@ redirect, a formatter, a script. So the tracked folder is compared around the
 command:
 
 - ``save_changed_files_before_command`` keeps, before it runs, which files git sees
-  as changed or new and each one's size and change time;
+  as changed or new and each one's size and change time, and the text of those that
+  are code, so that the lines of the command's own change can be counted;
 - ``track_command_changes`` lists them again after it, and records every file that
-  differs as an edit of the turn, with a verdict (``_edits``).
+  differs as an edit of the turn, with a verdict and the lines it changed (``_edits``).
 
 A command that only reads (``cat``, ``grep``, ``ls``, as ``_read_intent`` knows them)
 is not compared: git is not started for it. A command gives no diff of its own, so
@@ -37,6 +38,10 @@ from _injection_ledger import atomic_json
 
 #: git has this long to list the changed files, before and after a command.
 _GIT_SECONDS = 2.0
+#: All the text kept before a command, of the code files git already sees as changed:
+#: the files changed last first, each within ``_edits``' limit for one file. The change
+#: a command makes to a changed file whose text was not kept is not counted.
+_MAX_TEXT_KEPT_BYTES = 4 * 1024 * 1024
 #: A command that changed more code files than this is recorded without asking enola
 #: about any: every one is unknown, and the end of the turn settles them.
 MAX_FILES_ASKED = 50
@@ -115,8 +120,30 @@ def _list_changed_files_with_stamps(checkout: TrackedCheckout) -> dict:
     return {path: _read_stamp(path) for path in counted}
 
 
+def _keep_texts_of_changed_code(files: dict) -> dict:
+    """``{path: text}`` of the code files among ``files`` (``{path: stamp}``), the
+    files changed last first, within ``_MAX_TEXT_KEPT_BYTES`` in all; never a file
+    ``_edits`` would not keep before an edit (a sensitive path, a large file, not text)."""
+    code = [
+        path
+        for path, stamp in files.items()
+        if stamp and _edits.name_kind_of_file(path) != _edits.NOT_CODE
+    ]
+    texts, kept = {}, 0
+    for path in sorted(code, key=lambda path: files[path][1], reverse=True):
+        content = _edits.read_file_bytes(path)
+        if content is None or kept + len(content) > _MAX_TEXT_KEPT_BYTES:
+            continue
+        text = _edits.read_text_to_keep(path, content)
+        if text is not None:
+            texts[path] = text
+            kept += len(content)
+    return texts
+
+
 def save_changed_files_before_command(payload: dict) -> None:
-    """PreToolUse ``Bash``: keep which files are changed, and each one's stamp."""
+    """PreToolUse ``Bash``: keep which files are changed, each one's stamp, and the
+    text of those that are code."""
     try:
         checkout = _find_checkout_of_command(payload)
         if checkout is None:
@@ -125,20 +152,23 @@ def save_changed_files_before_command(payload: dict) -> None:
         kept_path = _edits.build_kept_path(session_id, "bash-" + call_id)
         _edits.delete_stale_kept_files(kept_path.parent)
         files = _list_changed_files_with_stamps(checkout)
-        atomic_json(kept_path, {"scope": checkout.scope, "root": checkout.root, "files": files})
+        kept = {"scope": checkout.scope, "root": checkout.root, "files": files}
+        atomic_json(kept_path, {**kept, "texts": _keep_texts_of_changed_code(files)})
     except Exception as exc:
         _edits.log_edit_failure("before_command", exc)
 
 
 def _take_files_saved_before_command(payload: dict):
-    """``(checkout, files)`` that the hook before this command kept, removed; None for nothing."""
+    """``(checkout, files, texts)`` that the hook before this command kept, removed;
+    None for nothing."""
     call_id = str(payload.get("tool_use_id") or "")
     session_id = str(payload.get("session_id") or "")
     kept_path = _edits.build_kept_path(session_id, "bash-" + call_id)
     try:
         kept = json.loads(kept_path.read_text(encoding="utf-8"))
         kept_path.unlink()
-        return TrackedCheckout(str(kept["scope"]), str(kept["root"])), dict(kept["files"])
+        checkout = TrackedCheckout(str(kept["scope"]), str(kept["root"]))
+        return checkout, dict(kept["files"]), dict(kept.get("texts") or {})
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -222,21 +252,15 @@ def _read_numstat(listed: str) -> dict:
     return counts
 
 
-def _count_lines_since_commit(root: str, files: list, deadline: float) -> dict:
-    """``{path: lines}``: what each code file a command changed adds and removes against
-    the last commit (SDK-2161), or {} when git cannot say.
-
-    The command leaves nothing to compare with but the last commit, so the count holds
-    any earlier change to the file that is not committed. A file git lists nothing for
-    is as the last commit has it, or not in it: a new file, whose lines do not count.
-    """
+def _count_lines_of_unchanged_files(root: str, paths: list, deadline: float) -> dict:
+    """``{path: (lines, lines_from)}`` of files that were as the last commit has them
+    before the command: all they differ from it now is the command's change. A file
+    git lists nothing for is not in the last commit: one the command created, whose
+    lines do not count, as a file staged as new is not counted either."""
     import _index_age
     import _server_wait
 
-    code = [f.path for f in files if _edits.name_kind_of_file(f.path) != _edits.NOT_CODE]
-    if not code:
-        return {}
-    named = {name_file_in_checkout(root, path): path for path in code}
+    named = {name_file_in_checkout(root, path): path for path in paths}
     try:
         listed = _index_age.run_git_or_raise(
             root,
@@ -246,18 +270,60 @@ def _count_lines_since_commit(root: str, files: list, deadline: float) -> dict:
             "diff",
             "--numstat",
             "--no-renames",
+            "--diff-filter=a",
             "-z",
             "HEAD",
             "--",
             *named,
         )
-    except OSError:
-        return {}  # no commit yet, or git too late: the lines stay uncounted
+    except OSError:  # no commit yet, or git too late
+        return {path: (0, _edits.LINES_NOT_COUNTED) for path in paths}
     counts = _read_numstat(listed)
-    return {path: counts.get(name, 0) for name, path in named.items()}
+    return {
+        path: (counts[name], _edits.LINES_OF_COMMAND)
+        if name in counts
+        else (0, _edits.LINES_OF_NEW_FILE if os.path.exists(path) else _edits.LINES_OF_COMMAND)
+        for name, path in named.items()
+    }
 
 
-def _track_changed_files(payload: dict, root: str, files: list) -> str:
+def _count_lines_of_changed_file(file: ChangedFile, text, deadline: float) -> tuple:
+    """``(lines, lines_from)`` of a file that was changed before the command already:
+    against its text from then, when it was kept and there is time to compare."""
+    import _server_wait
+
+    if text is None or _server_wait.seconds_left(deadline) <= 0:
+        return 0, _edits.LINES_NOT_COUNTED
+    content = b"" if file.content_hash is None else _edits.read_file_bytes(file.path)
+    after = None if content is None else _edits.read_text_to_keep(file.path, content)
+    if after is None:
+        return 0, _edits.LINES_NOT_COUNTED
+    return _edits.count_lines_between(text, after), _edits.LINES_OF_COMMAND
+
+
+def _count_lines_of_command(
+    root: str, files: list, before: dict, texts: dict, deadline: float
+) -> dict:
+    """``{path: (lines, lines_from)}``: what the command's own change to each code file
+    adds and removes (SDK-2161). Not what the file differs from the last commit: that
+    holds the earlier turns' changes, and the user's, which are not the command's.
+
+    A file that was as the last commit has it is compared with that commit, one that
+    was changed already with its text kept before the command. A file the command put
+    back as the last commit has it counts 0, in the place of what was counted for it.
+    """
+    code = [f for f in files if _edits.name_kind_of_file(f.path) != _edits.NOT_CODE]
+    counts = {f.path: (0, _edits.LINES_SINCE_COMMIT) for f in code if f.restored}
+    unchanged = [f.path for f in code if not f.restored and f.path not in before]
+    if unchanged:
+        counts.update(_count_lines_of_unchanged_files(root, unchanged, deadline))
+    for file in code:
+        if file.path not in counts:
+            counts[file.path] = _count_lines_of_changed_file(file, texts.get(file.path), deadline)
+    return counts
+
+
+def _track_changed_files(payload: dict, root: str, files: list, before: dict, texts: dict) -> str:
     """Record the files a command changed, each with its verdict; the line to show, or "".
 
     The server is asked once for all of them which content its index holds, and for a
@@ -272,7 +338,7 @@ def _track_changed_files(payload: dict, root: str, files: list) -> str:
         _edits.log_edit_failure("index_state", exc)
         state = None
     try:
-        lines = _count_lines_since_commit(root, files, deadline)
+        lines = _count_lines_of_command(root, files, before, texts, deadline)
     except Exception as exc:
         _edits.log_edit_failure("count_lines", exc)
         lines = {}
@@ -281,8 +347,8 @@ def _track_changed_files(payload: dict, root: str, files: list) -> str:
         call = _edits.build_edit_call(payload, file.path)
         classified = _classify_changed_file(file, call, root, state, deadline)
         change = _edits.Change(call, classified, None, file.content_hash)
-        if file.path in lines:
-            change = change._replace(lines=lines[file.path], lines_from=_edits.LINES_SINCE_COMMIT)
+        counted, counted_from = lines.get(file.path, (0, _edits.LINES_NOT_COUNTED))
+        change = change._replace(lines=counted, lines_from=counted_from)
         changes.append(change)
     line = _edits.record_changes(changes, root, started)
     if any(_edits.name_kind_of_file(file.path) == _edits.READ_CODE for file in files):
@@ -296,9 +362,9 @@ def track_command_changes(payload: dict) -> str:
         saved = _take_files_saved_before_command(payload)
         if saved is None or not payload.get("prompt_id") or not _edit_area.is_area_on():
             return ""
-        checkout, before = saved
+        checkout, before, texts = saved
         files = _describe_changed_files(str(payload["session_id"]), checkout, before)
-        return _track_changed_files(payload, checkout.root, files)
+        return _track_changed_files(payload, checkout.root, files, before, texts)
     except Exception as exc:
         _edits.log_edit_failure("after_command", exc)
         return ""

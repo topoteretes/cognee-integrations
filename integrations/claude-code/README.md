@@ -659,10 +659,12 @@ start reviewers: subagents that test the change as a whole before Claude answers
 `Cognee · reviewing 3 changed files before Claude finishes (behaviour, cross-system)`. A large
 change is reviewed too, whatever its verdicts: a code file whose edits in the turn add and
 remove more than 100 lines, counted together, or an edit that changed more symbols than the
-plugin asks about (64) without one of those it asked about being used in another file. The
-lines of a file an edit creates do not count. A file a Bash command changed counts as all it
-differs from the last commit, changes from earlier turns that are not committed included,
-and a file the last commit does not have counts 0.
+plugin asks about (64) without one of those it asked about being used in another file. A
+file an edit or a Bash command creates in the turn does not count, nor do the edits made to
+it after. A Bash command counts only the change it made: the plugin keeps, before every
+command that may write, the text of the code files that already have changes not committed
+(at most 4 MB in all, each file up to 1 MB). Changes from earlier turns and the user's own
+are not counted again. A file the command put back as the last commit has it counts 0.
 
 Each reviewer gets the user's request and the review's inputs, a file the hook writes once when
 it holds the turn (`sessions/<id>/review-inputs/<hash>.json`): the commit the turn started from,
@@ -1302,7 +1304,9 @@ whole change takes it.
 - **What is kept.** For the moment between the two hooks of an edit, the file's text
   from before it, in the session's folder under `~/.cognee-plugin/claude-code/`, removed
   as soon as the change is recorded; not for a path the plugin treats as sensitive, nor
-  for a file above 1 MB. The record itself, `sessions/<id>/edits.json`, holds paths,
+  for a file above 1 MB. Around a Bash command that may write, the same for the code
+  files that already have changes not committed, at most 4 MB in all, to count the lines
+  of the command's own change. The record itself, `sessions/<id>/edits.json`, holds paths,
   hashes, verdicts and the files that use the changed code, for the last 8 turns. Never
   the content of an edit, which is not logged either.
 

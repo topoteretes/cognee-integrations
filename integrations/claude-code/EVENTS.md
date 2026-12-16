@@ -803,8 +803,8 @@ and the `problems` of `review.reviewer_returned`, which hold a reviewer's own wo
 `review.decided`: what the Stop hook decided for a turn that made edits. `decision`:
 `hold` (with `why`: `shared` when an edit changed code another file uses, `large` when
 an edit is `too_many_symbols` or a code file's edits add and remove more than 100 lines
-counted together, without a file an edit created and with a file a Bash command changed
-counted against the last commit, or both; `files`, the `reviewers` asked for, `security`, why the security
+counted together, without a file an edit or a Bash command of the turns created and
+with only the change a command made itself, or both; `files`, the `reviewers` asked for, `security`, why the security
 reviewer is among them, empty when it is not, `base`, where the commit the review
 compares with came from: `start` for the one the prompt hook recorded for this prompt,
 `head` for `HEAD` at Stop, `none` in a repository with no commit, and `runs`, how many

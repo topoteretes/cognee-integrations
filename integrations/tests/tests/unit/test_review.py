@@ -323,14 +323,21 @@ def test_what_makes_a_change_large(review, checkout):
     assert why(("a.py", "unknown", "index_behind", 0)) == []
     assert why(("a.py", "trivial", "", None)) == [], "an edit recorded without its lines"
     assert why(("a.py", "unknown", "index_behind", 300, "new_file")) == [], "a file it created"
-    # A command's count is the file against the last commit: it takes the place of the
-    # edits before it, and the edits after it add to it.
+    # A command counts its own change, added to the edits'; one that put the file back
+    # as the last commit has it takes the place of what was counted before it.
+    command = ("a.py", "unknown", "index_behind", 11, "command")
+    assert why(("a.py", "trivial", "", 90, "edit"), command) == ["large"]
+    assert why(("a.py", "trivial", "", 90, "edit"), ("a.py", "unknown", "", 0, "not_counted")) == []
     restored = ("a.py", "unknown", "restored", 0, "last_commit")
     assert why(("a.py", "trivial", "", 150, "edit"), restored) == []
-    behind = ("a.py", "unknown", "index_behind", 30, "last_commit")
-    assert why(("a.py", "trivial", "", 90, "edit"), behind, ("a.py", "trivial", "", 71)) == [
-        "large"
-    ]
+    assert why(restored, ("a.py", "trivial", "", 101)) == ["large"]
+    # A file these turns created never counts, whatever is done to it after; what was
+    # counted before it was created, such as its removal, still does.
+    created = ("a.py", "unknown", "not_indexed", 60, "new_file")
+    assert why(created, ("a.py", "trivial", "", 120, "edit")) == []
+    assert why(created, ("a.py", "unknown", "", 120, "command")) == []
+    removed = ("a.py", "unknown", "deleted", 150, "command")
+    assert why(removed, created) == ["large"]
 
 
 def test_an_edit_the_index_was_behind_for_is_classified_once_the_index_holds_it(turn):

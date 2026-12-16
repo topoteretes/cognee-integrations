@@ -91,10 +91,13 @@ class Classified(NamedTuple):
     late_line: str = ""
 
 
-#: How a change's ``lines`` were counted (SDK-2161): the change an edit tool made; the
-#: whole of a file an edit tool created, which never makes a change large; or, for a
-#: file a command changed, all it differs from the last commit.
-LINES_OF_EDIT, LINES_OF_NEW_FILE, LINES_SINCE_COMMIT = "edit", "new_file", "last_commit"
+#: How a change's ``lines`` were counted (SDK-2161): the change an edit tool made; a
+#: file an edit tool or a command created, whose lines never make a change large; the
+#: change a command made; a file a command put back as the last commit has it, which
+#: counts 0 and takes the place of what the turn counted before; or a file a command
+#: changed whose text from before it was not kept, so its change is not counted.
+LINES_OF_EDIT, LINES_OF_NEW_FILE = "edit", "new_file"
+LINES_OF_COMMAND, LINES_SINCE_COMMIT, LINES_NOT_COUNTED = "command", "last_commit", "not_counted"
 
 
 class Change(NamedTuple):
@@ -211,7 +214,7 @@ def find_counted_edit_path(payload: dict) -> str:
     return "" if is_adhoc_path(path) else path
 
 
-def _read_text_to_keep(path: str, content: bytes):
+def read_text_to_keep(path: str, content: bytes):
     """The file's text when it may be kept for a diff, else None: not for a path the
     plugin treats as sensitive, nor a large file, nor one that is not text."""
     from _capture_policy import _sensitive_path
@@ -238,7 +241,7 @@ def save_file_before_edit(payload: dict):
         kept = {"path": path, "existed": content is not None, "before_hash": None, "before": None}
         if content is not None:
             kept["before_hash"] = hash_content(content)
-            kept["before"] = _read_text_to_keep(path, content)
+            kept["before"] = read_text_to_keep(path, content)
         kept_path = build_kept_path(session_id, str(payload.get("tool_use_id") or ""))
         delete_stale_kept_files(kept_path.parent)
         atomic_json(kept_path, kept)
@@ -304,6 +307,11 @@ def _count_changed_lines(diff: str) -> int:
     return sum(1 for line in changes if line.startswith(("+", "-")))
 
 
+def count_lines_between(before: str, after: str) -> int:
+    """The lines that turning ``before`` into ``after`` adds and removes."""
+    return _count_changed_lines(build_diff("file", before, after))
+
+
 def count_lines_of_edit(path: str, classified: Classified, kept, after: bytes) -> int:
     """The lines an edit tool's change to a code file added and removed: from the diff
     made for enola, else from the text kept before the edit, as for code enola does not
@@ -316,7 +324,7 @@ def count_lines_of_edit(path: str, classified: Classified, kept, after: bytes) -
     if before is None:
         return 0
     try:
-        return _count_changed_lines(build_diff("file", before, after.decode("utf-8")))
+        return count_lines_between(before, after.decode("utf-8"))
     except UnicodeDecodeError:
         return 0
 

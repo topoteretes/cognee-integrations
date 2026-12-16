@@ -899,7 +899,7 @@ def test_the_lines_of_a_file_an_edit_creates_never_make_the_change_large(session
     assert _why_review(session.edits(temp_home)) == []
 
 
-def test_a_file_a_command_changed_counts_all_it_differs_from_the_last_commit(session, temp_home):
+def test_a_command_counts_only_the_change_it_made(session, temp_home):
     session.server.set_enola_answers({})
     script, setup = session.root / "deploy.sh", session.root / "setup.sh"
     script.write_text(SCRIPT, encoding="utf-8")
@@ -912,20 +912,131 @@ def test_a_file_a_command_changed_counts_all_it_differs_from_the_last_commit(ses
         session.replace(script, "step 0\n", "first\n")
         setup.write_text(STEPS, encoding="utf-8")
 
-    # The command's change holds the edit's: against the last commit, still 121 lines,
-    # not 121 and 2 more. setup.sh is not in the last commit: new, so 0.
+    # deploy.sh was changed already: its text from before the command gives the
+    # command's own change, 2 lines, added to the edit's 121. setup.sh is new.
     session.bash("sed -i s/step 0/first/ deploy.sh && ./make-setup", change)
     found = {Path(e["path"]).name: e for e in session.edits(temp_home) if e["tool"] == "Bash"}
     assert {name: (e["lines"], e["lines_from"]) for name, e in found.items()} == {
-        "deploy.sh": (121, "last_commit"),
-        "setup.sh": (0, "last_commit"),
+        "deploy.sh": (2, "command"),
+        "setup.sh": (0, "new_file"),
     }
     assert _why_review(session.edits(temp_home)) == ["large"]
     # Put back as the last commit has it: nothing left of the large change.
     restore = lambda: git(session.root, "checkout", "--", "deploy.sh")  # noqa: E731
     session.bash("git checkout -- deploy.sh", restore)
-    assert session.edits(temp_home)[-1]["lines"] == 0
+    assert (session.edits(temp_home)[-1]["lines"], session.edits(temp_home)[-1]["lines_from"]) == (
+        0,
+        "last_commit",
+    )
     assert _why_review(session.edits(temp_home)) == []
+
+
+def test_a_command_counts_its_change_to_a_file_as_the_last_commit_has_it(session, temp_home):
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_text(SCRIPT, encoding="utf-8")
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.bash("./make-steps", lambda: session.replace(script, "  echo ok\n", STEPS))
+    [edit] = session.edits(temp_home)
+    assert (edit["lines"], edit["lines_from"]) == (121, "command")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_a_command_in_a_later_turn_does_not_count_the_change_reviewed_before(session, temp_home):
+    # Review of PR #760: the file against the last commit held the earlier turn's 121
+    # lines, so every later turn in which a command touched the file was large again.
+    session.server.set_enola_answers({})
+    script, later = session.root / "deploy.sh", "prompt-0002"
+    script.write_text(SCRIPT, encoding="utf-8")
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+    session.edit(script, "  echo step 5\n", "  echo five\n", prompt=later)
+    sed = lambda: session.replace(script, "step 0\n", "first\n")  # noqa: E731
+    session.bash("sed -i s/step 0/first/ deploy.sh", sed, prompt_id=later)
+    turn = session.edits(temp_home, prompt=later)
+    assert [(e["tool"], e["lines"], e["lines_from"]) for e in turn] == [
+        ("Edit", 2, "edit"),
+        ("Bash", 2, "command"),
+    ]
+    assert _why_review(turn) == []
+
+
+def test_a_command_does_not_count_the_users_own_change(session, temp_home):
+    # 121 lines the user changed and did not commit: a one-line sed is not large.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_text(SCRIPT, encoding="utf-8")
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.replace(script, "  echo ok\n", STEPS)
+    session.bash(
+        "sed -i s/step 0/first/ deploy.sh", lambda: session.replace(script, "step 0\n", "first\n")
+    )
+    [edit] = session.edits(temp_home)
+    assert (edit["lines"], edit["lines_from"]) == (2, "command")
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_a_file_a_command_creates_and_stages_is_new(session, temp_home):
+    session.server.set_enola_answers({})
+    setup = session.root / "setup.sh"
+
+    def create():
+        setup.write_text(STEPS, encoding="utf-8")
+        git(session.root, "add", "setup.sh")
+
+    session.bash("./make-setup && git add setup.sh", create)
+    sed = lambda: session.replace(setup, "step 0\n", "first\n")  # noqa: E731
+    session.bash("sed -i s/step 0/first/ setup.sh", sed)
+    assert [(e["lines"], e["lines_from"]) for e in session.edits(temp_home)] == [
+        (0, "new_file"),
+        (2, "command"),
+    ]
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_the_edits_to_a_file_created_in_the_turn_never_make_the_change_large(session, temp_home):
+    # Review of PR #760: only the Write that created the file was left out, so a file
+    # written in one Write was not large and the same file built by Edits was.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    session.edit(script, "", SCRIPT, tool="Write")
+    for part in range(3):
+        steps = "".join(f"  echo step {part} {n}\n" for n in range(40))
+        session.edit(script, "  echo ok\n", steps + "  echo ok\n")
+    counted = [(e["lines"], e["lines_from"]) for e in session.edits(temp_home)]
+    assert counted == [(3, "new_file"), (40, "edit"), (40, "edit"), (40, "edit")]
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_the_text_kept_before_a_command_is_bounded(claude, isolated_modules, monkeypatch, tmp_path):
+    commands = isolated_modules(claude, "_command_edits")
+    old, new, notes = tmp_path / "old.py", tmp_path / "new.py", tmp_path / "notes.md"
+    for path in (old, new, notes):
+        path.write_text("x = 1\n" * 10, encoding="utf-8")
+    files = {
+        str(old): [60, 1],
+        str(new): [60, 2],
+        str(notes): [60, 3],
+        str(tmp_path / "gone.py"): None,
+    }
+    # Code only, the files changed last first, within the limit for all of them.
+    monkeypatch.setattr(commands, "_MAX_TEXT_KEPT_BYTES", 100)
+    assert commands._keep_texts_of_changed_code(files) == {str(new): "x = 1\n" * 10}
+    # A file changed before the command whose text was not kept is not counted.
+    changed = commands.ChangedFile(str(old), "hash", False)
+    assert commands._count_lines_of_changed_file(changed, None, time.monotonic() + 5) == (
+        0,
+        "not_counted",
+    )
+    assert commands._count_lines_of_changed_file(changed, "x = 2\n", time.monotonic() + 5) == (
+        11,
+        "command",
+    )
 
 
 def test_the_lines_git_counts_are_read_per_file(claude, isolated_modules):

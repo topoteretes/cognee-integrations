@@ -290,8 +290,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   still `too_many_symbols`, or a code file whose edits in the turn add and remove more than
   100 lines counted together, now starts the review of the whole change, as SDK-2026 had it.
   Lines are counted for code enola does not read too, from the text kept before the edit.
-  The lines of a file an edit creates do not count, and a file a Bash command changed
-  counts as all it differs from the last commit. `review.decided` says why (`why`: `shared`,
+  A file an edit or a command creates does not count, nor do the edits made to it after.
+  A Bash command counts only its own change: against the last commit for a file that had
+  no change before it, and against the text kept before the command for one that had
+  (earlier turns' changes and the user's are not counted again). `review.decided` says why (`why`: `shared`,
   `large`), and the review's instructions say "a lot of code" when no edit is known to change
   shared code.
 - **A subagent's handed-back answer is read (SDK-2158).** Since Claude Code 2.1.271, in auto
