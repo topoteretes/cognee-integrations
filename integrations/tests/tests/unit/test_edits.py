@@ -934,6 +934,29 @@ def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
     assert _denied(session.try_edit(session.queue, DEBUG, INFO, prompt="prompt-0002")[0])
 
 
+def test_a_change_to_many_symbols_one_of_which_other_files_use_is_stopped_too(session):
+    # Twelve symbols: past the earlier limit of eight, such a change was never asked
+    # about (SDK-2161). Now it is, and stopped as any change to shared code is.
+    names = ["app/queue.send_batch", *(f"app/queue.f{n}" for n in range(11))]
+    located = json.loads(session.recorded["locate:old:two_symbols"]["text"])
+    symbol = located["diff"]["files"][0]["symbols"][0]
+    located["diff"]["files"][0]["symbols"] = [{**symbol, "name": name} for name in names]
+    unused = {
+        f"impact_analysis:{name}": {
+            "is_error": False,
+            "text": f"# Impact: {name}\n\nNo dependents found.\n",
+        }
+        for name in names[1:]
+    }
+    answers = {"locate:old": {"is_error": False, "text": json.dumps(located)}, **unused}
+    session.serve("two_symbols", **answers)
+
+    before, after = session.try_edit(session.queue, *SHARED)
+
+    assert after is None and before["systemMessage"] == STOPPED
+    assert "used in 3 other files" in _denied(before)
+
+
 def test_the_edit_subagents_change_is_the_handover_and_is_never_stopped(session, claude, temp_home):
     session.serve("two_symbols")
     assert _denied(session.try_edit(session.queue, *SHARED)[0])

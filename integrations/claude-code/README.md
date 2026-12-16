@@ -656,7 +656,10 @@ out exactly those rules once and leaves every other rule and setting alone.
 **Review of the whole change.** When Claude is about to finish a turn that changed code other
 files use (a non-trivial edit), the plugin holds the end of the turn once and tells Claude to
 start reviewers: subagents that test the change as a whole before Claude answers. The user sees
-`Cognee · reviewing 3 changed files before Claude finishes (behaviour, cross-system)`.
+`Cognee · reviewing 3 changed files before Claude finishes (behaviour, cross-system)`. A large
+change is reviewed too, whatever its verdicts: a code file whose edits in the turn add and
+remove more than 100 lines, counted together, or an edit that changed more symbols than the
+plugin asks about (64) without one of those it asked about being used in another file.
 
 Each reviewer gets the user's request and the review's inputs, a file the hook writes once when
 it holds the turn (`sessions/<id>/review-inputs/<hash>.json`): the commit the turn started from,
@@ -710,7 +713,7 @@ result:
 | `Cognee · review incomplete · cross-system passed, behaviour gave no readable list` | a reviewer did not return (`still working`, or `didn't return` when Claude Code no longer lists it at work in the background), was not started (`didn't run`), or ended without a conclusion list the plugin could read. Each reviewer that was asked for is named with its outcome. A problem a late reviewer proves is given to Claude with the next prompt |
 | `Cognee · review incomplete · no conclusions tested` | every reviewer returned a list, but none of them tested anything: each conclusion is unchecked, or the lists are empty |
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
-| `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits |
+| `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits, none of them large |
 | `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify, a file its index leaves out among them (enola leaves out test files) |
 | `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit, and the index was behind for some. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for, nor named here |
 
@@ -1267,6 +1270,12 @@ is what the review at the end of a turn reads.
 | a file that is not code (a README, a configuration file) | trivial | nothing |
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
 | anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
+
+A change to many symbols, a whole-file rewrite for one, is asked about up to 64 of them,
+the module's public classes and functions first, then public members, then private ones.
+One of them used in another file makes it non-trivial, and it is stopped as any other.
+When none of those 64 is, it stays unknown (`too_many_symbols`), and the review of the
+whole change takes it.
 
 - **What counts.** `Edit`, `Write`, `NotebookEdit` and `MultiEdit`, and the files a Bash
   command changed (`sed -i`, a `>` redirect, a formatter), found by comparing what git

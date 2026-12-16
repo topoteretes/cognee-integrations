@@ -279,6 +279,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A large change is checked and reviewed (SDK-2161).** An edit that changed more than
+  eight symbols was not asked about: its verdict was `unknown` (`too_many_symbols`), so it
+  was never stopped, and the turn ended with "no review: couldn't check who uses the edits".
+  A whole-file rewrite or a refactor, the largest changes, were the ones never reviewed. Now
+  up to 64 changed symbols are asked about, the module's public classes and functions first,
+  then public members, then private ones, at most 8 questions at once; on cognee's own
+  repository (4,045 Python files) a 132-symbol file took about 0.5 s. One of them used in
+  another file makes the edit non-trivial, and it is stopped as any other. A change that is
+  still `too_many_symbols`, or a code file whose edits in the turn add and remove more than
+  100 lines counted together, now starts the review of the whole change, as SDK-2026 had it.
+  `review.decided` says why (`why`: `shared`, `large`), and the review's instructions say
+  "a lot of code" when no edit is known to change shared code.
 - **A subagent's handed-back answer is read (SDK-2158).** Since Claude Code 2.1.271, in auto
   mode, a subagent ends by handing its answer back with the `SubagentHandback` tool. The
   `Agent` call's `content` then only says that the answer was delivered as a message, and

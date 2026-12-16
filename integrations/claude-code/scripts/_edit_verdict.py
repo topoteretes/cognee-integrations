@@ -10,6 +10,10 @@ three verdicts:
 - ``nontrivial``: one of them has, with those files;
 - ``unknown``, with a reason: enola could not say. Never trivial by default.
 
+A large change is asked about up to ``MAX_SYMBOLS_ASKED`` symbols, the public ones
+of the module first (SDK-2161): one of them with a user elsewhere is enough for
+``nontrivial``.
+
 enola places a diff's lines in the index it holds, so the caller says which side of
 the diff that index has (``old`` for the file before the edit, ``new`` after it) and
 asks only when it has one of them. Against any other content the same question names
@@ -25,8 +29,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 TRIVIAL, NONTRIVIAL, UNKNOWN = "trivial", "nontrivial", "unknown"
-#: An edit that changes more symbols than this is not asked about: it stays unknown.
-MAX_SYMBOLS = 8
+#: How many of an edit's changed symbols are asked about (``choose_symbols_to_ask``). An
+#: edit that changes more is non-trivial when one of those has a user in another file;
+#: otherwise it stays unknown (``too_many_symbols``): the others were not asked about.
+#: On cognee's repository (4,045 Python files) 64 questions took 434 ms, 8 took 58 ms,
+#: within the hook's 2 s.
+MAX_SYMBOLS_ASKED = 64
+#: How many "who uses this" questions are sent at once.
+_QUESTIONS_AT_ONCE = 8
 #: How many users enola lists for one symbol. One in another file is enough.
 _MAX_USERS = 200
 #: The folder of the check scripts Cognee's subagents write (``_adhoc.ADHOC``). enola
@@ -81,6 +91,9 @@ INDEX_BEHIND = "index_behind"
 #: The reason of an edit to a file enola has no code of: a language it does not read,
 #: or a file its index leaves out (test files, among others). No build will add it.
 NOT_INDEXED = "not_indexed"
+#: The reason of an edit that changed more symbols than are asked about, none of which
+#: has a user elsewhere: the others were not asked about. The review takes it (SDK-2161).
+TOO_MANY_SYMBOLS = "too_many_symbols"
 
 
 def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> str:
@@ -224,7 +237,7 @@ def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict
     Whether enola answered is told from the answers themselves. An error enola
     returns is an answer, which is not a list of users (``enola_unparseable``).
     """
-    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+    with ThreadPoolExecutor(max_workers=min(len(names), _QUESTIONS_AT_ONCE)) as pool:
         answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
     listed = [answer for answer in answers if isinstance(answer, DirectUsers)]
     used, users = [], []
@@ -263,6 +276,35 @@ def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
         # Lines outside every function and class (an import, a constant): enola
         # does not say who uses those.
         return Verdict(UNKNOWN, "outside_symbols")
-    if len(changed.names) > MAX_SYMBOLS:
-        return Verdict(UNKNOWN, "too_many_symbols", symbols=changed.names)
-    return _build_verdict_from_users(questions, rel_path, changed.names)
+    asked = choose_symbols_to_ask(changed.names)
+    verdict = _build_verdict_from_users(questions, rel_path, asked)
+    if verdict.verdict == TRIVIAL and len(asked) < len(changed.names):
+        # None of those asked about has a user elsewhere, and the others were not asked.
+        return Verdict(UNKNOWN, TOO_MANY_SYMBOLS, symbols=changed.names)
+    return verdict
+
+
+def _symbol_parts(name: str) -> list:
+    """A symbol's names inside its module: ``app/queue.UploadQueue.drain`` gives
+    ``["UploadQueue", "drain"]``."""
+    return name.rsplit("/", 1)[-1].split(".")[1:]
+
+
+def _is_private(name: str) -> bool:
+    """Whether the symbol or what holds it is marked private: ``_backoff`` and
+    ``_Cache.get``, not ``__init__``."""
+    return any(
+        part.startswith("_") and not (part.startswith("__") and part.endswith("__"))
+        for part in _symbol_parts(name)
+    )
+
+
+def choose_symbols_to_ask(names: tuple) -> tuple:
+    """The changed symbols to ask "who uses this" about: all of them, or, past
+    ``MAX_SYMBOLS_ASKED``, that many, in the order other files most likely use them:
+    public classes and functions of the module, then public members, then private
+    ones (tests use those). One user elsewhere makes the edit non-trivial."""
+    if len(names) <= MAX_SYMBOLS_ASKED:
+        return names
+    ordered = sorted(names, key=lambda name: (_is_private(name), len(_symbol_parts(name))))
+    return tuple(ordered[:MAX_SYMBOLS_ASKED])

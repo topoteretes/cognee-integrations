@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -145,13 +146,21 @@ def test_what_enola_does_not_place_in_a_symbol_is_unknown(
     assert _asked(mock_server) == [("locate", "")]
 
 
-def _nine_symbols(recorded) -> dict:
+def _located(recorded, names) -> dict:
+    """``locate``'s answer for a diff that changes the symbols ``names`` of app/queue.py."""
     answer = json.loads(recorded["locate:old:one_symbol"]["text"])
     symbol = answer["diff"]["files"][0]["symbols"][0]
-    answer["diff"]["files"][0]["symbols"] = [
-        {**symbol, "name": f"app/queue.f{n}"} for n in range(9)
-    ]
+    answer["diff"]["files"][0]["symbols"] = [{**symbol, "name": name} for name in names]
     return {"is_error": False, "text": json.dumps(answer)}
+
+
+def _no_users(name: str) -> dict:
+    return {"is_error": False, "text": f"# Impact: {name}\n\nNo dependents found.\n"}
+
+
+def _used_in(name: str, file: str) -> dict:
+    text = f"# Impact: {name}\n\n## Depth 1 (1)\n\n- app/cli.main (symbol) — {file}:9\n"
+    return {"is_error": False, "text": text}
 
 
 def test_an_answer_enola_cut_or_that_is_not_its_format_is_never_trivial(
@@ -176,10 +185,95 @@ def test_an_answer_enola_cut_or_that_is_not_its_format_is_never_trivial(
     assert (
         classify(**{"locate:old": {"is_error": False, "text": "{}"}}).reason == "enola_unparseable"
     )
-    # More symbols than are asked about: unknown, and no question about any.
-    many = classify(**{"locate:old": _nine_symbols(recorded)})
-    assert (many.verdict, many.reason, len(many.symbols)) == ("unknown", "too_many_symbols", 9)
-    assert _asked(mock_server)[-1] == ("locate", "")
+
+
+# -- A large change (SDK-2161) ------------------------------------------------------------------
+
+
+def test_a_change_to_many_symbols_is_asked_about_every_one_up_to_the_limit(
+    verdicts, mock_server, recorded
+):
+    # Nine symbols were past the earlier limit of eight, and were not asked about at all.
+    names = [f"app/queue.f{n}" for n in range(9)]
+    answers = {f"impact_analysis:{name}": _no_users(name) for name in names}
+    mock_server.set_enola_answers({"locate:old": _located(recorded, names), **answers})
+
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+
+    assert (verdict.verdict, verdict.reason, len(verdict.symbols)) == ("trivial", "", 9)
+    assert len([tool for tool, _ in _asked(mock_server) if tool == "impact_analysis"]) == 9
+
+
+def test_a_change_past_the_limit_is_asked_about_its_public_symbols_first(
+    verdicts, mock_server, recorded
+):
+    module = verdicts[0]
+    public = [f"app/queue.f{n}" for n in range(module.MAX_SYMBOLS_ASKED - 4)]
+    private = [f"app/queue._p{n}" for n in range(8)]
+    names = [name for pair in zip(private, public) for name in pair] + public[len(private) :]
+    no_users = {f"impact_analysis:{name}": _no_users(name) for name in names}
+    located = {"locate:old": _located(recorded, names)}
+
+    mock_server.set_enola_answers({**located, **no_users})
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+
+    # Not one of those asked about has a user elsewhere, and four were not asked about.
+    assert (verdict.verdict, verdict.reason) == ("unknown", "too_many_symbols")
+    assert verdict.symbols == tuple(names)
+    asked = [target for tool, target in _asked(mock_server) if tool == "impact_analysis"]
+    assert sorted(asked) == sorted(public + private[:4])
+
+    # One public symbol another file uses is enough for non-trivial.
+    used = {f"impact_analysis:{public[7]}": _used_in(public[7], "app/cli.py")}
+    mock_server.set_enola_answers({**located, **no_users, **used})
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+    assert verdict == module.Verdict("nontrivial", "", ("app/cli.py",), (public[7],))
+
+
+def test_the_symbols_other_files_most_likely_use_are_asked_about_first(verdicts, monkeypatch):
+    module = verdicts[0]
+    monkeypatch.setattr(module, "MAX_SYMBOLS_ASKED", 5)
+    names = (
+        "app/queue._backoff",
+        "app/queue.UploadQueue.drain",
+        "app/queue.UploadQueue.__init__",
+        "app/queue._Cache.get",
+        "app/queue.UploadQueue",
+        "app/queue.run",
+        "app/queue._Cache",
+    )
+
+    # Public classes and functions of the module, then public members, then private ones.
+    assert module.choose_symbols_to_ask(names) == (
+        "app/queue.UploadQueue",
+        "app/queue.run",
+        "app/queue.UploadQueue.drain",
+        "app/queue.UploadQueue.__init__",
+        "app/queue._backoff",
+    )
+    assert module.choose_symbols_to_ask(names[:5]) == names[:5], "up to the limit, all"
+
+
+def test_no_more_than_eight_questions_about_users_are_sent_at_once(verdicts, monkeypatch):
+    module = verdicts[0]
+    lock, running, most = threading.Lock(), [0], [0]
+
+    def ask(questions, name):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        return module.DirectUsers((), True)
+
+    monkeypatch.setattr(module, "_ask_who_uses", ask)
+    names = tuple(f"app/queue.f{n}" for n in range(module.MAX_SYMBOLS_ASKED))
+
+    verdict = module._build_verdict_from_users(None, QUEUE, names)
+
+    assert verdict.verdict == "trivial"
+    assert 1 < most[0] <= 8
 
 
 def test_a_server_that_cannot_answer_or_is_late_is_unknown_with_the_reason(

@@ -87,13 +87,21 @@ class Turn:
         self.session = state_dir(suite, home) / "sessions" / SESSION
 
     def edits(self, *edits, prompt=PROMPT):
-        """Record the turn's edits as the edits area does: ``(file, verdict[, reason])``."""
+        """Record the turn's edits as the edits area does: ``(file, verdict[, reason[,
+        lines]])``, ``lines`` being how many lines the edit added and removed."""
         rows = []
-        for name, verdict, *reason in edits:
+        for name, verdict, *more in edits:
             path = str(self.root / "src" / name)
-            rows.append(
-                {"path": path, "tool": "Edit", "verdict": verdict, "reason": "".join(reason)}
-            )
+            row = {
+                "path": path,
+                "tool": "Edit",
+                "verdict": verdict,
+                "reason": "",
+                **({"reason": more[0]} if more else {}),
+            }
+            if len(more) > 1:
+                row["lines"] = more[1]
+            rows.append(row)
         self.records.add_edits(SESSION, prompt, rows, [False] * len(rows))
 
     def replace(self, **config):
@@ -235,6 +243,8 @@ def test_a_nontrivial_edit_holds_the_turn_once_and_asks_for_both_reviewers(turn)
     assert turn.asked(STATUS) == []
     assert turn.holds() == {f"{PROMPT}:review": {"outcome": None, "note": ""}}
     assert turn.events("decided")[-1]["decision"] == "hold"
+    assert turn.events("decided")[-1]["why"] == ["shared"] and state["why"] == ["shared"]
+    assert "This turn changed code that other files use, so reviewers test" in reason
 
 
 def test_a_turn_with_only_trivial_edits_is_not_held(turn):
@@ -255,6 +265,56 @@ def test_edits_that_could_not_be_checked_end_the_turn_with_a_line(turn):
     assert turn.stop() == {"systemMessage": COULD_NOT}
     assert turn.asked() == [], "only an index that was behind is waited for"
     assert turn.events("decided")[-1]["decision"] == "review_unknown"
+
+
+# -- A large change (SDK-2161) ------------------------------------------------------------------
+
+
+def test_an_edit_too_large_to_ask_about_holds_the_turn_for_a_review(turn):
+    # More symbols changed than were asked about, and none of those asked has a user
+    # elsewhere: before SDK-2161 this ended the turn with "couldn't check".
+    turn.edits(("sender.py", "unknown", "too_many_symbols"), ("queue.py", "trivial"))
+
+    output = turn.stop()
+
+    assert output["decision"] == "block"
+    assert output["systemMessage"] == (
+        "Cognee · reviewing 2 changed files before Claude finishes (behaviour, cross-system)"
+    )
+    assert "This turn changed a lot of code, so reviewers test the whole change" in output["reason"]
+    assert turn.review()["turns"][PROMPT]["why"] == ["large"]
+    decided = turn.events("decided")[-1]
+    assert (decided["decision"], decided["why"]) == ("hold", ["large"])
+    assert turn.asked(STATUS) == [], "a change that is reviewed anyway waits for no index"
+
+
+def test_a_code_file_changed_by_more_than_100_lines_in_a_turn_is_reviewed(turn):
+    # Two trivial edits to one file, 60 and 41 lines added and removed.
+    turn.edits(("sender.py", "trivial", "", 60), ("sender.py", "trivial", "", 41))
+
+    output = turn.stop()
+
+    assert output["decision"] == "block"
+    assert turn.events("decided")[-1]["why"] == ["large"]
+
+
+def test_what_makes_a_change_large(review, checkout):
+    def why(*edits):
+        rows = [
+            {"path": str(checkout / name), "verdict": verdict, "reason": reason, "lines": lines}
+            for name, verdict, reason, lines in edits
+        ]
+        return review.why_review(rows)
+
+    assert why(("a.py", "trivial", "", 100)) == []
+    assert why(("a.py", "trivial", "", 70), ("b.py", "trivial", "", 70)) == [], "per file"
+    assert why(("a.py", "trivial", "", 101)) == ["large"]
+    assert why(("a.sql", "unknown", "not_indexed", 101)) == ["large"], "code enola does not read"
+    assert why(("README.md", "trivial", "not_code", 500)) == [], "not code"
+    assert why(("a.py", "unknown", "too_many_symbols", 3)) == ["large"]
+    assert why(("a.py", "nontrivial", "", 101)) == ["shared", "large"]
+    assert why(("a.py", "unknown", "index_behind", 0)) == []
+    assert why(("a.py", "trivial", "", None)) == [], "an edit recorded without its lines"
 
 
 def test_an_edit_the_index_was_behind_for_is_classified_once_the_index_holds_it(turn):
