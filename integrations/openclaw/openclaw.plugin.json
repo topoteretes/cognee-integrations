@@ -19,15 +19,10 @@
     "memory_forget": {
       "optional": true
     },
-    "memory_switch_dataset": {
-      "optional": true
-    },
     "memory_code_search": {
-      "optional": true,
       "replaySafe": true
     },
     "memory_recap": {
-      "optional": true,
       "replaySafe": true
     }
   },
