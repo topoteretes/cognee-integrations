@@ -884,7 +884,7 @@ def test_an_edit_to_code_enola_does_not_read_counts_its_lines(session, temp_home
     # and a change of more than 100 is reviewed although nobody can say who uses it.
     session.server.set_enola_answers({})
     script = session.root / "deploy.sh"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_bytes(SCRIPT.encode("utf-8"))
     session.edit(script, "  echo ok\n", STEPS)
     [edit] = session.edits(temp_home)
     assert (edit["reason"], edit["lines"], edit["lines_from"]) == ("not_indexed", 121, "edit")
@@ -902,7 +902,7 @@ def test_the_lines_of_a_file_an_edit_creates_never_make_the_change_large(session
 def test_a_command_counts_only_the_change_it_made(session, temp_home):
     session.server.set_enola_answers({})
     script, setup = session.root / "deploy.sh", session.root / "setup.sh"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_bytes(SCRIPT.encode("utf-8"))
     git(session.root, "add", "deploy.sh")
     git(session.root, "commit", "-qm", "deploy")
     session.edit(script, "  echo ok\n", STEPS)
@@ -910,7 +910,7 @@ def test_a_command_counts_only_the_change_it_made(session, temp_home):
 
     def change():
         session.replace(script, "step 0\n", "first\n")
-        setup.write_text(STEPS, encoding="utf-8")
+        setup.write_bytes(STEPS.encode("utf-8"))
 
     # deploy.sh was changed already: its text from before the command gives the
     # command's own change, 2 lines, added to the edit's 121. setup.sh is new.
@@ -934,7 +934,7 @@ def test_a_command_counts_only_the_change_it_made(session, temp_home):
 def test_a_command_counts_its_change_to_a_file_as_the_last_commit_has_it(session, temp_home):
     session.server.set_enola_answers({})
     script = session.root / "deploy.sh"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_bytes(SCRIPT.encode("utf-8"))
     git(session.root, "add", "deploy.sh")
     git(session.root, "commit", "-qm", "deploy")
     session.bash("./make-steps", lambda: session.replace(script, "  echo ok\n", STEPS))
@@ -948,7 +948,7 @@ def test_a_command_in_a_later_turn_does_not_count_the_change_reviewed_before(ses
     # lines, so every later turn in which a command touched the file was large again.
     session.server.set_enola_answers({})
     script, later = session.root / "deploy.sh", "prompt-0002"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_bytes(SCRIPT.encode("utf-8"))
     git(session.root, "add", "deploy.sh")
     git(session.root, "commit", "-qm", "deploy")
     session.edit(script, "  echo ok\n", STEPS)
@@ -969,7 +969,7 @@ def test_a_command_does_not_count_the_users_own_change(session, temp_home):
     # 121 lines the user changed and did not commit: a one-line sed is not large.
     session.server.set_enola_answers({})
     script = session.root / "deploy.sh"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_bytes(SCRIPT.encode("utf-8"))
     git(session.root, "add", "deploy.sh")
     git(session.root, "commit", "-qm", "deploy")
     session.replace(script, "  echo ok\n", STEPS)
@@ -986,7 +986,7 @@ def test_a_file_a_command_creates_and_stages_is_new(session, temp_home):
     setup = session.root / "setup.sh"
 
     def create():
-        setup.write_text(STEPS, encoding="utf-8")
+        setup.write_bytes(STEPS.encode("utf-8"))
         git(session.root, "add", "setup.sh")
 
     session.bash("./make-setup && git add setup.sh", create)
@@ -1019,7 +1019,7 @@ def test_a_command_that_changes_a_file_and_commits_it_counts_its_change(session,
     # it counted 0 in the place of the turn's 121 lines, and nothing was reviewed.
     session.server.set_enola_answers({})
     script = session.root / "deploy.sh"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_bytes(SCRIPT.encode("utf-8"))
     git(session.root, "add", "deploy.sh")
     git(session.root, "commit", "-qm", "deploy")
     session.edit(script, "  echo ok\n", STEPS)
@@ -1039,7 +1039,7 @@ def test_a_code_file_a_command_removes_counts_its_lines(session, temp_home):
     # file of more than 100 lines starts the review of the whole change.
     session.server.set_enola_answers({})
     script = session.root / "deploy.sh"
-    script.write_text(SCRIPT.replace("  echo ok\n", STEPS), encoding="utf-8")
+    script.write_bytes(SCRIPT.replace("  echo ok\n", STEPS).encode("utf-8"))
     git(session.root, "add", "deploy.sh")
     git(session.root, "commit", "-qm", "deploy")
     session.bash("rm deploy.sh", script.unlink)
@@ -1056,7 +1056,7 @@ def test_a_slow_server_leaves_a_command_the_time_to_count_its_lines(
     # could pass without the review. Each count is logged, a missing one too.
     session.server.set_enola_answers({})
     script = session.root / "deploy.sh"
-    script.write_text(SCRIPT, encoding="utf-8")
+    script.write_bytes(SCRIPT.encode("utf-8"))
     git(session.root, "add", "deploy.sh")
     git(session.root, "commit", "-qm", "deploy")
     session.edit(script, "  echo ok\n", STEPS)
@@ -1116,7 +1116,7 @@ def test_what_the_hooks_keep_before_a_call_that_never_ends_does_not_stay(
     command.parent.mkdir(parents=True, exist_ok=True)
     twenty_minutes_ago = time.time() - 20 * 60
     for path in (command, edit):
-        path.write_text("{}", encoding="utf-8")
+        path.write_bytes("{}".encode("utf-8"))
         os.utime(path, (twenty_minutes_ago, twenty_minutes_ago))
     edits.delete_stale_kept_files(command.parent)
     assert (command.exists(), edit.exists()) == (False, True)
@@ -1132,7 +1132,7 @@ def test_the_text_kept_before_a_command_is_bounded(claude, isolated_modules, mon
     commands = isolated_modules(claude, "_command_edits")
     old, new, notes = tmp_path / "old.py", tmp_path / "new.py", tmp_path / "notes.md"
     for path in (old, new, notes):
-        path.write_text("x = 1\n" * 10, encoding="utf-8")
+        path.write_bytes(("x = 1\n" * 10).encode("utf-8"))
     files = {
         str(old): [60, 1],
         str(new): [60, 2],
