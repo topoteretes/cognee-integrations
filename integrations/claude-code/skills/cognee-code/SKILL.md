@@ -169,13 +169,14 @@ at the end of that message, or right before the question the message ends with:
 
 ````
 ```cognee
-<what the code graph showed>, <what it changed in your answer>
+Cognee's code graph <what it showed>, so <what it changed in your answer>
 ```
 ````
 
-It can close a message between two tool calls; at most four in a turn. The plugin
-draws it in its place as Cognee's note. Not for a query whose result you did not
-use, and not for what you read in the files.
+One short sentence, at most 20 words: the plugin shows no line of its own for a
+`--code` query, so the note says both. It can close a message between two tool calls;
+at most four in a turn. The plugin draws it in its place as Cognee's note. Not for a
+query whose result you did not use, and not for what you read in the files.
 
 ## Per-file ingestion (no repo index)
 

@@ -1,5 +1,6 @@
-"""The credit line: Claude ends a message that used what Cognee gave it with
-``> Cognee · …``, at most four a turn, and the Stop hook counts them (``_credit``).
+"""The credit line: Claude closes a message that used what Cognee gave it with a
+```` ```cognee ```` block (``> Cognee · …`` before), at most four a turn, and the Stop
+hook counts them (``_credit``).
 
 Claude Code only. The shared environment turns the line off (``COGNEE_CREDIT_LINE=off``
 in ``DETERMINISTIC_ENV``); these tests turn it on after loading a module, since the
@@ -43,8 +44,14 @@ def _state(suite, home) -> dict:
 def test_the_instruction_asks_for_a_line_per_message_at_most_four_a_turn(credit):
     text = credit.instruction(SESSION, PROMPT)
     assert text == credit.INSTRUCTION
-    block = "```cognee\n<what Cognee told you>, <what it changed in your answer>\n```"
+    block = (
+        "```cognee\nCognee's <lesson, memory, code graph, check or review> <what it showed>, "
+        "so <what it changed in your answer>\n```"
+    )
     assert block in text
+    # The note names Cognee; the plugin's own lines already say what Cognee did.
+    assert "One short sentence of at most 20 words that names Cognee" in text
+    assert "name it in a few words and do not retell it" in text
     assert "in this conversation" in text, "what an earlier turn gave counts too"
     assert "not only your final answer" in text and "at most four times in a turn" in text
     assert credit.MAX_LINES == 4
@@ -105,6 +112,32 @@ def test_off_gives_no_instruction_and_counts_nothing(suite, credit, monkeypatch,
     assert credit.pending(SESSION, PROMPT) == ""
     credit.at_stop(SESSION, PROMPT, ["> Cognee · something"])
     assert _events(suite, temp_home, "written") == []
+
+
+@pytest.mark.parametrize(
+    ("credit_line", "cite_memory", "on"),
+    [
+        (None, None, True),
+        (None, "off", False),
+        (None, "on", True),
+        ("on", "off", True),
+        ("off", "on", False),
+        ("off", None, False),
+    ],
+)
+def test_unset_it_follows_the_switch_of_the_other_cognee_marks(
+    credit, monkeypatch, credit_line, cite_memory, on
+):
+    for name, value in (
+        ("COGNEE_CREDIT_LINE", credit_line),
+        ("COGNEE_PLUGIN_CITE_MEMORY", cite_memory),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert credit.is_on() is on
+    assert (credit.instruction(SESSION, PROMPT) == credit.INSTRUCTION) is on
 
 
 # -- The line and its count -----------------------------------------------------------
@@ -191,6 +224,21 @@ def test_a_credit_after_the_instruction_is_backed_and_counted_once(suite, credit
     assert written["notes"] == ["send_batch is used by 2 files, so both were tested"]
     state = _state(suite, temp_home)
     assert state["credited"] == 1 and state["counted"] == [PROMPT]
+
+
+def test_the_logged_notes_are_masked_like_any_stored_text(suite, credit, temp_home):
+    credit.instruction(SESSION, PROMPT)
+    messages = [
+        "Done.\n\n```cognee\nUsed api_key=sk-live-0123456789abcdefghij from the memory\n```",
+        "Then.\n\n```cognee\nKept <private>the client's name</private> out of the test\n```",
+    ]
+    credit.at_stop(SESSION, PROMPT, messages)
+
+    [written] = _events(suite, temp_home, "written")
+    assert written["lines"] == 2
+    logged = json.dumps(written["notes"])
+    assert "sk-live-0123456789abcdefghij" not in logged and "client's name" not in logged
+    assert "[private]" in written["notes"][1]
 
 
 def test_every_message_of_the_turn_counts_and_more_than_four_is_over_the_cap(

@@ -630,10 +630,14 @@ be read or written (the line was shown anyway), or the Stop hook failed.
 
 ## Credit line
 
-Written by `_credit.py`. Claude is asked to end a message that used something Cognee gave it
-in the conversation with one line, `> Cognee · …`, which `hooks/register.ts` draws under the
-message, at most four a turn. The request comes at every session start and with the first text
-of a turn that gives Claude something from Cognee. Off with `COGNEE_CREDIT_LINE=off`.
+Written by `_credit.py`. Claude is asked to close a message that used something Cognee gave it
+in the conversation with a ```` ```cognee ```` block holding one short sentence that names
+Cognee's source and what it changed in the answer, at the end of the message or right before the question it ends with.
+`hooks/register.ts` draws each block in its place, at most four a turn; a terminal draws it as
+soon as it is written, in the middle of a turn too. The older line, `> Cognee · …`, is still
+read and drawn. The request comes at every session start and with the first text of a turn
+that gives Claude something from Cognee, only on text Claude Code does not show. Off with
+`COGNEE_CREDIT_LINE=off`; unset, it follows `COGNEE_PLUGIN_CITE_MEMORY`.
 
 - `credit.asked`: the instruction was given; `prompt_id` (empty at SessionStart, where it is
   given every time) and `first` (it also asked how a lesson or memory connects to the earlier
@@ -643,7 +647,8 @@ of a turn that gives Claude something from Cognee. Off with `COGNEE_CREDIT_LINE=
   instruction came with this turn), `given` (the `info` line types of the turn, see
   [Turn lines](#turn-lines)), `backed` (`asked` or `given`: the turn gave Claude something
   from Cognee; when false, the lines credit an earlier turn or nothing the plugin gave), and
-  `notes`, the lines' texts (the first six).
+  `notes`, the lines' texts (the first six, at most 300 characters each), masked by
+  `_capture_policy.sanitize` like any stored text.
 - `credit.failed`: the credit state could not be read or written; `step` and `error`.
 
 ## Reads

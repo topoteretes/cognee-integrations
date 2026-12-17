@@ -1,10 +1,13 @@
-"""The credit line: Claude says in one line what Cognee gave it.
+"""The credit line: Claude says in one short line how Cognee's help changed its answer.
 
 Claude is asked (``INSTRUCTION``) to close a message that used something Cognee gave it
 in the conversation (lessons, memory, an answer from the code index, the files that use
 code it is about to change, a check or a review of a change) with a block whose
-language is ``cognee``, holding ``<what Cognee told you>, <what it changed in your
-answer>``. A message is any block of a reply, the text between two tool calls too, so a
+language is ``cognee``, holding one short sentence that names Cognee and the source that
+helped, then what it changed in its answer. What Cognee did, the plugin already tells the
+user in its own lines (a lesson applied, an edit stopped, a check, a review:
+``_turn_lines``), so the note names it in a few words and does not retell it. A message
+is any block of a reply, the text between two tool calls too, so a
 turn can hold several such lines: at most ``MAX_LINES``. ``hooks/register.ts`` draws
 each in its place as the plugin's note (the logotype in a terminal, the wave mark on the
 desktop), up to ``MAX_LINES`` a turn; the stored message keeps it. A terminal is asked
@@ -29,8 +32,10 @@ something from Cognee (the instruction came with it, or a line of the ``info`` g
 was admitted for it, ``_turn_lines``). A line in a turn that gave nothing may credit
 what an earlier turn gave, which the instruction allows, or nothing at all.
 
-``COGNEE_CREDIT_LINE=off`` turns the instruction and the count off. The state is
-``sessions/<id>/credit_line.json``. Every import of a plugin module is inside the
+``COGNEE_CREDIT_LINE`` turns the instruction and the count on or off; unset, they follow
+``COGNEE_PLUGIN_CITE_MEMORY``, the switch that turned credits off before. The notes kept
+in ``credit.written`` are masked like any stored text (``_capture_policy.sanitize``). The
+state is ``sessions/<id>/credit_line.json``. Every import of a plugin module is inside the
 function that needs it: the read gate loads this module before Bash commands.
 """
 
@@ -59,8 +64,13 @@ INSTRUCTION = (
     "block at the end of that message, or right before the question the message ends "
     "with:\n"
     "```cognee\n"
-    "<what Cognee told you>, <what it changed in your answer>\n"
+    "Cognee's <lesson, memory, code graph, check or review> <what it showed>, so <what it "
+    "changed in your answer>\n"
     "```\n"
+    "One short sentence of at most 20 words that names Cognee and the source that helped, "
+    "then what it changed in your answer: for example, Cognee's code graph found three "
+    "callers of process_payment, so I kept its signature. The plugin already shows the "
+    "user what Cognee did, so name it in a few words and do not retell it. "
     "It can close a message between two tool calls, not only your final answer: once per "
     "message, at most four times in a turn. Write it on its own, not in a list or a quote, "
     "in plain words and without lesson tags. "
@@ -93,8 +103,27 @@ def _log(event: str, **detail) -> None:
     append_event(_HOOK_LOG, "_credit", event, **detail)
 
 
+#: The switch that turned credits off before the credit line came back (``_recall_text``).
+_CITE_MEMORY_ENV = "COGNEE_PLUGIN_CITE_MEMORY"
+
+
 def is_on() -> bool:
-    return os.environ.get(ENV, "").strip().lower() not in _OFF
+    """``COGNEE_CREDIT_LINE`` when set; otherwise on unless ``COGNEE_PLUGIN_CITE_MEMORY``
+    is off, so that whoever turned credits off that way keeps them off."""
+    raw = os.environ.get(ENV, "").strip().lower()
+    if raw:
+        return raw not in _OFF
+    return os.environ.get(_CITE_MEMORY_ENV, "").strip().lower() not in _OFF
+
+
+def _masked(note: str) -> str:
+    """``note`` with secrets and ``<private>`` spans masked; "" when that cannot be done."""
+    try:
+        from _capture_policy import sanitize
+
+        return str(sanitize(note))
+    except Exception:
+        return ""
 
 
 def _path(session_id: str) -> Path:
@@ -268,5 +297,5 @@ def at_stop(session_id: str, prompt_id: str, messages: list) -> None:
         backed=bool(asked or given),
         asked=asked,
         given=given,
-        notes=[note[:300] for note in notes[:_NOTES_LOGGED]],
+        notes=[_masked(note)[:300] for note in notes[:_NOTES_LOGGED]],
     )

@@ -15,9 +15,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 - **The credit line comes back, at most four a turn.** Claude is asked to close a message
   that used something Cognee gave it in the conversation with a block whose language is
-  `cognee`, holding `<what Cognee told you>, <what it changed in your answer>`, at the end
-  of the message or right before the question it ends with; a message between two tool
-  calls counts. The in-process module draws at most four a turn in their place, with the
+  `cognee`, holding one short sentence (at most 20 words) that names Cognee and the source
+  that helped, then what it changed in the answer ("Cognee's code graph found three callers
+  of process_payment, so I kept its signature"), at the end of the message or right before
+  the question it ends with; a message between two tool calls counts. It names what Cognee
+  did in a few words and does not retell it, since the plugin's own lines (`applied`, the
+  check and review lines) already report it. The in-process module draws at most four a turn in their place, with the
   Cognee logotype; a terminal draws each as soon as Claude has written it, in the middle of
   a turn too. The older line, `> Cognee · …`, is still drawn. The
   request comes at every session start, in both modes, and with the first text of a turn
@@ -29,8 +32,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   answer of the session has credited Cognee, it also asks how a lesson or memory connects to
   the earlier work. The `cognee-code` and `cognee-architecture` skills ask for the line after
   a `--code` query. The Stop hook counts the turn's lines and logs `credit.written`, with
-  `over_cap` and `backed` (whether the turn gave Claude something from Cognee).
-  `COGNEE_CREDIT_LINE=off` turns it off.
+  `over_cap`, `backed` (whether the turn gave Claude something from Cognee) and the notes,
+  masked like any stored text. `COGNEE_CREDIT_LINE=off` turns it off and `on` keeps it on;
+  unset, it follows `COGNEE_PLUGIN_CITE_MEMORY`, so `COGNEE_PLUGIN_CITE_MEMORY=off` turns
+  it off too.
 - **The reads rules apply to chains of reads (SDK-2134).** A Bash command whose parts,
   joined by `&&`, `||` or `;`, are all reads or searches gets the rules part by part:
   a repeated read, a search of the checkout for a name the code index knows, the first

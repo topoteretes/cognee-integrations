@@ -824,7 +824,8 @@ See [Claude Code's auto-memory settings](https://code.claude.com/docs/en/memory#
 | Env var | Default | Effect |
 |---|---|---|
 | `COGNEE_PREFER_MEMORY` | `true` | Inject SessionStart steer asserting Cognee as the preferred memory |
-| `COGNEE_PLUGIN_CITE_MEMORY` | `on` | Mark recalled memory with the dataset it came from; say on resume whether the chat was sent to long-term memory |
+| `COGNEE_PLUGIN_CITE_MEMORY` | `on` | Mark recalled memory with the dataset it came from; say on resume whether the chat was sent to long-term memory; the credit line's default |
+| `COGNEE_CREDIT_LINE` | unset | Ask Claude for the [credit line](#the-credit-line) (`on`/`off`); unset, it follows `COGNEE_PLUGIN_CITE_MEMORY` |
 
 ### Where recalled memory came from
 
@@ -844,11 +845,14 @@ when a message uses what Cognee gave. What stays here:
 
 Claude is asked to close a message that used something Cognee gave it in the conversation
 with a block whose language is `cognee`, at the end of the message or right before the
-question the message ends with:
+question the message ends with. It holds one short sentence, at most 20 words, that names
+Cognee and the source that helped (a lesson, memory, the code graph, a check, a review), then
+what it changed in the answer. The plugin's own lines already say what Cognee did, so the note
+names it in a few words and does not retell it:
 
 ````
 ```cognee
-process_payment is used by 3 files in api/, so I kept its signature and changed the body
+Cognee's code graph found three callers of process_payment, so I kept its signature.
 ```
 ````
 
@@ -872,8 +876,10 @@ The line asked for before the block, `> Cognee · …` at the end of a message, 
 
 Only the main conversation is asked. Claude decides whether a message relied on what Cognee
 gave it, so not every such turn has a line. The Stop hook counts the turn's lines and logs
-whether the turn gave Claude something from Cognee (`credit.written`, see `EVENTS.md`).
-`COGNEE_CREDIT_LINE=off` turns it off.
+whether the turn gave Claude something from Cognee (`credit.written`, see `EVENTS.md`); the
+notes it logs are masked like any stored text (credentials, `<private>` spans).
+`COGNEE_CREDIT_LINE=off` turns it off and `on` keeps it on; unset, it follows
+`COGNEE_PLUGIN_CITE_MEMORY`.
 
 **When you reopen a chat.** The session-end sync runs after the chat is closed, so its
 outcome is shown when you resume the same chat:
@@ -888,7 +894,8 @@ chat, `/clear` or a compaction shows nothing. It says "sent", not "saved": the s
 runs in the background, and a sync the server skipped because another improve held the
 dataset lock can't be told apart until the server fix for that lands (COG-6828).
 
-Both are off with `COGNEE_PLUGIN_CITE_MEMORY=off`.
+`COGNEE_PLUGIN_CITE_MEMORY=off` turns off the dataset marks, this notice and, unless
+`COGNEE_CREDIT_LINE` is set, the credit line.
 
 ## Session sync and watchers
 
