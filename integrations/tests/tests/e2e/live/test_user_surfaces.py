@@ -181,20 +181,29 @@ def test_precompact_produces_an_anchor_carrying_the_session(
 
 
 def test_search_cli_finds_the_session_from_the_command_line(
-    synced_turn, captured_session, nonce, live_dataset
+    synced_turn, captured_session, nonce, graph
 ):
     """cognee-search.sh is the documented way to ask memory directly.
 
     It searches the graph, so the fact is synced there first. The query leaves
     out the asserted term: an only_context recall can echo the question back.
 
-    The search names this test's dataset. With recall on "auto" the CLI
+    The search targets this test's dataset. With recall on "auto" the CLI
     otherwise sends no dataset and the server searches every dataset the key
     can read: on a shared server (every suite of the run, and on the cloud
     tenant every earlier night's ``live_*`` datasets) other tests' look-alike
     ``ZEPHYR-*`` facts can fill the top 5, while the readiness gate, which pins
     the dataset, has already passed. Which suite lost that ranking changed
     from night to night.
+
+    The dataset is given by UUID, not by name. On a local server the plugin's
+    key reads this dataset without owning it, and a name resolves only among
+    owned datasets (HTTP 404). The wrapper sends the launch's UUIDs for the
+    active dataset's name, but only when it can tell which launch it belongs
+    to; this test holds several launches in one directory and exports no host
+    session id, so it cannot. ``--dataset`` takes the UUID on every host, and
+    ``--user-picked`` marks it as chosen, which a restricted recall requires
+    for a dataset the wrapper does not recognise as the active one.
     """
     synced_turn(
         "search-writer",
@@ -204,7 +213,13 @@ def test_search_cli_finds_the_session_from_the_command_line(
         "edge-7",
     )
     run = captured_session.run_shell(
-        "cognee-search.sh", f"Where does {nonce} run?", "5", "--graph", "--dataset", live_dataset
+        "cognee-search.sh",
+        f"Where does {nonce} run?",
+        "5",
+        "--graph",
+        "--dataset",
+        graph.dataset_id(),
+        "--user-picked",
     )
     assert run.ok, f"cognee-search.sh failed (rc={run.returncode}): {run.stderr[:600]}"
 
