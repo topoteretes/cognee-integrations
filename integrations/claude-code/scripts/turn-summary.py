@@ -12,8 +12,9 @@ turn that just ended (``_turn_reader``): the lessons the turn used are counted a
 shown as applied (``_coding_lessons.end_of_turn``), and a turn that holds a learning
 signal starts a detached learning run (``_coding_learning.end_of_turn``). Then the
 turn's record: the lines that waited for the end of the turn and fit its budget, and
-one summary line when a line was not shown. Silent otherwise; a failure only reaches
-hook.log.
+one summary line when a line was not shown. Last, the turn's credit lines (``> Cognee
+· …`` ending a block of a reply, ``_credit``) are counted. Silent otherwise; a failure
+only reaches hook.log.
 
 The hook stays under the interpreter that read its payload. ``_plugin_common``, which
 the lessons and the learning step import, would otherwise re-exec it into the plugin
@@ -145,6 +146,28 @@ def _log_handover_numbers(session_id: str, prompt_id: str) -> None:
         _log("failed", error=str(exc)[:200])
 
 
+def _count_credit_line(payload: dict, session_id: str, prompt_id: str) -> None:
+    """The turn's credit lines (``_credit``), after the turn's lines were released, so
+    that a subagent's waiting line counts for the turn that ends.
+
+    Each block of the main conversation's replies can hold them. ``_credit.turn_messages``
+    reads only what came after the previous count's read, as ``_coding_lines`` does with
+    its mark: a turn that a subagent's report started has no prompt of its own. The
+    transcript may not hold the last message yet: the payload's
+    ``last_assistant_message`` is added.
+    """
+    try:
+        import _credit
+
+        if not (_credit.is_on() and session_id and prompt_id):
+            return
+        path = str(payload.get("transcript_path") or "")
+        answer = str(payload.get("last_assistant_message") or "")
+        _credit.at_stop(session_id, prompt_id, _credit.turn_messages(session_id, path, answer))
+    except Exception as exc:
+        _log("failed", step="credit", error=str(exc)[:200])
+
+
 def main() -> None:
     lines: list = []
     try:
@@ -192,6 +215,7 @@ def main() -> None:
         lines.extend(_turn_lines.close_turn_and_collect_lines(session_id, prompt_id))
     except Exception as exc:
         _log("failed", error=str(exc)[:200])
+    _count_credit_line(payload, session_id, prompt_id)
     if lines:
         print(json.dumps({"systemMessage": "\n".join(lines)}))
 

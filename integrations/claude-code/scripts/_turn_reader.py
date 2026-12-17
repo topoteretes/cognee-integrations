@@ -6,9 +6,10 @@ transcript the way the capture does (``_coding_memory.parse_claude``).
 it holds the user's last request, and then only the subagent transcripts written
 since that request.
 
-It returns ``{"request_time", "texts", "calls", "last_record", "subagents_until"}``:
-every text Claude and its subagents wrote in the turn, and every finished tool
-call as ``{"id", "name", "input", "output", "is_error", "exit_code", "time"}``,
+It returns ``{"request_time", "texts", "main_texts", "calls", "last_record",
+"subagents_until"}``: every text Claude and its subagents wrote in the turn
+(``main_texts``: the main conversation's alone, each block of a reply apart), and
+every finished tool call as ``{"id", "name", "input", "output", "is_error", "exit_code", "time"}``,
 oldest first. ``exit_code`` is 0 for a call that did not fail and None when a
 failure names none (a call that never ran: denied or blocked). ``last_record`` is
 the uuid of the last main-transcript record read; the next call passes it as
@@ -200,16 +201,20 @@ def _first_time(records: list) -> str:
     return min((stamp for stamp in stamps if stamp), default="")
 
 
-def read_turn(transcript_path: str, after: str = "", subagents_after: str = "") -> dict:
+def read_turn(
+    transcript_path: str, after: str = "", subagents_after: str = "", *, subagents: bool = True
+) -> dict:
     """The texts and tool calls of the turn that just ended; see the module docstring.
 
     ``after``: the ``last_record`` an earlier call returned, so that a turn without
     a request of its own does not read the earlier turn again. ``subagents_after``:
     the ``subagents_until`` it returned, so that no subagent's work counts twice.
+    ``subagents=False`` reads the main transcript alone, and moves no subagent end.
     """
     empty = {
         "request_time": "",
         "texts": [],
+        "main_texts": [],
         "calls": [],
         "last_record": after,
         "subagents_until": subagents_after,
@@ -226,16 +231,17 @@ def read_turn(transcript_path: str, after: str = "", subagents_after: str = "") 
     uses: dict = {}
     results: dict = {}
     _collect(main, texts, uses, results)
+    main_texts = list(texts)
     # The subagents' work counts from where the earlier read of their transcripts
     # ended, up to a moment before this one (SDK-2158); see the module docstring.
     start = subagents_after or marked or since
     started = _epoch(start)
     until = subagents_after
-    if started:
+    if started and subagents:
         until = max(_stamp(_now() - SUBAGENT_WRITE_MARGIN_SECONDS), subagents_after)
     holds = _between(start, bool(subagents_after), until)
     # Without a start, every subagent transcript of the session would count as this turn's.
-    for path in _claude_files(transcript)[1:] if started else []:
+    for path in _claude_files(transcript)[1:] if started and subagents else []:
         try:
             if os.path.getmtime(path) < started - 1:
                 continue
@@ -260,6 +266,7 @@ def read_turn(transcript_path: str, after: str = "", subagents_after: str = "") 
     return {
         "request_time": since,
         "texts": texts,
+        "main_texts": main_texts,
         "calls": calls,
         "last_record": last_record,
         "subagents_until": until,

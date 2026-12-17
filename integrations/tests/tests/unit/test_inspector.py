@@ -1624,7 +1624,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     """
     adhoc_allow_rules_removed agent_lifecycle_unsupported agent_register_result
     agent_unregister_result agent_unregister_skipped_no_auth
-    agent_unregister_skipped_no_session_name already_running_for_parent
+    agent_unregister_skipped_no_session_name already_running_for_parent asked
     auto_improve_fired auto_improve_skipped_no_auth auto_improve_throttled
     base_url_changed_mid_session bash_capture_decision boot_refused_server_present
     bootstrap_complete bootstrap_owns_ready bootstrap_registered bootstrap_spawned
@@ -1698,6 +1698,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     launched delivered waiting gone
     turn_numbers
     finding
+    written
     """.split()
 )
 

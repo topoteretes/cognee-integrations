@@ -231,9 +231,9 @@ def act_on_subagent_return(payload: dict):
         lines, contexts = ([finding.line], [finding.context]) if finding else ([], [])
         if name == CHECK_AGENT:
             line = _build_check_line(payload, answer, parsed)
-            return _edit_after.build_hook_output([line, *lines], contexts)
+            return _edit_after.build_hook_output([line, *lines], contexts, payload=payload)
         request = _edit_check.build_check_request_after_edit_agent(payload, answer["agent_id"])
-        return _edit_after.build_hook_output(lines, [*contexts, request])
+        return _edit_after.build_hook_output(lines, [*contexts, request], payload=payload)
     except Exception as exc:
         _log("failed", step="return", error=str(exc)[:200])
         return None
@@ -629,7 +629,10 @@ def deliver_at_prompt(payload: dict):
             import _edit_after
 
             lines, contexts, kept = _deliver(payload, items, "UserPromptSubmit")
-            return _edit_after.build_hook_output(lines, contexts, event="UserPromptSubmit"), kept
+            output = _edit_after.build_hook_output(
+                lines, contexts, event="UserPromptSubmit", payload=payload
+            )
+            return output, kept
 
         return _take_and_use(session_id, tell)
     except Exception as exc:

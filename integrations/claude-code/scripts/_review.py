@@ -1489,7 +1489,10 @@ def late_context(payload: dict) -> str:
                 " (changed files: {})".format(files) if files else "",
             )
         )
-    return "\n".join(lines)
+    import _credit
+
+    prompt_id = str(payload.get("prompt_id") or "")
+    return _credit.add_instruction("\n".join(lines), session_id, prompt_id)
 
 
 # -- PreToolUse for reviewers -------------------------------------------------------------------

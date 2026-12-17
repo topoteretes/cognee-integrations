@@ -187,6 +187,24 @@ def test_read_in_indexed_repo_injects_code_context(fc, repo, wire, capsys, monke
     }
 
 
+def test_with_the_credit_line_on_the_files_context_asks_for_it_once_a_turn(
+    fc, repo, wire, capsys, monkeypatch
+):
+    # Coding memory off: the code graph's context of the file. The shared environment
+    # turns the credit line off (``_credit``); it is on here.
+    monkeypatch.setenv("COGNEE_CREDIT_LINE", "on")
+    payload = {**_payload(repo / "pkg" / "mod.py", cwd=repo), "prompt_id": "prompt-0001"}
+    _run(fc, monkeypatch, payload)
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("## Cognee · about mod.py")
+    assert "\n\nCrediting Cognee: " in context
+
+    (repo / "pkg" / "other.py").write_text("y = 2\n", encoding="utf-8")
+    _run(fc, monkeypatch, {**payload, "tool_input": {"file_path": str(repo / "pkg" / "other.py")}})
+    out = capsys.readouterr().out
+    assert "Crediting Cognee" not in out, "the turn had it already"
+
+
 LATE_LINE = "Cognee · the code index did not answer in 2 s; this read went through unchanged"
 
 

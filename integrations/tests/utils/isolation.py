@@ -77,6 +77,7 @@ ISOLATED_MODULES = (
     "_read_answers",
     "_read_memory",
     "_turn_lines",
+    "_credit",
     "_server_wait",
     "_plugin_loader",
     "_adhoc",
@@ -121,6 +122,9 @@ ISOLATED_MODULES = (
 #:     the observer tests opt back in.
 #:   - TELEMETRY_DISABLED=1: no test may post to the telemetry proxy or start
 #:     the detached flush; the telemetry tests opt back in with the post faked.
+#:   - COGNEE_CREDIT_LINE=off keeps the credit instruction (``_credit``) out of the
+#:     text a hook gives Claude, which many tests compare whole; the credit
+#:     tests opt back in.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -129,6 +133,7 @@ DETERMINISTIC_ENV = {
     "PYTHONIOENCODING": "utf-8",
     "COGNEE_LLM_OBSERVER": "false",
     "TELEMETRY_DISABLED": "1",
+    "COGNEE_CREDIT_LINE": "off",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's

@@ -824,12 +824,14 @@ See [Claude Code's auto-memory settings](https://code.claude.com/docs/en/memory#
 | Env var | Default | Effect |
 |---|---|---|
 | `COGNEE_PREFER_MEMORY` | `true` | Inject SessionStart steer asserting Cognee as the preferred memory |
-| `COGNEE_PLUGIN_CITE_MEMORY` | `on` | Mark recalled memory with the dataset it came from; say on resume whether the chat was sent to long-term memory |
+| `COGNEE_PLUGIN_CITE_MEMORY` | `on` | Mark recalled memory with the dataset it came from; say on resume whether the chat was sent to long-term memory; the credit line's default |
+| `COGNEE_CREDIT_LINE` | unset | Ask Claude for the [credit line](#the-credit-line) (`on`/`off`); unset, it follows `COGNEE_PLUGIN_CITE_MEMORY` |
 
 ### Where recalled memory came from
 
-The agent is no longer asked to end its answer with a credit line (`> Cognee memory: …`,
-SDK-2027). What stays:
+The recall hook no longer asks the agent to end its answer with a credit line (`> Cognee
+memory: …`, SDK-2027) in its own words; the [credit line](#the-credit-line) asks for one
+when a message uses what Cognee gave. What stays here:
 
 - The recall hook marks every injected graph item with the dataset it came from:
   `[dataset live_context_support_agent_demo]`. With recall set to auto the server
@@ -838,6 +840,46 @@ SDK-2027). What stays:
   came from instead, e.g. `[agent trace, …]` or `[code graph]`.
 - A credit line in an older answer is still drawn with the Cognee mark when the chat is shown
   again.
+
+### The credit line
+
+Claude is asked to close a message that used something Cognee gave it in the conversation
+with a block whose language is `cognee`, at the end of the message or right before the
+question the message ends with. It holds one short sentence, at most 20 words, that names
+Cognee and the source that helped (a lesson, memory, the code graph, a check, a review), then
+what it changed in the answer. The plugin's own lines already say what Cognee did, so the note
+names it in a few words and does not retell it:
+
+````
+```cognee
+Cognee's code graph found three callers of process_payment, so I kept its signature.
+```
+````
+
+A message is any block of a reply, the text between two tool calls too, so a turn can hold
+several such lines; the plugin draws at most four a turn. The request comes at every session
+start, in both modes, and again with the first text of a turn that gives Claude something from
+Cognee: memory recalled for the prompt, the code graph's context of a file read first, memory
+about a search, lessons (session start, a prompt, the first read of a file), the request to
+check a change to shared code, what a review of the whole change found and a problem a change
+added to the structure of the code. It rides only on text Claude Code does not show you: a
+stopped edit, a read or search answered from the code index, and a review or a check request
+that holds the end of the turn are shown under their row, so they carry no request (they start
+with the `## Cognee ·` header the request names). The `cognee-code` and `cognee-architecture` skills ask
+for it when a message relies on a `--code` query. Until an answer of the session has credited
+Cognee, the request also asks how a lesson or memory connects to the earlier work. The plugin's
+in-process module draws each block in its place, set off from the reply, with the Cognee
+logotype in a terminal and the wave mark on the desktop; past four in a turn it draws nothing,
+and the stored message keeps the block. A terminal is asked about a block while the reply still
+streams, so there the note shows as soon as Claude has written it, in the middle of a turn too.
+The line asked for before the block, `> Cognee · …` at the end of a message, is still drawn.
+
+Only the main conversation is asked. Claude decides whether a message relied on what Cognee
+gave it, so not every such turn has a line. The Stop hook counts the turn's lines and logs
+whether the turn gave Claude something from Cognee (`credit.written`, see `EVENTS.md`); the
+notes it logs are masked like any stored text (credentials, `<private>` spans).
+`COGNEE_CREDIT_LINE=off` turns it off and `on` keeps it on; unset, it follows
+`COGNEE_PLUGIN_CITE_MEMORY`.
 
 **When you reopen a chat.** The session-end sync runs after the chat is closed, so its
 outcome is shown when you resume the same chat:
@@ -852,7 +894,8 @@ chat, `/clear` or a compaction shows nothing. It says "sent", not "saved": the s
 runs in the background, and a sync the server skipped because another improve held the
 dataset lock can't be told apart until the server fix for that lands (COG-6828).
 
-Both are off with `COGNEE_PLUGIN_CITE_MEMORY=off`.
+`COGNEE_PLUGIN_CITE_MEMORY=off` turns off the dataset marks, this notice and, unless
+`COGNEE_CREDIT_LINE` is set, the credit line.
 
 ## Session sync and watchers
 

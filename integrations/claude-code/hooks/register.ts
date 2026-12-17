@@ -14,7 +14,7 @@
 //   * live activity: it reads the per-session marker the hooks write
 //     (`~/.cognee-plugin/claude-code/phase/<session>.json`) and shows it on
 //     the row and after the spinner (the answer's own credit line is the
-//     agent's, from the recall hook's instruction);
+//     agent's, from the instruction `_credit.py` adds to what Cognee gives it);
 //   * the dataset name on the row is a picker: choosing another writable
 //     dataset, or typing the name of a new one, switches the session there
 //     without a model turn (`/cognee-dataset <name>` does the same from the
@@ -223,6 +223,16 @@ let warmupUntil = 0
 // after the spinner or in toasts (a character never looks like the mark).
 // The terminal's credit line draws the display logotype instead (LOGOTYPE).
 let markOn = true
+// The credit lines a turn draws: no more than MAX_CREDITS (``_credit.MAX_LINES``).
+// A message first drawn after a prompt takes the next place of that prompt's turn;
+// one first drawn before this module saw any prompt (a resumed chat, the redraw
+// after a reload) is drawn as it is, so old answers keep their mark. Each message
+// keeps its decision, by id, so a redraw or a scroll never moves it.
+const MAX_CREDITS = 4
+const CREDIT_DECISIONS_KEPT = 500
+let creditTurnStarted = false
+let creditsThisTurn = 0
+const creditDecisions = new Map<string, boolean>()
 let waveSvg = ''
 let purple = PURPLE_DARK
 let bandOn = true
@@ -473,14 +483,23 @@ function activity(phase: Phase): Activity {
 // Whether a tree draws anything: text that is not blank, or a control. The
 // engine's own band is often an empty element, which still takes a row in a
 // terminal when stacked under ours, so an empty one is left out.
-// The credit line at the end of an answer, as the recall hook's instruction
-// has the model write it: "> Cognee · what it remembered, from the
-// <dataset> dataset". Older answers say "> Cognee memory: …" or cite tags,
+// The credit block, as `_credit.py`'s instruction has the model write it: a
+// fence whose language is "cognee", holding the note ("what Cognee told it,
+// what that changed"). A terminal is asked about a fence while the reply still
+// streams (the `CodeBlock` hook), so the note is drawn as soon as it is written.
+const CREDIT_FENCE = /^[ \t]{0,3}```[ \t]*cognee[ \t]*\n([\s\S]*?)\n[ \t]{0,3}```[ \t]*$/gimu
+
+// The credit line at the end of an answer, as the instruction had the model
+// write it before the block: "> Cognee · what Cognee told it, what that
+// changed". Older answers say "> Cognee memory: …" or cite tags,
 // "> 🧠 Cognee memory [m4, m5]: …"; the tags and the brain are taken off those too.
 // Returns the text without it, the tags ('' when untagged) and the note; null
-// when the text does not end with one.
+// when the text does not end with one (or have one before its closing question).
 // With "Cognee ·" the ">" is required: every plugin line starts with those words.
 const CREDIT_LINE = /^(?:(?:>\s*)?(?:🧠\s*)?Cognee memory(?: \[([^\]]+)\])?:|>\s*Cognee\s*·)\s*(.*)$/u
+// Paragraphs a closing question may take after the credit line: the question,
+// and the options it offers.
+const CLOSING_PARAGRAPHS = 2
 
 // The display logotype from cognee.ai/brand-resources (logotype-lavender.svg),
 // which is built from squares on a grid, in braille: one square is one dot (a
@@ -490,13 +509,108 @@ const CREDIT_LINE = /^(?:(?:>\s*)?(?:🧠\s*)?Cognee memory(?: \[([^\]]+)\])?:|>
 const LOGOTYPE = ['⡏⠁⡏⡇⡏⡁⡧⣸⢸⠅⡯', '⠉⠁⠉⠁⠉⠁⠁⠈⠈⠁⠉']
 function splitCredit(text: string): { body: string; tags: string; note: string } | null {
   const lines = text.replace(/\s+$/u, '').split('\n')
-  const last = lines[lines.length - 1] ?? ''
-  const m = CREDIT_LINE.exec(last.trim())
+  // The message's last credit line. Only the question the message ends with may
+  // follow it ("Shall I go on? I would ..."): a "?", no code, at most
+  // CLOSING_PARAGRAPHS paragraphs (as `credit_note` in `_credit.py` reads it).
+  // The question stays the message's last words.
+  let at = lines.length - 1
+  let m: RegExpExecArray | null = null
+  for (; at >= 0 && !m; at -= 1) m = CREDIT_LINE.exec((lines[at] ?? '').trim())
   if (!m) return null
-  // The note continues the label's sentence ("...[m4]: the July notes"); drawn
-  // without the label it opens one, so its first letter is capitalised.
-  const note = (m[2] ?? '').trim().replace(/^\p{Ll}/u, c => c.toUpperCase())
-  return { body: lines.slice(0, -1).join('\n').replace(/\s+$/u, ''), tags: (m[1] ?? '').trim(), note }
+  at += 1
+  const question = lines.slice(at + 1).join('\n').trim()
+  const closing = question.includes('?') && !question.includes('```')
+    && question.split(/\n\s*\n/u).length <= CLOSING_PARAGRAPHS
+  if (question && !closing) return null
+  const note = noteOf(m[2] ?? '')
+  const before = lines.slice(0, at).join('\n').replace(/\s+$/u, '')
+  const body = question ? `${before}\n\n${question}` : before
+  return { body, tags: (m[1] ?? '').trim(), note }
+}
+
+// Whether the credit line of message ``id`` is drawn: decided the first time it is
+// asked (see MAX_CREDITS) and kept.
+function isCreditDrawn(id: string): boolean {
+  const known = creditDecisions.get(id)
+  if (known !== undefined) return known
+  let drawn = true
+  if (creditTurnStarted) {
+    drawn = creditsThisTurn < MAX_CREDITS
+    if (drawn) creditsThisTurn += 1
+  }
+  creditDecisions.set(id, drawn)
+  if (creditDecisions.size > CREDIT_DECISIONS_KEPT) {
+    const oldest = creditDecisions.keys().next().value
+    if (oldest !== undefined) creditDecisions.delete(oldest)
+  }
+  return drawn
+}
+
+// A note as drawn: one paragraph. It continues the label's sentence ("...[m4]:
+// the July notes"); drawn without the label it opens one, so its first letter
+// is capitalised.
+function noteOf(text: string): string {
+  return text.split(/\s+/u).filter(Boolean).join(' ').replace(/^\p{Ll}/u, c => c.toUpperCase())
+}
+
+type CreditPart = { kind: 'text'; text: string } | { kind: 'credit'; note: string }
+
+// The text around its credit blocks, in order; null when it has none.
+function splitCreditFences(text: string): CreditPart[] | null {
+  const parts: CreditPart[] = []
+  let from = 0
+  for (const m of text.matchAll(CREDIT_FENCE)) {
+    const note = noteOf(m[1] ?? '')
+    if (!note) continue
+    const before = text.slice(from, m.index).trim()
+    if (before) parts.push({ kind: 'text', text: before })
+    parts.push({ kind: 'credit', note })
+    from = (m.index ?? 0) + m[0].length
+  }
+  if (!parts.length) return null
+  const rest = text.slice(from).trim()
+  if (rest) parts.push({ kind: 'text', text: rest })
+  return parts
+}
+
+// The credit row, set off from the reply the way a quote is: a rule down its
+// left edge (a one-cell box with a background; a row's items stretch to its
+// height), the mark (the wave on the desktop, the display logotype in a
+// terminal, which draws no Svg) and the note, so it reads as the plugin's
+// note, not the answer. Null on a desktop with no wave to draw.
+function creditRow(els: any, surface: string, note: string, marginTop: number): RenderElement | null {
+  const { Box, Text } = els
+  let mark: RenderElement
+  if (surface === 'desktop') {
+    if (!waveSvg || !els.Svg) return null
+    mark = els.Svg({ source: waveSvg, alt: 'cognee', width: 30, height: 30 })
+  } else {
+    mark = Box({
+      flexDirection: 'column',
+      flexShrink: 0,
+      // Centred on the note when it runs longer than the mark; the rule on
+      // the left still spans the whole row.
+      alignSelf: 'center',
+      // Braille dots are thin: bold and the darker purple on every theme
+      // (the lavender washes out on a light background).
+      children: LOGOTYPE.map(row => Text({ color: PURPLE_LIGHT, bold: true, children: [row] })),
+    })
+  }
+  return Box({
+    flexDirection: 'row',
+    marginTop,
+    children: [
+      Box({ width: 1, flexShrink: 0, backgroundColor: 'gray' }),
+      Text({ children: ['  '] }),
+      mark,
+      Text({ children: [surface === 'desktop' ? ' ' : '  '] }),
+      // The mark says whose memory it is; the tags are bookkeeping the Stop
+      // hook reads from the stored line, not something to show. One text, so
+      // the note wraps as one paragraph beside the mark; lighter than the
+      // reply, as a quote reads.
+      Text({ dimColor: true, children: [note] }),
+    ],
+  })
 }
 
 // Whether the row should use the light-background purple: the env override
@@ -1333,6 +1447,8 @@ export const register: Register = (on, options) => {
   // memory ..." may come back in the context. The marker the hook wrote is
   // the fallback. A /clear or /resume changes the session id, so rebind here.
   on('prompt.submit', async ($, e, next) => {
+    creditTurnStarted = true
+    creditsThisTurn = 0
     const id = await $.session.id()
     stopAdoptWatch()
     if (id !== sessionId) {
@@ -1457,7 +1573,7 @@ export const register: Register = (on, options) => {
 
   // The Stop hook has started saving the answer by now; show it as it lands.
   // Never for a subagent's turn. The credit line inside an answer that used
-  // memory is the agent's own, asked for by the recall hook.
+  // Cognee is the agent's own, asked for by `_credit.py`.
   on('turn.complete', async ($, e, next) => {
     const ran = await next(e)
     if (e.agentId) return ran
@@ -1825,60 +1941,72 @@ export const register: Register = (on, options) => {
   // While Claude works: "Thinking · 🧠 recalling…". On the desktop for every
   // phase; in a terminal only for the async phases, whose settings hooks show
   // no statusMessage of their own there.
-  // The credit line under an answer that used memory ("> Cognee ·
-  // …", written by the model on the recall hook's instruction): the
-  // label gives way to the wave mark on the desktop and to the display
-  // logotype in a terminal, which draws no Svg. The engine still draws the
-  // reply, with the line taken off its text; the line is drawn under it as a
-  // row of its own. The stored message is never changed (ctrl+o, the Stop
-  // hook's check).
+  // The credit of a message that used what Cognee gave, written by the model on
+  // `_credit.py`'s instruction; at most MAX_CREDITS a turn, see isCreditDrawn.
+  // The block ("```cognee") is drawn in its place: in a terminal by the
+  // CodeBlock hook below, as soon as it closes; on the desktop here, the text
+  // around it drawn by the engine (the part before it) and as Markdown (the part
+  // after). The older line ("> Cognee · …") is taken off the text and drawn
+  // under it. The stored message is never changed (ctrl+o, the Stop hook's count).
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     if (!markOn || e.props.isSummary) return next(e)
     if (e.surface !== 'desktop' && e.surface !== 'terminal') return next(e)
+    const els = $.ui.resolve(e) as any
+    const { Box } = els
+    const parts = e.surface === 'desktop' ? splitCreditFences(e.props.text) : null
+    if (parts) {
+      if (!waveSvg || !els.Svg) return next(e)
+      const texts = parts.filter(part => part.kind === 'text').map(part => part.text)
+      // Without Markdown (an older app) the text is drawn whole, the notes under it.
+      const inPlace = Boolean(els.Markdown)
+      const rows: RenderElement[] = []
+      let drawnByEngine = false
+      const drawText = async (text: string) => {
+        if (drawnByEngine) return rows.push(els.Markdown({ text }))
+        drawnByEngine = true
+        const theirs = await next({ ...e, props: { ...e.props, text } })
+        if (drawsSomething(theirs)) rows.push(theirs as RenderElement)
+      }
+      if (!inPlace) await drawText(texts.join('\n\n'))
+      for (const [at, part] of parts.entries()) {
+        if (part.kind === 'text') {
+          if (inPlace) await drawText(part.text)
+        } else if (isCreditDrawn(`${e.requestId}:${at}`)) {
+          const row = creditRow(els, e.surface, part.note, drawnByEngine ? 1 : 0)
+          if (row) rows.push(row)
+        }
+      }
+      return Box({ flexDirection: 'column', children: rows })
+    }
     const split = splitCredit(e.props.text)
     if (!split) return next(e)
-    const els = $.ui.resolve(e) as any
-    const { Box, Text } = els
-    let mark: RenderElement
-    if (e.surface === 'desktop') {
-      if (!waveSvg || !els.Svg) return next(e)
-      mark = els.Svg({ source: waveSvg, alt: 'cognee', width: 30, height: 30 })
-    } else {
-      mark = Box({
-        flexDirection: 'column',
-        flexShrink: 0,
-        // Centred on the note when it runs longer than the mark; the rule on
-        // the left still spans the whole row.
-        alignSelf: 'center',
-        // Braille dots are thin: bold and the darker purple on every theme
-        // (the lavender washes out on a light background).
-        children: LOGOTYPE.map(row => Text({ color: PURPLE_LIGHT, bold: true, children: [row] })),
-      })
-    }
+    // Past the turn's MAX_CREDITS the line is not drawn at all; the stored message
+    // keeps it (ctrl+o).
+    if (!isCreditDrawn(e.requestId)) return next({ ...e, props: { ...e.props, text: split.body } })
+    // Two blank lines above on the desktop, one in a terminal.
+    const credit = creditRow(els, e.surface, split.note, e.surface === 'desktop' ? 2 : 1)
+    if (!credit) return next(e)
     const theirs = await next({ ...e, props: { ...e.props, text: split.body } })
-    // Set off from the reply the way a quote is: two blank lines above and a
-    // rule down its left edge (a one-cell box with a background; a row's
-    // items stretch to its height), so it reads as the plugin's note, not
-    // the answer.
-    const credit = Box({
-      flexDirection: 'row',
-      marginTop: e.surface === 'desktop' ? 2 : 1,
-      children: [
-        Box({ width: 1, flexShrink: 0, backgroundColor: 'gray' }),
-        Text({ children: ['  '] }),
-        mark,
-        Text({ children: [e.surface === 'desktop' ? ' ' : '  '] }),
-        // The mark says whose memory it is; the tags are bookkeeping the Stop
-        // hook reads from the stored line, not something to show. One text,
-        // so the note wraps as one paragraph beside the mark; lighter than the
-        // reply, as a quote reads.
-        Text({ dimColor: true, children: [split.note] }),
-      ],
-    })
     const rows: RenderElement[] = []
     if (drawsSomething(theirs)) rows.push(theirs as RenderElement)
     rows.push(credit)
     return Box({ flexDirection: 'column', children: rows })
+  }).catch(($, e, next) => next(e))
+
+  // The credit block in a terminal, which asks about a fence as it opens and as it
+  // closes, while the reply still streams, and again on the finished row: the note
+  // is drawn as soon as the model has written it, in the middle of a turn too.
+  // Open, an empty Box holds the source back; closed, the credit row stands in the
+  // block's place, or nothing past the turn's MAX_CREDITS. The closed fence's
+  // requestId is its content's, the same on the stream and on the finished row.
+  on('ui.render', { component: 'CodeBlock', props: { language: 'cognee' } }, ($, e, next) => {
+    if (!markOn || e.surface !== 'terminal') return next(e)
+    const els = $.ui.resolve(e) as any
+    if (!e.props.isClosed) return els.Box({})
+    const note = noteOf(e.props.source)
+    if (!note) return next(e)
+    if (!isCreditDrawn(e.requestId)) return els.Box({})
+    return creditRow(els, e.surface, note, 0) ?? next(e)
   }).catch(($, e, next) => next(e))
 
   // The transcript row of a call to one of the plugin's tools. The engine

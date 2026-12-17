@@ -763,6 +763,13 @@ def for_prompt(
         )
     if notice:
         lines.append(_turn_lines.admit_chat_line(session_id, prompt_id, "problem", notice))
+    if blocks:
+        import _credit
+
+        # First, not after the lessons: Claude Code puts a hook's text over 10,000
+        # characters in a file and shows a preview, which would cut off the end.
+        credit = _credit.instruction(session_id, prompt_id, lessons=True)
+        blocks = [credit, *blocks] if credit else blocks
     return "\n\n".join(blocks), "\n".join(line for line in lines if line)
 
 
@@ -853,7 +860,10 @@ def for_file(
         count=len(new),
         agent_id=agent_id,
     )
-    return _block(f"lessons for {name}", lines), line
+    import _credit
+
+    block = _block(f"lessons for {name}", lines)
+    return _credit.add_instruction(block, session_id, prompt_id, agent_id, lessons=True), line
 
 
 # -- The end of a turn ---------------------------------------------------------------------
