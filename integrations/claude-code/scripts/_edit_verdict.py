@@ -10,6 +10,12 @@ three verdicts:
 - ``nontrivial``: one of them has, with those files;
 - ``unknown``, with a reason: enola could not say. Never trivial by default.
 
+A large change is asked about up to ``MAX_SYMBOLS_ASKED`` symbols, the public ones
+of the module first (SDK-2161): one of them with a user elsewhere is enough for
+``nontrivial``. The questions go in groups, and no further group is asked once one
+answer has settled that, or when the hook's time would not hold it: the symbols not
+asked about leave a change that is otherwise trivial ``unknown`` (``too_many_symbols``).
+
 enola places a diff's lines in the index it holds, so the caller says which side of
 the diff that index has (``old`` for the file before the edit, ``new`` after it) and
 asks only when it has one of them. Against any other content the same question names
@@ -21,12 +27,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 TRIVIAL, NONTRIVIAL, UNKNOWN = "trivial", "nontrivial", "unknown"
-#: An edit that changes more symbols than this is not asked about: it stays unknown.
-MAX_SYMBOLS = 8
+#: How many of an edit's changed symbols are asked about (``choose_symbols_to_ask``). An
+#: edit that changes more is non-trivial when one of those has a user in another file;
+#: otherwise it stays unknown (``too_many_symbols``): the others were not asked about.
+#: On cognee's repository (4,045 Python files) 64 questions took 434 ms, 8 took 58 ms,
+#: within the hook's 2 s.
+MAX_SYMBOLS_ASKED = 64
+#: How many "who uses this" questions are sent at once: a group, whose answers are read
+#: before the next group is sent.
+_QUESTIONS_AT_ONCE = 8
 #: How many users enola lists for one symbol. One in another file is enough.
 _MAX_USERS = 200
 #: The folder of the check scripts Cognee's subagents write (``_adhoc.ADHOC``). enola
@@ -81,6 +95,9 @@ INDEX_BEHIND = "index_behind"
 #: The reason of an edit to a file enola has no code of: a language it does not read,
 #: or a file its index leaves out (test files, among others). No build will add it.
 NOT_INDEXED = "not_indexed"
+#: The reason of an edit that changed more symbols than are asked about, none of which
+#: has a user elsewhere: the others were not asked about. The review takes it (SDK-2161).
+TOO_MANY_SYMBOLS = "too_many_symbols"
 
 
 def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> str:
@@ -218,19 +235,57 @@ def _is_other_code(file: str, rel_path: str) -> bool:
     return file != rel_path and _CHECK_SCRIPTS not in "/" + file.replace("\\", "/")
 
 
+def _used_elsewhere(answer, rel_path: str) -> list:
+    """The files other than ``rel_path`` that an answer names as users."""
+    if not isinstance(answer, DirectUsers):
+        return []
+    return [file for file in answer.files if _is_other_code(file, rel_path)]
+
+
+def _seconds_left(questions) -> float | None:
+    """What is left of the questions' time; None when they have no limit."""
+    deadline = getattr(questions, "deadline", None)
+    if deadline is None:
+        return None
+    import _server_wait
+
+    return _server_wait.seconds_left(deadline)
+
+
+def _ask_in_groups(questions, rel_path: str, names: tuple) -> tuple:
+    """``(asked, answers)``: who uses each of ``names``, asked ``_QUESTIONS_AT_ONCE``
+    at a time. No group is sent after one whose answers name a user in another file,
+    nor when the time left is shorter than the last group took: a late answer is no
+    answer, and stops the questions about the checkout for a while."""
+    asked, answers, took = (), [], 0.0
+    with ThreadPoolExecutor(max_workers=min(len(names), _QUESTIONS_AT_ONCE)) as pool:
+        for start in range(0, len(names), _QUESTIONS_AT_ONCE):
+            left = _seconds_left(questions)
+            if asked and left is not None and took > left:
+                break
+            group = names[start : start + _QUESTIONS_AT_ONCE]
+            began = time.monotonic()
+            found = list(pool.map(lambda name: _ask_who_uses(questions, name), group))
+            took = time.monotonic() - began
+            asked, answers = asked + group, answers + found
+            if any(_used_elsewhere(answer, rel_path) for answer in found):
+                break
+    return asked, answers
+
+
 def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict:
-    """The verdict for the changed symbols ``names`` of the file ``rel_path``.
+    """The verdict for the changed symbols ``names`` of the file ``rel_path``. A
+    trivial one names the symbols asked about, which may be fewer (``_ask_in_groups``).
 
     Whether enola answered is told from the answers themselves. An error enola
     returns is an answer, which is not a list of users (``enola_unparseable``).
     """
-    with ThreadPoolExecutor(max_workers=len(names)) as pool:
-        answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
+    names, answers = _ask_in_groups(questions, rel_path, names)
     listed = [answer for answer in answers if isinstance(answer, DirectUsers)]
     used, users = [], []
     for name, answer in zip(names, answers):
-        elsewhere = [f for f in getattr(answer, "files", ()) if _is_other_code(f, rel_path)]
-        if isinstance(answer, DirectUsers) and elsewhere:
+        elsewhere = _used_elsewhere(answer, rel_path)
+        if elsewhere:
             used.append(name)
             users.extend(elsewhere)
     if users:
@@ -263,6 +318,34 @@ def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
         # Lines outside every function and class (an import, a constant): enola
         # does not say who uses those.
         return Verdict(UNKNOWN, "outside_symbols")
-    if len(changed.names) > MAX_SYMBOLS:
-        return Verdict(UNKNOWN, "too_many_symbols", symbols=changed.names)
-    return _build_verdict_from_users(questions, rel_path, changed.names)
+    verdict = _build_verdict_from_users(questions, rel_path, choose_symbols_to_ask(changed.names))
+    if verdict.verdict == TRIVIAL and len(verdict.symbols) < len(changed.names):
+        # None of those asked about has a user elsewhere, and the others were not asked.
+        return Verdict(UNKNOWN, TOO_MANY_SYMBOLS, symbols=changed.names)
+    return verdict
+
+
+def _symbol_parts(name: str) -> list:
+    """A symbol's names inside its module: ``app/queue.UploadQueue.drain`` gives
+    ``["UploadQueue", "drain"]``."""
+    return name.rsplit("/", 1)[-1].split(".")[1:]
+
+
+def _is_private(name: str) -> bool:
+    """Whether the symbol or what holds it is marked private: ``_backoff`` and
+    ``_Cache.get``, not ``__init__``."""
+    return any(
+        part.startswith("_") and not (part.startswith("__") and part.endswith("__"))
+        for part in _symbol_parts(name)
+    )
+
+
+def choose_symbols_to_ask(names: tuple) -> tuple:
+    """The changed symbols to ask "who uses this" about: all of them, or, past
+    ``MAX_SYMBOLS_ASKED``, that many, in the order other files most likely use them:
+    public classes and functions of the module, then public members, then private
+    ones (tests use those). One user elsewhere makes the edit non-trivial."""
+    if len(names) <= MAX_SYMBOLS_ASKED:
+        return names
+    ordered = sorted(names, key=lambda name: (_is_private(name), len(_symbol_parts(name))))
+    return tuple(ordered[:MAX_SYMBOLS_ASKED])

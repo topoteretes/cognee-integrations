@@ -62,7 +62,14 @@ import _conclusions
 import _edit_record
 import _hold
 import _messages
-from _edit_verdict import INDEX_BEHIND, NONTRIVIAL, NOT_INDEXED, TRIVIAL, UNKNOWN
+from _edit_verdict import (
+    INDEX_BEHIND,
+    NONTRIVIAL,
+    NOT_INDEXED,
+    TOO_MANY_SYMBOLS,
+    TRIVIAL,
+    UNKNOWN,
+)
 from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
 from _logfiles import append_event
@@ -77,6 +84,13 @@ ENV_INDEX_WAIT = "COGNEE_REVIEW_INDEX_WAIT"
 #: All the review may take at one Stop, below the Stop hook's 20 s (``hooks.json``), so
 #: that the rest of the turn's end still runs.
 STOP_SECONDS = 15.0
+#: A code file whose edits in the turns reviewed add and remove more lines than this,
+#: counted together, is a large change: it is reviewed whatever its verdicts (SDK-2026's
+#: rule, restored by SDK-2161).
+LARGE_CHANGE_LINES = 100
+#: Why a change is reviewed: an edit changed code another file uses (``shared``), or the
+#: change is too large to tell edit by edit (``large``).
+SHARED, LARGE = "shared", "large"
 
 BEHAVIOUR, CROSS_SYSTEM, SECURITY = "behaviour", "cross-system", "security"
 REVIEWERS = (BEHAVIOUR, CROSS_SYSTEM, SECURITY)
@@ -264,6 +278,44 @@ def _changed_files(turn: dict) -> list:
 
 def _with(edits: list, verdict: str) -> list:
     return [edit for edit in edits if edit.get("verdict") == verdict]
+
+
+def _count_lines(edit: dict) -> int:
+    lines = edit.get("lines")
+    return lines if isinstance(lines, int) and not isinstance(lines, bool) else 0
+
+
+def why_review(edits: list) -> list:
+    """Why the change of ``edits`` is reviewed; empty when it is not.
+
+    ``shared``: an edit changed code another file uses. ``large``: an edit changed more
+    symbols than are asked about and none of those has a user elsewhere
+    (``too_many_symbols``), or a code file's edits add and remove more than
+    ``LARGE_CHANGE_LINES`` lines. Files that are not code never count, and neither does
+    a file an edit or a command of these turns created, whatever is done to it after.
+    A command counts its own change; one that put a file back as the last commit has
+    it counts 0, in the place of what was counted for the file before it.
+    """
+    import _edits
+
+    why = [SHARED] if _with(edits, NONTRIVIAL) else []
+    lines: dict = {}
+    created = set()
+    for edit in edits:  # in the order they were made
+        path = str(edit["path"])
+        if _edits.name_kind_of_file(path) == _edits.NOT_CODE or path in created:
+            continue
+        counted = edit.get("lines_from")
+        if counted == _edits.LINES_OF_NEW_FILE:
+            created.add(path)  # what was counted before, such as removing it, still counts
+        elif counted == _edits.LINES_SINCE_COMMIT:
+            lines[path] = _count_lines(edit)
+        else:
+            lines[path] = lines.get(path, 0) + _count_lines(edit)
+    many = [edit for edit in edits if edit.get("reason") == TOO_MANY_SYMBOLS]
+    if many or any(count > LARGE_CHANGE_LINES for count in lines.values()):
+        why.append(LARGE)
+    return why
 
 
 def _relative(root: str, path: str) -> str:
@@ -502,11 +554,13 @@ def _hold_reason(session_id: str, state: dict) -> str:
             "path of the review's inputs: {}. That file holds the commit the turn started "
             "from, every changed file ({}) and this turn's check-script runs."
         )
+    # A review held before ``why`` was kept was always one of shared code.
+    shared = SHARED in (state.get("why") or [SHARED])
+    what = " code that other files use" if shared else " a lot of code"
     return "\n".join(
         [
             _messages.header("review of the whole change"),
-            changed + " code that other files use, so reviewers test the whole "
-            "change before you answer.",
+            changed + what + ", so reviewers test the whole change before you answer.",
             "1. In one message, start these subagents with the Agent tool: {}. Wait for all "
             "of them: when they run in the background, each one's report reaches you as a "
             "message of its own.".format(agents),
@@ -619,9 +673,11 @@ def _start_review(
     refreshed: bool,
     payload: dict,
     covered: tuple = (),
+    why: tuple = (SHARED,),
 ) -> Stop:
     """Hold the turn for the review of ``turn``, the edits of the turns ``covered``:
-    this one, and those deferred while a subagent of a handed change worked."""
+    this one, and those deferred while a subagent of a handed change worked. ``why``
+    is ``why_review``'s answer."""
     covered = tuple(covered) or (prompt_id,)
     if not refreshed:
         try:
@@ -647,6 +703,7 @@ def _start_review(
         "security": security,
         "inputs": str(path),
         "agents": {},
+        "why": list(why),
     }
     if covered != (prompt_id,):
         state["covered"] = list(covered)
@@ -699,6 +756,7 @@ def _start_review(
         "decided",
         prompt_id=prompt_id,
         decision="hold",
+        why=list(why),
         files=len(files),
         reviewers=reviewers,
         security=security,
@@ -1031,9 +1089,10 @@ def _name_files(edits: list) -> str:
 def at_stop(payload: dict, waiting=()) -> Stop:
     """Stop: hold the turn once for a review, or say why there is none.
 
-    Every edit trivial: ``no review needed``. No non-trivial edit and some that
-    could not be checked: ``no review``, after one bounded wait for the index when
-    it was only behind. A non-trivial edit: the hold, unless the turn was already
+    Every edit trivial, and no large change: ``no review needed``. No non-trivial
+    edit, no large change, and some edits that could not be checked: ``no review``,
+    after one bounded wait for the index when it was only behind. A non-trivial edit
+    or a large change (``why_review``): the hold, unless the turn was already
     continued by a Stop hook (``stop_hook_active``), when it is never held. All of
     it within ``STOP_SECONDS``.
 
@@ -1096,7 +1155,7 @@ def _decide(
         _log("decided", prompt_id=prompt_id, decision="off")
         return Stop()
     refreshed = late = False
-    if not _with(edits, NONTRIVIAL):
+    if not why_review(edits):
         behind = [e for e in _with(edits, UNKNOWN) if e.get("reason") == INDEX_BEHIND]
         if behind:
             try:
@@ -1112,7 +1171,8 @@ def _decide(
                 _log("failed", step="index_wait", error=str(exc)[:200])
             turn = _merge_turns(session_id, covered)
             edits = _list_edits(turn)
-    if not _with(edits, NONTRIVIAL):
+    why = why_review(edits)
+    if not why:
         _settle_deferred(session_id, covered)
         unchecked = [edit for edit in edits if edit.get("verdict") != TRIVIAL]
         if unchecked:
@@ -1139,7 +1199,9 @@ def _decide(
         _log("decided", prompt_id=prompt_id, decision="not_held", reason="stop_hook_active")
         return Stop()
     # The deferred turns leave the list with the hold itself (``_start_review``).
-    return _start_review(session_id, prompt_id, root, turn, end, refreshed, payload, covered)
+    return _start_review(
+        session_id, prompt_id, root, turn, end, refreshed, payload, covered, tuple(why)
+    )
 
 
 # -- The reviewers' runs ----------------------------------------------------------------------

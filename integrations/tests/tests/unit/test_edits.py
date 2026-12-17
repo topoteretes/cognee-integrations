@@ -868,6 +868,298 @@ def test_git_is_asked_without_optional_locks_and_only_below_the_folder(
     assert sorted(files) == [os.path.join(root, "app", "a.py"), os.path.join(root, "app", "new.py")]
 
 
+# -- The lines a change added and removed, for the review of a large change (SDK-2161) ---------
+
+SCRIPT = "deploy() {\n  echo ok\n}\n"
+#: 120 lines, put in place of SCRIPT's middle line: 121 lines added and removed.
+STEPS = "".join(f"  echo step {n}\n" for n in range(120))
+
+
+def _why_review(edits: list) -> list:
+    return importlib.import_module("_review").why_review(edits)
+
+
+def test_an_edit_to_code_enola_does_not_read_counts_its_lines(session, temp_home):
+    # No diff is made for enola here: the lines come from the text kept before the edit,
+    # and a change of more than 100 is reviewed although nobody can say who uses it.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_bytes(SCRIPT.encode("utf-8"))
+    session.edit(script, "  echo ok\n", STEPS)
+    [edit] = session.edits(temp_home)
+    assert (edit["reason"], edit["lines"], edit["lines_from"]) == ("not_indexed", 121, "edit")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_the_lines_of_a_file_an_edit_creates_never_make_the_change_large(session, temp_home):
+    session.server.set_enola_answers({})
+    session.edit(session.root / "deploy.sh", "", STEPS, tool="Write")
+    [edit] = session.edits(temp_home)
+    assert (edit["lines"], edit["lines_from"]) == (120, "new_file")
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_a_command_counts_only_the_change_it_made(session, temp_home):
+    session.server.set_enola_answers({})
+    script, setup = session.root / "deploy.sh", session.root / "setup.sh"
+    script.write_bytes(SCRIPT.encode("utf-8"))
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+    def change():
+        session.replace(script, "step 0\n", "first\n")
+        setup.write_bytes(STEPS.encode("utf-8"))
+
+    # deploy.sh was changed already: its text from before the command gives the
+    # command's own change, 2 lines, added to the edit's 121. setup.sh is new.
+    session.bash("sed -i s/step 0/first/ deploy.sh && ./make-setup", change)
+    found = {Path(e["path"]).name: e for e in session.edits(temp_home) if e["tool"] == "Bash"}
+    assert {name: (e["lines"], e["lines_from"]) for name, e in found.items()} == {
+        "deploy.sh": (2, "command"),
+        "setup.sh": (0, "new_file"),
+    }
+    assert _why_review(session.edits(temp_home)) == ["large"]
+    # Put back as the last commit has it: nothing left of the large change.
+    restore = lambda: git(session.root, "checkout", "--", "deploy.sh")  # noqa: E731
+    session.bash("git checkout -- deploy.sh", restore)
+    assert (session.edits(temp_home)[-1]["lines"], session.edits(temp_home)[-1]["lines_from"]) == (
+        0,
+        "last_commit",
+    )
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_a_command_counts_its_change_to_a_file_as_the_last_commit_has_it(session, temp_home):
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_bytes(SCRIPT.encode("utf-8"))
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.bash("./make-steps", lambda: session.replace(script, "  echo ok\n", STEPS))
+    [edit] = session.edits(temp_home)
+    assert (edit["lines"], edit["lines_from"]) == (121, "command")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_a_command_in_a_later_turn_does_not_count_the_change_reviewed_before(session, temp_home):
+    # Review of PR #760: the file against the last commit held the earlier turn's 121
+    # lines, so every later turn in which a command touched the file was large again.
+    session.server.set_enola_answers({})
+    script, later = session.root / "deploy.sh", "prompt-0002"
+    script.write_bytes(SCRIPT.encode("utf-8"))
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+    session.edit(script, "  echo step 5\n", "  echo five\n", prompt=later)
+    sed = lambda: session.replace(script, "step 0\n", "first\n")  # noqa: E731
+    session.bash("sed -i s/step 0/first/ deploy.sh", sed, prompt_id=later)
+    turn = session.edits(temp_home, prompt=later)
+    assert [(e["tool"], e["lines"], e["lines_from"]) for e in turn] == [
+        ("Edit", 2, "edit"),
+        ("Bash", 2, "command"),
+    ]
+    assert _why_review(turn) == []
+
+
+def test_a_command_does_not_count_the_users_own_change(session, temp_home):
+    # 121 lines the user changed and did not commit: a one-line sed is not large.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_bytes(SCRIPT.encode("utf-8"))
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.replace(script, "  echo ok\n", STEPS)
+    session.bash(
+        "sed -i s/step 0/first/ deploy.sh", lambda: session.replace(script, "step 0\n", "first\n")
+    )
+    [edit] = session.edits(temp_home)
+    assert (edit["lines"], edit["lines_from"]) == (2, "command")
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_a_file_a_command_creates_and_stages_is_new(session, temp_home):
+    session.server.set_enola_answers({})
+    setup = session.root / "setup.sh"
+
+    def create():
+        setup.write_bytes(STEPS.encode("utf-8"))
+        git(session.root, "add", "setup.sh")
+
+    session.bash("./make-setup && git add setup.sh", create)
+    sed = lambda: session.replace(setup, "step 0\n", "first\n")  # noqa: E731
+    session.bash("sed -i s/step 0/first/ setup.sh", sed)
+    assert [(e["lines"], e["lines_from"]) for e in session.edits(temp_home)] == [
+        (0, "new_file"),
+        (2, "command"),
+    ]
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_the_edits_to_a_file_created_in_the_turn_never_make_the_change_large(session, temp_home):
+    # Review of PR #760: only the Write that created the file was left out, so a file
+    # written in one Write was not large and the same file built by Edits was.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    session.edit(script, "", SCRIPT, tool="Write")
+    for part in range(3):
+        steps = "".join(f"  echo step {part} {n}\n" for n in range(40))
+        session.edit(script, "  echo ok\n", steps + "  echo ok\n")
+    counted = [(e["lines"], e["lines_from"]) for e in session.edits(temp_home)]
+    assert counted == [(3, "new_file"), (40, "edit"), (40, "edit"), (40, "edit")]
+    assert _why_review(session.edits(temp_home)) == []
+
+
+def test_a_command_that_changes_a_file_and_commits_it_counts_its_change(session, temp_home):
+    # Review of PR #760: a file a command changed and committed, as `ruff format . &&
+    # git commit -am ...` does, was taken for one put back as the last commit has it:
+    # it counted 0 in the place of the turn's 121 lines, and nothing was reviewed.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_bytes(SCRIPT.encode("utf-8"))
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+
+    def change_and_commit():
+        session.replace(script, "step 0\n", "first\n")
+        git(session.root, "commit", "-qam", "steps")
+
+    session.bash("sed -i s/step 0/first/ deploy.sh && git commit -am steps", change_and_commit)
+    [bash] = [e for e in session.edits(temp_home) if e["tool"] == "Bash"]
+    assert (bash["lines"], bash["lines_from"]) == (2, "command")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_a_code_file_a_command_removes_counts_its_lines(session, temp_home):
+    # Review of PR #760: what a removed file had counts as removed, so `rm` of a code
+    # file of more than 100 lines starts the review of the whole change.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_bytes(SCRIPT.replace("  echo ok\n", STEPS).encode("utf-8"))
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.bash("rm deploy.sh", script.unlink)
+    [bash] = session.edits(temp_home)
+    assert (bash["after_hash"], bash["lines"], bash["lines_from"]) == (None, 122, "command")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_a_slow_server_leaves_a_command_the_time_to_count_its_lines(
+    session, temp_home, monkeypatch
+):
+    # Review of PR #760: the count shared the server's time, so after a late answer a
+    # file changed before the command was not counted, and a large change by a command
+    # could pass without the review. Each count is logged, a missing one too.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_bytes(SCRIPT.encode("utf-8"))
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+    for name, value in {**CODING, "COGNEE_HOOK_SERVER_WAIT": "0.5"}.items():
+        monkeypatch.setenv(name, value)
+    commands = importlib.import_module("_command_edits")
+
+    def late(root, files, deadline):
+        time.sleep(0.6)  # past all the time the server has
+        return None
+
+    monkeypatch.setattr(commands, "_ask_what_index_holds", late)
+    payload = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(session.cwd),
+        "tool_name": "Bash",
+        "tool_input": {"command": "sed -i s/step 0/first/ deploy.sh"},
+        "tool_use_id": "toolu_late",
+    }
+    commands.save_changed_files_before_command({**payload, "hook_event_name": "PreToolUse"})
+    session.replace(script, "step 0\n", "first\n")
+    commands.track_command_changes({**payload, "hook_event_name": "PostToolUse"})
+    [bash] = [e for e in session.edits(temp_home) if e["tool"] == "Bash"]
+    assert (bash["lines"], bash["lines_from"]) == (2, "command")
+    logged = [
+        (e["tool"], e["lines"], e["lines_from"]) for e in _classified(session.suite, temp_home)
+    ]
+    assert logged == [("Edit", 121, "edit"), ("Bash", 2, "command")]
+
+
+def test_the_lines_of_a_large_file_are_counted_in_a_bounded_time(claude, isolated_modules):
+    # Review of PR #760: difflib took 8.5 s for 20,000 lines with every other one
+    # changed, longer than the hook has. Past 2,000 lines, lines are counted without
+    # their order.
+    edits = isolated_modules(claude, "_edits")
+    before = "".join(f"line {n}\n" for n in range(20000))
+    after = "".join(f"line {n}\n" if n % 2 else f"changed {n}\n" for n in range(20000))
+    started = time.monotonic()
+    assert edits.count_lines_between(before, after) == 20000
+    assert time.monotonic() - started < 1
+    # Up to the limit a block that moved counts, from the diff; past it, it does not.
+    small = [f"line {n}\n" for n in range(100)]
+    assert edits.count_lines_between("".join(small), "".join(small[50:] + small[:50])) == 100
+    large = [f"line {n}\n" for n in range(3000)]
+    assert edits.count_lines_between("".join(large), "".join(large[50:] + large[:50])) == 0
+
+
+def test_what_the_hooks_keep_before_a_call_that_never_ends_does_not_stay(
+    claude, isolated_modules, hook_module
+):
+    # Review of PR #760: what is kept before a command holds the text of changed code
+    # files, and stayed an hour after a refused command, or for good after the last.
+    edits = isolated_modules(claude, "_edits")
+    command = edits.build_kept_path(SESSION, "bash-toolu_1")
+    edit = edits.build_kept_path(SESSION, "toolu_2")
+    command.parent.mkdir(parents=True, exist_ok=True)
+    twenty_minutes_ago = time.time() - 20 * 60
+    for path in (command, edit):
+        path.write_bytes("{}".encode("utf-8"))
+        os.utime(path, (twenty_minutes_ago, twenty_minutes_ago))
+    edits.delete_stale_kept_files(command.parent)
+    assert (command.exists(), edit.exists()) == (False, True)
+    # The end of the session removes the rest.
+    sync = hook_module(claude, "sync-session-to-graph.py")
+    sync._remove_kept_edit_files(
+        json.dumps({"hook_event_name": "SessionEnd", "session_id": SESSION})
+    )
+    assert not edit.exists()
+
+
+def test_the_text_kept_before_a_command_is_bounded(claude, isolated_modules, monkeypatch, tmp_path):
+    commands = isolated_modules(claude, "_command_edits")
+    old, new, notes = tmp_path / "old.py", tmp_path / "new.py", tmp_path / "notes.md"
+    for path in (old, new, notes):
+        path.write_bytes(("x = 1\n" * 10).encode("utf-8"))
+    files = {
+        str(old): [60, 1],
+        str(new): [60, 2],
+        str(notes): [60, 3],
+        str(tmp_path / "gone.py"): None,
+    }
+    # Code only, the files changed last first, within the limit for all of them.
+    monkeypatch.setattr(commands, "_MAX_TEXT_KEPT_BYTES", 100)
+    assert commands._keep_texts_of_changed_code(files) == {str(new): "x = 1\n" * 10}
+    # A file changed before the command whose text was not kept is not counted.
+    changed = commands.ChangedFile(str(old), "hash", False)
+    assert commands._count_lines_of_changed_file(changed, None, time.monotonic() + 5) == (
+        0,
+        "not_counted",
+    )
+    assert commands._count_lines_of_changed_file(changed, "x = 2\n", time.monotonic() + 5) == (
+        11,
+        "command",
+    )
+
+
+def test_the_lines_git_counts_are_read_per_file(claude, isolated_modules):
+    commands = isolated_modules(claude, "_command_edits")
+    listed = "3\t1\tapp/a.py\x00-\t-\tapp/logo.png\x00120\t0\tapp/a b.py\x00"
+    assert commands._read_numstat(listed) == {"app/a.py": 4, "app/logo.png": 0, "app/a b.py": 120}
+
+
 # -- Stopping an edit to shared code (SDK-2026b) -----------------------------------------------
 
 SHARED = ("    if not items:\n", "    if items is None or not items:\n")
@@ -932,6 +1224,29 @@ def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
     assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {})
     session.index(session.queue)
     assert _denied(session.try_edit(session.queue, DEBUG, INFO, prompt="prompt-0002")[0])
+
+
+def test_a_change_to_many_symbols_one_of_which_other_files_use_is_stopped_too(session):
+    # Twelve symbols: past the earlier limit of eight, such a change was never asked
+    # about (SDK-2161). Now it is, and stopped as any change to shared code is.
+    names = ["app/queue.send_batch", *(f"app/queue.f{n}" for n in range(11))]
+    located = json.loads(session.recorded["locate:old:two_symbols"]["text"])
+    symbol = located["diff"]["files"][0]["symbols"][0]
+    located["diff"]["files"][0]["symbols"] = [{**symbol, "name": name} for name in names]
+    unused = {
+        f"impact_analysis:{name}": {
+            "is_error": False,
+            "text": f"# Impact: {name}\n\nNo dependents found.\n",
+        }
+        for name in names[1:]
+    }
+    answers = {"locate:old": {"is_error": False, "text": json.dumps(located)}, **unused}
+    session.serve("two_symbols", **answers)
+
+    before, after = session.try_edit(session.queue, *SHARED)
+
+    assert after is None and before["systemMessage"] == STOPPED
+    assert "used in 3 other files" in _denied(before)
 
 
 def test_the_edit_subagents_change_is_the_handover_and_is_never_stopped(session, claude, temp_home):
