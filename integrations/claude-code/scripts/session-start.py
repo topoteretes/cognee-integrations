@@ -3686,8 +3686,28 @@ def main():
     _record_code_index(payload, coding)
     output = _request_enola_refresh_at_start(output, payload)
     output = _apply_telemetry_notice(output)
+    output = _apply_credit_instruction(output, payload)
     print(json.dumps(output or {}))
     _send_session_started(payload)
+
+
+def _apply_credit_instruction(output: dict, payload: dict) -> dict:
+    """The credit line's instruction (``_credit``), at every start, in both modes: a
+    resumed or compacted conversation has lost it. It leads the context, so a text over
+    Claude Code's preview limit does not cut it off."""
+    try:
+        import _credit
+
+        text = _credit.instruction(str(payload.get("session_id") or ""), "", lessons=True)
+    except Exception as exc:
+        hook_log("hook_notice_failed", {"source": "credit_instruction", "error": str(exc)[:200]})
+        return output
+    if not text:
+        return output
+    hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
+    existing = str(hso.get("additionalContext") or "").strip()
+    hso["additionalContext"] = f"{text}\n\n{existing}" if existing else text
+    return output
 
 
 def _coding_session_start(output: dict, payload: dict) -> dict:

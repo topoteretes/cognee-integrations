@@ -279,3 +279,23 @@ def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
         _log("summary", line=summary, prompt_id=prompt_id)
         shown.append(summary)
     return shown
+
+
+def list_info_kinds(session_id: str, prompt_id: str) -> list:
+    """The types of the ``info`` lines counted for this turn (Cognee gave Claude
+    something), in ``LINE_KINDS`` order; [] for a turn the record does not hold.
+
+    Lines that wait for the Stop count once ``close_turn_and_collect_lines`` released
+    them, so the Stop hook asks after it.
+    """
+    if not (session_id and prompt_id):
+        return []
+    turn = (_load(_path(session_id))["turns"]).get(prompt_id)
+    if not isinstance(turn, dict):
+        return []
+    counted = turn.get("types") if isinstance(turn.get("types"), dict) else {}
+    return [
+        kind
+        for kind, (group, _one, _many) in LINE_KINDS.items()
+        if group == INFO and (counted.get(kind) or {}).get("count", 0)
+    ]

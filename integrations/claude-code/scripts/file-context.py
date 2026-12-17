@@ -601,6 +601,25 @@ def _joined(*lines: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _with_credit_instruction(context: str, payload: dict) -> str:
+    """The file's context with the credit line's instruction after it (``_credit``),
+    the first time this turn gives Claude something from Cognee."""
+    if not context:
+        return context
+    try:
+        import _credit
+
+        return _credit.add_instruction(
+            context,
+            str(payload.get("session_id") or ""),
+            str(payload.get("prompt_id") or ""),
+            str(payload.get("agent_id") or ""),
+        )
+    except Exception as exc:
+        hook_log("file_context_error", {"stage": "credit", "error": str(exc)[:200]})
+        return context
+
+
 def main() -> None:
     if is_observer_child():
         return
@@ -648,6 +667,7 @@ def main() -> None:
                 context = run(payload)
         except Exception as exc:
             hook_log("file_context_error", {"stage": "run", "error": str(exc)[:200]})
+        context = _with_credit_instruction(context, payload)
     # One JSON document: the late line of the code index and the lessons together.
     line = _joined(late_line, line)
     if context or line:

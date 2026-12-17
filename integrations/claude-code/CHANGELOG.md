@@ -13,6 +13,24 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **The credit line comes back, at most four a turn.** Claude is asked to close a message
+  that used something Cognee gave it in the conversation with a block whose language is
+  `cognee`, holding `<what Cognee told you>, <what it changed in your answer>`, at the end
+  of the message or right before the question it ends with; a message between two tool
+  calls counts. The in-process module draws at most four a turn in their place, with the
+  Cognee logotype; a terminal draws each as soon as Claude has written it, in the middle of
+  a turn too. The older line, `> Cognee · …`, is still drawn. The
+  request comes at every session start, in both modes, and with the first text of a turn
+  that gives Claude something from Cognee: recalled memory, the code graph's context of a
+  file, memory about a search, lessons, a request to check a change, what a review found and
+  a structure problem. It rides only on text Claude Code does not show: a stopped edit, an
+  answer from the code index and a review that holds the stop are shown under their row, so
+  they carry none. Until an
+  answer of the session has credited Cognee, it also asks how a lesson or memory connects to
+  the earlier work. The `cognee-code` and `cognee-architecture` skills ask for the line after
+  a `--code` query. The Stop hook counts the turn's lines and logs `credit.written`, with
+  `over_cap` and `backed` (whether the turn gave Claude something from Cognee).
+  `COGNEE_CREDIT_LINE=off` turns it off.
 - **The reads rules apply to chains of reads (SDK-2134).** A Bash command whose parts,
   joined by `&&`, `||` or `;`, are all reads or searches gets the rules part by part:
   a repeated read, a search of the checkout for a name the code index knows, the first

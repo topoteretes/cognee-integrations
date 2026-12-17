@@ -533,7 +533,14 @@ def test_a_subagents_last_moments_before_a_read_count_in_the_next(reader, tmp_pa
 
 
 def test_no_transcript_or_no_request_is_an_empty_turn(reader, tmp_path):
-    empty = {"request_time": "", "texts": [], "calls": [], "last_record": "", "subagents_until": ""}
+    empty = {
+        "request_time": "",
+        "texts": [],
+        "main_texts": [],
+        "calls": [],
+        "last_record": "",
+        "subagents_until": "",
+    }
     assert reader.read_turn(str(tmp_path / "missing.jsonl")) == empty
     assert reader.read_turn("") == empty
     path = write_records(tmp_path / "s.jsonl", [said("a", "hi", "2026-12-10T10:00:00.000Z")])

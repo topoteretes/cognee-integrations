@@ -746,3 +746,54 @@ def test_only_the_plugins_own_agents_are_the_two_subagents(agent_call, claude):
     assert agent_call("PreToolUse", foreign) == {}
     done = _response(_answer(("changed", "passed")), EDITOR)
     assert agent_call("PostToolUse", foreign, tool_response=done) == {}
+
+
+def test_with_the_credit_line_on_the_request_for_the_check_asks_for_it(agent_call, root):
+    record = importlib.import_module("_edit_record")
+    edit = {"path": str(root / "src" / "queue.py"), "agent_id": EDITOR, "verdict": "nontrivial"}
+    edit["users"] = ["src/cli.py", "src/worker.py"]
+    record.add_edits(SESSION, PROMPT, [edit], [False])
+    response = _response(_answer(("empty batches are skipped", "passed")), EDITOR)
+    # The shared environment turns the credit line off (``_credit``); it is on here.
+    on = {**CODING, "COGNEE_CREDIT_LINE": "on"}
+    output = agent_call("PostToolUse", "cognee-memory:cognee-edit", env=on, tool_response=response)
+    request = output["hookSpecificOutput"]["additionalContext"]
+    assert request.startswith("## Cognee · check this change before you go on\n")
+    assert "\n\nCrediting Cognee: " in request
+    assert "the files that use code you changed" in request
+
+
+def test_with_the_credit_line_on_a_background_return_asks_for_it_at_the_prompt(
+    agent_call, hook, root
+):
+    """The prompt that brings the report adds the check request where Claude Code keeps
+    it from the user: there it carries the credit line's instruction."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
+    on = {**NO_REVIEW, "COGNEE_CREDIT_LINE": "on", "COGNEE_HANDOVER_REPORT_WAIT": "0"}
+    told = hook(
+        "edit-handover.py",
+        "UserPromptSubmit",
+        env=on,
+        prompt=REPORT.format(EDITOR),
+        prompt_id=LATER,
+    )
+    request = told["hookSpecificOutput"]["additionalContext"]
+    assert "`cognee-check` subagent" in request
+    assert "\n\nCrediting Cognee: " in request
+
+
+def test_with_the_credit_line_on_the_stop_that_holds_for_the_check_does_not_ask_for_it(
+    agent_call, hook, root
+):
+    """When the prompt did not bring the return, the check request is the Stop hook's
+    block, which Claude Code shows the user: no instruction there."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _edited_by(root, EDITOR)
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are skipped", "passed")))
+    on = {**NO_REVIEW, "COGNEE_CREDIT_LINE": "on"}
+    held = hook("turn-summary.py", "Stop", env=on, prompt_id=LATER, stop_hook_active=False)
+    assert held["decision"] == "block"
+    assert "`cognee-check` subagent" in held["reason"]
+    assert "Crediting Cognee" not in held["reason"]

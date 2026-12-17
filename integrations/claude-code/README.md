@@ -828,8 +828,9 @@ See [Claude Code's auto-memory settings](https://code.claude.com/docs/en/memory#
 
 ### Where recalled memory came from
 
-The agent is no longer asked to end its answer with a credit line (`> Cognee memory: …`,
-SDK-2027). What stays:
+The recall hook no longer asks the agent to end its answer with a credit line (`> Cognee
+memory: …`, SDK-2027) in its own words; the [credit line](#the-credit-line) asks for one
+when a message uses what Cognee gave. What stays here:
 
 - The recall hook marks every injected graph item with the dataset it came from:
   `[dataset live_context_support_agent_demo]`. With recall set to auto the server
@@ -838,6 +839,41 @@ SDK-2027). What stays:
   came from instead, e.g. `[agent trace, …]` or `[code graph]`.
 - A credit line in an older answer is still drawn with the Cognee mark when the chat is shown
   again.
+
+### The credit line
+
+Claude is asked to close a message that used something Cognee gave it in the conversation
+with a block whose language is `cognee`, at the end of the message or right before the
+question the message ends with:
+
+````
+```cognee
+process_payment is used by 3 files in api/, so I kept its signature and changed the body
+```
+````
+
+A message is any block of a reply, the text between two tool calls too, so a turn can hold
+several such lines; the plugin draws at most four a turn. The request comes at every session
+start, in both modes, and again with the first text of a turn that gives Claude something from
+Cognee: memory recalled for the prompt, the code graph's context of a file read first, memory
+about a search, lessons (session start, a prompt, the first read of a file), the request to
+check a change to shared code, what a review of the whole change found and a problem a change
+added to the structure of the code. It rides only on text Claude Code does not show you: a
+stopped edit, a read or search answered from the code index, and a review or a check request
+that holds the end of the turn are shown under their row, so they carry no request (they start
+with the `## Cognee ·` header the request names). The `cognee-code` and `cognee-architecture` skills ask
+for it when a message relies on a `--code` query. Until an answer of the session has credited
+Cognee, the request also asks how a lesson or memory connects to the earlier work. The plugin's
+in-process module draws each block in its place, set off from the reply, with the Cognee
+logotype in a terminal and the wave mark on the desktop; past four in a turn it draws nothing,
+and the stored message keeps the block. A terminal is asked about a block while the reply still
+streams, so there the note shows as soon as Claude has written it, in the middle of a turn too.
+The line asked for before the block, `> Cognee · …` at the end of a message, is still drawn.
+
+Only the main conversation is asked. Claude decides whether a message relied on what Cognee
+gave it, so not every such turn has a line. The Stop hook counts the turn's lines and logs
+whether the turn gave Claude something from Cognee (`credit.written`, see `EVENTS.md`).
+`COGNEE_CREDIT_LINE=off` turns it off.
 
 **When you reopen a chat.** The session-end sync runs after the chat is closed, so its
 outcome is shown when you resume the same chat:

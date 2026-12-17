@@ -29,6 +29,9 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_turn_lines:failed` | `turn.failed` |
 | `turn-summary:failed` | `turn.summary_failed` |
 | `turn-summary:review_failed` | `review.stop_failed` |
+| `_credit:asked` | `credit.asked` |
+| `_credit:written` | `credit.written` |
+| `_credit:failed` | `credit.failed` |
 | `_review:decided` | `review.decided` |
 | `_review:index_waited` | `review.index_waited` |
 | `_review:result` | `review.result` |
@@ -624,6 +627,24 @@ lookup that is skipped this way also records `read.passed` with `reason: late`.
 `turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
 line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
 be read or written (the line was shown anyway), or the Stop hook failed.
+
+## Credit line
+
+Written by `_credit.py`. Claude is asked to end a message that used something Cognee gave it
+in the conversation with one line, `> Cognee · …`, which `hooks/register.ts` draws under the
+message, at most four a turn. The request comes at every session start and with the first text
+of a turn that gives Claude something from Cognee. Off with `COGNEE_CREDIT_LINE=off`.
+
+- `credit.asked`: the instruction was given; `prompt_id` (empty at SessionStart, where it is
+  given every time) and `first` (it also asked how a lesson or memory connects to the earlier
+  work, since no answer of the session has credited Cognee yet).
+- `credit.written`: the turn's main-conversation messages held credit lines, counted once per
+  turn; `prompt_id`, `lines`, `over_cap` (lines past the four the module draws), `asked` (the
+  instruction came with this turn), `given` (the `info` line types of the turn, see
+  [Turn lines](#turn-lines)), `backed` (`asked` or `given`: the turn gave Claude something
+  from Cognee; when false, the lines credit an earlier turn or nothing the plugin gave), and
+  `notes`, the lines' texts (the first six).
+- `credit.failed`: the credit state could not be read or written; `step` and `error`.
 
 ## Reads
 

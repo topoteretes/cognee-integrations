@@ -875,6 +875,17 @@ def test_a_search_for_a_name_the_index_knows_is_answered_once(session, indexed, 
     assert _recalls(indexed) == recalls
 
 
+def test_an_answer_from_the_index_never_carries_the_credit_instruction(session, indexed):
+    # The shared environment turns the credit line off (``_credit``); it is on here.
+    # A refusal's reason is shown to the user under the row, so the instruction, which
+    # is only for Claude, stays out of it.
+    refusal = _search(session, "grep -rn send_batch .", indexed.url, COGNEE_CREDIT_LINE="on")
+    answer = refusal["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "`send_batch` is defined in app/queue.py:24 (function)." in answer
+    assert "Crediting Cognee" not in answer
+    assert "additionalContext" not in refusal["hookSpecificOutput"]
+
+
 def test_a_search_goes_through_when_locate_fails_and_is_answered_when_it_works(session, indexed):
     answers = dict(indexed._enola_answers)
     error = {"is_error": True, "text": "enola: the snapshot is loading"}
