@@ -198,12 +198,10 @@ def test_search_cli_finds_the_session_from_the_command_line(
 
     The dataset is given by UUID, not by name. On a local server the plugin's
     key reads this dataset without owning it, and a name resolves only among
-    owned datasets (HTTP 404). The wrapper sends the launch's UUIDs for the
-    active dataset's name, but only when it can tell which launch it belongs
-    to; this test holds several launches in one directory and exports no host
-    session id, so it cannot. ``--dataset`` takes the UUID on every host, and
-    ``--user-picked`` marks it as chosen, which a restricted recall requires
-    for a dataset the wrapper does not recognise as the active one.
+    owned datasets (HTTP 404); a UUID reaches it for every key that can read
+    it. ``--dataset`` takes the UUID on every host, and ``--user-picked`` marks
+    it as chosen, which a restricted recall requires for a dataset the wrapper
+    does not recognise as the active one.
     """
     synced_turn(
         "search-writer",
