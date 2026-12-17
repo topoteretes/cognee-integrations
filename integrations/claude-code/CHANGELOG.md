@@ -22,7 +22,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   did in a few words and does not retell it, since the plugin's own lines (`applied`, the
   check and review lines) already report it. The in-process module draws at most four a turn in their place, with the
   Cognee logotype; a terminal draws each as soon as Claude has written it, in the middle of
-  a turn too. The older line, `> Cognee · …`, is still drawn. The
+  a turn too. The older line, `> Cognee · …`, is still drawn. The answer Cognee stores has
+  the block and the older line taken out, in both modes, so a later recall never hands a
+  credit back as memory. The
   request comes at every session start, in both modes, and with the first text of a turn
   that gives Claude something from Cognee: recalled memory, the code graph's context of a
   file, memory about a search, lessons, a request to check a change, what a review found and

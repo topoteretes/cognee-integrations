@@ -9,6 +9,7 @@ load sets the shared environment again.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -486,3 +487,76 @@ def test_a_recall_with_no_memory_has_no_instruction_and_leaves_the_turn_its_own(
     output = run.output or {}
     assert "Crediting Cognee" not in json.dumps(output)
     assert credit.pending(SESSION, PROMPT) == credit.INSTRUCTION, "the turn still has it to give"
+
+
+# -- What Cognee stores ----------------------------------------------------------------
+
+BLOCK = "```cognee\nCognee's lesson named the retry limit, so I kept it at three\n```"
+
+
+@pytest.mark.parametrize(
+    "message, stored",
+    [
+        (f"The limit stays at three.\n\n{BLOCK}", "The limit stays at three."),
+        (
+            f"I read the queue.\n\n{BLOCK}\n\nNow the tests.\n\n{BLOCK}",
+            "I read the queue.\n\nNow the tests.",
+        ),
+        (f"Done.\n\n{BLOCK}\n\nShall I go on?", "Done.\n\nShall I go on?"),
+        ("Done.\n\n> Cognee · the lesson kept the limit", "Done."),
+        (
+            "Done.\n\n> Cognee · the lesson kept the limit\n\nShall I go on?",
+            "Done.\n\nShall I go on?",
+        ),
+    ],
+)
+def test_strip_credit_takes_the_blocks_and_the_credit_line_out(credit, message, stored):
+    assert credit.strip_credit(message) == stored
+    assert credit.credit_notes(credit.strip_credit(message)) == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "An answer with no credit.\n\n\n\nIts blank lines stay.",
+        # A plugin line quoted in the middle of an answer is not the credit line.
+        "The row said:\n\n> Cognee · applied 1 lesson\n\nThat lesson is about retries.",
+        "```python\nimport cognee\n```",
+        "",
+    ],
+)
+def test_strip_credit_leaves_a_message_without_a_credit_as_it_is(credit, message):
+    assert credit.strip_credit(message) == message
+
+
+def test_the_answer_cognee_stores_has_no_credit_block(suite, credit, hook_module, monkeypatch):
+    """The Stop capture (``store-to-session.py``): the block is the plugin's own request,
+    and stored with the answer a later recall would hand it back as memory."""
+    store = hook_module(suite, "store-to-session.py")
+    entries: list = []
+    monkeypatch.setattr(store, "cloud_enabled", lambda *args: False)
+    monkeypatch.setattr(store, "hook_log", lambda *a, **k: None)
+    monkeypatch.setattr(store, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(
+        store, "resolve_runtime_mode", lambda: {"mode": "http", "base_url": "http://x"}
+    )
+    monkeypatch.setattr(store, "_load_session", lambda: (SESSION, "ds", "uid"))
+    monkeypatch.setattr(store, "touch_activity", lambda: None)
+    monkeypatch.setattr(store, "bump_turn_counter", lambda sid: (1, False))
+    monkeypatch.setattr(store, "bump_save_counter", lambda *a, **k: None)
+    monkeypatch.setattr(store, "pop_pending_prompt", lambda sid, **k: {"prompt": "q"})
+    monkeypatch.setattr(store, "phase_begin", lambda *a, **k: None)
+    monkeypatch.setattr(store, "phase_end", lambda *a, **k: None)
+    monkeypatch.setattr(store, "server_usable", lambda url="": True)
+    monkeypatch.setattr(
+        store,
+        "remember_entry_via_http",
+        lambda dataset, session, entry: entries.append(entry) or {"entry_id": "e"},
+    )
+
+    answer = f"The limit stays at three.\n\n{BLOCK}"
+    asyncio.run(store._store_assistant_stop({"last_assistant_message": answer}))
+    # A message that is only the credit has no answer to store.
+    asyncio.run(store._store_assistant_stop({"last_assistant_message": BLOCK}))
+
+    assert [entry["answer"] for entry in entries] == ["The limit stays at three."]

@@ -99,6 +99,29 @@ def test_late_stop_sends_each_request_with_its_own_answer(cm, sent, tmp_path, re
     assert _ctx(qa[1])["start_commit"] == second
 
 
+def test_the_stored_answer_has_no_credit_block(cm, sent, tmp_path, repo, monkeypatch):
+    """The credit block Claude Code's plugin asks for is not part of the answer: stored,
+    a later recall would hand it back as memory. The transcript's answer and the Stop
+    payload's are both stored without it."""
+    block = "```cognee\nCognee's lesson named the retry limit, so I kept it at three\n```"
+    _begin(cm, monkeypatch, "Request A", "2026-11-05T10:00:01+00:00", repo)
+    records = [
+        user("ua", "Request A", A_PROMPT),
+        said("aa", f"Answer A\n\n{block}", "2026-11-05T10:01:00.000Z"),
+    ]
+    path = write_records(tmp_path / "s.jsonl", records)
+    cm.capture(_payload(path, repo, f"Answer A\n\n{block}"))
+    _begin(cm, monkeypatch, "Request B", "2026-11-05T10:05:01+00:00", repo)
+    write_records(path, records + [user("ub", "Request B", B_PROMPT)])
+    # B's answer is not in the transcript yet: it comes from the Stop payload.
+    cm.capture(_payload(path, repo, f"Answer B\n\n{block}"))
+
+    assert [(q["question"], q["answer"]) for q in _qa(sent)] == [
+        ("Request A", "Answer A"),
+        ("Request B", "Answer B"),
+    ]
+
+
 def test_late_stop_leaves_a_running_request_alone(cm, sent, tmp_path, repo):
     records = [
         user("ua", "Request A", A_PROMPT),

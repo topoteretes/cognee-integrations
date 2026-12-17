@@ -403,6 +403,14 @@ async def _store_assistant_stop(payload: dict) -> None:
     if not msg or msg == "null":
         return
 
+    # The credit block is the plugin's own request, not part of the answer: stored, a
+    # later recall would hand it back as memory.
+    from _credit import strip_credit
+
+    msg = strip_credit(msg)
+    if not msg:
+        return
+
     msg = _truncate_str(msg, _MAX_ASSISTANT_BYTES)
 
     session_id, dataset, _user_id = _load_session()

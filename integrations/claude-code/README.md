@@ -870,7 +870,9 @@ for it when a message relies on a `--code` query. Until an answer of the session
 Cognee, the request also asks how a lesson or memory connects to the earlier work. The plugin's
 in-process module draws each block in its place, set off from the reply, with the Cognee
 logotype in a terminal and the wave mark on the desktop; past four in a turn it draws nothing,
-and the stored message keeps the block. A terminal is asked about a block while the reply still
+and the stored message keeps the block. The answer Cognee stores in memory does not: the block
+and the older line are taken out before the answer is saved, in both modes, so a later recall
+never hands a credit back as memory. A terminal is asked about a block while the reply still
 streams, so there the note shows as soon as Claude has written it, in the middle of a turn too.
 The line asked for before the block, `> Cognee · …` at the end of a message, is still drawn.
 

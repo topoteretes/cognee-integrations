@@ -10,7 +10,8 @@ user in its own lines (a lesson applied, an edit stopped, a check, a review:
 is any block of a reply, the text between two tool calls too, so a
 turn can hold several such lines: at most ``MAX_LINES``. ``hooks/register.ts`` draws
 each in its place as the plugin's note (the logotype in a terminal, the wave mark on the
-desktop), up to ``MAX_LINES`` a turn; the stored message keeps it. A terminal is asked
+desktop), up to ``MAX_LINES`` a turn; Claude Code's stored message keeps it, and the
+answer Cognee stores does not (``strip_credit``). A terminal is asked
 about a fence while the reply still streams, so the note shows as soon as it is
 written, in the middle of a turn too. The line the instruction asked for before,
 ``> Cognee · …`` at the end of a message, is still read.
@@ -226,21 +227,49 @@ def _is_closing_question(tail: str) -> bool:
     return "?" in tail and "```" not in tail and len(paragraphs) <= _CLOSING_PARAGRAPHS
 
 
-def _line_note(message: str) -> str:
-    """The note of the credit line ``message`` ends with, or "".
+def _credit_line_at(lines: list) -> int:
+    """The index in ``lines`` of the credit line the message ends with, or -1.
 
     The line is the message's last ``> Cognee ·`` line, and only the question the
     message ends with may follow it ("Shall I go on? I would ..."), as ``splitCredit``
     in ``hooks/register.ts`` reads it.
     """
-    lines = str(message or "").rstrip().splitlines()
     for at in range(len(lines) - 1, -1, -1):
-        match = _CREDIT_RE.match(lines[at])
-        if not match:
+        if not _CREDIT_RE.match(lines[at]):
             continue
         tail = "\n".join(lines[at + 1 :]).strip()
-        return match.group(1).strip() if not tail or _is_closing_question(tail) else ""
-    return ""
+        return at if not tail or _is_closing_question(tail) else -1
+    return -1
+
+
+def _line_note(message: str) -> str:
+    """The note of the credit line ``message`` ends with, or ""."""
+    lines = str(message or "").rstrip().splitlines()
+    at = _credit_line_at(lines)
+    return _CREDIT_RE.match(lines[at]).group(1).strip() if at >= 0 else ""
+
+
+def strip_credit(message: str) -> str:
+    """``message`` without its credit blocks and its credit line, for storing in memory.
+
+    The credit is text the plugin asked for, about this answer: stored with the answer,
+    a later recall would hand it back as if it were memory. A block is taken out
+    wherever it stands, and the older line only where it is the message's credit line
+    (``_credit_line_at``), so a ``> Cognee ·`` line quoted in the middle of an answer
+    stays. Whether the credit line is on does not matter: the skills ask for the block
+    too. A message with no credit is returned as it is.
+    """
+    text = str(message or "")
+    if "cognee" not in text.lower():
+        return text
+    out = _FENCE_RE.sub("", text)
+    lines = out.rstrip().splitlines()
+    at = _credit_line_at(lines)
+    if at >= 0:
+        out = "\n".join(lines[:at] + lines[at + 1 :])
+    if out == text:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
 def credit_notes(message: str) -> list:

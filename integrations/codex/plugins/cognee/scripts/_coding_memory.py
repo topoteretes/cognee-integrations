@@ -1141,6 +1141,18 @@ def _same_text(text: str) -> str:
     return _digest(" ".join(str(text or "").split()))
 
 
+def _without_credit(answer: str) -> str:
+    """``answer`` without the credit blocks Claude Code's plugin asks Claude to write
+    (``_credit.strip_credit``): they are the plugin's request, not part of the answer,
+    and a later recall would hand them back as memory. Codex has no credit line and no
+    such module, so there the answer is returned as it is."""
+    try:
+        from _credit import strip_credit
+    except ImportError:
+        return answer
+    return strip_credit(answer)
+
+
 def _stop_answer(payload: dict) -> str:
     answer = str(payload.get("last_assistant_message") or "").strip()
     return "" if answer == "null" else answer
@@ -1212,11 +1224,14 @@ def _qa_entries(payload: dict, parsed: dict, data: dict, cwd: str, sanitize, fin
                 continue
             if previous.get("hash") == answer_key:
                 continue
+        stored = _without_credit(answer)
+        if not stored:
+            continue
         turn = matched[index]
         qa = {
             "type": "qa",
             "question": str(sanitize(str(unit.get("request") or "")))[:MAX_PROMPT_CHARS],
-            "answer": _truncate(sanitize(answer), MAX_ANSWER_BYTES),
+            "answer": _truncate(sanitize(stored), MAX_ANSWER_BYTES),
             "time": _event_time(str(unit.get("answer_time") or "")) or now_iso(),
         }
         prompt_time = ""
