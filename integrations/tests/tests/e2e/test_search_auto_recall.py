@@ -45,11 +45,11 @@ def _launch(suite, home, *, pinned: bool, shared: bool = False) -> dict:
     return {"COGNEE_SESSION_KEY": key}
 
 
-def _run(suite, home, service_url, extra):
+def _run(suite, home, service_url, extra, *flags):
     script = suite.scripts_dir / "cognee-search.sh"
     env = build_env(suite, home, service_url=service_url, api_key="k", extra=extra)
     return subprocess.run(
-        [BASH, str(script), "what did we decide", "5"],
+        [BASH, str(script), "what did we decide", "5", *flags],
         env=env,
         cwd=str(home),
         capture_output=True,
@@ -76,6 +76,42 @@ def test_auto_drops_shared_memory_ids(suite, temp_home, mock_server, pinned):
         assert "datasets" not in body and "dataset_ids" not in body
         # The session is bound to the active dataset, so it goes too.
         assert "session_id" not in body
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_the_active_dataset_named_by_hand_keeps_shared_memory_ids(
+    suite, temp_home, mock_server, pinned
+):
+    """Under shared memory the launch's dataset is one this key reads by UUID
+    but does not own, and the server resolves a name only among owned datasets:
+    ``--dataset <the active dataset>`` sent by name alone is a 404 there."""
+    result = _run(
+        suite,
+        temp_home,
+        mock_server.url,
+        _launch(suite, temp_home, pinned=pinned, shared=True),
+        "--dataset",
+        "agent_sessions",
+    )
+    assert result.returncode == 0, result.stderr
+    body = mock_server.assert_called("POST", "/api/v1/recall")["json"]
+    assert body["dataset_ids"] == [WRITE_ID, OTHER_ID]
+    assert body["session_id"] == "active_session"
+
+
+def test_another_dataset_named_by_hand_drops_shared_memory_ids(suite, temp_home, mock_server):
+    result = _run(
+        suite,
+        temp_home,
+        mock_server.url,
+        _launch(suite, temp_home, pinned=False, shared=True),
+        "--dataset",
+        "other_dataset",
+    )
+    assert result.returncode == 0, result.stderr
+    body = mock_server.assert_called("POST", "/api/v1/recall")["json"]
+    assert body["datasets"] == ["other_dataset"]
+    assert "dataset_ids" not in body and "session_id" not in body
 
 
 @pytest.fixture

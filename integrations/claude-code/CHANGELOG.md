@@ -302,6 +302,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **`cognee-search.sh --dataset <the active dataset>` works under shared memory.** Naming
+  the launch's own dataset dropped the dataset UUIDs shared memory resolved for it, so the
+  search went out by name alone. The plugin's key reads that dataset by UUID but does not
+  own it, and the server resolves a name only among owned datasets, so the search answered
+  `HTTP 404 ... Dataset(s) not found` on a local server. The active dataset named by hand
+  now keeps its UUIDs; another dataset is still searched by the name given.
 - **A large change is checked and reviewed (SDK-2161).** An edit that changed more than
   eight symbols was not asked about: its verdict was `unknown` (`too_many_symbols`), so it
   was never stopped, and the turn ended with "no review: couldn't check who uses the edits".

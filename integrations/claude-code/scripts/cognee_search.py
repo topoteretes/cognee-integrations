@@ -246,9 +246,12 @@ def main(argv: list[str]) -> int:
         i += 1
 
     # The resolved UUIDs belong to the launch's active dataset only: an
-    # explicit --dataset or the code lane (the repo's own dataset) must search
-    # by name.
-    if dataset_explicit or mode == "code":
+    # explicit --dataset for another one, or the code lane (the repo's own
+    # dataset), must search by name. The active dataset named by hand keeps
+    # them: under shared memory it is a dataset this key reads by UUID but
+    # does not own, and the server resolves a name only among owned datasets
+    # (404 otherwise).
+    if mode == "code" or (dataset_explicit and dataset != active_dataset):
         rt["dataset_ids"] = ""
 
     # Code searches target the repository's OWN dataset, whose name carries a

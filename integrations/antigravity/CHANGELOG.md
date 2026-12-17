@@ -48,6 +48,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `[cognee notice] …`, which the telemetry notice also relies on.
 
 ### Fixed
+- **`cognee-search.sh --dataset <the active dataset>` works under shared memory.** Naming
+  the launch's own dataset dropped the dataset UUIDs shared memory resolved for it, so the
+  search went out by name alone. The plugin's key reads that dataset by UUID but does not
+  own it, and the server resolves a name only among owned datasets, so the search answered
+  `HTTP 404 ... Dataset(s) not found` on a local server. The active dataset named by hand
+  now keeps its UUIDs; another dataset is still searched by the name given.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
