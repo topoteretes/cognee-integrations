@@ -222,13 +222,8 @@ while [ $_i -lt ${#_args[@]} ]; do
 done
 
 # The resolved UUIDs belong to the launch's active dataset only: an explicit
-# --dataset for another one, or the code lane (the repo's own dataset), must
-# search by name. The active dataset named by hand keeps them: under shared
-# memory it is a dataset this key reads by UUID but does not own, and the
-# server resolves a name only among owned datasets (404 otherwise).
-if [ "$MODE" = "code" ]; then
-    DATASET_IDS=""
-elif [ -n "${DATASET_EXPLICIT:-}" ] && [ "$DATASET" != "$ACTIVE_DATASET" ]; then
+# --dataset or the code lane (the repo's own dataset) must search by name.
+if [ -n "${DATASET_EXPLICIT:-}" ] || [ "$MODE" = "code" ]; then
     DATASET_IDS=""
 fi
 
