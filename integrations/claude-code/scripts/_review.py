@@ -1089,9 +1089,10 @@ def _name_files(edits: list) -> str:
 def at_stop(payload: dict, waiting=()) -> Stop:
     """Stop: hold the turn once for a review, or say why there is none.
 
-    Every edit trivial: ``no review needed``. No non-trivial edit and some that
-    could not be checked: ``no review``, after one bounded wait for the index when
-    it was only behind. A non-trivial edit: the hold, unless the turn was already
+    Every edit trivial, and no large change: ``no review needed``. No non-trivial
+    edit, no large change, and some edits that could not be checked: ``no review``,
+    after one bounded wait for the index when it was only behind. A non-trivial edit
+    or a large change (``why_review``): the hold, unless the turn was already
     continued by a Stop hook (``stop_hook_active``), when it is never held. All of
     it within ``STOP_SECONDS``.
 

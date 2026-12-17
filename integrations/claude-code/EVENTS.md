@@ -473,6 +473,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_permission_check_failed` | `coding.permission_check_failed` |
 | `hook:coding_recall_failed` | `coding.recall_failed` |
 | `hook:coding_session_end_flush_failed` | `coding.session_end_flush_failed` |
+| `hook:coding_kept_files_cleanup_failed` | `coding.kept_files_cleanup_failed` |
 | `hook:coding_server_mode_mismatch` | `coding.server_mode_mismatch` |
 | `hook:coding_server_note_failed` | `coding.server_note_failed` |
 | `hook:coding_session_start_failed` | `coding.session_start_failed` |
@@ -691,7 +692,12 @@ a new index for the checkout. The event includes `error` and the session goes on
 command changed, or `diff` when the
 verdict was made at the end of the turn from the file's whole diff), `verdict`
 (`trivial`, `nontrivial`, `unknown`), the number of `users` (other files that use what
-changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for an
+changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`; for a code file,
+`lines`, how many lines the change added and removed, and `lines_from`, how they were
+counted (SDK-2161): `edit`, `new_file` (a file the edit or the command created, whose lines
+never make a change large), `command` (a command's own change), `last_commit` (a file a
+command put back as the last commit has it: 0) or `not_counted` (a file a command changed
+whose text from before it was not kept, or whose count ran out of its time); and for an
 unknown verdict its `reason`: `index_behind` (the code index holds neither the file
 before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 `enola_unavailable`, `enola_unparseable` (with `answer_start`: the first line of the
@@ -811,8 +817,8 @@ compares with came from: `start` for the one the prompt hook recorded for this p
 check-script runs the review's inputs hold); `no_review` (every edit trivial, and none
 large); `review_unknown` (no non-trivial or large edit, and some that could not be
 checked); `not_held`
-(a non-trivial edit in a turn a Stop hook had already continued, `reason`
-`stop_hook_active`; or a turn whose prompt brought the report of a reviewer of an earlier
+(a non-trivial edit or a large change in a turn a Stop hook had already continued,
+`reason` `stop_hook_active`; or a turn whose prompt brought the report of a reviewer of an earlier
 turn's review that still waits for its other reviewers (`review.report_turn`), `reason`
 `review_running`: what Claude changes there handles the review's results and is
 reviewed by nothing, as in a held turn after its hold); `deferred` (the turn's edits are reviewed with those of a later

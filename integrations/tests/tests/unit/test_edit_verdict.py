@@ -276,6 +276,39 @@ def test_no_more_than_eight_questions_about_users_are_sent_at_once(verdicts, mon
     assert 1 < most[0] <= 8
 
 
+@pytest.mark.parametrize("used", [True, False])
+def test_the_questions_stop_once_answered_or_before_they_would_answer_late(
+    verdicts, mock_server, recorded, monkeypatch, used
+):
+    # Review of PR #760: the 64 questions went out at once. With a server that took
+    # 0.3 s a question, a 70-symbol edit used the hook's whole 2 s, its late answers
+    # stopped the questions about the checkout for a minute, and the edit was unknown.
+    module = verdicts[0]
+    names = [f"app/queue.f{n}" for n in range(70)]
+    mock_server.set_enola_answers({"locate:old": _located(recorded, names)})
+    asked = []
+
+    def slow(questions, name):
+        asked.append(name)
+        time.sleep(0.3)
+        files = ("app/cli.py",) if used and name == "app/queue.f2" else ()
+        return module.DirectUsers(files, True)
+
+    monkeypatch.setattr(module, "_ask_who_uses", slow)
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "2")
+    started = time.monotonic()
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+    took = time.monotonic() - started
+    if used:
+        # The first group's answers settle it: no other group is sent.
+        assert (verdict.verdict, verdict.users, len(asked)) == ("nontrivial", ("app/cli.py",), 8)
+    else:
+        # No group is sent that the time left could not hold; the rest were not asked.
+        assert (verdict.verdict, verdict.reason) == ("unknown", "too_many_symbols")
+        assert 8 <= len(asked) < 64 and len(asked) % 8 == 0
+    assert took < 2.2
+
+
 def test_a_server_that_cannot_answer_or_is_late_is_unknown_with_the_reason(
     verdicts, mock_server, recorded, monkeypatch
 ):

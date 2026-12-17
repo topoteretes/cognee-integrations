@@ -68,6 +68,13 @@ _ADHOC = ".cognee/adhoc/"
 #: A file larger than this is not kept before an edit: its edit stays unknown.
 _MAX_KEPT_BYTES = 1024 * 1024
 _KEPT_SECONDS = 3600
+#: The same for what is kept before a command, which holds the text of the code files
+#: already changed: longer than a command may run (10 minutes), and not much more.
+_KEPT_COMMAND_SECONDS = 15 * 60
+#: Up to this many lines on a side, a change's lines are counted from a diff; past it,
+#: without their order, so that the count of a large file cannot outlast the hook
+#: (difflib took 8.5 s for 20,000 lines with every other one changed).
+_MAX_LINES_DIFFED = 2000
 #: How long ``classify_from_diff`` has for all its files, unless its caller says.
 FROM_DIFF_SECONDS = 8.0
 
@@ -195,10 +202,21 @@ def delete_stale_kept_files(folder: Path) -> None:
     """Remove what a call that never ran left behind (a refused permission)."""
     try:
         for each in folder.iterdir():
-            if time.time() - each.stat().st_mtime > _KEPT_SECONDS:
+            kept = _KEPT_COMMAND_SECONDS if each.name.startswith("bash-") else _KEPT_SECONDS
+            if time.time() - each.stat().st_mtime > kept:
                 each.unlink()
     except OSError:
         pass
+
+
+def delete_kept_files(session_id: str) -> None:
+    """At the end of a session: remove all its hooks kept before a call that never ended."""
+    folder = build_kept_path(session_id, "edit").parent
+    for each in folder.glob("*.json") if folder.is_dir() else ():
+        try:
+            each.unlink()
+        except OSError:
+            pass
 
 
 def find_counted_edit_path(payload: dict) -> str:
@@ -308,8 +326,16 @@ def _count_changed_lines(diff: str) -> int:
 
 
 def count_lines_between(before: str, after: str) -> int:
-    """The lines that turning ``before`` into ``after`` adds and removes."""
-    return _count_changed_lines(build_diff("file", before, after))
+    """The lines that turning ``before`` into ``after`` adds and removes: from their
+    diff, or past ``_MAX_LINES_DIFFED`` lines on a side, as the lines each has that the
+    other has not, so a line that only moved does not count."""
+    old, new = before.splitlines(True), after.splitlines(True)
+    if max(len(old), len(new)) <= _MAX_LINES_DIFFED:
+        return _count_changed_lines(build_diff("file", before, after))
+    from collections import Counter
+
+    removed, added = Counter(old) - Counter(new), Counter(new) - Counter(old)
+    return sum(removed.values()) + sum(added.values())
 
 
 def count_lines_of_edit(path: str, classified: Classified, kept, after: bytes) -> int:
@@ -488,6 +514,8 @@ def record_changes(changes: list, root: str, started: float) -> str:
         call, verdict = change.call, change.classified.verdict
         rel_path = name_file_in_checkout(root, call.path)
         ids = {"agent_id": call.agent_id, "prompt_id": call.prompt_id}
+        if name_kind_of_file(call.path) != NOT_CODE:
+            ids.update(lines=change.lines, lines_from=change.lines_from)
         _log_verdict(verdict, rel_path, call.tool, took_ms=took_ms, **ids)
         line = _admit_small_edit_line(call, rel_path, verdict.symbols) if line_is_due else ""
         lines.append(line or change.classified.late_line)

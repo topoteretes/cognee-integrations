@@ -284,16 +284,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   was never stopped, and the turn ended with "no review: couldn't check who uses the edits".
   A whole-file rewrite or a refactor, the largest changes, were the ones never reviewed. Now
   up to 64 changed symbols are asked about, the module's public classes and functions first,
-  then public members, then private ones, at most 8 questions at once; on cognee's own
-  repository (4,045 Python files) a 132-symbol file took about 0.5 s. One of them used in
-  another file makes the edit non-trivial, and it is stopped as any other. A change that is
-  still `too_many_symbols`, or a code file whose edits in the turn add and remove more than
-  100 lines counted together, now starts the review of the whole change, as SDK-2026 had it.
-  Lines are counted for code enola does not read too, from the text kept before the edit.
-  A file an edit or a command creates does not count, nor do the edits made to it after.
-  A Bash command counts only its own change: against the last commit for a file that had
-  no change before it, and against the text kept before the command for one that had
-  (earlier turns' changes and the user's are not counted again). `review.decided` says why (`why`: `shared`,
+  then public members, then private ones, in groups of 8; on cognee's own repository
+  (4,045 Python files) a 132-symbol file took about 0.5 s. One of them used in another file
+  makes the edit non-trivial, and it is stopped as any other; no further group is asked
+  then, nor when the hook's time left would not hold one, so a slow server gets no late
+  answer. A change that is still `too_many_symbols`, or a code file whose edits in the turn
+  add and remove more than 100 lines counted together, now starts the review of the whole
+  change, as SDK-2026 had it. Lines are counted for code enola does not read too, from the
+  text kept before the edit, and past 2,000 lines without their order. A file an edit or a
+  command creates does not count, nor do the edits made to it after; a removed one does.
+  A Bash command counts only its own change, first, in up to a second of the server's time:
+  against the last commit for a file that had no change before it, and against the
+  text kept before the command for one that had, or that the command also committed
+  (earlier turns' changes and the user's are not counted again). `edit.classified` logs
+  each code file's `lines` and `lines_from`. What is kept before a command goes after 15
+  minutes when the command never ends, and all of it at the end of the session
+  (`coding.kept_files_cleanup_failed` when that fails). `review.decided` says why (`why`: `shared`,
   `large`), and the review's instructions say "a lot of code" when no edit is known to change
   shared code.
 - **A subagent's handed-back answer is read (SDK-2158).** Since Claude Code 2.1.271, in auto

@@ -664,7 +664,11 @@ file an edit or a Bash command creates in the turn does not count, nor do the ed
 it after. A Bash command counts only the change it made: the plugin keeps, before every
 command that may write, the text of the code files that already have changes not committed
 (at most 4 MB in all, each file up to 1 MB). Changes from earlier turns and the user's own
-are not counted again. A file the command put back as the last commit has it counts 0.
+are not counted again, and neither is a change the command also commits. A file the
+command put back as the last commit has it counts 0. The lines of a code file that is
+removed count: removing a code file of more than 100 lines starts the review. A file of
+more than 2,000 lines is counted without the order of its lines, so a line that only
+moved does not count.
 
 Each reviewer gets the user's request and the review's inputs, a file the hook writes once when
 it holds the turn (`sessions/<id>/review-inputs/<hash>.json`): the commit the turn started from,
@@ -719,8 +723,8 @@ result:
 | `Cognee · review incomplete · no conclusions tested` | every reviewer returned a list, but none of them tested anything: each conclusion is unchecked, or the lists are empty |
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
 | `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits, none of them large |
-| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit, and some the code index could not classify, a file its index leaves out among them (enola leaves out test files) |
-| `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit, and the index was behind for some. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for, nor named here |
+| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit and no large change, and some edits the code index could not classify, a file its index leaves out among them (enola leaves out test files) |
+| `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit and no large change, and the index was behind for some edits. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for, nor named here |
 
 The review's start and every result but "passed" are always shown, whatever else the turn showed.
 When the user interrupts a turn while its review runs, the next prompt closes that review
@@ -1302,11 +1306,14 @@ whole change takes it.
   verdict fails, as unknown. A change outside every function and class (an import, a constant) is
   unknown too: enola does not say who uses those lines.
 - **What is kept.** For the moment between the two hooks of an edit, the file's text
-  from before it, in the session's folder under `~/.cognee-plugin/claude-code/`, removed
-  as soon as the change is recorded; not for a path the plugin treats as sensitive, nor
-  for a file above 1 MB. Around a Bash command that may write, the same for the code
-  files that already have changes not committed, at most 4 MB in all, to count the lines
-  of the command's own change. The record itself, `sessions/<id>/edits.json`, holds paths,
+  from before it, in the session's folder under `~/.cognee-plugin/claude-code/`
+  (`edits-pending/`); not for a path the plugin treats as sensitive, nor for a file above
+  1 MB. Around a Bash command that may write, the same for the code files that already
+  have changes not committed, at most 4 MB in all, to count the lines of the command's
+  own change. The hook after the call removes it once the change is recorded. For a call
+  that never reaches that hook (refused, interrupted), the next call's hook removes it
+  after an hour, or after 15 minutes for a command, and the end of the session removes
+  all of it. The record itself, `sessions/<id>/edits.json`, holds paths,
   hashes, verdicts and the files that use the changed code, for the last 8 turns. Never
   the content of an edit, which is not logged either.
 

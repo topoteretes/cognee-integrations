@@ -5,8 +5,9 @@ redirect, a formatter, a script. So the tracked folder is compared around the
 command:
 
 - ``save_changed_files_before_command`` keeps, before it runs, which files git sees
-  as changed or new and each one's size and change time, and the text of those that
-  are code, so that the lines of the command's own change can be counted;
+  as changed or new and each one's size and change time, the text of those that are
+  code, so that the lines of the command's own change can be counted, and the commit
+  ``HEAD`` names;
 - ``track_command_changes`` lists them again after it, and records every file that
   differs as an edit of the turn, with a verdict and the lines it changed (``_edits``).
 
@@ -38,6 +39,10 @@ from _injection_ledger import atomic_json
 
 #: git has this long to list the changed files, before and after a command.
 _GIT_SECONDS = 2.0
+#: The time the lines of a command's changes have to be counted, before the server is
+#: asked about them: the count needs git and the kept text only, never the server. It
+#: comes out of the server's time, so the hook takes no longer than it did before.
+_COUNT_SECONDS = 1.0
 #: All the text kept before a command, of the code files git already sees as changed:
 #: the files changed last first, each within ``_edits``' limit for one file. The change
 #: a command makes to a changed file whose text was not kept is not counted.
@@ -49,7 +54,8 @@ MAX_FILES_ASKED = 50
 
 class ChangedFile(NamedTuple):
     """One file that differs after a command. ``content_hash`` is None for a removed
-    file; ``restored`` says the command put it back as the last commit has it."""
+    file; ``restored`` says the command put it back as the last commit has it, the
+    commit it started from (one that also commits the file changed it)."""
 
     path: str
     content_hash: object
@@ -77,6 +83,19 @@ def _read_stamp(path: str):
     except OSError:
         return None
     return [status.st_size, status.st_mtime_ns]
+
+
+def _read_head(root: str) -> str:
+    """The commit ``HEAD`` names; "" before the first commit, or when git cannot say."""
+    import _index_age
+
+    try:
+        named = _index_age.run_git_or_raise(
+            root, _GIT_SECONDS, "--no-optional-locks", "rev-parse", "-q", "--verify", "HEAD"
+        )
+    except OSError:
+        return ""
+    return named.strip()
 
 
 def _read_names_from_git_status(listed: str) -> list:
@@ -153,14 +172,15 @@ def save_changed_files_before_command(payload: dict) -> None:
         _edits.delete_stale_kept_files(kept_path.parent)
         files = _list_changed_files_with_stamps(checkout)
         kept = {"scope": checkout.scope, "root": checkout.root, "files": files}
-        atomic_json(kept_path, {**kept, "texts": _keep_texts_of_changed_code(files)})
+        kept.update(head=_read_head(checkout.root), texts=_keep_texts_of_changed_code(files))
+        atomic_json(kept_path, kept)
     except Exception as exc:
         _edits.log_edit_failure("before_command", exc)
 
 
 def _take_files_saved_before_command(payload: dict):
-    """``(checkout, files, texts)`` that the hook before this command kept, removed;
-    None for nothing."""
+    """``(checkout, files, texts, head)`` that the hook before this command kept,
+    removed; None for nothing."""
     call_id = str(payload.get("tool_use_id") or "")
     session_id = str(payload.get("session_id") or "")
     kept_path = _edits.build_kept_path(session_id, "bash-" + call_id)
@@ -168,13 +188,15 @@ def _take_files_saved_before_command(payload: dict):
         kept = json.loads(kept_path.read_text(encoding="utf-8"))
         kept_path.unlink()
         checkout = TrackedCheckout(str(kept["scope"]), str(kept["root"]))
-        return checkout, dict(kept["files"]), dict(kept.get("texts") or {})
+        texts, head = dict(kept.get("texts") or {}), str(kept.get("head") or "")
+        return checkout, dict(kept["files"]), texts, head
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def _list_files_changed_by_command(checkout: TrackedCheckout, before: dict) -> list:
-    """``(path, restored)`` of the files that differ from ``before``."""
+def _list_files_changed_by_command(checkout: TrackedCheckout, before: dict, moved: bool) -> list:
+    """``(path, restored)`` of the files that differ from ``before``. ``moved``: the
+    command moved ``HEAD``, by a commit for one."""
     after = _list_changed_files_with_stamps(checkout)
     changed = [(path, False) for path, stamp in after.items() if before.get(path, "") != stamp]
     for path, stamp in before.items():
@@ -182,21 +204,24 @@ def _list_files_changed_by_command(checkout: TrackedCheckout, before: dict) -> l
             continue
         # Listed before, and not any more. Gone: a new file the command removed again.
         # There with another stamp: put back as the last commit has it (`git checkout
-        # -- file`, `git stash`), which is a change to it. There unchanged: committed.
+        # -- file`, `git stash`), which is a change to it; or, when HEAD moved, changed
+        # and committed (`ruff format . && git commit -am …`). There unchanged: committed.
         now = _read_stamp(path)
         if now != stamp:
-            changed.append((path, now is not None))
+            changed.append((path, now is not None and not moved))
     return changed
 
 
-def _describe_changed_files(session_id: str, checkout: TrackedCheckout, before: dict) -> list:
+def _describe_changed_files(
+    session_id: str, checkout: TrackedCheckout, before: dict, moved: bool
+) -> list:
     """The files the command changed, without those an edit hook recorded meanwhile.
 
     A subagent that edits while the command runs has its own hooks: its edit is in
     the record already, with the content the file has now, and is not this command's.
     """
     recorded, files = _edit_record.list_recorded_contents(session_id), []
-    for path, restored in _list_files_changed_by_command(checkout, before):
+    for path, restored in _list_files_changed_by_command(checkout, before, moved):
         content = _edits.read_file_bytes(path)
         content_hash = None if content is None else _edits.hash_content(content)
         if (path, content_hash) not in recorded:
@@ -332,16 +357,18 @@ def _track_changed_files(payload: dict, root: str, files: list, before: dict, te
     import _server_wait
 
     started, deadline = time.monotonic(), _server_wait.start_deadline()
+    # Counted first, in a time of its own: a slow server must not leave the count none.
+    # The server has what is left of its time.
+    try:
+        lines = _count_lines_of_command(root, files, before, texts, started + _COUNT_SECONDS)
+    except Exception as exc:
+        _edits.log_edit_failure("count_lines", exc)
+        lines = {}
     try:
         state = _ask_what_index_holds(root, files, deadline)
     except Exception as exc:
         _edits.log_edit_failure("index_state", exc)
         state = None
-    try:
-        lines = _count_lines_of_command(root, files, before, texts, deadline)
-    except Exception as exc:
-        _edits.log_edit_failure("count_lines", exc)
-        lines = {}
     changes = []
     for file in files:
         call = _edits.build_edit_call(payload, file.path)
@@ -362,8 +389,9 @@ def track_command_changes(payload: dict) -> str:
         saved = _take_files_saved_before_command(payload)
         if saved is None or not payload.get("prompt_id") or not _edit_area.is_area_on():
             return ""
-        checkout, before, texts = saved
-        files = _describe_changed_files(str(payload["session_id"]), checkout, before)
+        checkout, before, texts, head = saved
+        moved = _read_head(checkout.root) != head
+        files = _describe_changed_files(str(payload["session_id"]), checkout, before, moved)
         return _track_changed_files(payload, checkout.root, files, before, texts)
     except Exception as exc:
         _edits.log_edit_failure("after_command", exc)

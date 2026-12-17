@@ -12,7 +12,9 @@ three verdicts:
 
 A large change is asked about up to ``MAX_SYMBOLS_ASKED`` symbols, the public ones
 of the module first (SDK-2161): one of them with a user elsewhere is enough for
-``nontrivial``.
+``nontrivial``. The questions go in groups, and no further group is asked once one
+answer has settled that, or when the hook's time would not hold it: the symbols not
+asked about leave a change that is otherwise trivial ``unknown`` (``too_many_symbols``).
 
 enola places a diff's lines in the index it holds, so the caller says which side of
 the diff that index has (``old`` for the file before the edit, ``new`` after it) and
@@ -25,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
@@ -35,7 +38,8 @@ TRIVIAL, NONTRIVIAL, UNKNOWN = "trivial", "nontrivial", "unknown"
 #: On cognee's repository (4,045 Python files) 64 questions took 434 ms, 8 took 58 ms,
 #: within the hook's 2 s.
 MAX_SYMBOLS_ASKED = 64
-#: How many "who uses this" questions are sent at once.
+#: How many "who uses this" questions are sent at once: a group, whose answers are read
+#: before the next group is sent.
 _QUESTIONS_AT_ONCE = 8
 #: How many users enola lists for one symbol. One in another file is enough.
 _MAX_USERS = 200
@@ -231,19 +235,57 @@ def _is_other_code(file: str, rel_path: str) -> bool:
     return file != rel_path and _CHECK_SCRIPTS not in "/" + file.replace("\\", "/")
 
 
+def _used_elsewhere(answer, rel_path: str) -> list:
+    """The files other than ``rel_path`` that an answer names as users."""
+    if not isinstance(answer, DirectUsers):
+        return []
+    return [file for file in answer.files if _is_other_code(file, rel_path)]
+
+
+def _seconds_left(questions) -> float | None:
+    """What is left of the questions' time; None when they have no limit."""
+    deadline = getattr(questions, "deadline", None)
+    if deadline is None:
+        return None
+    import _server_wait
+
+    return _server_wait.seconds_left(deadline)
+
+
+def _ask_in_groups(questions, rel_path: str, names: tuple) -> tuple:
+    """``(asked, answers)``: who uses each of ``names``, asked ``_QUESTIONS_AT_ONCE``
+    at a time. No group is sent after one whose answers name a user in another file,
+    nor when the time left is shorter than the last group took: a late answer is no
+    answer, and stops the questions about the checkout for a while."""
+    asked, answers, took = (), [], 0.0
+    with ThreadPoolExecutor(max_workers=min(len(names), _QUESTIONS_AT_ONCE)) as pool:
+        for start in range(0, len(names), _QUESTIONS_AT_ONCE):
+            left = _seconds_left(questions)
+            if asked and left is not None and took > left:
+                break
+            group = names[start : start + _QUESTIONS_AT_ONCE]
+            began = time.monotonic()
+            found = list(pool.map(lambda name: _ask_who_uses(questions, name), group))
+            took = time.monotonic() - began
+            asked, answers = asked + group, answers + found
+            if any(_used_elsewhere(answer, rel_path) for answer in found):
+                break
+    return asked, answers
+
+
 def _build_verdict_from_users(questions, rel_path: str, names: tuple) -> Verdict:
-    """The verdict for the changed symbols ``names`` of the file ``rel_path``.
+    """The verdict for the changed symbols ``names`` of the file ``rel_path``. A
+    trivial one names the symbols asked about, which may be fewer (``_ask_in_groups``).
 
     Whether enola answered is told from the answers themselves. An error enola
     returns is an answer, which is not a list of users (``enola_unparseable``).
     """
-    with ThreadPoolExecutor(max_workers=min(len(names), _QUESTIONS_AT_ONCE)) as pool:
-        answers = list(pool.map(lambda name: _ask_who_uses(questions, name), names))
+    names, answers = _ask_in_groups(questions, rel_path, names)
     listed = [answer for answer in answers if isinstance(answer, DirectUsers)]
     used, users = [], []
     for name, answer in zip(names, answers):
-        elsewhere = [f for f in getattr(answer, "files", ()) if _is_other_code(f, rel_path)]
-        if isinstance(answer, DirectUsers) and elsewhere:
+        elsewhere = _used_elsewhere(answer, rel_path)
+        if elsewhere:
             used.append(name)
             users.extend(elsewhere)
     if users:
@@ -276,9 +318,8 @@ def classify_change(questions, rel_path: str, diff: str, side: str) -> Verdict:
         # Lines outside every function and class (an import, a constant): enola
         # does not say who uses those.
         return Verdict(UNKNOWN, "outside_symbols")
-    asked = choose_symbols_to_ask(changed.names)
-    verdict = _build_verdict_from_users(questions, rel_path, asked)
-    if verdict.verdict == TRIVIAL and len(asked) < len(changed.names):
+    verdict = _build_verdict_from_users(questions, rel_path, choose_symbols_to_ask(changed.names))
+    if verdict.verdict == TRIVIAL and len(verdict.symbols) < len(changed.names):
         # None of those asked about has a user elsewhere, and the others were not asked.
         return Verdict(UNKNOWN, TOO_MANY_SYMBOLS, symbols=changed.names)
     return verdict

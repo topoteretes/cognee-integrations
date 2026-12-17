@@ -1013,6 +1013,121 @@ def test_the_edits_to_a_file_created_in_the_turn_never_make_the_change_large(ses
     assert _why_review(session.edits(temp_home)) == []
 
 
+def test_a_command_that_changes_a_file_and_commits_it_counts_its_change(session, temp_home):
+    # Review of PR #760: a file a command changed and committed, as `ruff format . &&
+    # git commit -am ...` does, was taken for one put back as the last commit has it:
+    # it counted 0 in the place of the turn's 121 lines, and nothing was reviewed.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_text(SCRIPT, encoding="utf-8")
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+
+    def change_and_commit():
+        session.replace(script, "step 0\n", "first\n")
+        git(session.root, "commit", "-qam", "steps")
+
+    session.bash("sed -i s/step 0/first/ deploy.sh && git commit -am steps", change_and_commit)
+    [bash] = [e for e in session.edits(temp_home) if e["tool"] == "Bash"]
+    assert (bash["lines"], bash["lines_from"]) == (2, "command")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_a_code_file_a_command_removes_counts_its_lines(session, temp_home):
+    # Review of PR #760: what a removed file had counts as removed, so `rm` of a code
+    # file of more than 100 lines starts the review of the whole change.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_text(SCRIPT.replace("  echo ok\n", STEPS), encoding="utf-8")
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.bash("rm deploy.sh", script.unlink)
+    [bash] = session.edits(temp_home)
+    assert (bash["after_hash"], bash["lines"], bash["lines_from"]) == (None, 122, "command")
+    assert _why_review(session.edits(temp_home)) == ["large"]
+
+
+def test_a_slow_server_leaves_a_command_the_time_to_count_its_lines(
+    session, temp_home, monkeypatch
+):
+    # Review of PR #760: the count shared the server's time, so after a late answer a
+    # file changed before the command was not counted, and a large change by a command
+    # could pass without the review. Each count is logged, a missing one too.
+    session.server.set_enola_answers({})
+    script = session.root / "deploy.sh"
+    script.write_text(SCRIPT, encoding="utf-8")
+    git(session.root, "add", "deploy.sh")
+    git(session.root, "commit", "-qm", "deploy")
+    session.edit(script, "  echo ok\n", STEPS)
+    for name, value in {**CODING, "COGNEE_HOOK_SERVER_WAIT": "0.5"}.items():
+        monkeypatch.setenv(name, value)
+    commands = importlib.import_module("_command_edits")
+
+    def late(root, files, deadline):
+        time.sleep(0.6)  # past all the time the server has
+        return None
+
+    monkeypatch.setattr(commands, "_ask_what_index_holds", late)
+    payload = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(session.cwd),
+        "tool_name": "Bash",
+        "tool_input": {"command": "sed -i s/step 0/first/ deploy.sh"},
+        "tool_use_id": "toolu_late",
+    }
+    commands.save_changed_files_before_command({**payload, "hook_event_name": "PreToolUse"})
+    session.replace(script, "step 0\n", "first\n")
+    commands.track_command_changes({**payload, "hook_event_name": "PostToolUse"})
+    [bash] = [e for e in session.edits(temp_home) if e["tool"] == "Bash"]
+    assert (bash["lines"], bash["lines_from"]) == (2, "command")
+    logged = [
+        (e["tool"], e["lines"], e["lines_from"]) for e in _classified(session.suite, temp_home)
+    ]
+    assert logged == [("Edit", 121, "edit"), ("Bash", 2, "command")]
+
+
+def test_the_lines_of_a_large_file_are_counted_in_a_bounded_time(claude, isolated_modules):
+    # Review of PR #760: difflib took 8.5 s for 20,000 lines with every other one
+    # changed, longer than the hook has. Past 2,000 lines, lines are counted without
+    # their order.
+    edits = isolated_modules(claude, "_edits")
+    before = "".join(f"line {n}\n" for n in range(20000))
+    after = "".join(f"line {n}\n" if n % 2 else f"changed {n}\n" for n in range(20000))
+    started = time.monotonic()
+    assert edits.count_lines_between(before, after) == 20000
+    assert time.monotonic() - started < 1
+    # Up to the limit a block that moved counts, from the diff; past it, it does not.
+    small = [f"line {n}\n" for n in range(100)]
+    assert edits.count_lines_between("".join(small), "".join(small[50:] + small[:50])) == 100
+    large = [f"line {n}\n" for n in range(3000)]
+    assert edits.count_lines_between("".join(large), "".join(large[50:] + large[:50])) == 0
+
+
+def test_what_the_hooks_keep_before_a_call_that_never_ends_does_not_stay(
+    claude, isolated_modules, hook_module
+):
+    # Review of PR #760: what is kept before a command holds the text of changed code
+    # files, and stayed an hour after a refused command, or for good after the last.
+    edits = isolated_modules(claude, "_edits")
+    command = edits.build_kept_path(SESSION, "bash-toolu_1")
+    edit = edits.build_kept_path(SESSION, "toolu_2")
+    command.parent.mkdir(parents=True, exist_ok=True)
+    twenty_minutes_ago = time.time() - 20 * 60
+    for path in (command, edit):
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (twenty_minutes_ago, twenty_minutes_ago))
+    edits.delete_stale_kept_files(command.parent)
+    assert (command.exists(), edit.exists()) == (False, True)
+    # The end of the session removes the rest.
+    sync = hook_module(claude, "sync-session-to-graph.py")
+    sync._remove_kept_edit_files(
+        json.dumps({"hook_event_name": "SessionEnd", "session_id": SESSION})
+    )
+    assert not edit.exists()
+
+
 def test_the_text_kept_before_a_command_is_bounded(claude, isolated_modules, monkeypatch, tmp_path):
     commands = isolated_modules(claude, "_command_edits")
     old, new, notes = tmp_path / "old.py", tmp_path / "new.py", tmp_path / "notes.md"
