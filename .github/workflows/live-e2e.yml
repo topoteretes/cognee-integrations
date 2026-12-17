@@ -59,9 +59,8 @@ jobs:
     continue-on-error: false
     # Every scenario runs against both integrations: ~24m30s locally with a
     # seeded venv, and a cache-miss run also pays the full plugin-venv build
-    # before any test. On the nightly runner the tests alone take 1h05m to
-    # 1h15m, so 75 cancelled a run that had already finished and hid its result.
-    timeout-minutes: 90
+    # before any test.
+    timeout-minutes: 75
     outputs:
       failed_tests: ${{ steps.failures.outputs.list }}
     steps:
