@@ -138,6 +138,9 @@ export function buildCodeQuery(identifier: string, limit = 5): Record<string, un
 // index-repo refusals
 // ---------------------------------------------------------------------------
 
+/** Stops the server the plugin started: it runs detached and no PID is recorded. */
+const STOP_SERVER_COMMAND = 'pkill -f "uvicorn cognee.api.client:app"';
+
 /**
  * What to do about a server that refused the repository, or "" when the error
  * is not such a refusal. cognee >= 1.6.13 reads a local path from a request
@@ -153,10 +156,18 @@ export function indexRefusalHint(message: string, localServer: boolean): string 
       ? "ALLOW_HTTP_REQUESTS"
       : "";
   if (!setting) return "";
-  return localServer
-    ? `The plugin does not turn this on for the server it starts. To allow it, add ${setting}=true to ~/.cognee/.env ` +
-      "(or the file COGNEE_ENV_FILE names) and restart the Cognee server: it reads that file only when it starts."
-    : `Set ${setting}=true in that server's environment and restart it.`;
+  if (!localServer) return `Set ${setting}=true in that server's environment and restart it.`;
+  return (
+    `The plugin does not turn this on for the server it starts. To allow it, add ${setting}=true to ~/.cognee/.env ` +
+    "(or the file COGNEE_ENV_FILE names)" +
+    (setting === "ACCEPT_LOCAL_FILE_PATH"
+      ? "; COGNEE_ALLOWED_LOCAL_FILE_ROOTS=<folders> in the same file limits which paths the server reads.\n"
+      : ".\n") +
+    // Restarting the gateway alone keeps a running server: the plugin boots
+    // one only when the API is unreachable.
+    `The server reads that file only when it starts, so stop it (${STOP_SERVER_COMMAND}) and restart the OpenClaw gateway, ` +
+    "which starts a new one. Every Cognee plugin on this machine shares that server."
+  );
 }
 
 // ---------------------------------------------------------------------------

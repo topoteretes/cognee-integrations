@@ -16,6 +16,9 @@
     "memory_get": {
       "replaySafe": true
     },
+    "memory_forget": {
+      "optional": true
+    },
     "memory_code_search": {
       "replaySafe": true
     },

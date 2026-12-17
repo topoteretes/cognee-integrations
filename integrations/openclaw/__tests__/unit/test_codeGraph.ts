@@ -142,13 +142,24 @@ describe("indexRefusalHint", () => {
     const hint = indexRefusalHint(LOCAL_PATH, true);
     expect(hint).toContain("ACCEPT_LOCAL_FILE_PATH=true");
     expect(hint).toContain("~/.cognee/.env");
-    expect(hint).toContain("restart");
+    expect(hint).toContain("COGNEE_ALLOWED_LOCAL_FILE_ROOTS");
+  });
+
+  it("gives a restart step the user can run", () => {
+    // The plugin boots a server only when none answers, so restarting the
+    // gateway alone leaves the running server on its old settings.
+    const hint = indexRefusalHint(LOCAL_PATH, true);
+    expect(hint).toContain('pkill -f "uvicorn cognee.api.client:app"');
+    expect(hint).toContain("restart the OpenClaw gateway");
+    expect(hint).toContain("Every Cognee plugin on this machine shares that server");
+    expect(hint).not.toContain("restart the Cognee server");
   });
 
   it("names ALLOW_HTTP_REQUESTS for a refused git URL", () => {
     const hint = indexRefusalHint("Cognee request failed (403): fetching a repository needs ALLOW_HTTP_REQUESTS=true on the server", true);
     expect(hint).toContain("ALLOW_HTTP_REQUESTS=true");
     expect(hint).not.toContain("ACCEPT_LOCAL_FILE_PATH");
+    expect(hint).not.toContain("COGNEE_ALLOWED_LOCAL_FILE_ROOTS");
   });
 
   it("does not point at ~/.cognee/.env for a server the plugin did not start", () => {
