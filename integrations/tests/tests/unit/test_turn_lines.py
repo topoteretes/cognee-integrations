@@ -26,11 +26,19 @@ INFO = (
     # SDK-2026b: an edit to shared code that was stopped, and a check that approved a change.
     "edit_stopped",
     "change_checked",
+    # SDK-2158: the edit or check subagent still works in the background at Stop.
+    "handover_waiting",
 )
 #: The lines of a review of the whole change (SDK-2028) that are always shown: its start,
 #: which explains a wait of minutes, and the results that need attention; and the one for
 #: edits that could not be checked is routine.
-REVIEW_SHOWN = ("review_started", "review_problems", "review_limit", "review_incomplete")
+REVIEW_SHOWN = (
+    "review_started",
+    "review_problems",
+    "review_limit",
+    "review_incomplete",
+    "review_waiting",
+)
 
 
 def test_every_kind_of_line_has_a_group_and_its_words_for_the_summary(turn):
@@ -44,9 +52,11 @@ def test_every_kind_of_line_has_a_group_and_its_words_for_the_summary(turn):
         "lesson_learned",
         "memory_added",
     }
+    # SDK-2158: an edit or check subagent that ended in the background without a return.
     assert {kind for kind, group in groups.items() if group == "problem"} == {
         "problem",
         *REVIEW_SHOWN,
+        "handover_gone",
     }
 
 

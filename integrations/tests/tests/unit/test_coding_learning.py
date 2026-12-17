@@ -9,6 +9,7 @@ import time
 import pytest
 from utils.coding_memory import said, tool, user, write_records
 from utils.hooklog import hook_events
+from utils.suites import state_dir
 
 SESSION, PROMPT = "session-learning-1", "prompt-0001"
 
@@ -393,8 +394,146 @@ def test_a_turn_without_a_request_of_its_own_reads_only_what_came_after(reader, 
     assert "The env is missing [L-bbbbbb]." in reader.read_turn(str(path))["texts"]
 
 
+def test_a_subagents_work_counts_once_when_its_reports_start_turns(reader, tmp_path):
+    """SDK-2158: Claude Code writes records without a time (``api-request-blob``,
+    ``last-prompt``…), and the turn a subagent's report starts often begins with one.
+    Such a turn read every subagent transcript of the session again: one edit an edit
+    subagent made in the background started a learning run at each later Stop."""
+    path = _transcript(tmp_path / "session.jsonl")
+    folder = tmp_path / "session" / "subagents"
+    folder.mkdir(parents=True)
+    no_time = [{"type": "api-request-blob", "message": {"content": [{"type": "text"}]}}]
+    no_time += [{"type": "last-prompt"}, {"type": "mode"}]
+    stop = {"type": "system", "subtype": "stop_hook_summary", "uuid": "stop1"}
+
+    def report(uid, agent, stamp):
+        text = f'Another Claude session sent a message:\n<agent-message from="{agent}">'
+        return user(uid, text, stamp, isMeta=True)
+
+    first = reader.read_turn(str(path))
+    # The turn has ended; in the background a subagent edits a file, then reports.
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    records.append({**stop, "timestamp": "2026-12-10T10:05:31.000Z"})
+    records += no_time + [report("r1", "edit", "2026-12-10T10:07:00.000Z")]
+    records.append(said("a3", "The edit subagent is done.", "2026-12-10T10:07:05.000Z"))
+    write_records(path, records)
+    write_records(
+        folder / "agent-edit.jsonl",
+        tool("e1", "edit1", "Edit", {"file_path": "/repo/a.py"}, "ok", "2026-12-10T10:06:00.000Z"),
+    )
+    second = reader.read_turn(str(path), after=first["last_record"])
+    assert [call["id"] for call in second["calls"]] == ["edit1"]
+    # The next report: a turn that begins with records without a time.
+    records += no_time + [report("r2", "check", "2026-12-10T10:09:00.000Z")]
+    records.append(said("a4", "The check approved it.", "2026-12-10T10:09:05.000Z"))
+    write_records(path, records)
+    third = reader.read_turn(str(path), after=second["last_record"])
+    assert third["request_time"] == "2026-12-10T10:09:00.000Z"
+    assert third["calls"] == []
+    assert third["texts"] == ["The check approved it."]
+    # A turn whose records carry no time: the subagents' work counts from the mark, and
+    # none came after it.
+    write_records(path, records + no_time + [{"type": "attachment", "uuid": "x1"}])
+    assert reader.read_turn(str(path), after="a4")["calls"] == []
+
+
+@pytest.mark.parametrize("mark", ["a2", "stop1"])
+def test_a_subagents_work_between_two_turns_counts_in_the_turn_its_report_starts(
+    reader, tmp_path, mark
+):
+    """SDK-2158 review: a subagent in the background works after the Stop that ended the
+    last turn and before the report that starts the next one. Its work counts from the
+    record that Stop read last (or, when that record has no time, the nearest earlier
+    one that has), not from the turn's first time, which is the report's."""
+    path = _transcript(tmp_path / "session.jsonl")
+    folder = tmp_path / "session" / "subagents"
+    folder.mkdir(parents=True)
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    records.append({"type": "system", "subtype": "stop_hook_summary", "uuid": "stop1"})
+    text = 'Another Claude session sent a message:\n<agent-message from="edit">'
+    records.append(user("r1", text, "2026-12-10T10:07:00.000Z", isMeta=True))
+    records.append(said("a3", "The edit subagent is done.", "2026-12-10T10:07:05.000Z"))
+    write_records(path, records)
+    edit = tool(
+        "e1", "edit1", "Edit", {"file_path": "/repo/a.py"}, "ok", "2026-12-10T10:06:00.000Z"
+    )
+    write_records(folder / "agent-edit.jsonl", edit)
+    # Work from before the mark is the earlier turn's.
+    old = tool("o1", "old1", "Bash", {"command": "ls"}, "ok", "2026-12-10T10:05:25.000Z")
+    write_records(folder / "agent-old.jsonl", old)
+
+    turn = reader.read_turn(str(path), after=mark)
+
+    assert [call["id"] for call in turn["calls"]] == ["edit1"]
+    assert turn["request_time"] == "2026-12-10T10:07:00.000Z"
+    assert turn["texts"] == ["The edit subagent is done."]
+
+
+def _launched(path):
+    """A turn whose answer starts a subagent in the background, and ends at once."""
+    records = [user("u1", "Make the change", "2026-12-10T10:00:00.000Z")]
+    records.append(said("a1", "The edit subagent is on it.", "2026-12-10T10:00:05.000Z"))
+    return write_records(path, records)
+
+
+def _report_starts_a_turn(path):
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    text = 'Another Claude session sent a message:\n<agent-message from="edit">'
+    records.append(user("r1", text, "2026-12-10T10:07:00.000Z", isMeta=True))
+    records.append(said("a2", "The edit subagent is done.", "2026-12-10T10:07:05.000Z"))
+    write_records(path, records)
+
+
+def test_a_subagents_call_after_the_turns_last_record_counts_in_one_turn(reader, tmp_path):
+    """SDK-2158 review: the Stop that ends the turn reads the subagent transcripts up to
+    when it runs, after the main conversation's last record. The next turn read them
+    again from that record's time, and counted the subagent's first call twice."""
+    path = _launched(tmp_path / "session.jsonl")
+    folder = tmp_path / "session" / "subagents"
+    folder.mkdir(parents=True)
+    edit = tool("e1", "edit1", "Edit", {"file_path": "/a.py"}, "ok", "2026-12-10T10:00:05.300Z")
+    write_records(folder / "agent-edit.jsonl", edit)
+    first = reader.read_turn(str(path))
+    assert [call["id"] for call in first["calls"]] == ["edit1"]
+    _report_starts_a_turn(path)
+    second = reader.read_turn(
+        str(path), after=first["last_record"], subagents_after=first["subagents_until"]
+    )
+    assert second["calls"] == []
+    assert second["texts"] == ["The edit subagent is done."]
+
+
+def test_a_subagents_last_moments_before_a_read_count_in_the_next(reader, tmp_path, monkeypatch):
+    # Claude Code can write a record a moment after its time: what is younger than
+    # the margin is the next read's. A call counts where its result falls.
+    path = _launched(tmp_path / "session.jsonl")
+    folder = tmp_path / "session" / "subagents"
+    folder.mkdir(parents=True)
+    records = tool("e1", "edit1", "Edit", {"file_path": "/a.py"}, "ok", "2026-12-10T10:00:05.300Z")
+    tests = tool(
+        "b1", "bash1", "Bash", {"command": "pytest"}, "1 passed", "2026-12-10T10:00:05.500Z"
+    )
+    tests[1]["timestamp"] = "2026-12-10T10:00:07.000Z"  # the tests ran for 1.5 s
+    records += tests
+    records.append(said("s1", "Running the tests.", "2026-12-10T10:00:06.500Z"))
+    write_records(folder / "agent-edit.jsonl", records)
+    read_at = reader._epoch("2026-12-10T10:00:08.000Z")
+    monkeypatch.setattr(reader, "_now", lambda: read_at)
+    first = reader.read_turn(str(path))
+    assert first["subagents_until"] == "2026-12-10T10:00:06.000Z"
+    assert [call["id"] for call in first["calls"]] == ["edit1"]
+    assert first["texts"] == ["The edit subagent is on it."]
+    monkeypatch.setattr(reader, "_now", time.time)
+    _report_starts_a_turn(path)
+    second = reader.read_turn(
+        str(path), after=first["last_record"], subagents_after=first["subagents_until"]
+    )
+    assert [call["id"] for call in second["calls"]] == ["bash1"]
+    assert second["texts"] == ["The edit subagent is done.", "Running the tests."]
+
+
 def test_no_transcript_or_no_request_is_an_empty_turn(reader, tmp_path):
-    empty = {"request_time": "", "texts": [], "calls": [], "last_record": ""}
+    empty = {"request_time": "", "texts": [], "calls": [], "last_record": "", "subagents_until": ""}
     assert reader.read_turn(str(tmp_path / "missing.jsonl")) == empty
     assert reader.read_turn("") == empty
     path = write_records(tmp_path / "s.jsonl", [said("a", "hi", "2026-12-10T10:00:00.000Z")])
@@ -425,3 +564,45 @@ def test_the_stop_hook_logs_the_turns_signal(suite, run_hook, temp_home, tmp_pat
     # Without coding memory the hook reads no transcript.
     assert run_hook(suite, "turn-summary.py", stdin=payload).stdout.strip() == ""
     assert len(_events(suite, temp_home, "coding_learning_signal")) == 1
+
+
+def test_the_stop_hook_counts_a_background_subagents_calls_in_one_turn(
+    suite, run_hook, temp_home, tmp_path
+):
+    """SDK-2158 review: the tests a subagent fixed in the background, right after the
+    turn that started it ended, are the signal of one turn, not also of the turn its
+    report starts."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: learning signals are a Claude Code feature")
+    path = _launched(tmp_path / "session.jsonl")
+    folder = tmp_path / "session" / "subagents"
+    folder.mkdir(parents=True)
+    failed = "Exit code 1\nE   KeyError: 'ENV'"
+    records = tool("t1", "c1", "Bash", {"command": "pytest"}, failed, "2026-12-10T10:00:05.300Z")
+    records[1]["message"]["content"][0]["is_error"] = True
+    records += tool(
+        "t2", "c2", "Bash", {"command": "ENV=test pytest"}, "3 passed", "2026-12-10T10:00:05.600Z"
+    )
+    write_records(folder / "agent-edit.jsonl", records)
+    payload = {
+        "hook_event_name": "Stop",
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "transcript_path": str(path),
+        "cwd": str(tmp_path),
+    }
+    env = {"COGNEE_CODING_MEMORY": "true", "COGNEE_LEARNING_SIGNALS": "log"}
+    assert run_hook(suite, "turn-summary.py", stdin=payload, env=env).returncode == 0
+    signal = {"signal": "command_fixed", "program": "pytest", "log_only": True}
+    assert _events(suite, temp_home, "coding_learning_signal") == [signal]
+
+    _report_starts_a_turn(path)
+    report = {**payload, "prompt_id": "prompt-0002"}
+    assert run_hook(suite, "turn-summary.py", stdin=report, env=env).returncode == 0
+    assert _events(suite, temp_home, "coding_learning_signal") == [signal]
+    # Where the reads ended, for the next Stop.
+    state = json.loads(
+        (state_dir(suite, temp_home) / "sessions" / SESSION / "lessons.json").read_text()
+    )
+    assert state["turn_mark"] == "a2"
+    assert state["subagents_read_until"] > "2026-12-10T10:07:05.000Z"

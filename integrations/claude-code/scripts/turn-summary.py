@@ -2,9 +2,12 @@
 """End a turn's Cognee lines (``_turn_lines``): Stop, synchronous.
 
 Claude Code shows the line of a synchronous hook only, so this hook is synchronous
-and stays short. First the review of the whole change (``_review``, SDK-2028): it
-may hold the end of the turn once, and then the turn is not over, so nothing else
-runs and its lines stay open. Otherwise, with coding memory on, the hook reads the
+and stays short. First what the edit and check subagents of a handed change said
+from the background (``_edit_handover``, SDK-2158): an edit subagent's return holds
+the turn so that Claude starts the check. Then the review of the whole change
+(``_review``, SDK-2028), which waits while one of them still works: it may hold the
+end of the turn once, and then the turn is not over, so nothing else runs and its
+lines stay open. Otherwise, with coding memory on, the hook reads the
 turn that just ended (``_turn_reader``): the lessons the turn used are counted and
 shown as applied (``_coding_lessons.end_of_turn``), and a turn that holds a learning
 signal starts a detached learning run (``_coding_learning.end_of_turn``). Then the
@@ -45,15 +48,30 @@ def _learning_run():
     return module
 
 
-def _review_at_stop(payload: dict):
+def _review_at_stop(payload: dict, waiting=()):
     """The review's decision (``_review.Stop``); a failure holds nothing and shows nothing."""
     try:
         import _review
 
-        return _review.at_stop(payload)
+        return _review.at_stop(payload, waiting=waiting)
     except Exception as exc:
         _log("review_failed", error=str(exc)[:200])
         return None
+
+
+def _handover_at_stop(payload: dict):
+    """The subagents of a handed change in the background (``_edit_handover.AtStop``,
+    SDK-2158), with the edits area on; None otherwise."""
+    try:
+        import _edit_area
+
+        if _edit_area.is_area_on():
+            import _edit_handover
+
+            return _edit_handover.at_stop(payload)
+    except Exception as exc:
+        _log("failed", step="handover", error=str(exc)[:200])
+    return None
 
 
 def _coding_lines(
@@ -85,14 +103,22 @@ def _coding_lines(
             set_session_key(candidate)
         # Read only what came after the record the previous Stop read: a turn
         # that a task notification started must not count the earlier turn again.
+        # The same for the subagents' transcripts, from where that Stop's read ended.
         state = _coding_lessons.read_state(session_id) if session_id else {}
         mark = str(state.get("turn_mark") or "")
-        turn = read_turn(str(payload.get("transcript_path") or ""), after=mark)
-        if session_id and turn.get("last_record") and turn["last_record"] != mark:
+        turn = read_turn(
+            str(payload.get("transcript_path") or ""),
+            after=mark,
+            subagents_after=str(state.get("subagents_read_until") or ""),
+        )
+        read = {
+            "turn_mark": turn.get("last_record"),
+            "subagents_read_until": turn.get("subagents_until"),
+        }
+        changed = {key: value for key, value in read.items() if value and value != state.get(key)}
+        if session_id and changed:
             try:
-                _coding_lessons._update_state(
-                    session_id, lambda data: data.update(turn_mark=turn["last_record"])
-                )
+                _coding_lessons._update_state(session_id, lambda data: data.update(changed))
             except OSError:
                 pass  # a busy state: the next Stop reads from the last request
         answer = str(payload.get("last_assistant_message") or "")
@@ -136,7 +162,17 @@ def main() -> None:
     except Exception as exc:
         _log("failed", step="load_common", error=str(exc)[:200])
     _log_handover_numbers(session_id, prompt_id)
-    review = _review_at_stop(payload)
+    handover = _handover_at_stop(payload)
+    if handover is not None:
+        lines.extend(handover.lines)
+        if handover.block:
+            # An edit subagent returned in the background: Claude goes on to start the check.
+            output = {"decision": "block", "reason": handover.block}
+            if lines:
+                output["systemMessage"] = "\n".join(lines)
+            print(json.dumps(output))
+            return
+    review = _review_at_stop(payload, handover.waiting if handover is not None else ())
     if review is not None:
         lines.extend(review.lines)
         if review.block:
