@@ -331,6 +331,79 @@ def test_the_stop_hook_adds_a_last_message_the_transcript_does_not_hold_yet(
     assert written["notes"] == ["the retry lesson, so I kept three tries"]
 
 
+HANDED = "Handing it over.\n\n```cognee\nCognee's lesson on pricing.py, so I used cognee-edit\n```"
+REVIEWED = "Done.\n\n```cognee\nCognee's review found no breakage, so I made no fixes\n```"
+REQUEST = user("u1", "Make add_vat refuse a negative rate", "2026-12-17T16:21:02.000Z")
+# A turn a background subagent's report starts has no prompt the user typed.
+HAND_BACK = user(
+    "m1",
+    'Another Claude session sent a message:\n<agent-message from="a02f2f7ca86f20e21">\n'
+    "[Subagent hand-back]",
+    "2026-12-17T16:22:09.000Z",
+    isMeta=True,
+)
+NOTIFICATION = user(
+    "n1",
+    "<task-notification>\n<task-id>a4ed</task-id>\n</task-notification>",
+    "2026-12-17T16:24:48.000Z",
+)
+FINISHED = "The subagent finished."
+
+
+def _stop(suite, run_hook, prompt_id: str, transcript, last: str) -> None:
+    stop = {
+        "hook_event_name": "Stop",
+        "session_id": SESSION,
+        "prompt_id": prompt_id,
+        "transcript_path": str(transcript),
+        "last_assistant_message": last,
+    }
+    result = run_hook(suite, "turn-summary.py", stdin=stop, env=ON)
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_turn_a_subagents_report_starts_does_not_count_the_earlier_turns_notes_again(
+    suite, run_hook, temp_home, tmp_path
+):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the credit line is a Claude Code feature")
+    path = tmp_path / "session.jsonl"
+    first = [REQUEST, said("a1", HANDED, "2026-12-17T16:21:25.000Z")]
+    report = [HAND_BACK, said("a2", FINISHED, "2026-12-17T16:22:12.000Z")]
+    notified = [NOTIFICATION, said("a3", REVIEWED, "2026-12-17T16:24:59.000Z")]
+
+    _stop(suite, run_hook, "prompt-0001", write_records(path, first), HANDED)
+    _stop(suite, run_hook, "prompt-0002", write_records(path, first + report), FINISHED)
+    _stop(suite, run_hook, "prompt-0003", write_records(path, first + report + notified), REVIEWED)
+
+    written = _events(suite, temp_home, "written")
+    assert [(each["prompt_id"], each["notes"]) for each in written] == [
+        ("prompt-0001", ["Cognee's lesson on pricing.py, so I used cognee-edit"]),
+        ("prompt-0003", ["Cognee's review found no breakage, so I made no fixes"]),
+    ]
+    assert _state(suite, temp_home)["credited"] == 2
+
+
+def test_a_last_message_taken_from_the_payload_is_not_counted_again_once_written(
+    suite, run_hook, temp_home, tmp_path
+):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the credit line is a Claude Code feature")
+    path = tmp_path / "session.jsonl"
+    # The transcript does not hold the answer yet: the Stop takes it from its payload.
+    _stop(suite, run_hook, "prompt-0001", write_records(path, [REQUEST]), HANDED)
+    written_later = [
+        REQUEST,
+        said("a1", HANDED, "2026-12-17T16:21:25.000Z"),
+        HAND_BACK,
+        said("a2", FINISHED, "2026-12-17T16:22:12.000Z"),
+    ]
+    _stop(suite, run_hook, "prompt-0002", write_records(path, written_later), FINISHED)
+
+    written = _events(suite, temp_home, "written")
+    assert [each["prompt_id"] for each in written] == ["prompt-0001"]
+
+
 @pytest.fixture
 def start(suite, hook_module, monkeypatch):
     if suite.name != "claude-code":

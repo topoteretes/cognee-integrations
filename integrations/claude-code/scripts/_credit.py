@@ -26,7 +26,10 @@ Only the main conversation is asked: a subagent's answer goes back to Claude, no
 the user. Until an answer of the session has credited Cognee, an instruction given with
 lessons or memory also asks how they connect to the earlier work (``FIRST_ADDENDUM``).
 
-The Stop hook calls ``at_stop`` with the main conversation's messages of the turn.
+The Stop hook calls ``at_stop`` with the main conversation's messages of the turn,
+which ``turn_messages`` reads from where the previous count's read ended: a turn that a
+subagent's report or a task notification started has no prompt of its own, and a read
+back to the last prompt would count the earlier turns' lines again.
 The lines are counted once per turn and logged: ``backed`` when the turn gave Claude
 something from Cognee (the instruction came with it, or a line of the ``info`` group
 was admitted for it, ``_turn_lines``). A line in a turn that gave nothing may credit
@@ -255,6 +258,47 @@ def credit_note(message: str) -> str:
     """The note of ``message``'s last credit, or ""."""
     notes = credit_notes(message)
     return notes[-1] if notes else ""
+
+
+def _digest(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def turn_messages(session_id: str, transcript_path: str, answer: str = "") -> list:
+    """The main conversation's messages of the turn that ends, oldest first, for ``at_stop``.
+
+    The read starts after the last record the previous count read (``read_until``), and
+    never before the user's last prompt. ``answer``, the Stop's ``last_assistant_message``,
+    is added when the transcript does not hold it yet; the next read, which holds it, then
+    leaves it out (``answer_added``). A Stop that holds the turn counts nothing, so the
+    final Stop reads what came before the hold too.
+    """
+    from _turn_reader import read_turn
+
+    kept = _load(_path(session_id))
+    after = str(kept.get("read_until") or "")
+    turn = read_turn(transcript_path, after=after, subagents=False) if transcript_path else {}
+    messages = list(turn.get("main_texts") or [])
+    added = str(kept.get("answer_added") or "")
+    if added and messages and _digest(messages[0]) == added:
+        messages = messages[1:]
+    answer = "" if answer == "null" else str(answer or "")
+    appended = bool(answer) and (not messages or messages[-1] != answer)
+    if appended:
+        messages.append(answer)
+    read_until = str(turn.get("last_record") or after)
+
+    def change(state: dict):
+        state["read_until"] = read_until
+        state["answer_added"] = _digest(answer) if appended else ""
+
+    try:
+        _change(session_id, change)
+    except Exception as exc:
+        _log("failed", step="read_until", error=str(exc)[:200])
+    return messages
 
 
 def at_stop(session_id: str, prompt_id: str, messages: list) -> None:

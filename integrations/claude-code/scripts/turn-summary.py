@@ -147,25 +147,23 @@ def _log_handover_numbers(session_id: str, prompt_id: str) -> None:
 
 
 def _count_credit_line(payload: dict, session_id: str, prompt_id: str) -> None:
-    """The turn's ``> Cognee · …`` lines (``_credit``), after the turn's lines were
-    released, so that a subagent's waiting line counts for the turn that ends.
+    """The turn's credit lines (``_credit``), after the turn's lines were released, so
+    that a subagent's waiting line counts for the turn that ends.
 
-    Each block of the main conversation's replies can end with one. The transcript may
-    not hold the last one yet: the payload's ``last_assistant_message`` is added.
+    Each block of the main conversation's replies can hold them. ``_credit.turn_messages``
+    reads only what came after the previous count's read, as ``_coding_lines`` does with
+    its mark: a turn that a subagent's report started has no prompt of its own. The
+    transcript may not hold the last message yet: the payload's
+    ``last_assistant_message`` is added.
     """
     try:
         import _credit
 
         if not (_credit.is_on() and session_id and prompt_id):
             return
-        from _turn_reader import read_turn
-
         path = str(payload.get("transcript_path") or "")
-        messages = list(read_turn(path, subagents=False)["main_texts"]) if path else []
         answer = str(payload.get("last_assistant_message") or "")
-        if answer and answer != "null" and (not messages or messages[-1] != answer):
-            messages.append(answer)
-        _credit.at_stop(session_id, prompt_id, messages)
+        _credit.at_stop(session_id, prompt_id, _credit.turn_messages(session_id, path, answer))
     except Exception as exc:
         _log("failed", step="credit", error=str(exc)[:200])
 
