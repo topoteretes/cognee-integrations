@@ -200,6 +200,25 @@ def claude_transcript(path: Path, calls: list, *, request="Fix the parser", answ
     return write_records(path, records)
 
 
+def handback_transcript(path: Path, *reports: str, refused=()) -> Path:
+    """A subagent's transcript that ends by handing its answer back with Claude Code's
+    ``SubagentHandback`` tool: one call per report, accepted unless its index is in
+    ``refused`` (Claude Code accepts one report per run)."""
+    records = [user("u", "Check the change.", "2026-11-05T10:00:00.000Z")]
+    records.append(said("a", "Let me hand back my report.", "2026-11-05T10:00:05.000Z"))
+    for index, report in enumerate(reports):
+        stamp = f"2026-11-05T10:00:{10 + 2 * index:02d}.000Z"
+        output = (
+            "One report per result: this one was not delivered."
+            if index in refused
+            else '{"success":true,"message":"Report delivered to your caller."}'
+        )
+        call = ("h%d" % index, "toolu_hand%d" % index, "SubagentHandback", {"message": report})
+        records += tool(*call, [{"type": "text", "text": output}], stamp, error=index in refused)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return write_records(path, records)
+
+
 # -- Codex rollouts ---------------------------------------------------------------------------
 
 

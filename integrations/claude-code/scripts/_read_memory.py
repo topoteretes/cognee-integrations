@@ -171,4 +171,9 @@ def build_memory_addition(intent, call: ReadCall):
     if not notes:
         return None
     added = "\n".join([_messages.header("memory about " + _messages.shorten_quote(query)), *notes])
+    import _credit
+
+    added = _credit.add_instruction(
+        added, call.session_id, call.prompt_id, call.agent_id, lessons=True
+    )
     return ContextAddition(context=added, line=_admit_memory_line(query, hits, call))

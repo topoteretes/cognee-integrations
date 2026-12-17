@@ -12,17 +12,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
-from utils.coding_memory import git
+from utils.coding_memory import git, handback_transcript
 from utils.hooklog import hook_events
 from utils.isolation import build_env
 from utils.suites import state_dir
+from utils.venv_stub import install_venv_stub, read_starts
 
 SESSION, PROMPT = "session-review-1", "prompt-0001"
 BEHAVIOUR, CROSS, SECURITY = "ab11111111111111a", "ab22222222222222b", "ab33333333333333c"
@@ -84,13 +87,21 @@ class Turn:
         self.session = state_dir(suite, home) / "sessions" / SESSION
 
     def edits(self, *edits, prompt=PROMPT):
-        """Record the turn's edits as the edits area does: ``(file, verdict[, reason])``."""
+        """Record the turn's edits as the edits area does: ``(file, verdict[, reason[,
+        lines]])``, ``lines`` being how many lines the edit added and removed."""
         rows = []
-        for name, verdict, *reason in edits:
+        for name, verdict, *more in edits:
             path = str(self.root / "src" / name)
-            rows.append(
-                {"path": path, "tool": "Edit", "verdict": verdict, "reason": "".join(reason)}
-            )
+            row = {
+                "path": path,
+                "tool": "Edit",
+                "verdict": verdict,
+                "reason": "",
+                **({"reason": more[0]} if more else {}),
+            }
+            if len(more) > 1:
+                row["lines"] = more[1]
+            rows.append(row)
         self.records.add_edits(SESSION, prompt, rows, [False] * len(rows))
 
     def replace(self, **config):
@@ -218,7 +229,8 @@ def test_a_nontrivial_edit_holds_the_turn_once_and_asks_for_both_reviewers(turn)
         "cognee-memory:cognee-review-behaviour, cognee-memory:cognee-review-cross-system" in reason
     )
     assert "security" not in reason
-    assert "In one message" in reason and "foreground" in reason
+    assert "In one message" in reason and "Wait for all of them" in reason
+    assert "foreground" not in reason  # Claude Code no longer reads that request (SDK-2158)
     assert "src/sender.py, src/queue.py, src/worker.py" in reason
     assert "fix each problem a reviewer proved with a test, or decide not to and say why" in reason
     assert "name every proved problem and say for each whether you fixed it" in reason
@@ -231,6 +243,8 @@ def test_a_nontrivial_edit_holds_the_turn_once_and_asks_for_both_reviewers(turn)
     assert turn.asked(STATUS) == []
     assert turn.holds() == {f"{PROMPT}:review": {"outcome": None, "note": ""}}
     assert turn.events("decided")[-1]["decision"] == "hold"
+    assert turn.events("decided")[-1]["why"] == ["shared"] and state["why"] == ["shared"]
+    assert "This turn changed code that other files use, so reviewers test" in reason
 
 
 def test_a_turn_with_only_trivial_edits_is_not_held(turn):
@@ -253,6 +267,79 @@ def test_edits_that_could_not_be_checked_end_the_turn_with_a_line(turn):
     assert turn.events("decided")[-1]["decision"] == "review_unknown"
 
 
+# -- A large change (SDK-2161) ------------------------------------------------------------------
+
+
+def test_an_edit_too_large_to_ask_about_holds_the_turn_for_a_review(turn):
+    # More symbols changed than were asked about, and none of those asked has a user
+    # elsewhere: before SDK-2161 this ended the turn with "couldn't check".
+    turn.edits(("sender.py", "unknown", "too_many_symbols"), ("queue.py", "trivial"))
+
+    output = turn.stop()
+
+    assert output["decision"] == "block"
+    assert output["systemMessage"] == (
+        "Cognee · reviewing 2 changed files before Claude finishes (behaviour, cross-system)"
+    )
+    assert "This turn changed a lot of code, so reviewers test the whole change" in output["reason"]
+    assert turn.review()["turns"][PROMPT]["why"] == ["large"]
+    decided = turn.events("decided")[-1]
+    assert (decided["decision"], decided["why"]) == ("hold", ["large"])
+    assert turn.asked(STATUS) == [], "a change that is reviewed anyway waits for no index"
+
+
+def test_a_code_file_changed_by_more_than_100_lines_in_a_turn_is_reviewed(turn):
+    # Two trivial edits to one file, 60 and 41 lines added and removed.
+    turn.edits(("sender.py", "trivial", "", 60), ("sender.py", "trivial", "", 41))
+
+    output = turn.stop()
+
+    assert output["decision"] == "block"
+    assert turn.events("decided")[-1]["why"] == ["large"]
+
+
+def test_what_makes_a_change_large(review, checkout):
+    def why(*edits):
+        """``(file, verdict, reason, lines[, lines_from])`` for each edit, in order."""
+        rows = [
+            {
+                "path": str(checkout / name),
+                "verdict": verdict,
+                "reason": reason,
+                "lines": lines,
+                **({"lines_from": more[0]} if more else {}),
+            }
+            for name, verdict, reason, lines, *more in edits
+        ]
+        return review.why_review(rows)
+
+    assert why(("a.py", "trivial", "", 100)) == []
+    assert why(("a.py", "trivial", "", 70), ("b.py", "trivial", "", 70)) == [], "per file"
+    assert why(("a.py", "trivial", "", 101)) == ["large"]
+    assert why(("a.sql", "unknown", "not_indexed", 101)) == ["large"], "code enola does not read"
+    assert why(("README.md", "trivial", "not_code", 500)) == [], "not code"
+    assert why(("a.py", "unknown", "too_many_symbols", 3)) == ["large"]
+    assert why(("a.py", "nontrivial", "", 101)) == ["shared", "large"]
+    assert why(("a.py", "unknown", "index_behind", 0)) == []
+    assert why(("a.py", "trivial", "", None)) == [], "an edit recorded without its lines"
+    assert why(("a.py", "unknown", "index_behind", 300, "new_file")) == [], "a file it created"
+    # A command counts its own change, added to the edits'; one that put the file back
+    # as the last commit has it takes the place of what was counted before it.
+    command = ("a.py", "unknown", "index_behind", 11, "command")
+    assert why(("a.py", "trivial", "", 90, "edit"), command) == ["large"]
+    assert why(("a.py", "trivial", "", 90, "edit"), ("a.py", "unknown", "", 0, "not_counted")) == []
+    restored = ("a.py", "unknown", "restored", 0, "last_commit")
+    assert why(("a.py", "trivial", "", 150, "edit"), restored) == []
+    assert why(restored, ("a.py", "trivial", "", 101)) == ["large"]
+    # A file these turns created never counts, whatever is done to it after; what was
+    # counted before it was created, such as its removal, still does.
+    created = ("a.py", "unknown", "not_indexed", 60, "new_file")
+    assert why(created, ("a.py", "trivial", "", 120, "edit")) == []
+    assert why(created, ("a.py", "unknown", "", 120, "command")) == []
+    removed = ("a.py", "unknown", "deleted", 150, "command")
+    assert why(removed, created) == ["large"]
+
+
 def test_an_edit_the_index_was_behind_for_is_classified_once_the_index_holds_it(turn):
     turn.edits(("sender.py", "unknown", "index_behind"), ("queue.py", "trivial"))
     turn.index("sender.py")
@@ -262,7 +349,8 @@ def test_an_edit_the_index_was_behind_for_is_classified_once_the_index_holds_it(
 
     assert output["decision"] == "block"
     assert "reviewing 2 changed files" in output["systemMessage"]
-    # One refresh for the wait, none again for the hold.
+    # One refresh, for the reviewers: the index already held the file at the wait's first
+    # look, so the wait asked for none, and the hold did.
     assert turn.asked() == [{"checkout": str(turn.root)}]
     assert turn.asked(STATUS)[0]["files"] == ["src/sender.py"]
     assert turn.events("index_waited")[-1]["current"] is True
@@ -312,6 +400,135 @@ def test_the_review_keeps_to_its_budget_at_one_stop(turn):
 
     assert time.monotonic() - started < 8
     assert output == {"systemMessage": NOT_IN_TIME}
+
+
+def _test_file(turn, changed_ago: float = 60) -> str:
+    """A test file of ``src/``, last changed ``changed_ago`` seconds ago: enola leaves
+    such files out of its index (SDK-2155)."""
+    path = turn.root / "src" / "test_sender.py"
+    path.write_text("def test_sender():\n    assert True\n", encoding="utf-8")
+    then = time.time() - changed_ago
+    os.utime(path, (then, then))
+    return path.name
+
+
+def _reasons(turn) -> dict:
+    edits = turn.records.read_turn_edits(SESSION, PROMPT)["edits"]
+    return {Path(edit["path"]).name: (edit["verdict"], edit["reason"]) for edit in edits}
+
+
+def test_a_file_the_index_leaves_out_is_not_waited_for(turn):
+    # Seen with a real server: three Stops in a row waited 10 s for a test file and
+    # ended with "the code index didn't catch up in time for tests/test_orders.py".
+    name = _test_file(turn)
+    turn.edits((name, "unknown", "index_behind"), ("queue.py", "trivial"))
+    # The last build started after the file changed, is over, and has no code of it.
+    # A second later: on Windows st_ctime is the file's creation time, and time.time()
+    # ticks every 15.6 ms there, so "now" can equal the moment the file was written.
+    turn.server.set_enola_index({}, indexed_at=time.time() + 1)
+    turn.replace(verdicts={})
+
+    started = time.monotonic()
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+
+    assert time.monotonic() - started < 5
+    assert output == {
+        "systemMessage": "Cognee · no review: couldn't check who uses the edits in " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "not_indexed")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (True, 1)
+    assert turn.events("decided")[-1]["late"] is False
+    # The first look settled every file: no build is asked for, since nothing would read it.
+    assert turn.asked() == []
+
+
+def test_an_edit_to_a_test_file_does_not_keep_a_shared_change_from_its_review(turn):
+    name = _test_file(turn)
+    turn.edits(("sender.py", "unknown", "index_behind"), (name, "unknown", "index_behind"))
+    sender = turn.root / "src" / "sender.py"
+    # A second later than the test file's creation (see the test above).
+    turn.server.set_enola_index({"src/sender.py": _hash(sender)}, indexed_at=time.time() + 1)
+    turn.replace(verdicts={"sender.py": "nontrivial"})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+
+    assert output["decision"] == "block"
+    assert _reasons(turn) == {
+        "sender.py": ("nontrivial", ""),
+        name: ("unknown", "not_indexed"),
+    }
+
+
+def test_a_file_changed_after_the_last_build_is_still_waited_for(turn):
+    name = _test_file(turn, changed_ago=0)
+    turn.edits((name, "unknown", "index_behind"))
+    # The build started before the change: a new one may still hold it.
+    turn.server.set_enola_index({}, indexed_at=time.time() - 60)
+    turn.replace(verdicts={})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "0.6"})
+
+    assert output == {
+        "systemMessage": "Cognee · no review: the code index didn't catch up in time for " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "index_behind")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (False, 0)
+    assert waited["waited_s"] >= 0.5
+
+
+def test_a_build_that_ends_during_the_wait_shows_the_file_left_out(turn):
+    # The ordinary case in a large checkout: a build runs at Stop's first look, and
+    # while it runs the server cannot tell a file it leaves out from one it is behind on.
+    name = _test_file(turn)
+    turn.edits((name, "unknown", "index_behind"))
+    turn.server.set_enola_index({}, refreshing=True, indexed_at=time.time() - 60)
+    turn.replace(verdicts={})
+
+    def end_the_build() -> None:
+        # Once Stop has looked and asked for its build, the build ends: it started after
+        # the file changed (a second later, see the test above), and has no code of it.
+        give_up = time.monotonic() + 10
+        while not turn.asked() and time.monotonic() < give_up:
+            time.sleep(0.05)
+        turn.server.set_enola_index({}, indexed_at=time.time() + 1)
+
+    build = threading.Thread(target=end_the_build, daemon=True)
+    build.start()
+    started = time.monotonic()
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "10"})
+    build.join(timeout=10)
+
+    assert time.monotonic() - started < 5
+    assert output == {
+        "systemMessage": "Cognee · no review: couldn't check who uses the edits in " + name
+    }
+    assert _reasons(turn)[name] == ("unknown", "not_indexed")
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (True, 1)
+    assert len(turn.asked()) == 1
+
+
+def test_the_line_names_only_the_files_still_behind(turn):
+    # sender.py stays behind (the index holds an older version), and the wait runs out;
+    # the test file the index leaves out still gets its reason, and is not named.
+    name = _test_file(turn)
+    turn.edits(("sender.py", "unknown", "index_behind"), (name, "unknown", "index_behind"))
+    turn.server.set_enola_index({"src/sender.py": "0" * 64}, indexed_at=time.time() + 1)
+    turn.replace(verdicts={})
+
+    output = turn.stop(env={"COGNEE_REVIEW_INDEX_WAIT": "0.6"})
+
+    assert output == {
+        "systemMessage": "Cognee · no review: the code index didn't catch up in time for sender.py"
+    }
+    assert _reasons(turn) == {
+        "sender.py": ("unknown", "index_behind"),
+        name: ("unknown", "not_indexed"),
+    }
+    waited = turn.events("index_waited")[-1]
+    assert (waited["current"], waited["left_out"]) == (False, 1)
 
 
 def test_a_turn_a_stop_hook_already_continued_is_never_held(turn):
@@ -383,7 +600,7 @@ def test_the_lessons_of_a_held_turn_are_counted_when_its_review_ends(
     )
 
     def stop(decision, active):
-        monkeypatch.setattr(hook, "_review_at_stop", lambda payload: decision)
+        monkeypatch.setattr(hook, "_review_at_stop", lambda payload, waiting=(): decision)
         payload = {"session_id": SESSION, "prompt_id": PROMPT, "stop_hook_active": active}
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
         hook.main()
@@ -675,6 +892,27 @@ def test_a_review_without_problems_passes(turn):
     }
 
 
+@pytest.mark.skipif(os.name == "nt", reason="os.execv starts a new process on Windows (SDK-1010)")
+def test_the_review_line_reaches_the_user_with_the_plugin_venv_installed(turn):
+    # Seen on a real machine (SDK-2156): with the plugin venv installed, the Stop that
+    # closed the review re-execed into it after reading its payload, and the new
+    # process, with nothing to read, printed nothing.
+    received = install_venv_stub(turn.home, run=True)
+    held(turn)
+    for agent_id, name in ((BEHAVIOUR, "behaviour"), (CROSS, "cross-system")):
+        turn.start(agent_id, name)
+    turn.returns(BEHAVIOUR, "behaviour", ("retries stop after the first failure", "problem"))
+    turn.returns(CROSS, "cross-system", ("worker.py accepts it", "passed"))
+
+    into_venv = {"COGNEE_PLUGIN_IN_VENV": "0", "COGNEE_LEARNING_SIGNALS": "log"}
+    output = turn.stop(active=True, env=into_venv)
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    assert read_starts(received) == [], "the hook stays where it read its payload"
+    # The rest of the turn's end ran too: the proved problem is its learning signal.
+    assert [d["signal"] for d in turn.events("coding_learning_signal")] == ["review_problem"]
+
+
 @pytest.mark.parametrize(
     "conclusions",
     [(("the batch is sent in order", "unchecked"),), ()],
@@ -765,6 +1003,37 @@ def test_reviewers_that_return_no_list_give_no_result(turn):
     assert [event["list"] for event in turn.events("reviewer_returned")] == [False, False]
 
 
+def test_a_reviewer_that_handed_its_answer_back_is_read(turn, tmp_path):
+    """Newer Claude Code versions have a subagent hand its answer back with the
+    ``SubagentHandback`` tool, so its last message is that call and SubagentStop's
+    ``last_assistant_message`` is empty (seen in a real session, where every reviewer
+    "gave no readable list"). The answer is in the reviewer's transcript. A reviewer
+    that ends on its own text is read from that text, as before."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    verdicts = (("worker.py accepts it", "passed"), ("api", "unchecked"))
+    turn.start(CROSS, "cross-system")
+    transcript = handback_transcript(tmp_path / f"agent-{CROSS}.jsonl", answer(*verdicts))
+    turn.hook(
+        "SubagentStop",
+        agent_id=CROSS,
+        agent_type="cognee-memory:cognee-review-cross-system",
+        last_assistant_message="",
+        agent_transcript_path=str(transcript),
+    )
+
+    assert turn.stop(active=True) == {
+        "systemMessage": "Cognee · review passed · 2 conclusions tested · 1 unchecked "
+        "(behaviour, cross-system)"
+    }
+    returned = turn.events("reviewer_returned")
+    assert [(each["list"], each["found_in"]) for each in returned] == [
+        (True, "last_message"),
+        (True, "transcript"),
+    ]
+
+
 def test_a_list_the_parser_refuses_is_not_a_passed_review(turn):
     """The conclusion parser refuses a whole list when one problem has no command: that
     reviewer gave no result, and the review does not pass on the other one alone."""
@@ -843,6 +1112,429 @@ def test_a_review_the_user_interrupted_is_closed_at_the_next_prompt(turn, status
     assert turn.events("result")[-1]["outcome"] == "interrupted"
     # The held turn's own next Stop, had it come, would not show anything again.
     assert turn.stop(active=True) == {}
+
+
+# -- In the background (SDK-2158) --------------------------------------------------------------
+
+EDITOR, CHECKER = "ab44444444444444d", "ab55555555555555e"
+RUNNING = "Cognee · review running in the background (behaviour, cross-system)"
+
+
+def _at_work(*agents) -> list:
+    """Claude Code's ``background_tasks`` at Stop: these subagents still at work."""
+    return [
+        {
+            "id": agent_id,
+            "type": "subagent",
+            "status": "running",
+            "description": "work",
+            "agent_type": "cognee-memory:" + agent,
+        }
+        for agent_id, agent in agents
+    ]
+
+
+def _report(turn, agent_id: str, name: str, prompt_id: str, *conclusions) -> None:
+    """A reviewer's SubagentStop in the background: with the turn that brings its report."""
+    turn.hook("UserPromptSubmit", prompt_id=prompt_id, prompt=f'<agent-message from="{agent_id}">')
+    turn.hook(
+        "SubagentStop",
+        prompt_id=prompt_id,
+        agent_id=agent_id,
+        agent_type=f"cognee-memory:cognee-review-{name}",
+        last_assistant_message=answer(*conclusions),
+    )
+
+
+def test_reviewers_in_the_background_keep_the_review_open_until_they_return(turn):
+    """Claude Code runs the reviewers in the background: the turn ends while they work,
+    and each report comes as a message in a turn of its own, whose prompt_id its
+    SubagentStop carries. A real session ended the review "incomplete" 2 s after the
+    reviewers started, and lost both returns."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+    assert turn.events("result") == []
+    assert turn.review()["turns"][PROMPT]["waiting"] is True
+
+    # The prompt that brings the first report is not an interruption.
+    _report(turn, BEHAVIOUR, "behaviour", "prompt-0002", ("the batch is sent in order", "passed"))
+    assert "outcome" not in turn.review()["turns"][PROMPT]
+    [returned] = turn.events("reviewer_returned")
+    assert (returned["prompt_id"], returned["returned_in"], returned["held"]) == (
+        PROMPT,
+        "prompt-0002",
+        True,
+    )
+    # That turn ends while the other reviewer works: nothing more is said.
+    one = _at_work((CROSS, "cognee-review-cross-system"))
+    assert turn.stop(prompt_id="prompt-0002", background_tasks=one) == {}
+
+    _report(turn, CROSS, "cross-system", "prompt-0003", ("worker.py reads a gone field", "problem"))
+    signals = {"COGNEE_LEARNING_SIGNALS": "log"}
+    output = turn.stop(prompt_id="prompt-0003", background_tasks=[], env=signals)
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    result = turn.events("result")[-1]
+    assert (result["outcome"], result["stop_of"], result["problem"]) == (
+        "reviewed",
+        "prompt-0003",
+        1,
+    )
+    assert turn.holds()[f"{PROMPT}:review"] == {"outcome": "reviewed"}
+    # The problem is the signal of the turn whose Stop ended the review.
+    assert [s["signal"] for s in turn.events("coding_learning_signal")] == ["review_problem"]
+    assert turn.hook("UserPromptSubmit", prompt_id="prompt-0004", prompt="thanks") == {}
+
+
+def test_a_review_whose_reviewers_are_no_longer_at_work_ends_at_that_stop(turn):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    # Claude Code lists no reviewer at work: the other one was stopped, and the line says
+    # so (not "still working", which it said while the plugin could not know better).
+    assert turn.stop(active=True, background_tasks=[]) == {
+        "systemMessage": "Cognee · review incomplete · behaviour passed, cross-system didn't return"
+    }
+
+
+def test_a_review_waits_for_its_reviewers_no_longer_than_its_time(turn):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    working = _at_work((BEHAVIOUR, "cognee-review-behaviour"))
+    assert turn.stop(active=True, background_tasks=working) == {
+        "systemMessage": "Cognee · review running in the background (behaviour)"
+    }
+    turn.change_review(deadline=time.time() - 121)
+
+    output = turn.stop(prompt_id="prompt-0002", background_tasks=working)
+
+    assert output["systemMessage"].startswith(
+        "Cognee · review incomplete · behaviour still working"
+    )
+    assert turn.events("result")[-1]["stop_of"] == "prompt-0002"
+
+
+def test_a_turn_that_ends_while_the_review_waits_is_reviewed_after_it(turn):
+    """While the reviewers work in the background the user can go on: a new request that
+    changes shared code ends before the review does. Its edits were reviewed by
+    nothing. Now its turn is deferred, and the Stop that ends the review starts the
+    next one. A turn that brings a reviewer's report is not: what Claude fixes there
+    handles the review's results, as in a turn the review held."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    one = _at_work((CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+
+    # A new request, whose turn ends while both reviewers work.
+    turn.edits(("worker.py", "nontrivial"), prompt="prompt-0002")
+    assert turn.stop(prompt_id="prompt-0002", background_tasks=both) == {}
+    deferred = turn.events("decided")[-1]
+    assert (deferred["decision"], deferred["reason"]) == ("deferred", "review_running")
+
+    # The first report, and a fix Claude makes in that turn.
+    _report(turn, BEHAVIOUR, "behaviour", "prompt-0003", ("the batch is sent in order", "passed"))
+    turn.edits(("cli.py", "nontrivial"), prompt="prompt-0003")
+    assert turn.stop(prompt_id="prompt-0003", background_tasks=one) == {}
+    not_held = turn.events("decided")[-1]
+    assert (not_held["decision"], not_held["reason"]) == ("not_held", "review_running")
+
+    # The last report: its Stop ends the review and starts the next, of the request.
+    _report(turn, CROSS, "cross-system", "prompt-0004", ("cli.py still parses", "passed"))
+    output = turn.stop(prompt_id="prompt-0004", background_tasks=[])
+
+    assert output["decision"] == "block"
+    assert output["systemMessage"] == (
+        "Cognee · review passed · 2 conclusions tested (behaviour, cross-system)\n"
+        "Cognee · reviewing 1 changed file before Claude finishes (behaviour, cross-system)"
+    )
+    assert output["reason"].splitlines()[1].startswith("The last turns changed code")
+    assert turn.events("result")[-1]["stop_of"] == "prompt-0004"
+    decided = turn.events("decided")[-1]
+    assert (decided["prompt_id"], decided["covered"]) == ("prompt-0004", ["prompt-0002"])
+    inputs = json.loads(Path(turn.review()["turns"]["prompt-0004"]["inputs"]).read_text())
+    assert (inputs["prompts"], inputs["files"]) == (["prompt-0002"], ["src/worker.py"])
+    assert turn.review().get("deferred") == []
+
+
+def test_the_turn_whose_stop_ends_the_review_is_reviewed_at_that_stop(turn):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    turn.returns(CROSS, "cross-system", ("cli.py still parses", "passed"))
+    turn.edits(("worker.py", "nontrivial"), prompt="prompt-0002")
+
+    output = turn.stop(prompt_id="prompt-0002", background_tasks=[])
+
+    assert output["decision"] == "block"
+    assert output["systemMessage"].splitlines()[0].startswith("Cognee · review passed")
+    assert output["reason"].splitlines()[1].startswith("This turn changed code")
+    assert "covered" not in turn.events("decided")[-1]
+
+
+def test_the_result_is_decided_from_the_record_as_it_is_under_its_lock(turn, review):
+    """A reviewer leaves Claude Code's list a moment before its SubagentStop writes its
+    return. A Stop that read the record before that write decides under the record's
+    lock, from the record as it is then: the return is in the result, not lost as
+    "didn't return" with problems never given (SDK-2158 review)."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    read_before = turn.review()["turns"][PROMPT]
+    turn.returns(CROSS, "cross-system", ("worker.py reads a gone field", "problem"))
+
+    stop = review._after_hold(SESSION, PROMPT, read_before, {"background_tasks": []})
+
+    assert stop.closed and stop.lines[0].startswith("Cognee · review found 1 problem · ")
+    result = turn.events("result")[-1]
+    assert (result["outcome"], result["reviewers_returned"], result["problem"]) == (
+        "reviewed",
+        2,
+        1,
+    )
+    # The record holds the outcome decided with it.
+    assert turn.review()["turns"][PROMPT]["outcome"] == "reviewed"
+
+
+def test_a_return_written_after_the_result_is_late(turn, review):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    state = turn.review()["turns"][PROMPT]
+
+    stop = review._after_hold(SESSION, PROMPT, state, {"background_tasks": []})
+    turn.returns(CROSS, "cross-system", ("worker.py reads a gone field", "problem"))
+
+    assert "cross-system didn't return" in stop.lines[0]
+    [late] = turn.review()["late"]
+    assert late["conclusion"] == "worker.py reads a gone field"
+    # The same Stop again, from its old copy, does not end the review a second time.
+    assert review._after_hold(SESSION, PROMPT, state, {"background_tasks": []}).lines == ()
+    assert len(turn.events("result")) == 1
+
+
+def _stops(turn, agent_id: str, name: str, prompt_id: str, text: str) -> None:
+    """A reviewer's SubagentStop with ``text`` as its last message."""
+    turn.hook(
+        "SubagentStop",
+        prompt_id=prompt_id,
+        agent_id=agent_id,
+        agent_type=f"cognee-memory:cognee-review-{name}",
+        last_assistant_message=text,
+    )
+
+
+def test_a_reviewer_asked_to_hand_its_answer_back_counts_once(turn):
+    """In auto mode a reviewer that ends without handing its answer back is asked to,
+    and stops a second time: a real session logged its return twice (SDK-2158). The
+    later stop replaces the earlier one, unless it lost the earlier one's list."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+    # A list at its first stop; its hand-back stop ends on the tool call, with no text.
+    listed = answer(("worker.py reads a gone field", "problem"))
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", listed)
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", "")
+    # No list at its first stop; the list comes with the second.
+    _stops(turn, CROSS, "cross-system", "prompt-0003", "Nothing breaks outside sender.py.")
+    _stops(turn, CROSS, "cross-system", "prompt-0003", answer(("cli.py still parses", "passed")))
+
+    output = turn.stop(prompt_id="prompt-0003", background_tasks=[])
+
+    assert output["systemMessage"].startswith("Cognee · review found 1 problem · ")
+    returned = turn.events("reviewer_returned")
+    assert [(each["reviewer"], each["list"], each.get("again")) for each in returned] == [
+        ("behaviour", True, None),
+        ("behaviour", False, True),
+        ("cross-system", False, None),
+        ("cross-system", True, True),
+    ]
+    assert [problem["reviewer"] for problem in turn.events("problem")] == ["behaviour"]
+    result = turn.events("result")[-1]
+    assert (result["reviewers_returned"], result["problem"], result["passed"]) == (2, 1, 1)
+
+
+def test_a_reviewer_that_stopped_without_a_list_works_while_it_is_listed(turn):
+    """In auto mode a reviewer that stopped without handing its answer back is sent back
+    to hand it in: between its two stops Claude Code still lists it, and the review
+    waits for its second stop (seen in a real session; SDK-2158 review). A run that
+    stopped with its list has ended, even while Claude Code still lists it."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(CROSS, "cross-system", ("cli.py still parses", "passed"))
+    working = _at_work((BEHAVIOUR, "cognee-review-behaviour"))
+    assert turn.stop(active=True, background_tasks=working) == {
+        "systemMessage": "Cognee · review running in the background (behaviour)"
+    }
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", "The batch is sent in order.")
+
+    assert turn.stop(prompt_id="prompt-0002", background_tasks=working) == {}
+    assert turn.events("result") == []
+
+    listed = answer(("the batch is sent in order", "passed"))
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0003", listed)
+    output = turn.stop(prompt_id="prompt-0003", background_tasks=working)
+
+    assert output["systemMessage"] == (
+        "Cognee · review passed · 2 conclusions tested (behaviour, cross-system)"
+    )
+    assert turn.events("result")[-1]["stop_of"] == "prompt-0003"
+
+
+def test_a_request_during_which_a_reviewer_stops_is_reviewed_after_the_review(turn):
+    """A reviewer's SubagentStop carries the prompt current when it stops. When that is
+    a request of the user's, its turn is no report turn: its edits are deferred, and
+    reviewed once the open review ends (SDK-2158 review). Only a prompt that names a
+    reviewer starts a report turn."""
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    both = _at_work((BEHAVIOUR, "cognee-review-behaviour"), (CROSS, "cognee-review-cross-system"))
+    one = _at_work((CROSS, "cognee-review-cross-system"))
+    assert turn.stop(active=True, background_tasks=both) == {"systemMessage": RUNNING}
+
+    # The user's request; the behaviour reviewer stops while Claude works on it.
+    assert turn.hook("UserPromptSubmit", prompt_id="prompt-0002", prompt="add a retry") == {}
+    turn.edits(("worker.py", "nontrivial"), prompt="prompt-0002")
+    _stops(turn, BEHAVIOUR, "behaviour", "prompt-0002", answer(("sent in order", "passed")))
+    assert turn.stop(prompt_id="prompt-0002", background_tasks=one) == {}
+
+    deferred = turn.events("decided")[-1]
+    assert (deferred["decision"], deferred["reason"]) == ("deferred", "review_running")
+    assert turn.events("report_turn") == []
+
+    _report(turn, CROSS, "cross-system", "prompt-0003", ("cli.py still parses", "passed"))
+    output = turn.stop(prompt_id="prompt-0003", background_tasks=[])
+
+    assert output["decision"] == "block"
+    assert turn.events("decided")[-1]["covered"] == ["prompt-0002"]
+    [marked] = turn.events("report_turn")
+    assert (marked["prompt_id"], marked["review_of"]) == ("prompt-0003", PROMPT)
+
+
+def test_a_late_problem_is_waited_for_once_when_its_reviewer_stops_twice(turn):
+    held(turn)
+    turn.start(BEHAVIOUR, "behaviour")
+    turn.start(CROSS, "cross-system")
+    turn.returns(BEHAVIOUR, "behaviour", ("the batch is sent in order", "passed"))
+    turn.stop(active=True, background_tasks=[])  # ends incomplete: cross-system is not listed
+    listed = answer(("worker.py reads a gone field", "problem"))
+
+    _stops(turn, CROSS, "cross-system", "prompt-0002", listed)
+    _stops(turn, CROSS, "cross-system", "prompt-0002", listed)
+
+    waiting = turn.review()["late"]
+    assert [late["conclusion"] for late in waiting] == ["worker.py reads a gone field"]
+
+
+def _handover(turn, event: str, prompt_id: str, **more) -> dict:
+    return turn._run("edit-handover.py", {"hook_event_name": event, "prompt_id": prompt_id, **more})
+
+
+def _launch(turn, agent: str, agent_id: str, prompt_id: str) -> None:
+    _handover(
+        turn,
+        "PostToolUse",
+        prompt_id,
+        tool_name="Agent",
+        tool_input={"subagent_type": "cognee-memory:" + agent, "prompt": "skip empty batches"},
+        tool_response={"status": "async_launched", "isAsync": True, "agentId": agent_id},
+    )
+
+
+def _ends(turn, agent: str, agent_id: str, prompt_id: str) -> None:
+    text = answer(("empty batches are skipped", "passed"))
+    _handover(
+        turn,
+        "SubagentStop",
+        prompt_id,
+        agent_id=agent_id,
+        agent_type="cognee-memory:" + agent,
+        last_assistant_message=text,
+    )
+
+
+def test_the_review_waits_for_the_handed_change_and_covers_the_turns_that_waited(turn):
+    """The edit subagent makes its change after the turn that started it has ended, and
+    the check after another: the review comes at the end of the first turn after both
+    have returned, and reviews the edits of every turn that waited."""
+    turn.edits(("worker.py", "trivial"))
+    _launch(turn, "cognee-edit", EDITOR, PROMPT)
+    waiting = turn.stop(background_tasks=_at_work((EDITOR, "cognee-edit")))
+    assert waiting == {
+        "systemMessage": "Cognee · the edit subagent is still working in the background "
+        "(the review of the whole change waits for it)"
+    }
+    assert turn.events("decided")[-1]["decision"] == "deferred"
+
+    # The edit subagent's change, recorded under the turn that started it.
+    change = {"path": str(turn.root / "src" / "sender.py"), "tool": "Edit", "agent_id": EDITOR}
+    turn.records.add_edits(SESSION, PROMPT, [{**change, "verdict": "nontrivial"}], [False])
+    _ends(turn, "cognee-edit", EDITOR, "prompt-0002")
+    asked = turn.stop(prompt_id="prompt-0002", background_tasks=[])
+    assert asked["decision"] == "block" and "`cognee-check` subagent" in asked["reason"]
+
+    _launch(turn, "cognee-check", CHECKER, "prompt-0002")
+    still = turn.stop(
+        prompt_id="prompt-0002", active=True, background_tasks=_at_work((CHECKER, "cognee-check"))
+    )
+    assert "the check subagent is still working" in still["systemMessage"]
+    _ends(turn, "cognee-check", CHECKER, "prompt-0003")
+
+    reviewed = turn.stop(prompt_id="prompt-0003", background_tasks=[])
+
+    assert reviewed["decision"] == "block"
+    assert reviewed["systemMessage"] == (
+        "Cognee · check approved (0 check scripts run)\n"
+        "Cognee · reviewing 2 changed files before Claude finishes (behaviour, cross-system)"
+    )
+    decided = turn.events("decided")[-1]
+    assert decided["covered"] == [PROMPT, "prompt-0002", "prompt-0003"]
+    inputs = json.loads(Path(turn.review()["turns"]["prompt-0003"]["inputs"]).read_text())
+    assert inputs["prompts"] == [PROMPT, "prompt-0002", "prompt-0003"]
+    assert sorted(inputs["files"]) == ["src/sender.py", "src/worker.py"]
+    assert turn.review().get("deferred") == []
+
+
+def test_a_review_whose_hold_fails_leaves_the_deferred_turns_for_the_next(
+    turn, claude, isolated_modules
+):
+    """The deferred turns leave the list with the hold that covers them: when this
+    Stop cannot hold its turn, the next review still covers them (SDK-2158 review)."""
+    turn.edits(("worker.py", "nontrivial"))
+    _launch(turn, "cognee-edit", EDITOR, PROMPT)
+    turn.stop(background_tasks=_at_work((EDITOR, "cognee-edit")))
+    assert turn.review()["deferred"] == [PROMPT]
+    # The next turn is held already: this Stop cannot hold it.
+    assert isolated_modules(claude, "_hold").hold(SESSION, "prompt-0002", "review")
+    turn.edits(("sender.py", "nontrivial"), prompt="prompt-0002")
+
+    output = turn.stop(prompt_id="prompt-0002", background_tasks=[])
+
+    assert "decision" not in output
+    assert turn.events("decided")[-1]["decision"] == "already_held"
+    assert turn.review()["deferred"] == [PROMPT]
+
+    turn.edits(("queue.py", "nontrivial"), prompt="prompt-0003")
+    reviewed = turn.stop(prompt_id="prompt-0003", background_tasks=[])
+
+    assert reviewed["decision"] == "block"
+    assert turn.events("decided")[-1]["covered"] == [PROMPT, "prompt-0003"]
+    assert turn.review()["deferred"] == []
 
 
 # -- The time limit, and what a reviewer may do -----------------------------------------------

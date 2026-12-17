@@ -13,6 +13,29 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **The credit line comes back, at most four a turn.** Claude is asked to close a message
+  that used something Cognee gave it in the conversation with a block whose language is
+  `cognee`, holding one short sentence (at most 20 words) that names Cognee and the source
+  that helped, then what it changed in the answer ("Cognee's code graph found three callers
+  of process_payment, so I kept its signature"), at the end of the message or right before
+  the question it ends with; a message between two tool calls counts. It names what Cognee
+  did in a few words and does not retell it, since the plugin's own lines (`applied`, the
+  check and review lines) already report it. The in-process module draws at most four a turn in their place, with the
+  Cognee logotype; a terminal draws each as soon as Claude has written it, in the middle of
+  a turn too. The older line, `> Cognee · …`, is still drawn. The
+  request comes at every session start, in both modes, and with the first text of a turn
+  that gives Claude something from Cognee: recalled memory, the code graph's context of a
+  file, memory about a search, lessons, a request to check a change, what a review found and
+  a structure problem. It rides only on text Claude Code does not show: a stopped edit, an
+  answer from the code index and a review that holds the stop are shown under their row, so
+  they carry none. Until an
+  answer of the session has credited Cognee, it also asks how a lesson or memory connects to
+  the earlier work. The `cognee-code` and `cognee-architecture` skills ask for the line after
+  a `--code` query. The Stop hook counts the turn's lines and logs `credit.written`, with
+  `over_cap`, `backed` (whether the turn gave Claude something from Cognee) and the notes,
+  masked like any stored text. `COGNEE_CREDIT_LINE=off` turns it off and `on` keeps it on;
+  unset, it follows `COGNEE_PLUGIN_CITE_MEMORY`, so `COGNEE_PLUGIN_CITE_MEMORY=off` turns
+  it off too.
 - **The reads rules apply to chains of reads (SDK-2134).** A Bash command whose parts,
   joined by `&&`, `||` or `;`, are all reads or searches gets the rules part by part:
   a repeated read, a search of the checkout for a name the code index knows, the first
@@ -279,6 +302,124 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A large change is checked and reviewed (SDK-2161).** An edit that changed more than
+  eight symbols was not asked about: its verdict was `unknown` (`too_many_symbols`), so it
+  was never stopped, and the turn ended with "no review: couldn't check who uses the edits".
+  A whole-file rewrite or a refactor, the largest changes, were the ones never reviewed. Now
+  up to 64 changed symbols are asked about, the module's public classes and functions first,
+  then public members, then private ones, in groups of 8; on cognee's own repository
+  (4,045 Python files) a 132-symbol file took about 0.5 s. One of them used in another file
+  makes the edit non-trivial, and it is stopped as any other; no further group is asked
+  then, nor when the hook's time left would not hold one, so a slow server gets no late
+  answer. A change that is still `too_many_symbols`, or a code file whose edits in the turn
+  add and remove more than 100 lines counted together, now starts the review of the whole
+  change, as SDK-2026 had it. Lines are counted for code enola does not read too, from the
+  text kept before the edit, and past 2,000 lines without their order. A file an edit or a
+  command creates does not count, nor do the edits made to it after; a removed one does.
+  A Bash command counts only its own change, first, in up to a second of the server's time:
+  against the last commit for a file that had no change before it, and against the
+  text kept before the command for one that had, or that the command also committed
+  (earlier turns' changes and the user's are not counted again). `edit.classified` logs
+  each code file's `lines` and `lines_from`. What is kept before a command goes after 15
+  minutes when the command never ends, and all of it at the end of the session
+  (`coding.kept_files_cleanup_failed` when that fails). `review.decided` says why (`why`: `shared`,
+  `large`), and the review's instructions say "a lot of code" when no edit is known to change
+  shared code.
+- **A subagent's handed-back answer is read (SDK-2158).** Since Claude Code 2.1.271, in auto
+  mode, a subagent ends by handing its answer back with the `SubagentHandback` tool. The
+  `Agent` call's `content` then only says that the answer was delivered as a message, and
+  SubagentStop's `last_assistant_message` is empty. The plugin found no conclusion list
+  there: a check "gave no result", and a review ended "incomplete" although its
+  reviewers had finished. `_agent_report` now reads the answer from the call's
+  `handbackReport`, or else from the hand-back in the subagent's transcript.
+  `handover.returned` and `review.reviewer_returned` say where it was found (`found_in`).
+- **The edit, check and review subagents work in the background (SDK-2158).** Claude Code
+  2.1.198 and later start subagents in the background and no longer read the plugin's
+  request to run them in the foreground. The `Agent` call returned at once, and the plugin
+  took that for the subagent's return: no check was asked for. The review ended
+  "incomplete" two seconds after its reviewers started, and their returns, which come with
+  the turn that brings their report, were lost. Now:
+  - the launch is recorded (`handover.launched`). The subagent's SubagentStop reads its
+    answer, and the prompt that brings its report asks for the check or shows the check's
+    line. When that prompt comes too early, the turn's Stop does it, and holds the turn
+    once to ask for the check. The edit subagent's edits, and the files its commands
+    change, are recorded under the turn that started it, whatever prompt its hooks
+    carry (the one current when they run: in a trial session, a task notification's
+    that never had a Stop, so no review covered the change). The check names them, and
+    what they did to the structure is told with its return, as in the foreground;
+  - a Stop while the edit or check subagent still works says so, and the review of the
+    whole change waits for it. It then reviews the edits of every turn that waited. One
+    that no longer works and whose return was never seen is told once: "the edit
+    subagent didn't return". A return whose telling fails is kept, and told by the next
+    prompt or Stop. The turn that started the subagent logs its numbers again at its
+    return (`handover.turn_numbers`), with the change counted as handed;
+  - a review whose reviewers still work stays open: the user sees "review running in the
+    background", and the review ends at the first Stop after they have returned. A
+    reviewer's return is found by its `agent_id`. A turn that ends meanwhile, such as a
+    new request, is deferred, and the Stop that ends the review starts the review of the
+    deferred turns; they leave the list only once that review holds its turn. The fixes
+    made in a turn whose prompt brings a reviewer's report (it names the reviewer's id)
+    are not reviewed again, as in a turn the review held. A reviewer Claude Code no
+    longer lists at work is named "didn't return", not "still working". The Stop decides
+    the review's result under the record's lock, from the record as it is then: a
+    reviewer's return written at that moment is in the result, or late, its problems
+    given with the next prompt;
+  - the review's instructions no longer ask Claude for the foreground.
+
+  What still works comes from the Stop payload's `background_tasks`, by agent id, so two
+  subagents of one type are told apart: for at most 30 minutes after the launch of the
+  edit or check subagent, and the review's time and 2 minutes for a reviewer. Without
+  that list, a review ends at the Stop after its hold, as before.
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` keeps subagents in the foreground.
+- **A subagent that stops twice is read at its last stop (SDK-2158).** In auto mode
+  Claude Code asks a subagent that ended without handing its answer back to hand it
+  back, and the subagent stops a second time. The plugin kept the first stop of the
+  edit and check subagents, which can lack the conclusion list, and a reviewer's second
+  stop, with no text, replaced the list of its first: the review ended "incomplete".
+  Now a stop without a list and without a hand-back waits for the next one
+  (`handover.returned` `final: false`); a hand-back ends the subagent, with a list or
+  without. A reviewer that stopped without a list is waited for while Claude Code lists
+  it at work, and its later stop keeps the earlier list and is logged with `again`.
+- **The work of a subagent in the background counts once (SDK-2158).** The turn that a
+  subagent's report starts often begins with a transcript record that has no time. The
+  Stop hook then read every subagent transcript of the session as that turn's: one
+  edit of the edit subagent started a learning run at each of four Stops of a real
+  session. The turn now starts at the earliest time its records carry. A subagent in the
+  background works between two turns, and after the last record of the turn that
+  started it: each Stop reads the subagents' transcripts up to 2 seconds before it runs,
+  keeps that time (`subagents_read_until`, next to the turn's mark), and the next Stop
+  reads from there. A subagent's call counts in the one turn that holds its result's
+  time, a call that runs across that time included.
+- **Edits are classified when enola warns of a stale snapshot, and test files no longer
+  hold up the review (SDK-2155).** enola starts its answers with `⚠️ Snapshot may be
+  stale: …` after any commit since its last build. The plugin read that line as part of
+  the answer, so every edit got `enola_unparseable`, nothing was stopped and no review
+  started. The line is now taken off every enola answer, `cognee-enola`'s included. With it
+  gone, two features work again in such a checkout: a search for a name the index knows is
+  refused once and answered from the index, and a dependency cycle or other structure
+  problem an edit added is given to Claude. Both were quiet there before. The line is
+  matched by its words; should enola word it otherwise, `edit.classified` logs the start
+  of the answer it could not read in `answer_start`. enola
+  also leaves test files out of its index, and the plugin took such a file for one the index
+  was behind on: Stop waited 10 s for it and ended with "the code index didn't catch up in
+  time". A file a finished build has no code of, although that build started after the file
+  last changed, is now `not_indexed` and is not waited for, at Stop or by `cognee-enola`;
+  `review.index_waited` counts these files as `left_out`. Right after an edit no build has
+  seen it yet, so the edit itself is still logged `index_behind`. A file moved or copied by
+  a command keeps its old modification time; on Linux and macOS its status-change time
+  tells it apart from a file the index left out. On Windows that time is the creation
+  time, which a move keeps, so there a moved file is told apart only by the build the
+  command's hook asks for.
+- **The end of a turn is shown again when the plugin venv is installed (SDK-2156).** The
+  Stop hook read its payload and only then imported `_plugin_common`, which re-execs a
+  hook into the plugin venv. The new process found stdin empty and did nothing: the
+  review's result ("review passed", "review found 1 problem", "review incomplete"), the
+  lessons the turn applied and its other lines never reached the chat, and no learning run
+  started from that Stop. On one machine 60 of 79 Stops were lost. The Stop hook now
+  stays under the interpreter that read its payload, as before SDK-2027; re-execing it
+  before the read would risk its output on Windows (SDK-1010). `_plugin_common` also no
+  longer re-execs any hook that has already read its payload: the hook goes on under the
+  host's interpreter, and `venv.reexec_skipped` names it.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

@@ -61,6 +61,11 @@ LINE_KINDS = {
     "map_sent": (INFO, "overview or file map sent", "overviews or file maps sent"),
     "memory_added": (INFO, "search given memory", "searches given memory"),
     "change_handed": (INFO, "change handed to a subagent", "changes handed to a subagent"),
+    "handover_waiting": (
+        INFO,
+        "subagent still working in the background",
+        "subagents still working in the background",
+    ),
     "edit_stopped": (INFO, "edit to shared code stopped", "edits to shared code stopped"),
     # The result of a check of a handed change is information, with a place among the
     # turn's four lines. ``check_approved`` below is the routine kind SDK-2022
@@ -70,6 +75,13 @@ LINE_KINDS = {
     "review_problems": (PROBLEM, "review with problems", "reviews with problems"),
     "review_limit": (PROBLEM, "review at its time limit", "reviews at their time limit"),
     "review_incomplete": (PROBLEM, "review not finished", "reviews not finished"),
+    "review_waiting": (
+        PROBLEM,
+        "review running in the background",
+        "reviews running in the background",
+    ),
+    # SDK-2158: the edit or check subagent ended in the background without a return seen.
+    "handover_gone": (PROBLEM, "subagent that didn't return", "subagents that didn't return"),
     "small_edit": (ROUTINE, "small edit", "small edits"),
     "check_approved": (ROUTINE, "check approved", "checks approved"),
     "read_skipped": (ROUTINE, "repeated read skipped", "repeated reads skipped"),
@@ -267,3 +279,23 @@ def close_turn_and_collect_lines(session_id: str, prompt_id: str) -> list:
         _log("summary", line=summary, prompt_id=prompt_id)
         shown.append(summary)
     return shown
+
+
+def list_info_kinds(session_id: str, prompt_id: str) -> list:
+    """The types of the ``info`` lines counted for this turn (Cognee gave Claude
+    something), in ``LINE_KINDS`` order; [] for a turn the record does not hold.
+
+    Lines that wait for the Stop count once ``close_turn_and_collect_lines`` released
+    them, so the Stop hook asks after it.
+    """
+    if not (session_id and prompt_id):
+        return []
+    turn = (_load(_path(session_id))["turns"]).get(prompt_id)
+    if not isinstance(turn, dict):
+        return []
+    counted = turn.get("types") if isinstance(turn.get("types"), dict) else {}
+    return [
+        kind
+        for kind, (group, _one, _many) in LINE_KINDS.items()
+        if group == INFO and (counted.get(kind) or {}).get("count", 0)
+    ]

@@ -11,8 +11,10 @@ cognee-enola <tool> [json-arguments]
 For Cognee's subagents, which have Bash and no enola tools of their own. When a
 Claude Code session runs it right after editing, the index may not have the edits
 yet: the command asks for a new index and waits until it holds the files that turn
-changed, up to 20 s (COGNEE_ENOLA_INDEX_WAIT), before it asks. If the index still does
-not have them, it answers anyway and says so on stderr.
+changed, up to 20 s (COGNEE_ENOLA_INDEX_WAIT), before it asks. A file the index leaves
+out (a test file, say) is not waited for. If the index still does not have them, it
+answers anyway and says so on stderr. enola's own "Snapshot may be stale" line is left
+out of the answer: whether the index has this session's edits is said on stderr.
 """
 
 from __future__ import annotations
@@ -40,25 +42,39 @@ def _read_seconds(name: str, default: float) -> float:
     return value if 0 <= value <= 600 else default
 
 
-def _find_files_behind_index(checkout: str, files: list):
-    """Those of ``files`` the index does not hold as they are on disk, and its state."""
+def _find_files_behind_index(checkout: str, files: list, left_out: set):
+    """Those of ``files`` the index does not hold as they are on disk, and its state.
+
+    A file the index leaves out (test files, among others) is never behind: no build
+    adds it. It joins ``left_out``, since the index cannot tell it from a file it is
+    behind on while a build runs.
+    """
+    import _edit_verdict as verdicts
     import _edits
 
     state = _enola.index_state(checkout, files)
     behind = []
     for path in files:
+        if path in left_out:
+            continue
         content = _edits.read_file_bytes(path)
         on_disk = None if content is None else _edits.hash_content(content)
-        if state["hashes"].get(path) != on_disk:
+        if state["hashes"].get(path) == on_disk:
+            continue
+        if verdicts.is_left_out_of_index(state, path, verdicts.read_changed_at(path)):
+            left_out.add(path)
+        else:
             behind.append(path)
     return behind, state
 
 
 def wait_for_index(checkout: str, files: list, limit: float) -> bool:
-    """Wait until the index holds ``files`` as they are on disk; False when it does not."""
+    """Wait until the index holds ``files`` as they are on disk, or leaves them out;
+    False when it does not in ``limit`` seconds."""
     started = time.monotonic()
+    left_out: set = set()
     while files:
-        behind, state = _find_files_behind_index(checkout, files)
+        behind, state = _find_files_behind_index(checkout, files, left_out)
         if not behind:
             return True
         if state.get("last_error") or time.monotonic() - started >= limit:

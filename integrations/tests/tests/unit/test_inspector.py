@@ -1624,7 +1624,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     """
     adhoc_allow_rules_removed agent_lifecycle_unsupported agent_register_result
     agent_unregister_result agent_unregister_skipped_no_auth
-    agent_unregister_skipped_no_session_name already_running_for_parent
+    agent_unregister_skipped_no_session_name already_running_for_parent asked
     auto_improve_fired auto_improve_skipped_no_auth auto_improve_throttled
     base_url_changed_mid_session bash_capture_decision boot_refused_server_present
     bootstrap_complete bootstrap_owns_ready bootstrap_registered bootstrap_spawned
@@ -1681,7 +1681,8 @@ REVIEWED_INFO_EVENTS = frozenset(
     sync_missing_session_key sync_no_target_sessions sync_notice_shown sync_payload
     sync_retry_scheduled sync_session_key sync_skipped_no_auth sync_start
     sync_start_delayed sync_stopped_watcher telemetry_flushed trace_skipped_low_signal
-    trace_store_noresult trace_stored update_check warmup_drain_backoff
+    trace_store_noresult trace_stored update_check venv_reexec_skipped
+    warmup_drain_backoff
     warmup_drain_budget_exceeded warmup_drain_skipped_locked warmup_drained
     warmup_verify_unavailable
     classified code_index_confirm_started held late line passed project_tag_chosen
@@ -1692,10 +1693,12 @@ REVIEWED_INFO_EVENTS = frozenset(
     coding_lesson_learned coding_learning_signal coding_learning_started
     coding_learning_run coding_learning_skipped
     decided index_waited late_problems_given problem result reviewer_returned
-    reviewer_started rewritten
+    reviewer_started rewritten report_turn
     returned
+    launched delivered waiting gone
     turn_numbers
     finding
+    written
     """.split()
 )
 

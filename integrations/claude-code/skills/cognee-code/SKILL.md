@@ -161,6 +161,23 @@ returns empty (not an error): the graph simply has no such symbol.
 Treat results as a map, not ground truth — verify important claims against
 the actual files before editing.
 
+## Credit the code graph
+
+When a message of yours relies on what a `--code` query returned (the callers
+of a symbol, what breaks if it changes, a path between two parts), put this block
+at the end of that message, or right before the question the message ends with:
+
+````
+```cognee
+Cognee's code graph <what it showed>, so <what it changed in your answer>
+```
+````
+
+One short sentence, at most 20 words: the plugin shows no line of its own for a
+`--code` query, so the note says both. It can close a message between two tool calls;
+at most four in a turn. The plugin draws it in its place as Cognee's note. Not for a
+query whose result you did not use, and not for what you read in the files.
+
 ## Per-file ingestion (no repo index)
 
 To store a single code file in normal memory under its real filename (routes

@@ -725,6 +725,27 @@ class GraphClient:
         except Exception:
             return ""
 
+    def dataset_id(self) -> str:
+        """The UUID of this run's dataset: the copy the principal owns.
+
+        A UUID reaches a dataset for every key that can read it. A name resolves
+        only among the datasets the caller owns, and under shared memory the
+        plugin's key reads this dataset without owning it.
+        """
+        status, body = _api_request(self.base_url, "/api/v1/datasets", self.api_key)
+        assert status == 200, f"/api/v1/datasets answered {status}: {body[:300]}"
+        rows = [d for d in json.loads(body) if d.get("name") == self.dataset]
+        assert rows, f"no dataset named {self.dataset!r} on {self.base_url}"
+        if len(rows) > 1:
+            # Same-named copies owned by an agent can be readable too.
+            status, me = _api_request(self.base_url, "/api/v1/users/me", self.api_key)
+            assert status == 200, f"/api/v1/users/me answered {status}: {me[:300]}"
+            principal_id = str(json.loads(me).get("id"))
+            owned = [d for d in rows if str(d.get("owner_id") or d.get("ownerId")) == principal_id]
+            assert owned, f"the principal owns no dataset named {self.dataset!r}"
+            rows = owned
+        return str(rows[0]["id"])
+
     def recall(self, query: str, *, top_k: int = 5, timeout: float = 180.0) -> str:
         """POST /api/v1/recall scoped to this run's dataset; returns raw text."""
         body = json.dumps(

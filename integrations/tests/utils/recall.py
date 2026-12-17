@@ -169,6 +169,7 @@ def drive_recall(
     sdk_recall: Callable[..., Any] | dict[str, list] | None = None,
     saves_last_turn: dict | None = None,
     auto_route: bool | Callable[..., bool] = False,
+    turn: tuple[str, str] | None = None,
 ) -> RecallRun:
     """Run ``module._run(prompt)`` with every seam captured.
 
@@ -184,6 +185,9 @@ def drive_recall(
 
     ``saves_last_turn`` is what the hook reads back from the save counter (all
     kinds zero by default), so a header test can hand it buffered writes.
+
+    ``turn`` is the host's ``(session_id, prompt_id)``, passed on to ``_run`` for the
+    credit line (Claude Code); left out, ``_run`` is called as every suite takes it.
 
     ``mode="http"`` (the default) drives cloud/HTTP mode, the only mode where
     the health accounting runs. ``mode="local_sdk"`` drives the in-process SDK
@@ -279,7 +283,8 @@ def drive_recall(
     )
     monkeypatch.setitem(sys.modules, "_cognee_client", fake_client)
 
-    run.output = asyncio.run(module._run(prompt, cwd))
+    extra = {"turn": turn} if turn else {}
+    run.output = asyncio.run(module._run(prompt, cwd, **extra))
     return run
 
 

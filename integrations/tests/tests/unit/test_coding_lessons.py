@@ -674,3 +674,36 @@ def test_lessons_switched_off_give_nothing_anywhere(cl, server, monkeypatch):
     assert cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root)) == ("", "")
     assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
     assert server.requests == []
+
+
+def test_with_the_credit_line_on_a_turn_s_first_lessons_ask_for_it_once(cl, server, monkeypatch):
+    # The shared environment turns the credit line off (``_credit``); it is on here.
+    monkeypatch.setenv("COGNEE_CREDIT_LINE", "on")
+    credit = __import__("_credit")
+    queue = str(cl.root / "src" / "queue.py")
+    server.rows[DATASET] = [
+        lesson(1, "Most used.", uses=9, distance=0.9),
+        lesson(2, "Near lesson.", distance=0.2),
+        lesson(3, "Retry a queue job at most three times.", files=["src/queue.py"]),
+    ]
+    cl.START_LIMIT = 1
+
+    # SessionStart's whole context leads with the instruction (``session-start.py``),
+    # so the start lessons do not carry it again.
+    start, _ = cl.at_start(SESSION, str(cl.root))
+    assert start.startswith("## Cognee · lessons for shop\n")
+    assert "Crediting Cognee" not in start
+
+    context, _ = cl.for_prompt(SESSION, PROMPT, "how do I run the queue tests?", str(cl.root))
+    # First: a hook's text over 10,000 characters is cut to a preview in Claude Code.
+    assert context.startswith(f"{credit.INSTRUCTION} {credit.FIRST_ADDENDUM}\n\n## Cognee · ")
+
+    # The same turn's first read of a file: its lessons, no second instruction.
+    file_context, _ = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert file_context.startswith("## Cognee · lessons for queue.py\n")
+    assert "Crediting Cognee" not in file_context
+
+    # A subagent's read in the next turn: lessons, and never the instruction.
+    agent_context, _ = cl.for_file(SESSION, "prompt-0002", AGENT, queue, str(cl.root))
+    assert agent_context.startswith("## Cognee · lessons for queue.py\n")
+    assert "Crediting Cognee" not in agent_context

@@ -600,7 +600,41 @@ def _has_entry_content(entry: dict) -> bool:
     return any(str(entry.get(field, "") or "").strip() for field in fields)
 
 
-async def _run(prompt: str, cwd: str = "", notice: str = "") -> dict | None:
+def _credit_pending(turn) -> str:
+    """The credit instruction this turn would get (``_credit.pending``), or ""."""
+    try:
+        import _credit
+
+        return _credit.pending(turn[0], turn[1], lessons=True)
+    except Exception as exc:
+        hook_log("hook_notice_failed", {"source": "credit_instruction", "error": str(exc)[:200]})
+        return ""
+
+
+def _settle_credit(context: str, reserved: str, turn, injected: bool) -> str:
+    """``context`` with the reserved credit instruction given, or taken out.
+
+    Given (and recorded for the turn) when memory was injected and the instruction
+    survived the fitting; otherwise the reserved text and its blank line go.
+    """
+    if not reserved or reserved not in context:
+        return context
+    given = ""
+    if injected:
+        try:
+            import _credit
+
+            given = _credit.instruction(turn[0], turn[1], lessons=True)
+        except Exception as exc:
+            hook_log(
+                "hook_notice_failed", {"source": "credit_instruction", "error": str(exc)[:200]}
+            )
+    if given:
+        return context.replace(reserved, given, 1)
+    return context.replace("\n\n" + reserved, "", 1).replace(reserved, "", 1)
+
+
+async def _run(prompt: str, cwd: str = "", notice: str = "", turn=("", "")) -> dict | None:
     """The recall, with its ``recalling`` phase ended on every exit.
 
     ``_recall`` returns early on a cached outage, a failed probe or a missing
@@ -611,7 +645,7 @@ async def _run(prompt: str, cwd: str = "", notice: str = "") -> dict | None:
     phase_begin("recalling")
     total: int | None = None
     try:
-        output, total = await _recall(prompt, cwd, notice=notice)
+        output, total = await _recall(prompt, cwd, notice=notice, turn=turn)
         return output
     finally:
         phase_end("recalling", count=total or 0, ok=total is not None)
@@ -640,7 +674,9 @@ def _skipped_receipt(prompt: str, service_url: str, skipped: str) -> None:
         hook_log("injection_receipt_failed", {"error": str(exc)[:200]})
 
 
-async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | None, int | None]:
+async def _recall(
+    prompt: str, cwd: str = "", notice: str = "", turn=("", "")
+) -> tuple[dict | None, int | None]:
     config = load_config()
     runtime = resolve_runtime_mode()
     hook_log(
@@ -1175,8 +1211,8 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
 
     if scope_timeouts:
         header += "; memory recall timed out"
-    # Mark each recalled item with the dataset it came from (SDK-1071). The model
-    # is no longer asked to end its answer with a credit line (SDK-2027).
+    # Mark each recalled item with the dataset it came from (SDK-1071). The credit
+    # line is asked for by ``_credit`` below, not by the older ``_recall_text`` helpers.
     cite = credit_enabled(_plugin_common.CITE_MEMORY_DEFAULT)
     marked: list = []
     memory_sections = _injection_sections(by_source, cite, marked, answer=answer_mode)
@@ -1187,7 +1223,18 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
     header += reserved_drop
     hint = _report_hint(prompt)
     hint_sections = [{"entries": [hint], "required": True, "counted": False}] if hint else []
-    sections = [{"entries": [header], "required": True}] + hint_sections + memory_sections
+    # The credit line's instruction (``_credit``, ``turn`` is the host's session and
+    # prompt ids): right under the header, since Claude Code cuts a hook's text over
+    # 10,000 characters to a preview. It outranks every memory entry but is not
+    # required, and it stays only when memory was injected.
+    reserved_credit = _credit_pending(turn) if total else ""
+    credit_sections = (
+        [{"entries": [reserved_credit], "priority": 100, "counted": False, "dedupe": False}]
+        if reserved_credit
+        else []
+    )
+    sections = [{"entries": [header], "required": True}]
+    sections += credit_sections + hint_sections + memory_sections
     if not total and not scope_timeouts:
         sections.append(
             {"entries": ["(no memory matches for this prompt)"], "priority": 1, "counted": False}
@@ -1261,6 +1308,7 @@ async def _recall(prompt: str, cwd: str = "", notice: str = "") -> tuple[dict | 
             reserved_drop, f"; {dropped} dropped to fit" if dropped else "", 1
         )
     full_context = actual_header + full_context[len(full_context.split("\n", 1)[0]) :]
+    full_context = _settle_credit(full_context, reserved_credit, turn, bool(total))
     injection_stats["context_chars"] = len(full_context)
     if total:
         _totals["turns_with_hits"] += 1
@@ -1529,7 +1577,8 @@ def main():
     output = None
     try:
         with quiet_hook_output("session-context-lookup"):
-            output = asyncio.run(_run(prompt, cwd, notice=notice))
+            turn = (str(payload.get("session_id") or ""), str(payload.get("prompt_id") or ""))
+            output = asyncio.run(_run(prompt, cwd, notice=notice, turn=turn))
     except Exception as exc:
         hook_log("context_lookup_exception", {"error": str(exc)[:200]})
         phase_end("recalling", count=0, ok=False)
