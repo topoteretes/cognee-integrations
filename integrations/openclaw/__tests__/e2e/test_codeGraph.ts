@@ -134,6 +134,17 @@ describe("openclaw cognee index-repo", () => {
     expect(lines().some((l) => l.includes(detail))).toBe(true);
     expect(lines().some((l) => /requires Cognee >=/.test(l))).toBe(false);
   });
+
+  it("says how to allow a local path the server refused", async () => {
+    // cognee 1.6.13 refuses local repository paths unless the server opts in.
+    const detail = "Local repository paths are not accepted over HTTP on this server (set ACCEPT_LOCAL_FILE_PATH=true to allow them) — pass a git URL instead.";
+    mockIndexRepository.mockImplementation(async () => { throw new Error(`Cognee request failed (400): {"detail":"${detail}"}`); });
+    const h = createPluginApi(plugin);
+    await expect(h.runCli("index-repo", {}, "/tmp/some-repo")).rejects.toThrow(/process\.exit\(1\)/);
+    const out = lines().join("\n");
+    expect(out).toContain(detail);
+    expect(out).toMatch(/add ACCEPT_LOCAL_FILE_PATH=true to ~\/\.cognee\/\.env/);
+  });
 });
 
 describe("code recall lane", () => {

@@ -477,14 +477,22 @@ A capture write the server never received — the connection could not be opened
 Cognee can index a whole repository into a deterministic **code graph** (the enola pipeline — no LLM or embedding calls) and answer structural questions exactly: who calls X, what breaks if X changes, how A reaches B, all routes. OpenClaw agents are rarely launched inside a checkout, so unlike the claude-code/codex plugins nothing is indexed automatically; the operator opts a repository in and the model gets a tool. Requires Cognee ≥ 1.5.4.
 
 ```bash
-# Local path (the Cognee server must share this filesystem — the default local server does)
+# Local path (the Cognee server must share this filesystem and accept local paths, see below)
 openclaw cognee index-repo ~/work/my-service --wait 60
 
 # Git URL (the server clones it; the graph reflects PUSHED commits)
 openclaw cognee index-repo https://github.com/org/repo --dataset codebase-repo --index-vectors
 ```
 
-One narrow dataset per repository (`codebase-<repo>-<digest>` by default). `--index-vectors` also embeds the facts so `memory_search` can see them; without it the graph is reachable only through the code tool and lane. Indexed repositories are recorded in `~/.openclaw/memory/cognee/code-graphs.json`; re-run `index-repo` after changes (unchanged content is skipped server-side).
+**The server has to allow it (cognee >= 1.6.13).** A cognee 1.6.13 server reads a local path from a request only when it runs with `ACCEPT_LOCAL_FILE_PATH=true`, and clones a git URL only with `ALLOW_HTTP_REQUESTS=true`. Both are off by default, and the plugin sets neither on the server it starts, as the Claude Code and Codex plugins do not: that server is shared by every Cognee plugin on the machine. Without the setting `index-repo` fails with the server's refusal and says where to turn it on. For the local server, add the line to `~/.cognee/.env` and restart the server (it reads the file only when it starts):
+
+```bash
+# ~/.cognee/.env
+ACCEPT_LOCAL_FILE_PATH=true   # index-repo <local path>
+ALLOW_HTTP_REQUESTS=true      # index-repo <git URL>
+```
+
+One narrow dataset per repository (`codebase-<repo>-<digest>` by default). `--index-vectors` also embeds the facts so `memory_search` can see them; without it the graph is reachable only through the code tool and lane. Indexed repositories are recorded in `~/.openclaw/memory/cognee/code-graphs.json`, which a running gateway re-reads when it changes, so a repository indexed from the CLI is available to `memory_code_search` and the recall lane without a restart. Re-run `index-repo` after changes (unchanged content is skipped server-side).
 
 | Surface | What it does |
 |---------|--------------|
@@ -549,6 +557,8 @@ OpenClaw's memory slot comes with a tool contract: the bundled `active-memory` e
 | `memory_get` | `path` (a `cognee://…` reference from `memory_search`, or a workspace memory file such as `MEMORY.md` / `memory/notes.md`), `from`, `lines` | The referenced memory's full text with provenance, or a bounded file excerpt with `truncated`/`nextFrom`. Stale references return an `error` field, not a failure |
 
 `memory_search` searches the permanent knowledge graph across the configured scopes — one explicit `scope: ["graph"]` request per dataset when recall is pinned or in multi-scope mode, or a single request with no `dataset_ids` under `auto` (plus the deterministic code graph via `memory_code_search`). `corpus=memory` and `corpus=all` are synonyms; the former `sessions` corpus is gone (the session cache is never searched, and `cognee://session/…` references are no longer issued or accepted by `memory_get`). `wiki` is kept for memory-core compatibility and returns no results. Set `memoryTools: false` to opt out.
+
+All six tools (`memory_search`, `memory_get`, `memory_forget`, `memory_switch_dataset`, `memory_code_search`, `memory_recap`) are available to agents as soon as the plugin is enabled; no `tools.allow` entry is needed. Each has a config option that stops the plugin registering it (`memoryTools`, `memoryForgetTool`, `datasetSwitchTool`, `codeSearchTool`, `recapTool`), and OpenClaw's own `tools.deny` hides one from agents.
 
 ### Agent tool: `memory_forget`
 

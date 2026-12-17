@@ -30,7 +30,34 @@ date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
   cognee newer than `COGNEE_VERSION`, the boot script keeps it instead of reinstalling
   the older pin.
 
+- **`memory_forget`, `memory_switch_dataset`, `memory_code_search` and `memory_recap` are
+  available to agents by default.** The manifest marked them `optional`, which on OpenClaw
+  means hidden from the model until the user lists them in `tools.allow`. The README and
+  the config options (`memoryForgetTool` and the others, default `true`) described them as
+  on, but an agent on a default install had only `memory_search` and `memory_get`. The
+  `optional` flags are gone. To keep one from agents, set its config option to `false` or
+  list it in OpenClaw's `tools.deny`. `memory_forget` still deletes nothing without
+  `confirm: true`.
+- **`index-repo` needs a server setting on cognee 1.6.13.** That server reads a local
+  repository path only with `ACCEPT_LOCAL_FILE_PATH=true` and clones a git URL only with
+  `ALLOW_HTTP_REQUESTS=true`; 1.6.6 took both. The plugin sets neither on the server it
+  starts (as the Claude Code and Codex plugins). When the server refuses a repository,
+  `openclaw cognee index-repo` now adds where to turn the setting on (`~/.cognee/.env`,
+  then restart the server), and the README says so instead of promising that the default
+  local server accepts local paths.
+
 ### Fixed
+- **A repository indexed while the gateway runs is found without a restart.** The gateway
+  read `~/.openclaw/memory/cognee/code-graphs.json` once at start, and `openclaw cognee
+  index-repo` writes it from its own process. `memory_code_search` so answered "No code
+  graph is indexed" for a repository indexed a moment earlier, and the code recall lane
+  stayed off, until the gateway restarted. The registry is now read again when the file
+  changes.
+- **A tool call is captured once.** With an OpenAI model, OpenClaw's Codex harness reports
+  each plugin tool call twice under one `toolCallId`: as `memory_search`, then as
+  `openclawmemory_search`. Both were stored, so recaps counted such calls twice and listed
+  the prefixed names. Only the first report of a tool call is captured now. The second
+  name also got past `captureDenyTools`; it no longer does.
 - **A memory file sync that times out is no longer sent again.** When Cognee did not
   answer `/remember`, `/add` or `/update` within `ingestionTimeoutMs`, the plugin sent
   the same upload up to two more times while the server was still working on the first

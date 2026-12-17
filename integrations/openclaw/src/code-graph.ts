@@ -24,6 +24,7 @@
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import type { CodeGraphRecord, CodeGraphsFile, CogneePluginConfig, CogneeSearchResult } from "./types.js";
 import { CODE_GRAPHS_PATH, loadCodeGraphs, saveCodeGraphs } from "./persistence.js";
@@ -134,6 +135,31 @@ export function buildCodeQuery(identifier: string, limit = 5): Record<string, un
 }
 
 // ---------------------------------------------------------------------------
+// index-repo refusals
+// ---------------------------------------------------------------------------
+
+/**
+ * What to do about a server that refused the repository, or "" when the error
+ * is not such a refusal. cognee >= 1.6.13 reads a local path from a request
+ * only with ACCEPT_LOCAL_FILE_PATH=true and clones a git URL only with
+ * ALLOW_HTTP_REQUESTS=true; the plugin sets neither on the server it starts
+ * (as the Claude Code and Codex plugins), so the operator opts in. The server's
+ * own message names the setting; this adds where to put it.
+ */
+export function indexRefusalHint(message: string, localServer: boolean): string {
+  const setting = /ACCEPT_LOCAL_FILE_PATH/.test(message)
+    ? "ACCEPT_LOCAL_FILE_PATH"
+    : /ALLOW_HTTP_REQUESTS/.test(message)
+      ? "ALLOW_HTTP_REQUESTS"
+      : "";
+  if (!setting) return "";
+  return localServer
+    ? `The plugin does not turn this on for the server it starts. To allow it, add ${setting}=true to ~/.cognee/.env ` +
+      "(or the file COGNEE_ENV_FILE names) and restart the Cognee server: it reads that file only when it starts."
+    : `Set ${setting}=true in that server's environment and restart it.`;
+}
+
+// ---------------------------------------------------------------------------
 // Registry of indexed repositories
 // ---------------------------------------------------------------------------
 
@@ -157,18 +183,54 @@ export class CodeGraphRegistry {
   }
 
   private data: CodeGraphsFile = {};
+  /** fileStamp() of the file as this process last read or wrote it. */
+  private stamp = "";
   private readonly loaded: Promise<void>;
   private chain: Promise<void> = Promise.resolve();
 
   constructor(private readonly opts: { path?: string; now?: () => Date; warn?: (m: string) => void; debug?: (m: string) => void } = {}) {
     this.loaded = Promise.resolve()
       .then(() => loadCodeGraphs(opts.path))
-      .then((d) => { this.data = { ...d, ...this.data }; })
+      .then(async (d) => { this.data = { ...d, ...this.data }; this.stamp = await this.fileStamp(); })
       .catch((e) => this.opts.debug?.(`cognee-openclaw: code-graph registry load skipped: ${String(e)}`));
   }
 
   ready(): Promise<void> { return this.loaded; }
   flush(): Promise<void> { return this.chain; }
+
+  /** The file's mtime and size; "" when it does not exist. */
+  private async fileStamp(): Promise<string> {
+    try {
+      const s = await stat(this.opts.path ?? CODE_GRAPHS_PATH);
+      return `${s.mtimeMs}:${s.size}`;
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * Re-read the file when another process changed it. `openclaw cognee
+   * index-repo` runs as its own CLI process, so without this a running gateway
+   * keeps the registry it loaded at start and reports a just-indexed repository
+   * as not indexed until it restarts. One stat per call; the file is read only
+   * when its mtime or size moved. Never throws.
+   */
+  async refresh(): Promise<void> {
+    await this.loaded;
+    await this.chain;
+    const chain = this.chain;
+    try {
+      const stamp = await this.fileStamp();
+      if (stamp === this.stamp) return;
+      const data = await loadCodeGraphs(this.opts.path);
+      // A write from this process started meanwhile: it is the newer state.
+      if (this.chain !== chain) return;
+      this.data = data;
+      this.stamp = stamp;
+    } catch (e) {
+      this.opts.debug?.(`cognee-openclaw: code-graph registry refresh skipped: ${String(e)}`);
+    }
+  }
 
   list(): CodeGraphRecord[] {
     return Object.values(this.data).sort((a, b) => (b.indexedAt ?? "").localeCompare(a.indexedAt ?? ""));
@@ -196,6 +258,7 @@ export class CodeGraphRegistry {
     this.chain = this.chain
       .then(() => this.loaded)
       .then(() => saveCodeGraphs(this.data, this.opts.path))
+      .then(async () => { this.stamp = await this.fileStamp(); })
       .catch((e) => this.opts.warn?.(`cognee-openclaw: code-graph registry save failed: ${String(e)}`));
   }
 }
