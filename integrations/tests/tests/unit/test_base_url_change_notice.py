@@ -88,7 +88,8 @@ def test_recording_needs_an_existing_launch_record(pc):
     assert pc._read_map_record("other-host") == {}
 
 
-def test_notice_reaches_the_user_and_the_model(pc, monkeypatch):
+def test_notice_reaches_the_user_and_the_model(suite, pc, monkeypatch):
+    head = "Cognee · " if suite.has_message_module else "Cognee: "
     pc.set_launch_base_url("host-1", "http://localhost:8011")
     monkeypatch.setenv("COGNEE_BASE_URL", "https://api.cognee.ai")
     output = {
@@ -99,10 +100,10 @@ def test_notice_reaches_the_user_and_the_model(pc, monkeypatch):
         },
     }
     result = pc.with_base_url_notice(output, "UserPromptSubmit")
-    assert result["systemMessage"].startswith("Cognee: COGNEE_BASE_URL changed")
+    assert result["systemMessage"].startswith(f"{head}COGNEE_BASE_URL changed")
     assert result["systemMessage"].endswith("recall: 2 hits")
     context = result["hookSpecificOutput"]["additionalContext"]
-    assert context.startswith("Cognee: COGNEE_BASE_URL changed")
+    assert context.startswith(f"{head}COGNEE_BASE_URL changed")
     assert context.endswith("<memory>")
 
 

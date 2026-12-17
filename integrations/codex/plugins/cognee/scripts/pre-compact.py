@@ -25,6 +25,7 @@ from pathlib import Path
 
 # Add scripts dir to path for helper imports
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 from _plugin_common import (
     get_session_detail_via_http,
     get_session_key,
@@ -197,9 +198,8 @@ async def _run():
         _spawn_background_sync(session_id, dataset, user_id)
         return ""
 
-    header = (
-        "## Cognee Memory Anchor\n"
-        "Preserved context from session, agent trace, and knowledge graph:\n"
+    header = _messages.header("memory anchor") + (
+        "\nPreserved context from session, agent trace, and knowledge graph:\n"
     )
     anchor = header + "\n\n".join(sections)
 

@@ -1,6 +1,6 @@
 # Hook event names
 
-Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`. The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
+Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`, and stamps `ts` in UTC to the millisecond (`2026-12-09T10:43:15.482+00:00`, `_logfiles.log_stamp`). The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
 
 Names cover current hooks, configuration, transcript cleanup, and both watchers. Removed client-side bridge hooks are not reintroduced.
 
@@ -22,6 +22,45 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `config:dataset_name_sanitized` | `config.dataset_name_sanitized` |
 | `config:git_branch_lookup_failed` | `config.git_branch_lookup_failed` |
 | `config:users_me_lookup_failed` | `config.users_me_lookup_failed` |
+| `context-record:failed` | `context_record.failed` |
+| `context-record:read_without_lines` | `context_record.read_without_lines` |
+| `_turn_lines:line` | `turn.line` |
+| `_turn_lines:summary` | `turn.summary` |
+| `_turn_lines:failed` | `turn.failed` |
+| `turn-summary:failed` | `turn.summary_failed` |
+| `turn-summary:review_failed` | `review.stop_failed` |
+| `_review:decided` | `review.decided` |
+| `_review:index_waited` | `review.index_waited` |
+| `_review:result` | `review.result` |
+| `_review:reviewer_started` | `review.reviewer_started` |
+| `_review:reviewer_returned` | `review.reviewer_returned` |
+| `_review:problem` | `review.problem` |
+| `_review:late_problems_given` | `review.late_problems_given` |
+| `_review:refused` | `review.refused` |
+| `_review:rewritten` | `review.rewritten` |
+| `_review:failed` | `review.failed` |
+| `review-hook:failed` | `review.hook_failed` |
+| `_server_wait:late` | `server.late` |
+| `_server_wait:skipped` | `server.skipped` |
+| `_read_gate:refused` | `read.refused` |
+| `_read_gate:passed` | `read.passed` |
+| `_read_gate:failed` | `read.failed` |
+| `_enola:unavailable` | `enola.unavailable` |
+| `_edits:classified` | `edit.classified` |
+| `_edits:failed` | `edit.failed` |
+| `_edits:stopped` | `edit.stopped` |
+| `_edits:refused` | `edit.refused` |
+| `_edit_handover:rewritten` | `handover.rewritten` |
+| `_edit_handover:returned` | `handover.returned` |
+| `_edit_check:refused` | `handover.refused` |
+| `_edit_handover:failed` | `handover.failed` |
+| `_edit_handover:turn_numbers` | `handover.turn_numbers` |
+| `_edit_structure:finding` | `structure.finding` |
+| `_edit_structure:failed` | `structure.failed` |
+| `_hold:held` | `hold.held` |
+| `_hold:released` | `hold.released` |
+| `_hold:failed` | `hold.failed` |
+| `hook:enola_refresh_failed` | `enola.refresh_failed` |
 | `exit-watcher:already_running_for_parent` | `exit_watcher.already_running_for_parent` |
 | `exit-watcher:connection_reprobe_error` | `exit_watcher.connection_reprobe_error` |
 | `exit-watcher:connection_reprobe_no_heal` | `exit_watcher.connection_reprobe_no_heal` |
@@ -43,6 +82,8 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:users_me_lookup_failed` | `config.users_me_lookup_failed` |
 | `hook:activity_log_write_failed` | `activity.log_write_failed` |
 | `hook:activity_touch_failed` | `activity.touch_failed` |
+| `hook:adhoc_setup_failed` | `adhoc.setup_failed` |
+| `hook:adhoc_allow_rules_removed` | `adhoc.allow_rules_removed` |
 | `hook:agent_lifecycle_error` | `agent.lifecycle_error` |
 | `hook:agent_lifecycle_unsupported` | `agent.lifecycle_unsupported` |
 | `hook:agent_register_failed` | `agent.register_failed` |
@@ -82,7 +123,10 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_autoindex_error` | `code.autoindex_error` |
 | `hook:code_index_offer_failed` | `code.index_offer_failed` |
 | `hook:code_index_offer_skipped` | `code.index_offer_skipped` |
+| `hook:code_index_confirm_failed` | `code.index_confirm_failed` |
+| `hook:code_index_confirm_started` | `code.index_confirm_started` |
 | `hook:code_index_offered` | `code.index_offered` |
+| `hook:code_index_status_failed` | `code.index_status_failed` |
 | `hook:code_lane_armed` | `code.lane_armed` |
 | `hook:code_lane_gate_error` | `code.lane_gate_error` |
 | `hook:code_reingest_error` | `code.reingest_error` |
@@ -92,10 +136,12 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_reingest_submitted` | `code.reingest_submitted` |
 | `hook:code_reingest_unchanged` | `code.reingest_unchanged` |
 | `hook:cognee_data_dir_mkdir_failed` | `cognee.data_dir_mkdir_failed` |
+| `hook:cognee_extras_missing_at_newer` | `cognee.extras_missing_at_newer` |
 | `hook:cognee_extras_missing_at_pin` | `cognee.extras_missing_at_pin` |
 | `hook:cognee_install_failed` | `cognee.install_failed` |
 | `hook:cognee_install_ready` | `cognee.install_ready` |
 | `hook:cognee_install_skipped_at_pin` | `cognee.install_skipped_at_pin` |
+| `hook:cognee_install_skipped_newer` | `cognee.install_skipped_newer` |
 | `hook:cognee_venv_unusable` | `cognee.venv_unusable` |
 | `hook:cognee_version_probe_failed` | `cognee.version_probe_failed` |
 | `hook:cognify_poll_transient` | `cognify.poll_transient` |
@@ -137,6 +183,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:exit_watcher_launch_failed` | `exit.watcher_launch_failed` |
 | `hook:exit_watcher_log_open_failed` | `exit.watcher_log_open_failed` |
 | `hook:exit_watcher_prune_failed` | `exit.watcher_prune_failed` |
+| `hook:exit_watcher_session_write_failed` | `exit.watcher_session_write_failed` |
 | `hook:exit_watcher_started` | `exit.watcher_started` |
 | `hook:extras_probe_failed` | `extras.probe_failed` |
 | `hook:file_context_error` | `file_context.error` |
@@ -217,6 +264,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:precompact_sync_defer_failed` | `precompact.sync_defer_failed` |
 | `hook:precompact_sync_deferred` | `precompact.sync_deferred` |
 | `hook:project_memory_prepared` | `project.memory_prepared` |
+| `hook:project_tag_chosen` | `project.tag_chosen` |
 | `hook:project_memory_retry_mark_failed` | `project.memory_retry_mark_failed` |
 | `hook:prompt_missing_session_key` | `prompt.missing_session_key` |
 | `hook:prompt_pending` | `prompt.pending` |
@@ -345,6 +393,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:watcher_sigterm_failed` | `watcher.sigterm_failed` |
 | `hook:watcher_stop_unlink_failed` | `watcher.stop_unlink_failed` |
 | `hook:watcher_stop_write_failed` | `watcher.stop_write_failed` |
+| `hook_runner:hook_run` | `runner.hook_run` |
 | `idle-watcher:activity_read_failed` | `idle_watcher.activity_read_failed` |
 | `idle-watcher:bridge_done` | `idle_watcher.bridge_done` |
 | `idle-watcher:bridge_error` | `idle_watcher.bridge_error` |
@@ -379,6 +428,27 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `idle-watcher:stopfile_unlink_failed` | `idle_watcher.stopfile_unlink_failed` |
 | `idle-watcher:throttle_check_failed` | `idle_watcher.throttle_check_failed` |
 | `idle-watcher:update_check_error` | `idle_watcher.update_check_error` |
+| `hook:telemetry_flushed` | `telemetry.flushed` |
+| `hook:telemetry_flush_failed` | `telemetry.flush_failed` |
+| `hook:telemetry_record_failed` | `telemetry.record_failed` |
+| `hook:telemetry_send_failed` | `telemetry.send_failed` |
+| `hook:telemetry_spawn_failed` | `telemetry.spawn_failed` |
+| `exit-watcher:telemetry_send_failed` | `exit_watcher.telemetry_send_failed` |
+| `hook:coding_lessons_unsupported` | `coding.lessons_unsupported` |
+| `hook:coding_lessons_failed` | `coding.lessons_failed` |
+| `hook:coding_lessons_unchecked` | `coding.lessons_unchecked` |
+| `hook:coding_start_lessons` | `coding.start_lessons` |
+| `hook:coding_prompt_lessons` | `coding.prompt_lessons` |
+| `hook:coding_cross_project_lessons` | `coding.cross_project_lessons` |
+| `hook:coding_file_lessons` | `coding.file_lessons` |
+| `hook:coding_lessons_used` | `coding.lessons_used` |
+| `hook:coding_learning_signal` | `coding.learning_signal` |
+| `hook:coding_learning_skipped` | `coding.learning_skipped` |
+| `hook:coding_learning_started` | `coding.learning_started` |
+| `hook:coding_learning_run` | `coding.learning_run` |
+| `hook:coding_learning_failed` | `coding.learning_failed` |
+| `hook:coding_lesson_learned` | `coding.lesson_learned` |
+| `hook:improve_checkout_failed` | `improve.checkout_failed` |
 | `hook:coding_block_delivered` | `coding.block_delivered` |
 | `hook:coding_capture_failed` | `coding.capture_failed` |
 | `hook:coding_capture_no_session_key` | `coding.capture_no_session_key` |
@@ -432,3 +502,284 @@ and allowlisted first token; neither event includes command text.
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
 
 `recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
+
+## Hook runs
+
+`runner.hook_run`: one record per hook run, written by `hook_runner.py` when the hook
+finishes, whatever its outcome. Its `detail`:
+
+- `script`, `args`: the hook script and its arguments (`--stop`).
+- `hook`, `tool`, `session`, `agent_id`, `agent_type`, `prompt_id` (the turn) and
+  `tool_use_id` (the tool call, which a hook before and after it share): from the
+  hook's stdin payload,
+  when the hook read it. Never the prompt or the tool input.
+- `started_at`: when the hook process first started, in UTC with milliseconds
+  (`2026-12-09T10:43:15.482+00:00`). The record's `ts` is when it was written, with
+  milliseconds like every line of `hook.log`; order runs by `started_at`.
+- `duration_ms`: from `started_at` to the end of the hook, including a re-exec into the
+  plugin venv (`reexec: true`), not the interpreter's own start-up.
+- `outcome`: `ok`, `exit` (with `exit_code`) or `crash` (with `error`).
+- What the host received: `shown` (the top-level `systemMessage`, the only one the
+  user sees: one inside `hookSpecificOutput` is not shown and not recorded),
+  `added_for_claude` and `added_chars` (the `additionalContext` inside
+  `hookSpecificOutput`, where Claude Code reads it, or the plain stdout of a
+  SessionStart or UserPromptSubmit hook; `added_chars` is its length as the host
+  got it), `decision` and `reason` (a
+  `deny`, `ask` or `block` and the text that goes with it), `continue: false`, or
+  `silent: true` when the hook handed the host nothing. Output that is neither JSON nor
+  context is kept as `stdout`.
+- `added_for_claude` and `reason` are stored as every plugin log stores text
+  (`_capture_policy.sanitize`): `<private>` spans removed and secrets masked. They
+  can still quote memory, such as an earlier prompt. `withheld` lists the ones left
+  out because they could not be sanitized.
+- `truncated`: the fields cut at their cap (64 KiB for model text, 4 KiB for a line).
+
+The record stays in the local log and is never sent anywhere. A hook the host kills at
+its timeout leaves no record.
+
+`context_record.read_without_lines`: a `Read` of a text file came back without
+`startLine` and `numLines`, so the record holds the file without its lines. `fields`
+names the fields the host sent instead (never their content).
+
+## Coding lessons and learning runs
+
+Written with coding memory on (SDK-2027). Lessons are named by id; their text is not in
+these records. It is in the `turn.line` record of the line that showed it (see
+[Turn lines](#turn-lines)). Every record stays in the local log and is never sent anywhere.
+
+- `coding.lessons_unsupported`: the server has no `coding_lessons_v1`; `base_url`.
+- `coding.lessons_unchecked`: the server was sent the checkout and could not read it
+  (`stampsChecked: false`), most often because it runs without `ACCEPT_LOCAL_FILE_PATH=true`;
+  `checkout_sent`.
+- `coding.lessons_failed`: a moment gave nothing because of an error; `moment` (`start`,
+  `prompt`, `file`, `stop` or `use`) and `error`.
+- `coding.start_lessons`: the lessons given at session start, or on the first prompt when the
+  start could not; `lessons` (ids), `total` (the project's lessons), `open_items` (to-do items
+  shown), `stamps_checked`, `source` (the SessionStart source, or `prompt`).
+- `coding.prompt_lessons`, `coding.cross_project_lessons`: the lessons a prompt gave from the
+  project, or from other projects; `lessons`.
+- `coding.file_lessons`: the lessons a file's first read gave; `lessons` and `context` (`main`
+  or `agent-<id>`).
+- `coding.lessons_used`: the lessons a turn cited, at its end; `lessons` and `sent` (whether
+  the server took every use).
+- `coding.learning_signal`: a turn held a signal; `signal` (`command_fixed`,
+  `change_reached` or `review_problem`), `program` (the command's program, for
+  `command_fixed`), `changed` and `user` (the file names, for `change_reached`), `reviewer`
+  and `problems` (the first reviewer that proved a problem and how many were proved, for
+  `review_problem`), and `log_only`.
+- `coding.learning_skipped`: a signal started no run; `reason` (`busy`: a run of the project
+  holds the lock; `gap`: the project ran one less than `COGNEE_LEARNING_GAP` ago) and the
+  signal's fields.
+- `coding.learning_started`: a run was started; the signal's fields.
+- `coding.learning_run`: the run asked the server to learn; `ok`, and `reason` for a local
+  run, or `cloud: true` when it was handed to the cloud worker (which may defer it).
+- `coding.learning_failed`: `step` (`spawn`, `payload`, `run`, `start` or `learned`) and
+  `error`.
+- `coding.lesson_learned`: a run's stored lessons were shown; `lessons` (ids).
+- `improve.checkout_failed`: the checkout could not be added to an improve; `error`.
+
+## Turn lines
+
+`turn.line`: one record per `Cognee ·` line a hook wanted to show in chat during a turn,
+written by `_turn_lines.py` whether the line was shown or not. Its `detail`:
+
+- `kind` and `group`: the line's type and its group (`problem`, `info` or `routine`).
+- `decision`: `shown`; `repeated` (its type was already shown this turn, so it is only
+  counted); `held` (the turn's budget was used up); `waiting` (sent from inside a
+  subagent, where the user does not see it, so it waits for the next Stop of the main
+  conversation). A subagent in the background runs on after the turn that started it, so
+  that Stop can end a later turn. A waiting line is recorded again with `released: true`,
+  its final decision and the `prompt_id` of the turn that ended.
+- `line`: the full line; `prompt_id`: the turn; `agent_id`: the subagent, when there is one.
+
+`server.late`: a hook waited for the server longer than its limit (`_server_wait.py`:
+2 s, or `COGNEE_HOOK_SERVER_WAIT`) and went on without the answer. Its `detail`: `what`
+did not answer, `waited_s`, `limit_s`, `prompt_id`, `agent_id` inside a subagent, and
+`first` (the session's first late answer, the only one shown in chat). A `TimeoutError`
+that the request itself raises goes to the caller. After a late answer, queries for the
+same checkout, memory lookups or requests for lessons pause for 60 s. Skipped calls
+produce no `server.late` event. A skipped memory lookup records `read.passed` with `reason: late`.
+
+`server.skipped`: a hook did not ask the server because less than 0.05 s of its limit was
+left (other questions of the same hook had used it up). Its `detail`: `reason`
+(`no_time_left`), `what` (who would have been asked), `limit_s` (the time that was left),
+`prompt_id`, and `agent_id` inside a subagent. This is not a late answer: nothing is
+paused, no line is shown to the user, and the tool call goes through unchanged. A memory
+lookup that is skipped this way also records `read.passed` with `reason: late`.
+
+`turn.summary`: the summary line the Stop hook showed at the end of a turn that held a
+line back, as `line`. `turn.failed` and `turn.summary_failed`: the turn's record could not
+be read or written (the line was shown anyway), or the Stop hook failed.
+
+## Reads
+
+Written by `_read_gate.py` and `_read_memory.py` through `log_read_event` in
+`_read_decision.py`. The hooks run before `Read` (`file-context.py`) and before
+`Bash`, `Grep` and `Glob` (`read-gate.py`). Nothing is logged for a call that is not
+a read.
+
+`read.refused`: a read was refused once. Its `detail`: `tool`, `target`, `rule`, and
+`chain` in a command of several parts (see below):
+
+- `repeat`: unchanged content the context already read. `target` is the file's path, and
+  `lines` says which lines (`the whole file`, or `lines 10 to 20`);
+- `search`: a search of the whole checkout for a name, answered from the code index.
+  `target` is the name;
+- `overview`: a listing of every file, answered with the repository's overview. `target`
+  is the checkout;
+- `map`: a first full read of a large file, answered with the file's map. `target` is
+  the file's path.
+
+`read.passed`: a read that a rule matched went through. Its `detail`: `tool`, `reason`,
+and `chain` in a command of several parts:
+
+- `handled_before`: it was refused once already for this content (with `target`);
+- `memory`: a search, `git log` or `git blame` was looked up in memory, with
+  `memory_hits`, the number of things added for Claude (0 when memory held nothing);
+- `late`: memory did not answer within the limit (see `server.late`), or the hook
+  skipped recall during the 60 s pause after a timeout or HTTP error, or because none
+  of the limit was left to ask (see `server.skipped`);
+- `server_down`, `no_dataset`: memory was not asked;
+- `recall_failed`: the call went through after an HTTP error other than 404, a refused
+  connection, or a project routing error (with `error`). After an HTTP error, recall
+  pauses for 60 s;
+- `stale_index`: the code index is older than the code it would answer about (a file
+  changed, deleted, new, staged or restored, a commit, a branch switch). The call
+  went through (with `target`). A new index is asked for at most once in 30 s for a
+  checkout;
+- `index_age_unknown`: the age of the code index could not be told (no time in the
+  receipt or git failed during the age check). No new index was asked for, and
+  the call went through (with `target`).
+
+`rule` in `read.refused` identifies the rule that refused the call.
+`reason` in `read.passed` explains why the call went through or what the hook added.
+
+In a Bash command of several parts joined by `&&`, `||` or `;` (SDK-2134), each part
+logs its own `read.refused` or `read.passed`, with `chain`, the number of parts, in its
+`detail`. A refused command logs one `read.refused` for each part it answered, though
+the call was denied once. The lines of one call share the hook's `pid`: count denied
+calls by `pid`, not by `read.refused` lines.
+
+`read.failed`: the decision failed and the read went through, with `error`.
+
+`enola.unavailable`: a hook asked the code index (`_enola.py`) and could not get an
+answer, so its tool call went through unchanged. Its `detail`: `tool` (the enola tool,
+or `refresh`) and `reason`: `available_false` (the server cannot serve this checkout,
+with its own `server_reason`) or `http_error` (a server without these routes, or one
+that is down, with `error`). After it, that checkout's server is not asked again for
+five minutes. A late answer is `server.late`. Nothing is logged with Cognee Cloud, where
+the code index is off as a state.
+
+`enola.refresh_failed` records an error when the session-start hook tries to request
+a new index for the checkout. The event includes `error` and the session goes on.
+
+`edit.classified`: an edit of the turn was recorded with its verdict (`_edits.py`). Its
+`detail`: `path` (relative to the checkout), `tool` (the edit tool, `Bash` for a file a
+command changed, or `diff` when the
+verdict was made at the end of the turn from the file's whole diff), `verdict`
+(`trivial`, `nontrivial`, `unknown`), the number of `users` (other files that use what
+changed) and of `symbols` changed, `prompt_id`, `agent_id`, `took_ms`, and for an
+unknown verdict its `reason`: `index_behind` (the code index holds neither the file
+before the edit nor after it), `enola_no_answer` (no answer in the time limit),
+`enola_unavailable`, `enola_unparseable`, `not_indexed` (enola has no code of this
+file, or does not read its language), `outside_symbols` (the change is outside every function and class),
+`too_many_symbols`, `no_diff` (the file's text was not kept: too large, not text, or a
+sensitive path), `failed` (the verdict itself failed, with an `edit.failed` beside it),
+`not_kept` (the hook before the edit kept nothing of the
+file), and for a file a command changed `deleted` (removed), `restored` (put back as
+the last commit has it) or `too_many_files` (the command changed more code files than
+are asked about). A trivial verdict for a file that is not code has the
+reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
+an edit failed, with `step` and `error`; the edit itself is never affected.
+`edit.refused`: an edit to code that other files use was stopped once, before it ran
+(`_edit_stop.py`), with `path`, `tool`, the number of `users`, `prompt_id` and
+`agent_id`. With it comes `hold.held` (key `edit:<file>`), and later `hold.released`
+with the outcome `handed` (the edit subagent made the change) or `repeated` (Claude sent
+the edit again and made it itself). `handover.returned`: the edit or the check subagent returned (`_edit_handover.py`), with
+`agent` (`cognee-edit`, `cognee-check`), `agent_id`, `prompt_id`, whether its answer
+ended with a conclusion `list`, the counts `problem`, `passed` and `unchecked`, and what
+it cost: `tokens` and `duration_ms`, as Claude Code reports them. `handover.rewritten`:
+its `Agent` call was made to run in the foreground. `handover.refused`: the check
+subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step failed, with
+`step` and `error`; the call went through unchanged.
+
+`handover.turn_numbers`: at the end of a turn that had an edit stopped or a subagent of
+a handed change, its numbers: edits `stopped` (each one, also two to one file), of which
+`handed` to the edit subagent and `repeated` by Claude; `edit_runs` and `check_runs`; `checks_approved`,
+`checks_with_problems` and `checks_without_result`; `agent_tokens` and `agent_ms`, the
+sum of what those subagents cost. Not the main conversation's own tokens. Logged again
+when a turn ends more than once with other numbers: the last event of a `prompt_id`
+holds its totals.
+
+`structure.finding`: the code index compared the code before and after an edit and
+found something new in its structure (`_edit_structure.py`), such as a dependency cycle:
+`files` (how many edited files the new index holds) and `found` (how many findings were
+new). They were given to Claude and shown to the user. `structure.failed`: a step
+failed, with `step` and `error`; nothing was reported.
+
+`edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
+how many were `classified` and how many are `left` unknown: the code index did not
+hold them as they are now, or the time was over.
+
+`hold.held`: the plugin stopped Claude once in this turn (`_hold.py`), with `key` (what
+was held: `review` is the end of the turn) and `prompt_id`. It happens at most once per
+turn and key. `hold.released`: how that hold ended, with `key`, `prompt_id` and
+`outcome`, the caller's word (for `review`: `reviewed`, `incomplete`, `no_review`).
+`hold.failed`: the record could not be read or changed, with `error`; nothing was held.
+
+## Review of the whole change
+
+Written by `_review.py` (SDK-2028). Paths, counts and names only, except `review.problem`
+and the `problems` of `review.reviewer_returned`, which hold a reviewer's own words with secrets masked. Every record has `prompt_id`, the turn.
+
+`review.decided`: what the Stop hook decided for a turn that made edits. `decision`:
+`hold` (with `files`, the `reviewers` asked for, `security`, why the security
+reviewer is among them, empty when it is not, `base`, where the commit the review
+compares with came from: `start` for the one the prompt hook recorded for this prompt,
+`head` for `HEAD` at Stop, `none` in a repository with no commit, and `runs`, how many
+check-script runs the review's inputs hold); `no_review` (every edit trivial);
+`review_unknown` (no non-trivial edit, and some that could not be checked); `not_held`
+(a non-trivial edit in a turn a Stop hook had already continued, `reason`
+`stop_hook_active`); `already_held`; `hold_failed` (the record of holds could not be
+changed, so the turn was not held); `off` (no indexed checkout this server reads from
+disk). `review_unknown` and `no_review` have `edits` and `late`: whether the index was
+behind and did not catch up in the Stop's time.
+
+`review.index_waited`: before deciding, Stop waited for the code index to hold edits
+that could not be classified because it was behind. `files`, `current` (whether it
+caught up) and `waited_s` (at most `COGNEE_REVIEW_INDEX_WAIT`, 10 s, and within the
+15 s the review has at one Stop).
+
+`review.reviewer_started` and `review.reviewer_returned`: a reviewer's run, with
+`reviewer` (`behaviour`, `cross-system` or `security`) and `agent_id`. `held` is false
+for a reviewer started in a turn that was not held. A return has `list` (whether the
+answer ended with a conclusion list that could be read), the counts `problem`, `passed`
+and `unchecked`, `problems` (the conclusions it proved wrong, in its own words with
+secrets masked), `took_s` (from its start to its return) and `late` (it returned after its
+turn had ended and proved a problem, which the next prompt hands to Claude:
+`review.late_problems_given`, with `problems`, a count).
+
+`review.problem`: one problem a reviewer proved with a test: `reviewer`, `conclusion`,
+`command` and `output`, each cut at 600 characters.
+
+`review.refused`: a reviewer's tool call was refused. `reason`: `deadline` (the review's
+time, `COGNEE_REVIEW_LIMIT`, 300 s, was over), `write_path` (a Write outside
+`.cognee/adhoc/`), or what a Bash command would change: `git <command>`, `sed in place`,
+`perl in place`, `redirect` or `tee`; `tool` names the tool. `review.rewritten`: a call
+was changed before it ran. `what`: `bash_time_left` (a reviewer's Bash call, and each
+`cognee-adhoc` run in it, stops after the time that is left, in the foreground) or
+`foreground` (a reviewer Claude started runs in the foreground).
+
+`review.result`: the Stop after the hold. `outcome`: `reviewed` (every reviewer asked
+for returned a readable list), `incomplete` (a reviewer was still running, was not
+started, or returned no readable list), `no_review` (Claude started none), or
+`interrupted` (written at the next prompt: the user interrupted the turn, so its last
+Stop never came).
+`reviewers_started`, `reviewers_returned`, `limit_hit`, and the counts `problem`,
+`passed` and `unchecked`.
+
+`review.failed`, `review.hook_failed` and `review.stop_failed`: a step of the review
+failed (`step` or `hook`, `error`); the turn, the tool call or the prompt went on as if
+the review were off. `step` `inputs` or `record`: the review's inputs or the held turn
+could not be written, so the hold was released; `start_commit`: the prompt's start
+commit could not be read, and the review compared with `HEAD`.

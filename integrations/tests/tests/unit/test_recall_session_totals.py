@@ -181,10 +181,10 @@ def _graph(*texts):
 
 
 def _codex_header(state: Path) -> str:
-    """The `Cognee memory: …` line of the last header shown (from the audit log)."""
+    """The `Cognee · …` line of the last header shown (from the audit log)."""
     last = (state / "recall-audit.log").read_text(encoding="utf-8").strip().splitlines()[-1]
     header = json.loads(last)["header"]
-    return next(line for line in header.splitlines() if line.startswith("Cognee memory:"))
+    return next(line for line in header.splitlines() if line.startswith("Cognee · "))
 
 
 @pytest.fixture
@@ -196,7 +196,7 @@ def codex(suite):
 def test_codex_header_reads_in_plain_words(codex, lookup, monkeypatch, state):
     drive_recall(lookup, monkeypatch, recall=_graph("x", "y", "z"))
     assert _codex_header(state) == (
-        "Cognee memory: 3 memory hits · 1/1 turns had hits this session"
+        "Cognee · 3 memory hits · 1/1 turns had hits this session"
         " · saved last turn 0 prompt / 0 trace / 0 answer"
     )
 
@@ -205,11 +205,11 @@ def test_codex_header_says_warming_up_until_the_first_hit(codex, lookup, monkeyp
     drive_recall(lookup, monkeypatch, recall=_MISS)
     drive_recall(lookup, monkeypatch, recall=_MISS)
     assert _codex_header(state) == (
-        "Cognee memory: 0 memory hits · memory warming up (2 turns)"
+        "Cognee · 0 memory hits · memory warming up (2 turns)"
         " · saved last turn 0 prompt / 0 trace / 0 answer"
     )
 
 
 def test_codex_header_is_singular_at_one_hit(codex, lookup, monkeypatch, state):
     drive_recall(lookup, monkeypatch, recall=_graph("Question: q"))
-    assert _codex_header(state).startswith("Cognee memory: 1 memory hit · 1/1 turns had hits")
+    assert _codex_header(state).startswith("Cognee · 1 memory hit · 1/1 turns had hits")

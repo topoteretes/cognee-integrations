@@ -7,6 +7,61 @@ package version.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
+  migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
+  tokens, and who revoked an integration credential). No endpoint the plugin calls was
+  removed and no request field it sends was dropped or newly required; the
+  `postgres-binary`, `neo4j`, `fastembed` and `ollama` extras the plugin probes for are
+  unchanged. The Claude Code, Codex and Cursor plugins move to 1.6.13 at the same time. **Update every Cognee
+  plugin on the machine together.** A Cognee plugin still on an older release (OpenClaw
+  moves to 1.6.13 in its own change) can put 1.6.6 back into the shared venv when it
+  starts the server. 1.6.6 cannot start on a database that 1.6.13 has migrated (Alembic
+  reports `Can't locate revision`), so that plugin's local memory stays off until it is
+  updated too.
+- **The shared venv is never downgraded.** When `~/.cognee-plugin/venv` already holds a
+  cognee newer than this plugin's pin, the install step keeps it instead of going back to
+  the pin, and adds any drivers the configured providers need at that newer version. The
+  events are `cognee.install_skipped_newer` and `cognee.extras_missing_at_newer`.
+- This plugin still names a project by the path of its folder. The Claude Code and Codex
+  plugins now name it by its git remote (SDK-2022) and still read the folder's tag, so
+  they read what this plugin stores in the same folder; this plugin does not read what
+  they store under the new tag.
+- The telemetry notice starts with `Cognee · `, as in the Claude Code and Codex plugins
+  (SDK-2022).
+- **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
+  versions sent none. `Plugin Session Started` is sent when a conversation starts, and
+  `Plugin Session Ended` when Antigravity exits. They carry the plugin version, the app
+  running it, the operating system and Python version, local or cloud mode, a random id
+  of your Cognee plugins, a token for the session, and the cognee SDK's machine id when
+  the SDK has created one, which links these events to the SDK's own telemetry; never a
+  prompt, an answer, a path, a name or memory text. The first conversation gets a notice
+  once, in the agent's context; nothing is sent before it or for that conversation. Turn
+  it off with `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell. See "Telemetry"
+  in the README.
+- **A message of the session-start hook now reaches the agent next to the status line.**
+  The adapter dropped it whenever the hook also returned context, so the warnings about
+  the key limit and the host Python never arrived. It is now added to the context as
+  `[cognee notice] …`, which the telemetry notice also relies on.
+
+### Fixed
+- **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
+  1.6.13 answers a git URL with HTTP 403 unless the server runs with
+  `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
+  COGNEE_API_KEY"; it now quotes the server, which names the setting. The plugin still sets
+  neither `ALLOW_HTTP_REQUESTS` nor `ACCEPT_LOCAL_FILE_PATH` on the server it starts.
+- **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in the plugin's logs
+  comes from one helper, `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so lines
+  written in the same second keep their order.
+- **Two hooks that open a new lock file at once no longer fail on Windows (SDK-2025).** On
+  Windows, `_file_lock.py` writes one byte into a new lock file and then locks that byte. When
+  two processes opened the new file at the same time, Windows refused the second write,
+  because the first process had already locked the byte, and Python raised `PermissionError`.
+  The second process now skips the write and waits for the lock.
+
 ## [1.6.9]
 
 ### Fixed

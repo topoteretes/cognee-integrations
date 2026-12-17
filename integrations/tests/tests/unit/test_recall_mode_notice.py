@@ -106,10 +106,11 @@ def start(suite, hook_module, monkeypatch):
 STARTUP = {"source": "startup"}
 
 
-def test_notice_shows_once_for_a_configured_dataset(start):
+def test_notice_shows_once_for_a_configured_dataset(suite, start):
+    head = "Cognee · " if suite.has_message_module else "Cognee: "
     out = start._apply_recall_mode_notice({"systemMessage": "● cognee: ready"}, STARTUP)
     message = out["systemMessage"]
-    assert message.startswith("● cognee: ready\n\nCognee: recall now searches every dataset")
+    assert message.startswith(f"● cognee: ready\n\n{head}recall now searches every dataset")
     assert f"not only `{DATASET}` (saves still go there)" in message
     assert "set `COGNEE_PLUGIN_RECALL_MODE=pinned`, or ask to pin recall" in message
     assert "To search one dataset once, name it in your request." in message

@@ -25,6 +25,7 @@ import sys
 
 # Add scripts dir to path for helper imports
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 from _cloud_worker import enabled as cloud_enabled
 from _plugin_common import (
     get_session_detail_via_http,
@@ -161,7 +162,7 @@ def _format_memory_section(entries: list) -> str:
     the guidance at the end, so a cut would remove exactly what the anchor is
     for. ``_GRAPH_TOP_K`` bounds the size server-side.
     """
-    lines = ["### Cognee Memory"]
+    lines = ["#" + _messages.header("memory")]
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -238,9 +239,8 @@ async def _run():
         hook_log("precompact_empty")
         return
 
-    header = (
-        "## Cognee Memory Anchor\n"
-        "Preserved context from Cognee memory (session history, knowledge graph, guidance):\n"
+    header = _messages.header("memory anchor") + (
+        "\nPreserved context from Cognee memory (session history, knowledge graph, guidance):\n"
     )
     anchor = header + "\n\n".join(sections)
 
@@ -260,8 +260,8 @@ def main():
     if is_observer_child():
         return
     if coding_memory_enabled():
-        # Coding memory (SDK-1336): no anchor and no improve here; the memory block is
-        # given again after the compaction (session-start.py, source compact).
+        # Coding memory (SDK-1336): no anchor and no improve here; the start lessons
+        # are given again after the compaction (session-start.py, source compact).
         return
     # Read the PreCompact payload to recover the host session id, which lets the
     # session resolver map back to this launch's Cognee session id (the body is

@@ -26,8 +26,11 @@ import os
 import sys
 import time
 
+from _logfiles import log_stamp
+
 # Add scripts dir to path for helper imports
 sys.path.insert(0, os.path.dirname(__file__))
+import _messages
 import _plugin_common
 from _plugin_common import (
     DEFINITIVE_FAILURE_STATES,
@@ -179,14 +182,14 @@ def _memory_summary(
     code_facts: int | None = None,
     backlog: dict | None = None,
 ) -> str:
-    """The one-line ``Cognee memory: …`` header, in plain words.
+    """The one-line ``Cognee · …`` header, in plain words.
 
     Codex has no glanceable status bar — this header, injected with the recalled
     context, is where the user sees what memory did — so it carries the same
     two numbers the Claude Code bar shows: this turn's hits and the session's
     running hit ratio, plus what the previous turn persisted::
 
-        Cognee memory: 5 memory hits · 12/40 turns had hits this session ·
+        Cognee · 5 memory hits · 12/40 turns had hits this session ·
         saved last turn 1 prompt / 3 trace / 1 answer
 
     A session with no hit yet reads ``memory warming up (7 turns)`` instead of
@@ -213,7 +216,7 @@ def _memory_summary(
             parts.append(f"memory warming up ({_plural(turns, 'turn')})")
     parts.append(saves_segment(saves))
     parts.extend(buffered_saves_segments(saves, backlog))
-    return "Cognee memory: " + " · ".join(parts)
+    return _messages.line(*parts)
 
 
 def _marked_entry(entry: dict, keys: list | None) -> str:
@@ -793,9 +796,7 @@ async def _run(prompt: str, cwd: str = "", chatgpt_app: bool = False) -> dict | 
                 {
                     "session_id": session_id,
                     "session_key": _session_key,
-                    "ts": __import__("datetime")
-                    .datetime.now(__import__("datetime").timezone.utc)
-                    .isoformat(timespec="seconds"),
+                    "ts": log_stamp(),
                     "hits": counts,
                     "per_scope": per_scope,
                     "saves_last_turn": saves_last_turn,
@@ -830,7 +831,7 @@ async def _run(prompt: str, cwd: str = "", chatgpt_app: bool = False) -> dict | 
             section_lines.append(_marked_entry(e, marked))
             section_lines.append("")
     if by_source.get("graph_context"):
-        section_lines.append("=== Cognee memory ===")
+        section_lines.append(_messages.header("memory"))
         for e in by_source["graph_context"]:
             section_lines.append(_marked_entry(e, marked))
             section_lines.append("")
@@ -890,8 +891,6 @@ async def _run(prompt: str, cwd: str = "", chatgpt_app: bool = False) -> dict | 
 
     # Audit log: persist full recall details per turn for debugging.
     try:
-        from datetime import datetime as _dt
-        from datetime import timezone as _tz
         from pathlib import Path as _Path
 
         from _capture_policy import sanitize as _sanitize
@@ -906,7 +905,7 @@ async def _run(prompt: str, cwd: str = "", chatgpt_app: bool = False) -> dict | 
             _audit,
             json.dumps(
                 {
-                    "ts": _dt.now(_tz.utc).isoformat(timespec="seconds"),
+                    "ts": log_stamp(),
                     "session_id": session_id,
                     "prompt": _audit_clip(prompt, _AUDIT_PROMPT_CHARS),
                     "hits": counts,

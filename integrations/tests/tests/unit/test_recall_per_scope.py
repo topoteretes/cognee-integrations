@@ -209,7 +209,9 @@ def test_a_budget_below_the_floor_dispatches_nothing(lookup, monkeypatch):
     assert all(record.get("skipped") for record in per_scope.values()), per_scope
 
 
-def test_the_injected_context_is_identical_whatever_order_the_scopes_answer_in(lookup, monkeypatch):
+def test_the_injected_context_is_identical_whatever_order_the_scopes_answer_in(
+    suite, lookup, monkeypatch
+):
     """Golden parity: staggered arrivals produce the byte-identical injection.
 
     The sections are folded in canonical order after the fan-out, so a run
@@ -241,7 +243,7 @@ def test_the_injected_context_is_identical_whatever_order_the_scopes_answer_in(l
     context = body(shuffled)
     positions = [
         context.index("=== Code graph facts ==="),
-        context.index("=== Cognee memory ==="),
+        context.index(suite.memory_heading),
     ]
     assert positions == sorted(positions), context
     for needle in ("billing/pay.py:42", "graph fact"):

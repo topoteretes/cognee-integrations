@@ -69,7 +69,7 @@ def test_the_json_mode_the_module_uses_is_unaffected(sl, monkeypatch, capsys):
     _mark(sl, _SESSION)
     out = json.loads(_render(sl, monkeypatch, capsys, _SESSION, "--json"))
     assert out["enabled"] is True
-    assert "cognee:" in out["text"]
+    assert "cognee · " in out["text"]
 
 
 def test_a_session_id_that_is_not_a_safe_path_never_matches(sl):

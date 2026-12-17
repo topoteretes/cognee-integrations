@@ -26,13 +26,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import _messages
 import _proc
 from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
 from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import load_env_file
+from _env_file import load_env_file, parse_env_file
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _recall_http import DOWN, SLOW, UNKNOWN, classify_transport_exception
 from event_names import event_fields
@@ -1525,7 +1527,7 @@ def hook_log(event: str, detail: Optional[dict] = None) -> None:
     try:
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "hook"),
@@ -1651,11 +1653,11 @@ def notify(msg: str) -> None:
     line to ``~/.cognee-plugin/activity.log`` so saves that happen
     in async hooks are ``tail -f``-visible.
     """
-    line = f"cognee-plugin: {msg}"
+    line = _messages.line(msg)
     print(line, file=sys.stderr)
     if _verbose_enabled():
         try:
-            ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            ts = log_stamp()
             _append_log_line(_ACTIVITY_LOG, f"{ts} {line}")
         except Exception as exc:
             hook_log("activity_log_write_failed", {"error": str(exc)[:200]})
@@ -1968,13 +1970,13 @@ def outage_header(state: str, saves: dict, backlog: dict | None, joiner: str) ->
     are the whole story here, so this names the outage and reports them and nothing
     else. ``joiner`` is the host's segment separator (``"; "`` or ``" · "``)::
 
-        Cognee memory: recall skipped (server unreachable); saved last turn 1 prompt
+        Cognee · recall skipped (server unreachable); saved last turn 1 prompt
         / 0 trace / 0 answer; buffered last turn 6 trace / 1 answer (not saved yet);
         7 awaiting replay, oldest 20d
     """
     parts = [f"recall skipped ({describe_connection_failure(state)})", saves_segment(saves)]
     parts.extend(buffered_saves_segments(saves, backlog))
-    return "Cognee memory: " + joiner.join(parts)
+    return _messages.line(joiner.join(parts))
 
 
 def _pending_keys(session_id: str, turn_id: str = "") -> tuple[str, str]:
@@ -2001,7 +2003,7 @@ def remember_pending_prompt(
     entry = {
         "prompt": prompt[:8000],
         "context": context[:2000],
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ts": log_stamp(),
     }
     data[turn_key] = entry
     data[session_key] = entry
@@ -3436,8 +3438,13 @@ def write_server_pidfile(
     version: str = "",
     llm_observer: Optional[bool] = None,
     coding_memory: Optional[bool] = None,
+    telemetry: Optional[bool] = None,
 ) -> None:
     """Record the uvicorn server spawned on ``port`` (presence evidence).
+
+    ``telemetry`` records whether the server was started with the SDK's
+    telemetry on: it keeps that until it restarts, whatever a later session sets
+    (``_telemetry.server_note``).
 
     ``llm_observer`` records whether the server was spawned with the Claude
     observer's environment: a server keeps the LLM config it booted with, so a
@@ -3455,6 +3462,8 @@ def write_server_pidfile(
         record["llm_observer"] = bool(llm_observer)
     if coding_memory is not None:
         record["coding_memory"] = bool(coding_memory)
+    if telemetry is not None:
+        record["telemetry"] = bool(telemetry)
     try:
         _write_json_file(_server_pidfile(port), record)
     except Exception as exc:
@@ -3488,8 +3497,10 @@ def coding_server_note(port: int, coding: bool) -> str:
 
     The coding env (DISTILLATION_MODE=coding, AUTO_FEEDBACK=false) reaches only a
     server this plugin spawns, and a shared server keeps the mode it booted
-    with, so a session joining one learns it from the pidfile instead. Never
-    restarts the server: other sessions are using it.
+    with, so a session joining one learns it from the pidfile instead. A server
+    with no pidfile record is asked through its process instead
+    (``unowned_server_coding_mode``). Never restarts the server: other sessions
+    are using it.
     """
     record = live_server_record(port)
     stamp = record.get("coding_memory") if record else None
@@ -3497,12 +3508,26 @@ def coding_server_note(port: int, coding: bool) -> str:
     if not pid:
         # No pidfile record: the plugin did not start this server, so it never
         # stops on its own when the sessions close.
-        return coding_unowned_server_note() if coding else ""
+        if not coding:
+            return ""
+        mode = unowned_server_coding_mode(port)
+        if mode is True:
+            return ""
+        if mode is False:
+            return _messages.line(
+                "coding memory: this Cognee server wasn't started by the plugin and runs "
+                'without coding mode (DISTILLATION_MODE is not "coding" in its environment '
+                "or .env), so it won't make coding lessons. Restart it with "
+                "DISTILLATION_MODE=coding and AUTO_FEEDBACK=false, or "
+                + _CODING_UNOWNED_ADVICE[0].lower()
+                + _CODING_UNOWNED_ADVICE[1:]
+            )
+        return coding_unowned_server_note()
     if not isinstance(stamp, bool):
         if not coding:
             return ""
-        return (
-            "Cognee coding memory: a Cognee server was already running and it is unknown "
+        return _messages.line(
+            "coding memory: a Cognee server was already running and it is unknown "
             "whether it runs coding mode (it was started by another integration or an "
             "older plugin version), so it may not make coding lessons until it restarts. "
             + _CODING_RESTART_ADVICE.format(mode="coding mode")
@@ -3514,15 +3539,15 @@ def coding_server_note(port: int, coding: bool) -> str:
         "progress is cut short, and other open sessions have no memory until they restart)."
     )
     if coding:
-        return (
-            f"Cognee coding memory: the running Cognee server (pid {pid}) was started "
+        return _messages.line(
+            f"coding memory: the running Cognee server (pid {pid}) was started "
             "without coding mode, so it won't make coding lessons until it restarts. "
             + _CODING_RESTART_ADVICE.format(mode="coding mode")
             + " "
             + kill_now
         )
-    return (
-        f"Cognee Memory: the running Cognee server (pid {pid}) was started in coding "
+    return _messages.line(
+        f"the running Cognee server (pid {pid}) was started in coding "
         "memory mode, so it runs coding distillation without per-call feedback, and this "
         "session's normal distillation and feedback won't apply until it restarts. "
         + _CODING_RESTART_ADVICE.format(mode="normal mode")
@@ -3542,8 +3567,8 @@ def coding_unowned_server_note(
     restart, or the plugin connects to the same server again.
     """
     where = f"the Cognee server at {url}" if url and (remote or managed) else "this Cognee server"
-    note = (
-        f"Cognee coding memory: {where} wasn't started by the plugin, so it's unknown "
+    note = _messages.line(
+        f"coding memory: {where} wasn't started by the plugin, so it's unknown "
         "whether it runs coding mode, and it may not make coding lessons. " + _CODING_UNOWNED_ADVICE
     )
     settings = [
@@ -3557,6 +3582,154 @@ def coding_unowned_server_note(
             "before restarting, or the plugin reconnects to the same server."
         )
     return note
+
+
+_ENV_FILE_SLACK_SECONDS = 2.0
+
+
+def unowned_server_coding_mode(port: int) -> Optional[bool]:
+    """Whether the local server on ``port`` that the plugin did not start runs
+    coding mode: True, False, or None when that cannot be told.
+
+    Such a server has no pidfile record, so its mode is read the way cognee
+    reads it at boot: ``DISTILLATION_MODE`` from the ``.env`` cognee loads
+    (``COGNEE_ENV_FILE``, else the first ``.env`` from its working directory up
+    to the project root; the file wins over the environment), else from the
+    process environment. Every cognee that has coding mode resolves ``.env``
+    this way (cognee ``shared/env_file.py``, 1.6.2). None when the process,
+    its environment or its working directory cannot be read (Windows, another
+    user's process, no ``lsof``), when no ``.env`` is found from the working
+    directory (cognee then looks beside its package, which is not visible
+    here), or when the file changed after the server started.
+    """
+    if os.name == "nt":
+        return None
+    try:
+        pid = _listening_pid(port)
+        if not pid or not _pid_looks_like_server(pid):
+            return None
+        environ = _process_environ(pid)
+        cwd = _process_cwd(pid)
+        started = _process_started_at(pid)
+        if environ is None or cwd is None or started is None:
+            return None
+        env_file = _server_env_file(cwd, environ.get("COGNEE_ENV_FILE", ""))
+        # ``etime`` counts whole seconds from a start time cut to the second,
+        # so allow a little; cognee reads the file at import, seconds later.
+        if env_file is None or env_file.stat().st_mtime > started + _ENV_FILE_SLACK_SECONDS:
+            return None
+        from_file = {key.upper(): value for key, value in parse_env_file(env_file).items()}
+    except Exception:
+        return None
+    mode = from_file.get("DISTILLATION_MODE", environ.get("DISTILLATION_MODE", ""))
+    # parse_env_file keeps an unquoted inline comment; dotenv drops it.
+    return mode.split("#", 1)[0].strip().lower() == "coding"
+
+
+def _listening_pid(port: int) -> int:
+    """The pid of the process listening on TCP ``port`` (``lsof``), or 0."""
+    out = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{int(port)}", "-sTCP:LISTEN", "-t"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    for token in (out.stdout or "").split():
+        if token.isdigit():
+            return int(token)
+    return 0
+
+
+def _process_environ(pid: int) -> Optional[dict]:
+    """``pid``'s environment, keys upper-cased (pydantic settings ignore case),
+    or None when it cannot be read.
+
+    Linux reads ``/proc``; macOS reads ``ps eww``, which prints the command and
+    then the environment as space-separated ``NAME=value`` words, so a value
+    with a space is cut short there (a cut ``COGNEE_ENV_FILE`` names no file,
+    and the answer is None). ``ps`` prints no environment for another user's
+    process: with neither PATH nor HOME in it, the environment was not read.
+    """
+    environ: dict = {}
+    proc = Path(f"/proc/{int(pid)}/environ")
+    if proc.exists():
+        for item in proc.read_bytes().split(b"\0"):
+            key, sep, value = item.decode("utf-8", "replace").partition("=")
+            if sep and key:
+                environ[key.upper()] = value
+    else:
+        out = subprocess.run(
+            ["ps", "eww", "-o", "command=", "-p", str(int(pid))],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        for word in (out.stdout or "").split():
+            key, sep, value = word.partition("=")
+            if sep and key and all(c.isalnum() or c == "_" for c in key):
+                environ[key.upper()] = value
+    if "PATH" not in environ and "HOME" not in environ:
+        return None
+    return environ
+
+
+def _process_cwd(pid: int) -> Optional[Path]:
+    """``pid``'s working directory, or None."""
+    link = Path(f"/proc/{int(pid)}/cwd")
+    if link.exists():
+        return Path(os.readlink(link))
+    out = subprocess.run(
+        ["lsof", "-a", "-p", str(int(pid)), "-d", "cwd", "-Fn"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    for line in (out.stdout or "").splitlines():
+        if line.startswith("n/"):
+            return Path(line[1:])
+    return None
+
+
+def _process_started_at(pid: int) -> Optional[float]:
+    """When ``pid`` started (epoch seconds, from ``ps -o etime``), or None."""
+    out = subprocess.run(
+        ["ps", "-o", "etime=", "-p", str(int(pid))],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    elapsed = (out.stdout or "").strip()  # [[dd-]hh:]mm:ss
+    if not elapsed:
+        return None
+    days, _, clock = elapsed.rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return time.time() - seconds - int(days or 0) * 86400
+
+
+def _server_env_file(cwd: Path, explicit: str) -> Optional[Path]:
+    """The ``.env`` cognee loads when started in ``cwd``, or None when it is
+    not found from ``cwd`` (cognee would then look beside its package)."""
+    explicit = explicit.strip()
+    if explicit:
+        path = Path(explicit).expanduser()
+        path = path if path.is_absolute() else cwd / path
+        return path if path.is_file() else None
+    root = next(
+        (
+            directory
+            for directory in (cwd, *cwd.parents)
+            if any((directory / marker).exists() for marker in (".git", "pyproject.toml"))
+        ),
+        None,
+    )
+    for directory in (cwd, *cwd.parents):
+        if (directory / ".env").is_file():
+            return directory / ".env"
+        if directory == root:
+            break
+    return None
 
 
 def clear_server_pidfile(port: int) -> None:
@@ -4035,8 +4208,8 @@ def base_url_change_notice(host_key: str = "") -> str:
     hook_log("base_url_changed_mid_session", {"launch": launch_url, "now": current_url})
     rec["base_url_notice"] = current_url
     _write_map_record(host_key, rec)
-    return (
-        f"Cognee: COGNEE_BASE_URL changed since this session started ({launch_url} -> "
+    return _messages.line(
+        f"COGNEE_BASE_URL changed since this session started ({launch_url} -> "
         f"{current_url}). This session is registered on {launch_url}; start a new "
         "session for the change to take effect."
     )
@@ -4055,7 +4228,7 @@ def capture_policy_notice() -> str:
     error = capture_pattern_error()
     if not error:
         return ""
-    return f"Cognee: automatic capture is off until this is fixed: {error}"
+    return _messages.line(f"automatic capture is off until this is fixed: {error}")
 
 
 def with_base_url_notice(
@@ -4951,8 +5124,8 @@ def key_limit_message() -> str:
     if not marker:
         return ""
     base_url = str(marker.get("base_url") or "") or "the Cognee server"
-    return (
-        f"Cognee: this machine is using your personal API key, not its own "
+    return _messages.line(
+        f"this machine is using your personal API key, not its own "
         f"{PLUGIN_LABEL} key. {base_url} refused a new key because your "
         f"{PLUGIN_LABEL} agent already holds the maximum number (one per machine, "
         "all in use). Memory still works, but what this machine stores is attributed "
@@ -5156,6 +5329,42 @@ def unregister_agent_via_http(
         return False, 0
 
 
+def server_known_bad() -> str:
+    """ "unreachable"/"breaker_open"/... when a call would only add latency, else ""."""
+    try:
+        state = str(read_connection_state().get("state") or "")
+        if state in DEFINITIVE_FAILURE_STATES:
+            return state
+    except Exception:
+        pass
+    try:
+        from _cognee_client import breaker_open
+
+        is_open, _retry = breaker_open()
+        if is_open:
+            return "breaker_open"
+    except Exception:
+        pass
+    return ""
+
+
+def recall_graph(query: str, resolved: dict, *, top_k: int, timeout: float) -> list:
+    """Recall from the graph with the Cognee session id to scope it to the project node set.
+
+    The reply can include earlier turns alongside the retrieved context.
+    """
+    return recall_via_http(
+        query,
+        session_id=str(resolved.get("session_id") or ""),
+        top_k=top_k,
+        scope=["graph"],
+        search_type="HYBRID_COMPLETION",
+        dataset=str(resolved.get("dataset") or ""),
+        dataset_ids=list(resolved.get("dataset_ids") or []),
+        timeout=timeout,
+    )
+
+
 def recall_via_http(
     query: str,
     *,
@@ -5253,7 +5462,20 @@ def recall_via_http(
     # plus the shared sets (default "global,user_context"), OR-joined, so other
     # projects' documents and sessions stop filling the graph lane. Session and
     # trace scopes are keyed by session already and stay unfiltered.
-    node_name = recall_node_sets(target.get("node_set") or [])
+    project = [str(t) for t in target.get("node_set") or []]
+    # Since SDK-2022 a project is named by its git remote; what the checkout
+    # stored by its path before is read too (OR-joined). ``resolve_read_node_sets`` is
+    # one rule for it, shared with the lessons: a session from before SDK-2022
+    # has none pinned, and reads with the tags of its folder.
+    if project:
+        try:
+            from _project_memory import resolve_read_node_sets
+
+            for tags in resolve_read_node_sets(target, os.getcwd()):
+                project += [str(t) for t in tags if str(t) not in project]
+        except Exception:
+            pass
+    node_name = recall_node_sets(project)
     if node_name and "graph" in scope:
         payload["node_name"] = node_name
         payload["node_name_filter_operator"] = "OR"
@@ -5699,6 +5921,15 @@ def improve_session_via_http(dataset: str, session_id: str, *, timeout: float = 
     canonical_id = dataset_id_for(dataset)
     if canonical_id:
         improve_payload["dataset_id"] = canonical_id
+    try:
+        # Coding memory: the checkout lets the server judge and stamp the lessons.
+        from _coding_lessons import session_checkout
+
+        checkout = session_checkout()
+        if checkout:
+            improve_payload["checkout"] = checkout
+    except Exception as exc:
+        hook_log("improve_checkout_failed", {"error": str(exc)[:200]})
     try:
         result = _json_http_request(
             "/api/v1/improve",

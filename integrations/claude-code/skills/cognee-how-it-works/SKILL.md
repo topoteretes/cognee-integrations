@@ -15,7 +15,7 @@ when_to_use: >-
 # Explain the installed plugin
 
 Read `${CLAUDE_PLUGIN_ROOT}/README.md`, especially “What this plugin runs, stores
-and sends”, “Automatic capture controls”, and “Logs and state”. Those shipped
+and sends”, “Automatic capture controls”, “Telemetry”, and “Logs and state”. Those shipped
 instructions describe this installed version. Run
 `"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-doctor.sh" --json` when the user asks about
 their connection or settings. Do not expose keys or raw private memory in an answer.
@@ -30,6 +30,17 @@ Explain the paths relevant to the question:
   still sees the span in the live turn; a `--file` upload is sent unchanged.
 - Cloud calls go to `COGNEE_BASE_URL` using `COGNEE_API_KEY`; local mode uses a local
   server. Cloud credit status comes from the Cognee platform API.
+- Usage telemetry goes to Cognee's telemetry endpoint, not to
+  `COGNEE_BASE_URL`: an event when a session starts, resumes, is cleared or
+  compacted, and when it ends, with the plugin version, the app, the operating
+  system and Python version, local or cloud mode, feature switches, usage counts,
+  a random id of the user's Cognee plugins, a token for the session, and the
+  cognee SDK's machine id when the SDK has created one (which links the events to
+  the SDK's own telemetry); never prompts, answers, paths, names or memory text.
+  The session that shows the one-time notice sends nothing.
+  `TELEMETRY_DISABLED=1` (shell or `~/.cognee/.env`) turns it off. Events wait in
+  `~/.cognee-plugin/claude-code/telemetry/queue.jsonl` until a background process
+  posts them.
 - Recall injects selected memory into Claude's context. The injection budget drops
   whole entries and the session ledger avoids repeating cloud memory until context
   is cleared or compacted.

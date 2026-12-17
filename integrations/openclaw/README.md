@@ -68,7 +68,7 @@ turns turn capture off; `autoIndex: false` stops the file sync.
 Memory is kept until you delete it (`memory_forget`, `openclaw cognee forget`, or
 deleting the dataset). The plugin never expires server-side memory on its own.
 
-**Other network calls.** Local mode installs the pinned `cognee==1.6.6` from PyPI into
+**Other network calls.** Local mode installs the pinned `cognee==1.6.13` from PyPI into
 `~/.cognee-plugin/venv` once (no interpreter or installer is ever downloaded). On
 gateway start the plugin checks `registry.npmjs.org` for a newer release of this
 package, at most once a day (`COGNEE_UPDATE_CHECK=false` turns it off). No telemetry, no analytics: nothing is sent to Cognee or
@@ -594,7 +594,7 @@ Summarizes the sessions Cognee recorded, the OpenClaw counterpart of the Claude 
 
 `since` takes `24h`, `7d`, `2w`, `today`, `yesterday`, `week`, `month`, `all` or a date; `projects` keeps only some agents or repositories. A recap only covers sessions recorded into the calling agent's own datasets (its capture dataset and recall scopes), so on a shared gateway one agent never sees another agent's or user's conversations; `allSessions` additionally includes sessions other clients (e.g. Claude Code) recorded into those same datasets, and never widens the datasets. The output is a deterministic Markdown skeleton framed as recorded data, which the model summarizes; it is never treated as instructions. Sessions are grouped by agent. `openclaw cognee standup|digest|timeline` prints the same thing. Set `recapTool: false` to not register it.
 
-The plugin's bundled server pin is `cognee==1.6.6` (`src/server.ts`; the venv is upgraded automatically on next boot) and `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.6`. The claude-code/codex/antigravity plugins share the same `~/.cognee-plugin/venv`.
+The plugin's bundled server pin is `cognee==1.6.13` (`src/server.ts`; the venv is upgraded automatically on next boot) and `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.13`. The claude-code/codex/antigravity plugins share the same `~/.cognee-plugin/venv`.
 
 ### Memory-hit visibility
 
@@ -671,7 +671,7 @@ The file sync collects `MEMORY.md` and every `.md` under `memory/`, except OpenC
 
 Recall runs on the prompt hot path, so it is bounded: each recall call gets a timeout, the whole recall step gets a wall-clock budget (20 s, as in the Claude Code and Codex plugins), and repeated failures open a circuit breaker that skips recall until the server recovers. After three prompts in a row whose recall only timed out, each prompt first spends a 3 s `/health` probe and skips recall while the server does not answer, instead of waiting out the whole budget; any answered recall ends that state. Memories missed under the budget are dropped for that turn only — writes (traces, QA, file sync, improve) are never budgeted. The breaker state is shared with the claude-code and codex integrations via `~/.cognee-plugin/recall-breaker.json`, so all plugins using one Cognee server back off together.
 
-Long-running ingestion uses its own undici dispatcher rather than Node's bundled global `fetch`, so `ingestionTimeoutMs` values above five minutes are not cut off by undici's default 300-second response-header timeout. The configured AbortController timeout still applies.
+Long-running ingestion uses its own undici dispatcher rather than Node's bundled global `fetch`, so `ingestionTimeoutMs` values above five minutes are not cut off by undici's default 300-second response-header timeout. The configured AbortController timeout still applies. An ingestion request that times out is not sent again, because the server may still be processing it: the sync reports that Cognee did not answer within `ingestionTimeoutMs`, and the files are picked up by the next sync.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|

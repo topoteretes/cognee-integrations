@@ -233,6 +233,17 @@ def test_check_credits(suite, rt, answer, credited):
     assert rt.check_credits(answer, False) == {"injected": False, "credited": credited}
 
 
+def test_claude_code_counts_its_credit_line(suite, rt):
+    if suite.name != "claude-code":
+        pytest.skip("Claude Code asks for the ``> Cognee · …`` credit line")
+    answer = "done.\n> Cognee · you chose the server, from the ds1 dataset"
+    assert rt.check_credits(answer, True) == {"injected": True, "credited": True}
+    # Every plugin line starts with "Cognee ·": an answer that ends with one of them,
+    # not quoted as the credit line is, did not credit memory.
+    other = "done.\nCognee · recall skipped (server unreachable)"
+    assert rt.check_credits(other, True) == {"injected": True, "credited": False}
+
+
 def test_credit_state_round_trip(rt, tmp_path):
     assert not rt.has_credited(tmp_path, SESSION_KEY)
     rt.record_credit(tmp_path, SESSION_KEY, {"injected": True, "credited": False})
@@ -432,6 +443,12 @@ def _context(run) -> str:
     return run.output["hookSpecificOutput"]["additionalContext"]
 
 
+def _asks_for_credit(suite) -> None:
+    """Skip a test of the credit instruction on a host that no longer asks for it."""
+    if not suite.asks_for_memory_credit:
+        pytest.skip(f"{suite.name}: marks recalled memory but asks for no credit line (SDK-2027)")
+
+
 def _state_dir(lookup):
     return lookup._plugin_common._PLUGIN_DIR
 
@@ -440,12 +457,26 @@ def _injected(rt, lookup) -> bool:
     return rt.injected_this_turn(_state_dir(lookup), SESSION_KEY)
 
 
-#: The credit line the instruction asks for: Claude Code's "> Cognee memory:",
+#: The credit line the instruction asks for: Claude Code's "> Cognee · ",
 #: Codex's braille rows.
-CREDIT_LINE_RE = r"> (?:Cognee memory:|`⡏⠁⡏⡇⡏⡁⡧⣸⢸⠅⡯`  <what you remembered>,)"
+CREDIT_LINE_RE = r"> (?:Cognee · |`⡏⠁⡏⡇⡏⡁⡧⣸⢸⠅⡯`  <what you remembered>,)"
 
 
-def test_hit_is_marked_and_carries_the_first_credit_instruction(lookup, monkeypatch, rt):
+def test_claude_code_marks_memory_but_asks_for_no_credit_line(suite, lookup, monkeypatch, rt):
+    """SDK-2027: the answer no longer ends with ``> Cognee memory: ...``; the
+    recalled items still say which dataset they came from."""
+    if suite.asks_for_memory_credit:
+        pytest.skip(f"{suite.name}: still asks for the credit line")
+    ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
+    assert f"[Codex session]\n{PASSAGE_CODEX}" in ctx
+    assert "## Relevant entities [knowledge graph entities]" in ctx
+    for asked in ("Crediting Cognee memory", "Cognee found", "> Cognee", "Cognee memory:"):
+        assert asked not in ctx
+    assert not _injected(rt, lookup)
+
+
+def test_hit_is_marked_and_carries_the_first_credit_instruction(suite, lookup, monkeypatch, rt):
+    _asks_for_credit(suite)
     ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
     # No dataset from the server: every item keeps its origin.
     assert f"[Codex session]\n{PASSAGE_CODEX}" in ctx
@@ -458,7 +489,8 @@ def test_hit_is_marked_and_carries_the_first_credit_instruction(lookup, monkeypa
     assert _injected(rt, lookup)
 
 
-def test_same_dataset_results_count_every_item(lookup, monkeypatch):
+def test_same_dataset_results_count_every_item(suite, lookup, monkeypatch):
+    _asks_for_credit(suite)
     """Two results from one dataset share one mark; each passage and block still
     counts once, a later block appended to a section as well."""
     ctx = _context(drive_recall(lookup, monkeypatch, recall=TWO_RESULTS))
@@ -473,9 +505,9 @@ def test_marks_name_the_dataset_and_no_document(lookup, monkeypatch):
     assert "document" not in ctx.replace("<document>", "")
 
 
-def test_a_block_dropped_by_the_budget_is_not_counted(suite, lookup, monkeypatch):
+def test_a_block_dropped_by_the_budget_leaves_the_rest_of_its_dataset(suite, lookup, monkeypatch):
     """A block whose only entry cannot fit is dropped; the passage from the same
-    dataset, whose mark is the same, survives and does not make it count."""
+    dataset, whose mark is the same, survives."""
     if suite.name != "claude-code":
         pytest.skip("only Claude Code fits memory to a size budget")
     huge = "- " + "the order was returned " * 600
@@ -491,28 +523,27 @@ def test_a_block_dropped_by_the_budget_is_not_counted(suite, lookup, monkeypatch
     }
     ctx = _context(drive_recall(lookup, monkeypatch, recall=recall))
     assert huge not in ctx and f"[dataset ds1]\n{NAMED}" in ctx
-    assert "[dataset ds1]\n### order" in ctx  # the later entities block is counted
-    assert "Cognee found 4 memories for this prompt" in ctx
+    assert "[dataset ds1]\n### order" in ctx  # the later entities block is kept
 
 
-def test_nothing_injected_has_no_instruction(suite, lookup, monkeypatch, rt):
+def test_a_passage_larger_than_the_budget_is_not_injected(suite, lookup, monkeypatch):
     if suite.name != "claude-code":
         pytest.skip("only Claude Code fits memory to a size budget")
     huge = "Cognee doc: " + "detail " * 2000
     recall = {"graph": [_graph("ds1", f"## Relevant passages\n{huge}")]}
     ctx = _context(drive_recall(lookup, monkeypatch, recall=recall))
-    assert "Crediting Cognee memory" not in ctx and huge not in ctx
-    assert not _injected(rt, lookup)
+    assert huge not in ctx
 
 
-def test_an_earlier_session_turn_is_marked_with_its_origin(lookup, monkeypatch):
+def test_an_earlier_session_turn_is_marked_with_its_origin(suite, lookup, monkeypatch):
     turn = {"source": "session", "qa_id": "qa-7", "question": "q", "answer": "a"}
     ctx = _context(drive_recall(lookup, monkeypatch, recall={"session_context": [turn]}))
     assert "[earlier session turn]" in ctx
-    assert "Cognee found 1 memory for this prompt" in ctx
+    assert ("Cognee found 1 memory for this prompt" in ctx) is suite.asks_for_memory_credit
 
 
-def test_after_a_credit_the_short_instruction(lookup, monkeypatch, rt):
+def test_after_a_credit_the_short_instruction(suite, lookup, monkeypatch, rt):
+    _asks_for_credit(suite)
     rt.record_credit(_state_dir(lookup), SESSION_KEY, {"injected": True, "credited": True})
     ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
     assert re.search(CREDIT_LINE_RE, ctx)
@@ -528,9 +559,10 @@ def test_empty_recall_has_no_instruction_and_is_no_injected_turn(lookup, monkeyp
     assert not _injected(rt, lookup)
 
 
-def test_a_recall_that_returns_early_still_starts_a_new_turn(lookup, monkeypatch, rt):
+def test_a_recall_that_returns_early_still_starts_a_new_turn(suite, lookup, monkeypatch, rt):
     """Server down, no session or a timeout: the hook returns before marking, and
     the previous turn's memory must not pass for this turn's."""
+    _asks_for_credit(suite)
     import asyncio
 
     drive_recall(lookup, monkeypatch, recall=HIT)
@@ -553,7 +585,9 @@ def test_default_per_host(suite, lookup, monkeypatch):
     instruction, until it has been tried live."""
     monkeypatch.delenv("COGNEE_PLUGIN_CITE_MEMORY")
     ctx = _context(drive_recall(lookup, monkeypatch, recall=HIT))
-    assert ("Crediting Cognee memory" in ctx) is suite.cites_memory_by_default
+    asked = suite.cites_memory_by_default and suite.asks_for_memory_credit
+    assert ("Crediting Cognee memory" in ctx) is asked
+    assert ("[Codex session]" in ctx) is suite.cites_memory_by_default
 
 
 # ── the Stop hook ──────────────────────────────────────────────────────────
@@ -561,7 +595,7 @@ def test_default_per_host(suite, lookup, monkeypatch):
 
 @pytest.fixture
 def stop(suite, hook_module, monkeypatch, rt):
-    if suite.name not in ("claude-code", "codex", "cursor"):
+    if suite.name not in ("codex", "cursor"):
         pytest.skip(f"{suite.name}: no memory credit check")
     module = hook_module(suite, "store-to-session.py")
     events: list = []
@@ -637,13 +671,14 @@ def test_stop_is_silent_when_nothing_was_injected_or_credited(stop, rt):
     assert stop.events == []
 
 
-def test_instruction_comes_before_the_memory(lookup, monkeypatch):
+def test_instruction_comes_before_the_memory(suite, lookup, monkeypatch):
+    _asks_for_credit(suite)
     """Claude Code shows the model only a 2 KB preview of hook context over 10,000
     characters, so the instruction must come before the memory, not after it."""
     big = {"graph": [{"source": "graph", "text": CONTEXT + "\n- filler fact." * 1500}]}
     ctx = _context(drive_recall(lookup, monkeypatch, recall=big))
     at = re.search(CREDIT_LINE_RE, ctx).start()
-    assert at < ctx.index("=== Cognee memory")
+    assert at < ctx.index("## Cognee · memory")
     assert ctx.index("first Cognee credit") < 2_000
 
 
@@ -664,12 +699,17 @@ def test_memory_trimmed_to_fit_is_not_counted(lookup, monkeypatch):
 NOW = 1_791_820_000.0  # a fixed "now"; earlier times below are the same day
 
 
-def test_notice_for_a_final_save(rt):
+def _notice(suite, text: str) -> str:
+    """The save notice as ``suite`` words it: ``Cognee · …``, or a plain sentence."""
+    return "Cognee · " + text if suite.has_message_module else text[0].upper() + text[1:]
+
+
+def test_notice_for_a_final_save(suite, rt):
     state = {"last_improved_at": NOW - 600, "trigger": "final", "improved_dataset": "notes"}
     message, ts = rt.sync_notice(state, now=NOW)
     assert message.startswith(
-        "This conversation was sent to the notes dataset in Cognee's long-term memory "
-        "when you left at "
+        _notice(suite, "this conversation was sent to the notes dataset in Cognee's ")
+        + "long-term memory when you left at "
     )
     assert ts == NOW - 600
 
@@ -681,9 +721,11 @@ def test_notice_names_the_dataset_of_an_older_record(rt):
     assert "sent to the agent_sessions dataset in Cognee's long-term memory" in message
 
 
-def test_notice_without_a_dataset_still_reads(rt):
+def test_notice_without_a_dataset_still_reads(suite, rt):
     message, _ = rt.sync_notice({"last_improved_at": NOW - 600, "trigger": "final"}, now=NOW)
-    assert message.startswith("This conversation was sent to Cognee's long-term memory when ")
+    assert message.startswith(
+        _notice(suite, "this conversation was sent to Cognee's long-term memory when ")
+    )
 
 
 def test_notice_for_an_idle_save(rt):
@@ -691,7 +733,7 @@ def test_notice_for_an_idle_save(rt):
     assert "long-term memory at " in message and "when you left" not in message
 
 
-def test_notice_for_a_failed_final_save_mentions_the_earlier_one(rt):
+def test_notice_for_a_failed_final_save_mentions_the_earlier_one(suite, rt):
     state = {
         "last_improved_at": NOW - 3600,
         "trigger": "idle",
@@ -700,13 +742,15 @@ def test_notice_for_a_failed_final_save_mentions_the_earlier_one(rt):
         "last_failure_trigger": "final",
     }
     message, ts = rt.sync_notice(state, now=NOW)
-    assert message.startswith("This conversation wasn't saved to Cognee when you left at ")
+    assert message.startswith(
+        _notice(suite, "this conversation wasn't saved to Cognee when you left at ")
+    )
     assert "the Cognee server was unreachable" in message
     assert "An earlier save at " in message
     assert ts == NOW - 600
 
 
-def test_failed_save_names_its_dataset_and_the_earlier_one(rt):
+def test_failed_save_names_its_dataset_and_the_earlier_one(suite, rt):
     state = {
         "dataset": "work",
         "improved_dataset": "notes",
@@ -717,7 +761,9 @@ def test_failed_save_names_its_dataset_and_the_earlier_one(rt):
         "last_failure_trigger": "final",
     }
     message, _ = rt.sync_notice(state, now=NOW)
-    assert message.startswith("This conversation wasn't saved to the work dataset when you left")
+    assert message.startswith(
+        _notice(suite, "this conversation wasn't saved to the work dataset when you left")
+    )
     assert "An earlier save to the notes dataset at " in message
 
 
@@ -780,7 +826,7 @@ def start(suite, hook_module, monkeypatch):
 RESUME = {"source": "resume"}
 
 
-def test_resume_shows_the_notice_once(start):
+def test_resume_shows_the_notice_once(suite, start):
     import _plugin_common
 
     _plugin_common.record_improve_success("claude_resumed", "agent_sessions", "final")
@@ -789,7 +835,7 @@ def test_resume_shows_the_notice_once(start):
     )
     # Top level is what Claude Code shows the user; additionalContext reaches the agent.
     assert out["systemMessage"].startswith(
-        "This conversation was sent to the agent_sessions dataset in Cognee's long-term memory"
+        _notice(suite, "this conversation was sent to the agent_sessions dataset in Cognee's ")
     )
     assert "🧠" not in out["systemMessage"]
     assert out["hookSpecificOutput"]["additionalContext"] == out["systemMessage"]

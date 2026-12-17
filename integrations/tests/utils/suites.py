@@ -132,6 +132,20 @@ class Suite:
     #: which the server clones. The other suites index a new repository unasked
     #: on a local server and skip a remote one.
     asks_before_code_index: bool
+    #: Behaviour (SDK-2022): the lines shown to the user, and the headers of the
+    #: text added for the model, come from ``_messages`` and start with
+    #: ``Cognee · ``. Antigravity and Cursor keep their own wording.
+    has_message_module: bool
+    #: Behaviour: the recall hook asks the agent to end its answer with a credit
+    #: line, and the Stop hook checks for it. Claude Code stopped asking with
+    #: SDK-2027 (lessons carry a tag the agent cites instead); it still marks each
+    #: recalled item with its dataset.
+    asks_for_memory_credit: bool = True
+
+    @property
+    def memory_heading(self) -> str:
+        """The start of the heading over the recalled memory in the model's context."""
+        return "## Cognee · memory" if self.has_message_module else "=== Cognee memory"
 
 
 CLAUDE = Suite(
@@ -158,6 +172,8 @@ CLAUDE = Suite(
     injects_empty_recall=True,
     has_cloud_worker=True,
     asks_before_code_index=True,
+    has_message_module=True,
+    asks_for_memory_credit=False,
 )
 
 CODEX = Suite(
@@ -189,6 +205,7 @@ CODEX = Suite(
     injects_empty_recall=False,
     has_cloud_worker=False,
     asks_before_code_index=False,
+    has_message_module=True,
 )
 
 ANTIGRAVITY = Suite(
@@ -215,6 +232,7 @@ ANTIGRAVITY = Suite(
     injects_empty_recall=True,
     has_cloud_worker=False,
     asks_before_code_index=False,
+    has_message_module=False,
 )
 
 #: Cursor runs a copy of the codex runtime behind ``cursor_hook.py``, the adapter
@@ -247,6 +265,7 @@ CURSOR = Suite(
     injects_empty_recall=False,
     has_cloud_worker=False,
     asks_before_code_index=False,
+    has_message_module=False,
 )
 
 ALL_SUITES = [CLAUDE, CODEX, ANTIGRAVITY, CURSOR]

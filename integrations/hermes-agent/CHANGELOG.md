@@ -10,6 +10,21 @@ The version must match the `version` field in both `pyproject.toml` and
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **Local mode installs cognee 1.6.13** (was 1.6.6; `LOCAL_COGNEE_REQUIREMENT` and
+  `local-mode-requirements.txt`). Local mode shares the `~/.cognee` database and port 8011
+  with the Claude Code, Codex, Cursor, Antigravity and OpenClaw plugins, which move to
+  1.6.13 at the same time. A 1.6.13 server adds four migrations (pipeline run shards,
+  integration sync policies, refresh tokens, and who revoked an integration credential),
+  and cognee 1.6.6 cannot start on a database that has them (Alembic reports
+  `Can't locate revision`). **Update every Cognee plugin on the machine together.**
+- **A runtime installed for 1.6.6 keeps local mode off until `hermes cognee install-runtime`
+  installs 1.6.13**, as with earlier bumps: the plugin never starts a server on an older
+  cognee. Embedded mode and the `sdk` transport now need cognee 1.6.13 or newer in Hermes's
+  own environment, and the warning names the command that upgrades it.
+
 ## [1.4.3]
 
 ### Added

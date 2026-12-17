@@ -99,6 +99,13 @@ def enabled() -> bool:
     return coding_memory_enabled()
 
 
+def lessons_enabled() -> bool:
+    """False when the user switched lessons off (``COGNEE_CODING_LESSONS``)."""
+    from config import coding_area_enabled
+
+    return coding_area_enabled("lessons")
+
+
 def agent() -> str:
     from _plugin_common import _PLUGIN_DIR
 
@@ -296,17 +303,32 @@ def doctor_line(dataset: str) -> str:
         try:
             import urllib.parse
 
-            from _plugin_common import _local_api_url, live_server_record, service_url_is_local
+            from _plugin_common import (
+                _local_api_url,
+                live_server_record,
+                service_url_is_local,
+                unowned_server_coding_mode,
+            )
 
             url = _local_api_url()
             if not service_url_is_local(url):
                 return ""
             if "://" not in url:
                 url = "http://" + url
-            record = live_server_record(urllib.parse.urlparse(url).port or 80)
+            port = urllib.parse.urlparse(url).port or 80
+            record = live_server_record(port)
+            if not record:
+                mode = unowned_server_coding_mode(port)
         except Exception:
             return ""
         if not record:
+            if mode is True:
+                return "; local server (not started by the plugin) in coding mode"
+            if mode is False:
+                return (
+                    "; local server (not started by the plugin) not in coding mode: "
+                    "no coding lessons until it restarts with DISTILLATION_MODE=coding"
+                )
             return ""
         stamp = record.get("coding_memory")
         pid = record.get("pid")
@@ -393,7 +415,7 @@ def _session() -> tuple[str, str]:
 # -- Request start (UserPromptSubmit) ------------------------------------------------
 
 
-def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
+def begin_turn(session_key: str, prompt: str, cwd: str, prompt_id: str = "") -> None:
     """Record the request's git context: start commit, branch, cwd and time.
 
     Runs in the synchronous prompt hook, so it is on disk before the agent starts.
@@ -401,7 +423,9 @@ def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
     capture pairs each request with the entry whose ``prompt_time`` is closest to
     the request's transcript time. Entries are kept in a short list (not one
     slot), so a Stop that runs after the next prompt still finds its own entry.
-    The sanitized prompt is kept for :func:`last_request`.
+    The sanitized prompt is kept for :func:`last_request`. A host that names its
+    prompts passes ``prompt_id``, and the entry keeps it: the review of the whole
+    change finds the start commit of its own prompt by it (:func:`start_commit_of`).
     """
     from _capture_policy import sanitize
 
@@ -414,6 +438,8 @@ def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
         "branch": git_branch(cwd),
         "cwd": cwd,
     }
+    if prompt_id:
+        turn["prompt_id"] = prompt_id
     with _SessionState(session_key) as state:
         if not state.acquired:
             hook_log("coding_state_locked", {"op": "begin_turn"})
@@ -424,6 +450,20 @@ def begin_turn(session_key: str, prompt: str, cwd: str) -> None:
         state.data.pop("turn", None)  # the single slot of earlier versions
         state.data.setdefault("started_at", time.time())
         state.save()
+
+
+def start_commit_of(session_key: str, prompt_id: str) -> str:
+    """The start commit :func:`begin_turn` recorded for ``prompt_id``; "" when none was.
+
+    Only the entry of that exact prompt counts: another prompt's commit would make
+    a diff that holds that prompt's work too, or misses part of this one's.
+    """
+    if not (session_key and prompt_id):
+        return ""
+    for turn in reversed(read_state(session_key).get("turns") or []):
+        if isinstance(turn, dict) and turn.get("prompt_id") == prompt_id:
+            return str(turn.get("start_commit") or "")
+    return ""
 
 
 def _parse_time(stamp: str) -> float | None:
@@ -1497,12 +1537,13 @@ def _remaining(deadline: float) -> float:
     return max(0.5, min(SERVER_CALL_TIMEOUT, deadline - time.monotonic()))
 
 
-def _project_ok(metadata: dict, project: list) -> bool:
-    """Same project scope as this session. A lesson without the field predates it."""
+def _project_ok(metadata: dict, scopes: list) -> bool:
+    """One of this project's scopes (``project_read_scopes``). A lesson without the
+    field predates project scopes."""
     if "project_node_sets" not in metadata:
         return True
-    scope = metadata.get("project_node_sets") or []
-    return sorted(str(s) for s in scope) == sorted(project)
+    scope = sorted(str(s) for s in metadata.get("project_node_sets") or [])
+    return any(scope == sorted(str(s) for s in accepted) for accepted in scopes)
 
 
 def _fetch_order(missing: list) -> list:
@@ -1535,9 +1576,11 @@ def _fetch_order(missing: list) -> list:
 
 
 def list_lessons(
-    dataset: str, project: list, deadline: float, *, max_fetches: int = MAX_BODY_FETCHES_ON_PROMPT
+    dataset: str, scopes: list, deadline: float, *, max_fetches: int = MAX_BODY_FETCHES_ON_PROMPT
 ) -> tuple:
     """(dataset id, lessons) of this project, newest first, bodies from the cache.
+
+    ``scopes`` are the project scopes a lesson may carry (``project_read_scopes``).
 
     A row is a lesson when its ``external_metadata`` has ``lesson_type`` (cognee
     #6568). Bodies missing from the cache are fetched until ``max_fetches`` or the
@@ -1571,7 +1614,7 @@ def list_lessons(
             continue
         metadata = row.get("externalMetadata", row.get("external_metadata"))
         metadata = metadata if isinstance(metadata, dict) else {}
-        if not metadata.get("lesson_type") or not _project_ok(metadata, project):
+        if not metadata.get("lesson_type") or not _project_ok(metadata, scopes):
             continue
         data_id = str(row.get("id") or "")
         if data_id:
@@ -1944,14 +1987,46 @@ def project_scope(dataset: str, session_id: str, cwd: str) -> list:
         return []
 
 
+def project_read_scopes(dataset: str, session_id: str, cwd: str) -> list:
+    """Every project scope this session's lessons may carry, the written one first.
+
+    A lesson keeps the scope of the session that taught it. Since SDK-2022 a
+    project is named by its git remote, so a lesson stored before carries its
+    checkout's scope by path; session start pins both, and without a pin they are
+    worked out from ``cwd`` (``_project_memory.resolve_read_node_sets``).
+    """
+    scopes = [project_scope(dataset, session_id, cwd)]
+    try:
+        from _project_memory import route
+
+        state = route(dataset, session_id)
+    except Exception:
+        # Setup still pending, another user, or an error in the state: nothing is
+        # pinned to go by, and the scopes are worked out from ``cwd`` as for a
+        # session without a pin. Giving up here would drop the path scope, and with
+        # it the lessons this folder stored before SDK-2022.
+        state = {}
+    try:
+        from _project_memory import resolve_read_node_sets
+
+        pinned = resolve_read_node_sets(state, cwd)
+    except Exception:
+        pinned = []
+    for scope in pinned:
+        scope = [str(s) for s in scope]
+        if scope not in scopes:
+            scopes.append(scope)
+    return scopes
+
+
 def build_block(query: str, cwd: str) -> str:
     """The memory block for ``query``; "" when there is nothing to show or on any error."""
     deadline = time.monotonic() + DELIVERY_BUDGET_SECONDS
     session_id, dataset = _session()
     if not dataset:
         return ""
-    project = project_scope(dataset, session_id, cwd)
-    dataset_id, lessons = list_lessons(dataset, project, deadline)
+    scopes = project_read_scopes(dataset, session_id, cwd)
+    dataset_id, lessons = list_lessons(dataset, scopes, deadline)
     if not lessons:
         return ""
     recalled = recall_passages(query, dataset, dataset_id, deadline) if query.strip() else []
@@ -1983,9 +2058,10 @@ def deliver(session_key: str, query: str, cwd: str, *, force: bool = False) -> s
     One attempt per session: a completed lookup marks the session even when it
     found no lessons, so a dataset without lessons costs one listing, not one per
     prompt. A failed lookup (server down, timeout) is not marked and is retried on
-    the next prompt.
+    the next prompt. With lessons switched off nothing is marked either, so the
+    block comes on the first prompt after they are switched back on.
     """
-    if not session_key or not server_supported():
+    if not session_key or not lessons_enabled() or not server_supported():
         return ""
     if not force and read_state(session_key).get("delivered"):
         return ""
@@ -2022,10 +2098,12 @@ def last_request(session_key: str) -> str:
 def warm_lessons(project_cwd: str) -> int:
     """Fill the lesson cache in the background (SessionStart), so the first prompt
     only lists the dataset and fetches nothing. Returns the lessons cached."""
+    if not lessons_enabled():
+        return 0
     deadline = time.monotonic() + 60.0
     session_id, dataset = _session()
     if not dataset:
         return 0
-    project = project_scope(dataset, session_id, project_cwd)
-    _, lessons = list_lessons(dataset, project, deadline, max_fetches=500)
+    scopes = project_read_scopes(dataset, session_id, project_cwd)
+    _, lessons = list_lessons(dataset, scopes, deadline, max_fetches=500)
     return len(lessons)

@@ -26,7 +26,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { CogneeHttpClient } from "../../src/client";
+import { CogneeHttpClient, CogneeIngestionTimeoutError } from "../../src/client";
 import { MockCognee } from "../../test-utils/mockCognee";
 
 const CLOUD = "cloud" as const;
@@ -248,6 +248,35 @@ describe("failure handling", () => {
       await expect(
         client.recall({ queryText: "q", searchPrompt: "", searchType: "GRAPH_COMPLETION" as never, datasetIds: ["ds-1"], timeoutMs: 300 }),
       ).rejects.toThrow();
+    } finally {
+      await slow.close();
+    }
+  });
+
+  it("sends an ingestion upload once and names the setting when it times out", async () => {
+    // /remember is not idempotent and the server keeps working after the client
+    // gives up, so a timeout retry would start a second ingestion of the same
+    // files beside the first. The 3s backoff of a retry would also show here.
+    const slow = await MockCognee.start();
+    try {
+      let requests = 0;
+      const server = slow as unknown as { server: { removeAllListeners: (e: string) => void; on: (e: string, cb: unknown) => void } };
+      server.server.removeAllListeners("request");
+      server.server.on("request", () => {
+        requests++; /* never responds */
+      });
+
+      const client = new CogneeHttpClient(slow.url, "k", undefined, undefined, 5_000, 300, LOCAL);
+      const started = Date.now();
+      const failure = await client
+        .remember({ files: [{ filePath: "MEMORY.md", data: "x" }], datasetName: "ds" })
+        .catch((e: unknown) => e);
+
+      expect(failure).toBeInstanceOf(CogneeIngestionTimeoutError);
+      expect((failure as Error).message).toMatch(/ingestionTimeoutMs/);
+      expect((failure as Error).message).not.toMatch(/aborted/i);
+      expect(requests).toBe(1);
+      expect(Date.now() - started).toBeLessThan(2_500);
     } finally {
       await slow.close();
     }

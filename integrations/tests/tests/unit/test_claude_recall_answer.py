@@ -230,5 +230,5 @@ def test_a_context_returned_in_answer_mode_is_still_rendered_as_a_context(
 
     injected = _answer(session_lookup, monkeypatch, PROMPT, context)
 
-    assert "=== Cognee memory: entities ===" in injected
-    assert "=== Cognee memory: passages ===" in injected
+    assert "## Cognee · memory: entities" in injected
+    assert "## Cognee · memory: passages" in injected

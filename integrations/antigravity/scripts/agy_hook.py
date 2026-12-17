@@ -280,8 +280,14 @@ def normalize_payload(
     return normalized
 
 
-def translate_stdout(content: str) -> dict[str, Any]:
-    """Translate Cognee recall output to Antigravity's context injection shape."""
+def translate_stdout(content: str, *, with_notice: bool = False) -> dict[str, Any]:
+    """Translate Cognee recall output to Antigravity's context injection shape.
+
+    Antigravity has no channel for showing a hook message to the user, so with
+    ``with_notice`` (SessionStart) a ``systemMessage`` that comes next to the
+    context rides along in it as a ``[cognee notice]`` for the agent to pass
+    on, as in the Cursor adapter. Without the context it is the context.
+    """
     try:
         output = json.loads(content)
     except (json.JSONDecodeError, TypeError):
@@ -291,8 +297,11 @@ def translate_stdout(content: str) -> dict[str, Any]:
 
     hook_output = output.get("hookSpecificOutput")
     context = hook_output.get("additionalContext") if isinstance(hook_output, dict) else None
+    message = output.get("systemMessage")
     if not context:
-        context = output.get("systemMessage")
+        context = message
+    elif with_notice and isinstance(message, str) and message and message not in context:
+        context = f"{context}\n\n[cognee notice] {message}"
     if not isinstance(context, str) or not context:
         return {}
     return {"injectSteps": [{"ephemeralMessage": context}]}
@@ -640,7 +649,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         output = run_inner_hook(normalized, script)
         content = output if isinstance(output, str) else json.dumps(output)
-        translated = translate_stdout(content)
+        translated = translate_stdout(content, with_notice=script == "session-start.py")
     except Exception:
         translated = {}
 
