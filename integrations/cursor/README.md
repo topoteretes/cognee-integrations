@@ -119,6 +119,25 @@ chmod 600 ~/.cognee/.env
 
 `COGNEE_BACKEND=local|cloud` pins the mode for every Cognee plugin; `COGNEE_CURSOR_BACKEND` does the same for this plugin only. The IDE's hooks inherit the Cursor app's environment, not a terminal's, so put these in `~/.cognee/.env` (re-read by every hook) rather than exporting them in a shell, unless you start Cursor from that shell. All other knobs are the Codex plugin's and are documented in the [Codex README](../codex/README.md): `COGNEE_PLUGIN_DATASET` under *Dataset* and `COGNEE_PLUGIN_RECALL_MODE` (`auto` or `pinned`) under *Auto recall*, `COGNEE_CAPTURE` and the `COGNEE_CAPTURE_*` allow/deny/redaction lists under capture, and the improve cooldowns under *Session sync and watchers*.
 
+**Coding mode of the shared local server.** Every Cognee plugin on this machine uses one
+local server, on `localhost:8011`, and the server keeps the mode it started in: whichever
+session starts it sets the mode for all of them. This plugin starts it in normal mode unless
+`COGNEE_CODING_MEMORY=true`, and so does the Codex plugin. The Claude Code plugin starts it in
+coding mode by default in local mode. So with default settings, when a Claude Code session starts
+the server, Cursor session start says that its memory learns less while that server runs: no
+learning from feedback on its answers, and new lessons only when a session ends.
+
+To have every plugin use one mode again, set `COGNEE_CODING_MEMORY` in `~/.cognee/.env`, which
+this plugin, Claude Code and Codex all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before Claude Code made coding mode its default | `COGNEE_CODING_MEMORY=false` |
+| Every plugin in coding mode | `COGNEE_CODING_MEMORY=true` |
+
+The running server keeps its mode until it restarts: close every session that uses Cognee (the
+server stops on its own when the last one closes) and start a new one.
+
 ## Verify
 
 Open a new agent conversation and run one tool. Then:

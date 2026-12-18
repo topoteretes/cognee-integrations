@@ -3260,31 +3260,6 @@ _CODING_RESTART_ADVICE = (
     "in {mode}."
 )
 
-#: Added to a coding-memory note while coding memory is on only by default.
-CODING_OPT_OUT = "To keep the previous behaviour instead, set COGNEE_CODING_MEMORY=false."
-
-#: Marks that this plugin told the user once that coding memory became the default.
-_CODING_DEFAULT_NOTICE_MARKER = _PLUGIN_DIR / "coding-memory-default-notice"
-
-
-def coding_default_notice(text: str) -> str:
-    """``text`` the first time it is asked for on this machine, '' afterwards.
-
-    The marker is written before the text is returned, so a failed write shows
-    nothing rather than the same notice at every session start.
-    """
-    if _CODING_DEFAULT_NOTICE_MARKER.exists():
-        return ""
-    try:
-        _CODING_DEFAULT_NOTICE_MARKER.parent.mkdir(parents=True, exist_ok=True)
-        _CODING_DEFAULT_NOTICE_MARKER.write_text(
-            datetime.now(timezone.utc).isoformat(), encoding="utf-8"
-        )
-    except OSError as exc:
-        hook_log("coding_default_notice_failed", {"error": str(exc)[:200]})
-        return ""
-    return text
-
 
 def server_modes(port: int, timeout: float = 1.0) -> dict:
     """The ``modes`` that the local server on ``port`` reports on ``/health``:

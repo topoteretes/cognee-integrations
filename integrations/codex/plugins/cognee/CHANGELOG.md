@@ -35,13 +35,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and its warm-up while the rest of coding memory keeps running.
 
 ### Changed
-- **Coding memory is on by default in local mode.** With `COGNEE_CODING_MEMORY` unset, a
-  local-mode session (no `COGNEE_BASE_URL`, or `COGNEE_BACKEND=local`) now runs coding memory,
-  and a cloud-mode session does not, as before. `COGNEE_CODING_MEMORY=false` keeps the old
-  behaviour in local mode, and `true` still turns it on in cloud mode. A local server that is
-  already running keeps the mode it started with, and session start says how to restart it.
-  The first session on a machine where coding memory is on only by default says so once, with
-  the opt-out, and the note about a server in the other mode repeats the opt-out.
+- **Claude Code now starts the shared local server in coding mode by default; Codex does
+  not.** Coding memory stays opt-in here (`COGNEE_CODING_MEMORY=true`). With default settings,
+  whichever session starts the one local server sets its mode for every plugin, and when it is
+  a Claude Code session, Codex session start says that this session's normal distillation and
+  feedback won't apply until the server restarts. `COGNEE_CODING_MEMORY=false` in
+  `~/.cognee/.env` puts every plugin back in normal mode (the previous behaviour), and
+  `COGNEE_CODING_MEMORY=true` puts every plugin in coding mode; see the README's coding memory
+  section.
 - **A server started in coding mode accepts local file paths.** The plugin starts it with
   `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so the server judges lessons
   against the code. Any client of that server can then name a path on this disk.

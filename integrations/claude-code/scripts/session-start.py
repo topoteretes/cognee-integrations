@@ -59,6 +59,7 @@ from _plugin_common import (
     phase_begin,
     phase_end,
     phase_touch,
+    pin_coding_memory,
     probe_health,
     quiet_hook_output,
     resolve_session_key_from_payload,
@@ -816,6 +817,7 @@ def _ensure_local_server_running(
 
     def _ready() -> None:
         config["base_url"] = service_url
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = service_url
 
     if _health_ok(health_url):
@@ -2128,6 +2130,7 @@ async def _bootstrap_session(bootstrap: dict) -> None:
     service_url = _with_scheme(bootstrap.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     config["base_url"] = service_url
+    pin_coding_memory()
     os.environ["COGNEE_BASE_URL"] = service_url
 
     # The hook began ``setting_up`` and handed the verdict to this worker. A
@@ -2716,6 +2719,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     forced_cloud_unconfigured = not configured_url and config.get("_forced_backend") == "cloud"
     target_url = configured_url or ("" if forced_cloud_unconfigured else _local_service_url())
     config["base_url"] = target_url
+    pin_coding_memory()
     os.environ["COGNEE_BASE_URL"] = target_url
     if api_key:
         os.environ["COGNEE_API_KEY"] = api_key

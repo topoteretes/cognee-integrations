@@ -257,23 +257,44 @@ _ON_VALUES = ("1", "true", "yes", "on")
 _OFF_VALUES = ("0", "false", "no", "off")
 
 
+#: The local-mode default as this process (or the plugin process that started it)
+#: saw it before plugin code wrote ``COGNEE_BASE_URL``: session start and the URL
+#: resolvers put the local URL there, which would read as cloud mode. "true" or
+#: "false"; children inherit it. Set by ``pin_coding_memory``.
+_PINNED_CODING_VAR = "COGNEE_PLUGIN_CODING_MEMORY"
+
+
 def coding_memory_on() -> bool:
     """Whether coding memory runs (``COGNEE_CODING_MEMORY``), from the environment alone.
 
     ``true`` turns it on and ``false`` off, in either mode. Unset (or any other
     value) means on in local mode and off in cloud mode: local is no backend
     switch forcing cloud and no ``COGNEE_BASE_URL``, as ``config.is_cloud_mode``
-    decides it. Call ``load_env_file`` first, so the env file counts.
+    decides it, unless ``pin_coding_memory`` recorded the answer before the URL
+    was written. Call ``load_env_file`` first, so the env file counts.
     """
     value = os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower()
     if value in _ON_VALUES:
         return True
     if value in _OFF_VALUES:
         return False
+    pinned = os.environ.get(_PINNED_CODING_VAR, "")
+    if pinned in ("true", "false"):
+        return pinned == "true"
     backend = forced_backend()
     if backend:
         return backend == "local"
     return not os.environ.get("COGNEE_BASE_URL", "").strip()
+
+
+def pin_coding_memory() -> None:
+    """Record the local-mode default before plugin code writes ``COGNEE_BASE_URL``.
+
+    Call it right before every such write. A value already pinned (by this
+    process or a parent) stays.
+    """
+    if os.environ.get(_PINNED_CODING_VAR, "") not in ("true", "false"):
+        os.environ[_PINNED_CODING_VAR] = "true" if coding_memory_on() else "false"
 
 
 def coding_memory_is_default() -> bool:

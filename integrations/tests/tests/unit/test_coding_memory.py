@@ -109,6 +109,9 @@ def test_coding_memory_is_on_by_default_in_local_mode_only(
     suite, isolated_modules, monkeypatch, env, on
 ):
     require_coding(suite)
+    if suite.name == "codex":
+        # Only Claude Code turns it on by default; in Codex only an explicit setting does.
+        on = env.get("COGNEE_CODING_MEMORY") == "true"
     config = isolated_modules(suite, "config")  # loading clears the COGNEE_ variables
     light = isolated_modules(suite, "_edit_area") if suite.name == "claude-code" else None
     monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)  # the harness pins it off
@@ -570,6 +573,8 @@ def test_coding_memory_is_default_only_when_unset_in_local_mode(
     suite, isolated_modules, monkeypatch, env, default
 ):
     require_coding(suite)
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: coding memory is never on by default here")
     isolated_modules(suite, "config")
     env_file = importlib.import_module("_env_file")
     monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
@@ -601,7 +606,8 @@ def test_the_server_env_follows_the_default(
     for name in _SERVER_VARS:
         monkeypatch.delenv(name, raising=False)
     common.apply_cognee_env()
-    coding = not cloud_in_env_file
+    # Codex never turns coding memory on by default: its server starts in normal mode.
+    coding = not cloud_in_env_file and suite.name == "claude-code"
     assert config.coding_memory_enabled() is coding
     if light is not None:
         assert light.is_coding_memory_on() is coding

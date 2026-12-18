@@ -421,22 +421,42 @@ digest stops paging at the first page older than the window. An unreachable serv
 HTTP status (401/403: check `COGNEE_API_KEY` / the plugin identity) or a refused
 identity is one stderr line and exit 1, pointing at `scripts/doctor.py --json`.
 
-## Coding memory
+## Coding memory (opt-in)
 
-Coding memory is a mode built for the server's coding distillation (`DISTILLATION_MODE=coding`,
-cognee PR #6568). It is on by default in local mode (no `COGNEE_BASE_URL`, or
-`COGNEE_BACKEND=local`) and off in cloud mode. `COGNEE_CODING_MEMORY=false` (in the environment
-or `~/.cognee/.env`) turns it off, and `COGNEE_CODING_MEMORY=true` turns it on in cloud mode too.
-With coding memory off, nothing below applies.
+`COGNEE_CODING_MEMORY=true` (in the environment or `~/.cognee/.env`) switches the plugin to a
+mode built for the server's coding distillation (`DISTILLATION_MODE=coding`, cognee PR #6568).
+With the setting unset, nothing below applies.
 
-While coding memory is on only because it is the local-mode default, the first session on this
-machine says so once, with the opt-out. A server that the plugin starts in coding mode gets
-`ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so it can judge lessons against the
-checkout; any client of that server can then name a path on this disk. Every Cognee plugin on
-this machine uses the same local server, which keeps the mode it started in. Session start
-reads that mode from the server's `/health` (`modes.distillation`, cognee PR #7204), else from
-the plugin's record of the server, and says how to restart the server when the mode differs
-from this session's setting.
+A server that the plugin starts in coding mode gets `ACCEPT_LOCAL_FILE_PATH=true` (unless you set
+the variable), so it can judge lessons against the checkout; any client of that server can then
+name a path on this disk. Session start reads the running server's mode from its `/health`
+(`modes.distillation`, cognee PR #7204), else from the plugin's record of the server, and says
+how to restart the server when the mode differs from this session's setting.
+
+**Next to Claude Code.** Every Cognee plugin on this machine (Claude Code, Codex, Cursor,
+Antigravity, Hermes) uses one local server, on `localhost:8011`, and the server keeps the mode it
+started in: whichever session starts it sets the mode for all of them, until every session that
+uses it has closed. The Claude Code plugin starts it in coding mode by default in local mode; this
+plugin, Cursor, Antigravity and Hermes start it in normal mode. So with default settings:
+
+- **A Claude Code session started it (coding mode).** Codex session start says that the server
+  runs coding distillation without per-call feedback, so this session's normal distillation and
+  feedback won't apply until it restarts. Cursor, Antigravity and Hermes say the same in their
+  own words.
+- **Codex or another plugin started it (normal mode).** Claude Code sessions say that the server
+  won't make coding lessons until it restarts.
+
+To have every plugin use one mode again, set `COGNEE_CODING_MEMORY` in `~/.cognee/.env`, which
+Claude Code, Codex, Cursor and Antigravity all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before Claude Code made coding memory its default | `COGNEE_CODING_MEMORY=false` |
+| Every plugin in coding mode | `COGNEE_CODING_MEMORY=true`, and the same in the environment of Hermes, which does not read that file |
+
+The running server keeps its mode until it restarts. Close every session that uses Cognee (the
+server stops on its own when the last one closes) and start a new one, or run the `kill <pid>`
+that the session-start note names.
 
 **Nothing happens while the agent works.** No trace per tool call, no recall per prompt,
 no pre-compact anchor, no
@@ -511,10 +531,10 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 
 | Hook | Behavior |
 |---|---|
-| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; also matches `compact`, which only [coding memory](#coding-memory) uses (otherwise it only sends the [telemetry](#telemetry) start event) |
+| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; also matches `compact`, which only [coding memory](#coding-memory-opt-in) uses (otherwise it only sends the [telemetry](#telemetry) start event) |
 | `UserPromptSubmit` | context lookup + async prompt staging |
 | `PostToolUse` | async trace write |
-| `Stop` | assistant answer write; in [coding memory](#coding-memory), `send-unit.py` sends the request instead |
+| `Stop` | assistant answer write; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
 
@@ -532,7 +552,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 |---|---|---|
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
-| `COGNEE_CODING_MEMORY` | unset (on in local mode, off in cloud mode) | `false` turns [coding memory](#coding-memory) off and `true` on, in either mode. Coding memory is capture once per request, one lesson block per session |
+| `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, one lesson block per session |
 | `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on. `LESSONS` stops the lesson block and its warm-up at session start; the other three are the switches for the reads, edits and review features as they arrive |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |

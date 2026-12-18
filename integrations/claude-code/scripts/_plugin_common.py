@@ -32,7 +32,7 @@ from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
 from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import coding_memory_on, load_env_file, parse_env_file
+from _env_file import coding_memory_on, load_env_file, parse_env_file, pin_coding_memory
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
@@ -3361,6 +3361,7 @@ def resolved_http_endpoint_auth() -> tuple[str, str]:
     service_url = _normalize_service_url(_local_api_url())
     api_key = _api_key().strip()
     if service_url:
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = service_url
     if api_key:
         previous = str(os.environ.get("COGNEE_API_KEY", "") or "").strip()
@@ -4622,6 +4623,7 @@ def resolve_runtime_mode() -> dict:
     service_url = _normalize_service_url(service_url_raw)
     api_key, key_source = _api_key_with_source(service_url)
     if service_url:
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = service_url
     if api_key:
         os.environ["COGNEE_API_KEY"] = api_key

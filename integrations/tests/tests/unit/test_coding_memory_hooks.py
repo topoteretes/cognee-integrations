@@ -552,14 +552,20 @@ def test_health_answers_for_a_server_the_plugin_did_not_start(pc, closed_port_ur
 # --- coding memory on by default: the one-time notice and the opt-out ---------------------
 
 
-def _default_on(monkeypatch):
-    """Coding memory on only because it is the local-mode default."""
+def _default_on(suite, monkeypatch):
+    """Coding memory on only because it is the local-mode default (Claude Code only)."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: coding memory is never on by default here")
+    _unset(monkeypatch)
+
+
+def _unset(monkeypatch):
     for name in ("COGNEE_CODING_MEMORY", "COGNEE_BASE_URL", "COGNEE_BACKEND"):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_the_default_is_announced_once(session_start, pc, closed_port_url, monkeypatch):
-    _default_on(monkeypatch)
+def test_the_default_is_announced_once(suite, session_start, pc, closed_port_url, monkeypatch):
+    _default_on(suite, monkeypatch)
     first = session_start._coding_server_note(closed_port_url, False, managed=False)
     second = session_start._coding_server_note(closed_port_url, False, managed=False)
     assert "coding memory is now on by default in local mode" in first
@@ -569,18 +575,18 @@ def test_the_default_is_announced_once(session_start, pc, closed_port_url, monke
 
 @pytest.mark.parametrize("setting", ["true", "false"])
 def test_an_explicit_setting_is_never_announced(
-    session_start, pc, closed_port_url, monkeypatch, setting
+    suite, session_start, pc, closed_port_url, monkeypatch, setting
 ):
-    _default_on(monkeypatch)
+    _default_on(suite, monkeypatch)
     monkeypatch.setenv("COGNEE_CODING_MEMORY", setting)
     assert session_start._coding_server_note(closed_port_url, False, managed=False) == ""
     assert not pc._CODING_DEFAULT_NOTICE_MARKER.exists()
 
 
 def test_the_mismatch_note_names_the_opt_out_while_on_by_default(
-    session_start, pc, closed_port_url, monkeypatch
+    suite, session_start, pc, closed_port_url, monkeypatch
 ):
-    _default_on(monkeypatch)
+    _default_on(suite, monkeypatch)
     pc._CODING_DEFAULT_NOTICE_MARKER.parent.mkdir(parents=True, exist_ok=True)
     pc._CODING_DEFAULT_NOTICE_MARKER.write_text("seen", encoding="utf-8")
     pc.write_server_pidfile(_port(closed_port_url), os.getpid(), coding_memory=False)
@@ -591,3 +597,19 @@ def test_the_mismatch_note_names_the_opt_out_while_on_by_default(
     assert pc.CODING_OPT_OUT not in session_start._coding_server_note(
         closed_port_url, True, managed=False
     )
+
+
+def test_codex_stays_off_by_default_and_names_a_claude_code_coding_server(
+    suite, session_start, pc, closed_port_url, monkeypatch
+):
+    """Only Claude Code turns coding memory on by default. A Codex session with the
+    setting unset joins a coding-mode server in normal mode and says so, with no
+    announcement of a default that does not apply to it."""
+    if suite.name != "codex":
+        pytest.skip("Codex only")
+    _unset(monkeypatch)
+    assert not session_start.coding_memory_enabled()
+    pc.write_server_pidfile(_port(closed_port_url), os.getpid(), coding_memory=True)
+    note = session_start._coding_server_note(closed_port_url, True, managed=False)
+    assert "was started in coding" in note
+    assert "now on by default" not in note

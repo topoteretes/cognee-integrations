@@ -196,34 +196,17 @@ def forced_backend() -> str:
 
 
 _ON_VALUES = ("1", "true", "yes", "on")
-_OFF_VALUES = ("0", "false", "no", "off")
 
 
 def coding_memory_on() -> bool:
-    """Whether coding memory runs (``COGNEE_CODING_MEMORY``), from the environment alone.
+    """Whether coding memory runs: ``COGNEE_CODING_MEMORY`` is 1, true, yes or on.
 
-    ``true`` turns it on and ``false`` off, in either mode. Unset (or any other
-    value) means on in local mode and off in cloud mode: local is no backend
-    switch forcing cloud and no ``COGNEE_BASE_URL``, as ``config.is_cloud_mode``
-    decides it. Call ``load_env_file`` first, so the env file counts.
+    Only an explicit setting turns it on, in either mode. The Claude Code plugin
+    turns it on by default in local mode; this one does not, so a Codex session
+    starts the shared local server in normal mode unless asked. Reads the
+    environment alone, so call ``load_env_file`` first for the env file to count.
     """
-    value = os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower()
-    if value in _ON_VALUES:
-        return True
-    if value in _OFF_VALUES:
-        return False
-    backend = forced_backend()
-    if backend:
-        return backend == "local"
-    return not os.environ.get("COGNEE_BASE_URL", "").strip()
-
-
-def coding_memory_is_default() -> bool:
-    """True when coding memory runs only because it is the local-mode default:
-    ``COGNEE_CODING_MEMORY`` is unset (or holds no on or off value) and the
-    session is in local mode. Call ``load_env_file`` first."""
-    value = os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower()
-    return value not in _ON_VALUES and value not in _OFF_VALUES and coding_memory_on()
+    return os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower() in _ON_VALUES
 
 
 def _apply_backend_switch() -> None:

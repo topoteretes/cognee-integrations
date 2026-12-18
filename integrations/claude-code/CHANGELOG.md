@@ -248,6 +248,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **Next to Codex, Cursor, Antigravity or Hermes, the plugins no longer agree on the
+  server's mode by default.** They start the shared local server in normal mode, and this
+  plugin now starts it in coding mode, so whichever session starts it first sets the mode for
+  all of them, and the others say so at session start. `COGNEE_CODING_MEMORY=false` in
+  `~/.cognee/.env` puts every plugin back in normal mode (the previous behaviour), and
+  `COGNEE_CODING_MEMORY=true` puts every plugin in coding mode; see the README's coding memory
+  section.
 - **A new conversation gets the lessons of its first prompt.** At a fresh start and after
   `/clear`, session start no longer gives the project's 10 most used lessons, which were
   about whatever the earlier sessions did. The first prompt gives the start lessons instead,
@@ -315,6 +322,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **Coding memory stays on after session start writes the local URL.** With
+  `COGNEE_CODING_MEMORY` unset, coding memory is on in local mode, and local mode means no
+  `COGNEE_BASE_URL`. Session start, the URL resolvers and the session sync write the local
+  URL into `COGNEE_BASE_URL` of their own process, so from then on that process, the
+  bootstrap worker and the watchers read local mode as cloud mode: session start warned
+  that the plugin's own coding-mode server would not apply this session's normal
+  distillation, and ran the recap and the memory preference that coding memory skips.
+  `pin_coding_memory` now records the decision before each write, in
+  `COGNEE_PLUGIN_CODING_MEMORY`, and children inherit it.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity

@@ -34,6 +34,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   as Claude Code.
 
 ### Changed
+- **Claude Code now starts the shared local server in coding mode by default.** This
+  plugin and Codex still start it in normal mode. With default settings, whichever session starts
+  the server sets its mode for every plugin, and when it is coding mode, Cursor session start
+  says that its memory learns less. `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` puts every
+  plugin back in normal mode (the previous behaviour), and `COGNEE_CODING_MEMORY=true` puts every
+  plugin in coding mode; see the README.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

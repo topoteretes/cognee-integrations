@@ -552,9 +552,33 @@ Antigravity, Hermes) uses the same local server, and the server keeps the mode i
 Session start reads that mode from the server's `/health` (`modes.distillation`, cognee PR
 #7204), else from the record the plugin keeps when it starts the server. When the mode differs
 from this session's setting, session start says how to restart the server; it never restarts
-it, because other sessions use it. Cursor, Antigravity and Hermes start the server in coding
-mode only with `COGNEE_CODING_MEMORY=true`, and tell their users when they join a server in
+it, because other sessions use it. Codex, Cursor, Antigravity and Hermes start the server in
+coding mode only with `COGNEE_CODING_MEMORY=true`, and tell their users when they join a server in
 coding mode, because it makes their memory learn less.
+
+**Next to Codex, Cursor, Antigravity or Hermes.** With default settings the plugins don't agree
+on the server's mode: Claude Code starts it in coding mode, and Codex, Cursor, Antigravity and
+Hermes start it in normal mode. There is still one server, on `localhost:8011`. Whichever session
+starts it sets its mode, and every other session joins it in that mode until all the sessions
+that use it have closed:
+
+- **Claude Code started it (coding mode).** Codex, Cursor, Antigravity and Hermes sessions say at
+  session start that their memory learns less while it runs: no learning from feedback on their
+  answers, and new lessons only when a session ends.
+- **Another plugin started it (normal mode).** Claude Code sessions say that the server won't
+  make coding lessons until it restarts.
+
+To have every plugin use one mode again, choose it with `COGNEE_CODING_MEMORY` in
+`~/.cognee/.env`, which Claude Code, Codex, Cursor and Antigravity all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before coding memory became Claude Code's default | `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` |
+| Every plugin in coding mode | `COGNEE_CODING_MEMORY=true` in `~/.cognee/.env`, and in the environment of Hermes, which does not read that file |
+
+The running server keeps its mode until it restarts. Close every session that uses Cognee
+(the server stops on its own when the last one closes) and start a new one, or run the
+`kill <pid>` that the session-start note names.
 
 ### Lessons at the moments they matter
 

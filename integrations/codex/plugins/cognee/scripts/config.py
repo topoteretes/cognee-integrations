@@ -195,11 +195,8 @@ def load_config() -> dict:
 
 
 def coding_memory_enabled() -> bool:
-    """True when coding memory runs (see ``_coding_memory``).
-
-    ``COGNEE_CODING_MEMORY=true`` or ``false`` decides; unset, it is on in local
-    mode and off in cloud mode (``_env_file.coding_memory_on``).
-    """
+    """True when ``COGNEE_CODING_MEMORY`` is on (see ``_coding_memory``): only an
+    explicit setting, in either mode (``_env_file.coding_memory_on``)."""
     return coding_memory_on()
 
 
