@@ -59,6 +59,7 @@ from _plugin_common import (
     phase_begin,
     phase_end,
     phase_touch,
+    pin_coding_memory,
     probe_health,
     quiet_hook_output,
     resolve_session_key_from_payload,
@@ -816,6 +817,7 @@ def _ensure_local_server_running(
 
     def _ready() -> None:
         config["base_url"] = service_url
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = service_url
 
     if _health_ok(health_url):
@@ -2128,6 +2130,7 @@ async def _bootstrap_session(bootstrap: dict) -> None:
     service_url = _with_scheme(bootstrap.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     config["base_url"] = service_url
+    pin_coding_memory()
     os.environ["COGNEE_BASE_URL"] = service_url
 
     # The hook began ``setting_up`` and handed the verdict to this worker. A
@@ -2716,6 +2719,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     forced_cloud_unconfigured = not configured_url and config.get("_forced_backend") == "cloud"
     target_url = configured_url or ("" if forced_cloud_unconfigured else _local_service_url())
     config["base_url"] = target_url
+    pin_coding_memory()
     os.environ["COGNEE_BASE_URL"] = target_url
     if api_key:
         os.environ["COGNEE_API_KEY"] = api_key
@@ -3048,6 +3052,42 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
 
 
 def _coding_server_note(
+    target_url: str, server_live: bool, *, managed: bool, cloud_backend: bool = False
+) -> str:
+    """The coding-memory lines of session start, or ''.
+
+    The mismatch note of ``_coding_mismatch_note``, which names both settings
+    that end a mismatch. While coding memory is on only because it is the
+    local-mode default, the first session on this machine is also told once
+    that the default changed.
+    """
+    note = _coding_mismatch_note(
+        target_url, server_live, managed=managed, cloud_backend=cloud_backend
+    )
+    try:
+        from _env_file import coding_memory_is_default
+
+        if not coding_memory_is_default():
+            return note
+        from _plugin_common import coding_default_notice
+
+        notice = coding_default_notice(_messages.line(_CODING_DEFAULT_TEXT))
+    except Exception as exc:
+        hook_log("coding_server_note_failed", {"error": str(exc)[:200]})
+        return note
+    return "\n".join(part for part in (notice, note) if part)
+
+
+#: The one-time line when coding memory became the local-mode default.
+_CODING_DEFAULT_TEXT = (
+    "coding memory is now on by default in local mode: instead of recalling memory on "
+    "every prompt, Cognee gives Claude lessons learned in earlier sessions, at session "
+    "start, on each prompt and on the first read of a file. "
+    "To keep the previous behaviour, set COGNEE_CODING_MEMORY=false in ~/.cognee/.env."
+)
+
+
+def _coding_mismatch_note(
     target_url: str, server_live: bool, *, managed: bool, cloud_backend: bool = False
 ) -> str:
     """The note when the server's distillation mode differs from, or may differ

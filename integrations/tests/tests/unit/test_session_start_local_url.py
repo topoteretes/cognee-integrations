@@ -117,7 +117,7 @@ def test_a_start_within_the_pause_says_it_from_the_marker(enola_at_start, monkey
 
 
 def test_without_coding_memory_the_start_is_quiet_about_enola(enola_at_start, monkeypatch):
-    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "false")
 
     assert "systemMessage" not in enola_at_start()
 

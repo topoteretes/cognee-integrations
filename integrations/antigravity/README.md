@@ -57,6 +57,29 @@ export COGNEE_ANTIGRAVITY_BACKEND=local  # or cloud
 This plugin-specific switch takes precedence over the shared `COGNEE_BACKEND`
 switch and does not change the configuration used by other Cognee plugins.
 
+**Coding mode of the shared local server.** Every Cognee plugin on this machine uses one
+local server, on `localhost:8011`, and the server keeps the mode it started in: whichever
+session starts it sets the mode for all of them. This plugin starts it in normal mode unless
+`COGNEE_CODING_MEMORY=true`, and so does the Codex plugin. The Claude Code plugin starts it in
+coding mode by default in local mode. So with default settings, when a Claude Code session starts
+the server, Antigravity session start says that its memory learns less while that server runs: no
+learning from feedback on its answers, and new lessons only when a session ends.
+
+To have every plugin use one mode again, set `COGNEE_CODING_MEMORY` in `~/.cognee/.env`, which
+this plugin, Claude Code and Codex all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before Claude Code made coding mode its default | `COGNEE_CODING_MEMORY=false` |
+| Every plugin in coding mode | `COGNEE_CODING_MEMORY=true` |
+
+Hermes is the exception: it never reads `~/.cognee/.env`, and starts the server in coding mode
+only with `COGNEE_CODING_MEMORY=true` in its own environment. For every plugin in coding mode,
+set it there too.
+
+The running server keeps its mode until it restarts: close every session that uses Cognee (the
+server stops on its own when the last one closes) and start a new one.
+
 **Default user and its password.** The local server is started with `DEFAULT_USER_EMAIL=default_user@example.com` and `DEFAULT_USER_PASSWORD=default_password`, which is how cognee 1.6.0 and later create the default user at all (a server started without `DEFAULT_USER_PASSWORD` creates no default account, and the password is set once and never rewritten). The plugin logs in as that user to mint its owner API key, so a fresh install needs no manual step and an existing install keeps working. Exporting `DEFAULT_USER_EMAIL`/`DEFAULT_USER_PASSWORD` yourself overrides what the plugin passes; `COGNEE_USER_EMAIL`/`COGNEE_USER_PASSWORD` pick the user the plugin logs in as, and a non-default user must already exist on the server. When pointing at a server you run yourself (`COGNEE_BASE_URL`), either start it with `DEFAULT_USER_PASSWORD` set to the same value as `COGNEE_USER_PASSWORD`, or set `COGNEE_API_KEY` so no login is needed; a server without either answers the login with an error that says so.
 
 ## Plugin identity and shared agent memory

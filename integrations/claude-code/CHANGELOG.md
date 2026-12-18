@@ -248,12 +248,41 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **Next to Codex, Cursor, Antigravity or Hermes, the plugins no longer agree on the
+  server's mode by default.** They start the shared local server in normal mode, and this
+  plugin now starts it in coding mode, so whichever session starts it first sets the mode for
+  all of them, and the others say so at session start. `COGNEE_CODING_MEMORY=false` in
+  `~/.cognee/.env` puts every plugin back in normal mode (the previous behaviour), and
+  `COGNEE_CODING_MEMORY=true` puts every plugin in coding mode; see the README's coding memory
+  section.
 - **A new conversation gets the lessons of its first prompt.** At a fresh start and after
   `/clear`, session start no longer gives the project's 10 most used lessons, which were
   about whatever the earlier sessions did. The first prompt gives the start lessons instead,
   the 10 nearest to that prompt, with the branch's open items, in one request to the
   server. A resumed session and a compaction still get the most used lessons at session
   start. The line about a server that cannot read the checkout comes with them.
+- **Coding memory is on by default in local mode.** With `COGNEE_CODING_MEMORY` unset, a
+  local-mode session (no `COGNEE_BASE_URL`, one on this machine such as `http://localhost:8011`,
+  or `COGNEE_BACKEND=local`) now runs coding memory,
+  and a cloud-mode session does not, as before. `COGNEE_CODING_MEMORY=false` keeps the old
+  behaviour in local mode, and `true` still turns it on in cloud mode. A local server that is
+  already running keeps the mode it started with, and session start says how to restart it.
+  The first session on a machine where coding memory is on only by default says so once, with
+  the opt-out. Session start, the URL resolvers and the session sync record the decision in
+  `COGNEE_PLUGIN_CODING_MEMORY` before they write `COGNEE_BASE_URL`, and the processes they
+  start inherit it, so a session and its workers keep one answer.
+- **A server started in coding mode accepts local file paths.** The plugin starts it with
+  `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so lessons are judged against
+  the code and found by file. Any client of that server can then name a path on this disk.
+- **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
+  cognee PR #7204) before the pidfile record.
+- **The note about a server in the other mode says how to fix it for good.** It names the mode
+  this session expects and the mode the server was started in, explains that the server keeps
+  the mode of the session that started it (Claude Code starts it in coding mode by default,
+  the other plugins in normal mode), and tells you to set the same `COGNEE_CODING_MEMORY`
+  (`true` or `false`) in `~/.cognee/.env` for every plugin before closing the sessions. It no
+  longer says that the next session starts the server in this session's mode, which was wrong
+  whenever another plugin started it next.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

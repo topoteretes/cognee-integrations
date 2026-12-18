@@ -31,6 +31,7 @@ from _plugin_common import (
     load_resolved,
     phase_begin,
     phase_end,
+    pin_coding_memory,
     resolve_session_key_from_payload,
     resolved_http_endpoint_auth,
     run_session_improve_detailed,
@@ -224,6 +225,7 @@ def _load_resolved() -> tuple:
     if data:
         service_url = env_service_url or str(data.get("base_url", "") or "").strip()
         if service_url:
+            pin_coding_memory()
             os.environ["COGNEE_BASE_URL"] = service_url
         if data.get("user_id"):
             os.environ["COGNEE_USER_ID"] = str(data.get("user_id"))
@@ -244,6 +246,7 @@ def _load_resolved() -> tuple:
     fallback_session_id = get_session_id(config)
     fallback_agent_session_name = session_key or ""
     if env_service_url:
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = env_service_url
     return (
         env_session_id or fallback_session_id,

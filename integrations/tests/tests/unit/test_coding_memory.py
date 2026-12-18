@@ -7,7 +7,9 @@ is shared verbatim between them, so most tests run on Claude Code only).
 
 from __future__ import annotations
 
+import importlib
 import json
+import os
 import urllib.error
 from pathlib import Path
 
@@ -91,14 +93,49 @@ def _transcript(cm, tmp_path: Path, calls=None) -> Path:
 # -- Setting --------------------------------------------------------------------------
 
 
-def test_setting_unset_keeps_every_hook_as_before(
+@pytest.mark.parametrize(
+    "env, on",
+    [
+        ({}, True),  # local mode: on by default
+        ({"COGNEE_BACKEND": "local", "COGNEE_BASE_URL": "https://example.invalid"}, True),
+        ({"COGNEE_BASE_URL": "https://example.invalid"}, False),  # cloud mode: off by default
+        # A URL on this machine is local mode: the plugin starts and owns that server.
+        ({"COGNEE_BASE_URL": "http://localhost:8011"}, True),
+        ({"COGNEE_BASE_URL": "127.0.0.1:9000"}, True),
+        ({"COGNEE_BASE_URL": "http://[::1]:8011"}, True),
+        ({"COGNEE_BASE_URL": "http://localhost:8011", "COGNEE_CODING_MEMORY": "false"}, False),
+        ({"COGNEE_BASE_URL": "http://localhost:8011", "COGNEE_BACKEND": "cloud"}, False),
+        ({"COGNEE_BACKEND": "cloud"}, False),
+        ({"COGNEE_CODING_MEMORY": "false"}, False),
+        ({"COGNEE_CODING_MEMORY": "true", "COGNEE_BASE_URL": "https://example.invalid"}, True),
+        ({"COGNEE_CODING_MEMORY": "maybe"}, True),  # an unknown value is as unset
+    ],
+)
+def test_coding_memory_is_on_by_default_in_local_mode_only(
+    suite, isolated_modules, monkeypatch, env, on
+):
+    require_coding(suite)
+    if suite.name == "codex":
+        # Only Claude Code turns it on by default; in Codex only an explicit setting does.
+        on = env.get("COGNEE_CODING_MEMORY") == "true"
+    config = isolated_modules(suite, "config")  # loading clears the COGNEE_ variables
+    light = isolated_modules(suite, "_edit_area") if suite.name == "claude-code" else None
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)  # the harness pins it off
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert config.coding_memory_enabled() is on
+    if light is not None:
+        assert light.is_coding_memory_on() is on
+
+
+def test_coding_memory_off_keeps_every_hook_as_before(
     suite, hook_module, isolated_modules, monkeypatch
 ):
     require_coding(suite)
-    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
     config = isolated_modules(suite, "config")
+    send_unit = hook_module(suite, "send-unit.py")  # loading clears the COGNEE_ variables
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "false")
     assert config.coding_memory_enabled() is False
-    send_unit = hook_module(suite, "send-unit.py")
     # Codex hands the payload to a detached child (_handoff -> _spawn), Claude
     # captures inline: every way out must stay unused while the setting is off.
     for name in ("_capture", "_handoff", "_spawn", "_run_detached"):
@@ -526,3 +563,67 @@ def test_outside_git_there_are_no_tags_and_no_commits(cm, tmp_path):
         and "Recent commits" not in block
         and "commit" not in block.split("Lessons:")[1]
     )
+
+
+@pytest.mark.parametrize(
+    "env, default",
+    [
+        ({}, True),
+        ({"COGNEE_CODING_MEMORY": "maybe"}, True),
+        ({"COGNEE_CODING_MEMORY": "true"}, False),
+        ({"COGNEE_CODING_MEMORY": "false"}, False),
+        ({"COGNEE_BASE_URL": "https://example.invalid"}, False),
+    ],
+)
+def test_coding_memory_is_default_only_when_unset_in_local_mode(
+    suite, isolated_modules, monkeypatch, env, default
+):
+    require_coding(suite)
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: coding memory is never on by default here")
+    isolated_modules(suite, "config")
+    env_file = importlib.import_module("_env_file")
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert env_file.coding_memory_is_default() is default
+
+
+_SERVER_VARS = ("DISTILLATION_MODE", "AUTO_FEEDBACK", "ACCEPT_LOCAL_FILE_PATH")
+
+
+@pytest.mark.parametrize("cloud_in_env_file", [False, True])
+def test_the_server_env_follows_the_default(
+    suite, isolated_modules, temp_home, monkeypatch, cloud_in_env_file
+):
+    """Local mode starts the server in coding mode with local paths accepted; a cloud
+    URL kept only in ~/.cognee/.env turns all of it off, in every reader."""
+    require_coding(suite)
+    if cloud_in_env_file:
+        (temp_home / ".cognee").mkdir(parents=True, exist_ok=True)
+        (temp_home / ".cognee" / ".env").write_text(
+            "COGNEE_BASE_URL=https://example.invalid\n", encoding="utf-8"
+        )
+    # Each load isolates the environment again: the last one loads ~/.cognee/.env.
+    light = isolated_modules(suite, "_edit_area") if suite.name == "claude-code" else None
+    config = isolated_modules(suite, "config")
+    common = importlib.import_module("_plugin_common")
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)  # the harness pins it off
+    for name in _SERVER_VARS:
+        monkeypatch.delenv(name, raising=False)
+    common.apply_cognee_env()
+    # Codex never turns coding memory on by default: its server starts in normal mode.
+    coding = not cloud_in_env_file and suite.name == "claude-code"
+    assert config.coding_memory_enabled() is coding
+    if light is not None:
+        assert light.is_coding_memory_on() is coding
+    if coding:
+        assert {name: os.environ.get(name) for name in _SERVER_VARS} == {
+            "DISTILLATION_MODE": "coding",
+            "AUTO_FEEDBACK": "false",
+            "ACCEPT_LOCAL_FILE_PATH": "true",
+        }
+    else:
+        assert os.environ.get("DISTILLATION_MODE") is None
+        assert os.environ.get("ACCEPT_LOCAL_FILE_PATH") is None
+        assert os.environ.get("AUTO_FEEDBACK") == "true"

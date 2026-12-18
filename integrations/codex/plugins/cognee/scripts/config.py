@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Optional
 
 import _messages
-from _env_file import load_env_file
+from _env_file import coding_memory_on, load_env_file
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from event_names import event_fields
@@ -195,13 +195,9 @@ def load_config() -> dict:
 
 
 def coding_memory_enabled() -> bool:
-    """True when ``COGNEE_CODING_MEMORY`` is on (see ``_coding_memory``)."""
-    return str(os.environ.get("COGNEE_CODING_MEMORY", "")).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    """True when ``COGNEE_CODING_MEMORY`` is on (see ``_coding_memory``): only an
+    explicit setting, in either mode (``_env_file.coding_memory_on``)."""
+    return coding_memory_on()
 
 
 #: Areas of coding memory with an off switch of their own, ``COGNEE_CODING_<AREA>``.

@@ -501,11 +501,14 @@ session cache is written, never searched. The session id is bound to the active 
 wrapper drops it for any other dataset; the active dataset named by hand keeps it. Datasets are
 addressed by UUID because a name only resolves among the datasets your identity owns.
 
-## Coding memory (opt-in)
+## Coding memory
 
-`COGNEE_CODING_MEMORY=true` (in the environment or `~/.cognee/.env`) switches the plugin to a
-mode built for the server's coding distillation (`DISTILLATION_MODE=coding`, cognee PR #6568).
-With the setting unset, nothing below applies.
+Coding memory is a mode built for the server's coding distillation (`DISTILLATION_MODE=coding`,
+cognee PR #6568). It is on by default in local mode (no `COGNEE_BASE_URL`, one on this machine
+such as `http://localhost:8011`, or `COGNEE_BACKEND=local`) and off in cloud mode (a remote
+`COGNEE_BASE_URL`, or `COGNEE_BACKEND=cloud`). `COGNEE_CODING_MEMORY=false` (in the environment
+or `~/.cognee/.env`) turns it off, and `COGNEE_CODING_MEMORY=true` turns it on in cloud mode too.
+With coding memory off, nothing below applies.
 
 **Only lessons are added while the agent works.** No trace per tool call, no recall per
 prompt, no file context on `Read`, no pre-compact anchor, no session-start steer or recap, no
@@ -535,9 +538,48 @@ down. `improve` runs at session end (after the queue is drained), once a day in 
 ([Learning from a turn](#learning-from-a-turn)). With a server on this machine every `improve`
 carries the session's checkout, so the server can judge and stamp the lessons it writes. A
 server refuses a path from an API request unless it runs with `ACCEPT_LOCAL_FILE_PATH=true`.
-The plugin does not set it, for the reason given under [Reads](#reads); set it on the server
-yourself. Without it, lessons are stored unjudged and none are found by file, and session start
-says `Cognee · lessons are not checked against your code`.
+A server that the plugin starts in coding mode gets `ACCEPT_LOCAL_FILE_PATH=true`, unless you
+set the variable yourself; with it, any client of that server can name a path on this disk
+(see [Reads](#reads)). A server started any other way needs the setting by hand. Without it,
+lessons are stored unjudged and none are found by file, and session start says
+`Cognee · lessons are not checked against your code`.
+
+**When the default changed.** While coding memory is on only because it is the local-mode
+default, the first session on this machine says so once, with the opt-out
+(`COGNEE_CODING_MEMORY=false`), and every note about the server's mode repeats the opt-out.
+
+**The shared server's mode.** Every Cognee plugin on this machine (Claude Code, Codex, Cursor,
+Antigravity, Hermes) uses the same local server, and the server keeps the mode it started in.
+Session start reads that mode from the server's `/health` (`modes.distillation`, cognee PR
+#7204), else from the record the plugin keeps when it starts the server. When the mode differs
+from this session's setting, session start names both modes and how to fix the mismatch for
+good (the setting below); it never restarts the server, because other sessions use it. Codex, Cursor, Antigravity and Hermes start the server in
+coding mode only with `COGNEE_CODING_MEMORY=true`, and tell their users when they join a server in
+coding mode, because it makes their memory learn less.
+
+**Next to Codex, Cursor, Antigravity or Hermes.** With default settings the plugins don't agree
+on the server's mode: Claude Code starts it in coding mode, and Codex, Cursor, Antigravity and
+Hermes start it in normal mode. There is still one server, on `localhost:8011`. Whichever session
+starts it sets its mode, and every other session joins it in that mode until all the sessions
+that use it have closed:
+
+- **Claude Code started it (coding mode).** Codex, Cursor, Antigravity and Hermes sessions say at
+  session start that their memory learns less while it runs: no learning from feedback on their
+  answers, and new lessons only when a session ends.
+- **Another plugin started it (normal mode).** Claude Code sessions say that the server won't
+  make coding lessons until it restarts.
+
+To have every plugin use one mode again, choose it with `COGNEE_CODING_MEMORY` in
+`~/.cognee/.env`, which Claude Code, Codex, Cursor and Antigravity all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before coding memory became Claude Code's default | `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` |
+| Every plugin in coding mode | `COGNEE_CODING_MEMORY=true` in `~/.cognee/.env`, and in the environment of Hermes, which does not read that file |
+
+The running server keeps its mode until it restarts. Close every session that uses Cognee
+(the server stops on its own when the last one closes) and start a new one, or run the
+`kill <pid>` that the session-start note names.
 
 ### Lessons at the moments they matter
 
@@ -746,15 +788,15 @@ verdicts (trivial, non-trivial or unknown), so it also needs the edits area
 | Hook | Behavior |
 |---|---|
 | `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; after `/clear` or a compaction, `context-record.py` also empties the record of reads (Claude Code waits for it) |
-| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) for the prompt instead of the lookup; `review-hook.py` closes a review whose turn was interrupted and hands Claude a problem a reviewer proved after its turn had ended; `edit-handover.py` tells Claude what an [edit or check subagent](#edits-of-a-turn) that worked in the background returned |
-| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext`. In [coding memory](#coding-memory-opt-in), the [lessons](#lessons-at-the-moments-they-matter) stamped on the file instead, also with a refusal or a map |
+| `UserPromptSubmit` | dataset-scoped context lookup + async prompt staging; in [coding memory](#coding-memory), the [lessons](#lessons-at-the-moments-they-matter) for the prompt instead of the lookup; `review-hook.py` closes a review whose turn was interrupted and hands Claude a problem a reviewer proved after its turn had ended; `edit-handover.py` tells Claude what an [edit or check subagent](#edits-of-a-turn) that worked in the background returned |
+| `PreToolUse` (`Read`) | [reads](#reads): a read of unchanged content this context already read is refused once, and a first full read of a large code file gets the file's map from the code index. Otherwise [file-scoped context](#file-context-on-read): code-graph facts about the file about to be read, injected as `additionalContext`. In [coding memory](#coding-memory), the [lessons](#lessons-at-the-moments-they-matter) stamped on the file instead, also with a refusal or a map |
 | `PreToolUse` (`Bash`, `Grep`, `Glob`) | [reads](#reads): `read-gate.py` refuses a `cat`, `head` or `sed -n` that repeats a `Read`, answers a search for a name and a listing of every file from the code index, and, with the `graph` lane of `COGNEE_FILE_CONTEXT_SCOPES`, adds matching memory notes to eligible text searches, `git log` or `git blame` (Claude Code waits for it); every other command goes through untouched |
-| `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory-opt-in), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
+| `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
 | `SubagentStart`, `SubagentStop` (reviewers) | `review-hook.py` records which reviewer is working and the conclusion list it returned |
-| `PreToolUse`, `PostToolUse` (`Agent`), `SubagentStop` (`cognee-edit`, `cognee-check`) | in [coding memory](#coding-memory-opt-in), `edit-handover.py` asks for the edit and check subagents to run in the foreground, asks for the check when the edit subagent returns and shows the check's result; for a subagent in the background it reads the answer when the subagent ends |
+| `PreToolUse`, `PostToolUse` (`Agent`), `SubagentStop` (`cognee-edit`, `cognee-check`) | in [coding memory](#coding-memory), `edit-handover.py` asks for the edit and check subagents to run in the foreground, asks for the check when the edit subagent returns and shows the check's result; for a subagent in the background it reads the answer when the subagent ends |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `PreToolUse` and `PostToolUse` (`Edit`, `Write`, `NotebookEdit`, `MultiEdit`) | [edits](#edits-of-a-turn): `edit-track.py` keeps the file before an edit and records the change with its verdict after it (Claude Code waits for both). For Bash the same is done inside `read-gate.py` and `context-record.py`, so that a command starts no third hook |
-| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once to ask for the check of a change an edit subagent made in the background, or for the review of the whole change |
+| `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once to ask for the check of a change an edit subagent made in the background, or for the review of the whole change |
 | `PreCompact` | memory anchor build before compaction |
 | `SessionEnd` | trigger detached final sync worker |
 
@@ -911,7 +953,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 |---|---|---|
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
-| `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
+| `COGNEE_CODING_MEMORY` | unset (on in local mode, off in cloud mode) | `false` turns [coding memory](#coding-memory) off and `true` on, in either mode. Coding memory is capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
 | `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on; none of them turns coding memory on (`COGNEE_CODING_MEMORY` does). `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two are the switches for the edits and review features as they arrive. `READS=false` turns off the [reads](#reads) area, which is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
 | `COGNEE_LESSON_CUTOFF` | `0.5` | Largest distance from the prompt of a project lesson given on a prompt; a value outside `0` (excluded) to `2` falls back to the default |
 | `COGNEE_LESSON_CROSS_CUTOFF` | `0.8` | The same for lessons of other projects, while the project has none; same range |
@@ -1267,9 +1309,11 @@ If the server refuses local file paths at startup, the plugin shows one line tha
 how to enable them: set `ACCEPT_LOCAL_FILE_PATH=true` in the server's environment and
 restart the server. With this setting, any client of that server can name a path on this
 disk for the server to read. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits the folders that
-clients can name. The plugin sets neither variable. After a server refusal, the plugin
-pauses index requests for that checkout, on that server, for five minutes: pointing the
-hooks at another server (`COGNEE_BASE_URL`, or `COGNEE_LOCAL_API_URL` when no base URL is set) asks it at once.
+clients can name. The plugin sets `ACCEPT_LOCAL_FILE_PATH=true` only on a server it starts in
+[coding memory](#coding-memory), and never sets `COGNEE_ALLOWED_LOCAL_FILE_ROOTS`. After a
+server refusal, the plugin pauses index requests for that checkout, on that server, for five
+minutes: pointing the hooks at another server (`COGNEE_BASE_URL`, or `COGNEE_LOCAL_API_URL`
+when no base URL is set) asks it at once.
 
 If the server has no enola routes at all (its `/api/v1/enola` answers 404, as the releases
 through 1.6.12 do) and coding memory is on, session start says so in one line: `Cognee ·
@@ -1317,7 +1361,7 @@ memory. Each refusal is logged as `read.refused`, and each search that was looke
 
 ### Edits of a turn
 
-With [coding memory](#coding-memory-opt-in) on, in a folder the local server has
+With [coding memory](#coding-memory) on, in a folder the local server has
 indexed (a whole checkout, or one subfolder of it), the plugin records every change
 Claude makes there in a turn and says whether it is trivial. An edit to code that
 other files use is [stopped once](#an-edit-to-shared-code-is-stopped-once). The record

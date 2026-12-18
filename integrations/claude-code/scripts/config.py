@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Optional
 
 import _messages
-from _env_file import load_env_file
+from _env_file import coding_memory_on, load_env_file
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from event_names import event_fields
@@ -133,8 +133,8 @@ _ENV_MAP = {
     "COGNEE_PLUGIN_IDENTITY": "plugin_identity",
     "COGNEE_SHARED_AGENT_MEMORY": "shared_agent_memory",
     # Coding memory mode (SDK-1336): capture once per request, and lessons at
-    # session start, on each prompt and on a file's first read (SDK-2027). Off
-    # unless set to true.
+    # session start, on each prompt and on a file's first read (SDK-2027). On in
+    # local mode unless set to false; off in cloud mode unless set to true.
     # Background remember + cognify polling (read at the call sites via _float_env;
     # registered here for config-file support and discoverability).
     "COGNEE_COGNIFY_POLL_INTERVAL": "cognify_poll_interval",
@@ -208,13 +208,12 @@ def load_config() -> dict:
 
 
 def coding_memory_enabled() -> bool:
-    """True when ``COGNEE_CODING_MEMORY`` is on (see ``_coding_memory``)."""
-    return str(os.environ.get("COGNEE_CODING_MEMORY", "")).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    """True when coding memory runs (see ``_coding_memory``).
+
+    ``COGNEE_CODING_MEMORY=true`` or ``false`` decides; unset, it is on in local
+    mode and off in cloud mode (``_env_file.coding_memory_on``).
+    """
+    return coding_memory_on()
 
 
 #: Areas of coding memory with an off switch of their own, ``COGNEE_CODING_<AREA>``.

@@ -91,6 +91,7 @@ ISOLATED_MODULES = (
     "_remember_http",
     "_code_graph",
     "_coding_memory",
+    "_coding_server",
     "_coding_lessons",
     "_coding_learning",
     "_turn_reader",
@@ -125,6 +126,10 @@ ISOLATED_MODULES = (
 #:   - COGNEE_CREDIT_LINE=off keeps the credit instruction (``_credit``) out of the
 #:     text a hook gives Claude, which many tests compare whole; the credit
 #:     tests opt back in.
+#:   - COGNEE_CODING_MEMORY=false keeps the classic capture and recall that most
+#:     tests are about: unset, coding memory is on in local mode, which is the
+#:     mode of every test without a COGNEE_BASE_URL. The coding-memory tests set
+#:     it to true, and the tests of the default remove it.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -134,6 +139,7 @@ DETERMINISTIC_ENV = {
     "COGNEE_LLM_OBSERVER": "false",
     "TELEMETRY_DISABLED": "1",
     "COGNEE_CREDIT_LINE": "off",
+    "COGNEE_CODING_MEMORY": "false",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's
