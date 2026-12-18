@@ -210,8 +210,10 @@ def coding_server_note(port, env=None):
             "Cognee · the shared Cognee server runs in coding mode, started by a Claude Code "
             "or Codex session, so Hermes's memory learns less while it runs: "
             f"{feedback}it adds new lessons only when a session ends. To change that, set "
-            "COGNEE_CODING_MEMORY=false in ~/.cognee/.env and close every session that uses "
-            "Cognee; the next session starts the server in normal mode."
+            "COGNEE_CODING_MEMORY=false in ~/.cognee/.env, which the other plugins read "
+            "(Hermes reads it only from its own environment, and starts the server in normal "
+            "mode unless it is true there), and close every session that uses Cognee; the "
+            "next session starts the server in normal mode."
         )
     except Exception:
         return ""

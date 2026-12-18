@@ -73,6 +73,10 @@ this plugin, Claude Code and Codex all read:
 | Every plugin in normal mode: the behaviour before Claude Code made coding mode its default | `COGNEE_CODING_MEMORY=false` |
 | Every plugin in coding mode | `COGNEE_CODING_MEMORY=true` |
 
+Hermes is the exception: it never reads `~/.cognee/.env`, and starts the server in coding mode
+only with `COGNEE_CODING_MEMORY=true` in its own environment. For every plugin in coding mode,
+set it there too.
+
 The running server keeps its mode until it restarts: close every session that uses Cognee (the
 server stops on its own when the last one closes) and start a new one.
 

@@ -26,7 +26,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   local server, the server runs in coding mode, and Hermes did not ask for it, Hermes logs a
   warning once: coding mode makes Hermes's memory learn less (no learning from feedback on
   answers when `AUTO_FEEDBACK` is off, and new lessons only when a session ends), and the
-  warning says how to go back to normal mode. The plugin reads the mode from the `modes`
+  warning says how to go back to normal mode: `COGNEE_CODING_MEMORY=false` in
+  `~/.cognee/.env`, which the other plugins read and Hermes does not (Hermes reads the setting
+  only from its own environment). The plugin reads the mode from the `modes`
   field of `/health`, or from the pidfile stamp on a server that does not report it. It never
   restarts or stops the server.
 

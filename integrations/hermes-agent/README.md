@@ -819,7 +819,10 @@ starts it in normal mode. A server setting you set yourself, such as
 `AUTO_FEEDBACK`, still wins. The plugin records the mode in its pidfile
 (`coding_memory`). When a Hermes session starts against a local server that
 another plugin started in coding mode, and Hermes did not ask for coding mode,
-Hermes logs a warning once that says so and how to change it. The plugin never
+Hermes logs a warning once that says so and how to change it. Hermes never reads
+`~/.cognee/.env`, so `COGNEE_CODING_MEMORY` set only there reaches the other
+plugins (Claude Code, Codex, Cursor, Antigravity) and not Hermes: for Hermes in
+coding mode, set it in Hermes's own environment too. The plugin never
 restarts or stops that server: it asks `/health` for the server's mode (cognee
 servers that report `modes`), and otherwise reads the pidfile stamp.
 
