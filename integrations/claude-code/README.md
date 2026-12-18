@@ -551,8 +551,8 @@ default, the first session on this machine says so once, with the opt-out
 Antigravity, Hermes) uses the same local server, and the server keeps the mode it started in.
 Session start reads that mode from the server's `/health` (`modes.distillation`, cognee PR
 #7204), else from the record the plugin keeps when it starts the server. When the mode differs
-from this session's setting, session start says how to restart the server; it never restarts
-it, because other sessions use it. Codex, Cursor, Antigravity and Hermes start the server in
+from this session's setting, session start names both modes and how to fix the mismatch for
+good (the setting below); it never restarts the server, because other sessions use it. Codex, Cursor, Antigravity and Hermes start the server in
 coding mode only with `COGNEE_CODING_MEMORY=true`, and tell their users when they join a server in
 coding mode, because it makes their memory learn less.
 

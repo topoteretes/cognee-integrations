@@ -3056,9 +3056,10 @@ def _coding_server_note(
 ) -> str:
     """The coding-memory lines of session start, or ''.
 
-    The mismatch note of ``_coding_mismatch_note``. While coding memory is on
-    only because it is the local-mode default, the note also names the opt-out,
-    and the first session on this machine is told once that the default changed.
+    The mismatch note of ``_coding_mismatch_note``, which names both settings
+    that end a mismatch. While coding memory is on only because it is the
+    local-mode default, the first session on this machine is also told once
+    that the default changed.
     """
     note = _coding_mismatch_note(
         target_url, server_live, managed=managed, cloud_backend=cloud_backend
@@ -3068,10 +3069,8 @@ def _coding_server_note(
 
         if not coding_memory_is_default():
             return note
-        from _plugin_common import CODING_OPT_OUT, coding_default_notice
+        from _plugin_common import coding_default_notice
 
-        if note:
-            note = f"{note} {CODING_OPT_OUT}"
         notice = coding_default_notice(_messages.line(_CODING_DEFAULT_TEXT))
     except Exception as exc:
         hook_log("coding_server_note_failed", {"error": str(exc)[:200]})

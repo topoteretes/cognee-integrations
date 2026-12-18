@@ -3254,10 +3254,16 @@ def live_server_record(port: int) -> dict:
     return record if isinstance(record, dict) else {}
 
 
+#: How to end a mismatch for good. The server keeps the mode of the session that
+#: started it, and the plugins differ when COGNEE_CODING_MEMORY is unset, so only
+#: one setting for every plugin makes the next server's mode predictable.
 _CODING_RESTART_ADVICE = (
-    "To restart it, close the other sessions that use Cognee (Claude Code, Codex, Cursor, "
-    "Antigravity, Hermes); the server stops on its own, and the next session starts it "
-    "in {mode}."
+    "The server keeps the mode of the session that started it: Claude Code starts it in "
+    "coding mode by default, and Codex, Cursor, Antigravity and Hermes in normal mode. To "
+    "fix it for good, choose one mode for every plugin in ~/.cognee/.env: "
+    "COGNEE_CODING_MEMORY=true for coding mode, or COGNEE_CODING_MEMORY=false for normal "
+    "mode (Hermes reads it from its own environment). Then close every session that uses "
+    "Cognee; the server stops on its own, and the next session starts it in that mode."
 )
 
 
@@ -3336,7 +3342,7 @@ def coding_server_note(port: int, coding: bool) -> str:
             "coding memory: a Cognee server was already running and it is unknown "
             "whether it runs coding mode (it was started by another integration or an "
             "older plugin version), so it may not make coding lessons until it restarts. "
-            + _CODING_RESTART_ADVICE.format(mode="coding mode")
+            + _CODING_RESTART_ADVICE
         )
     if stamp == coding:
         return ""
@@ -3346,19 +3352,15 @@ def coding_server_note(port: int, coding: bool) -> str:
     )
     if coding:
         return _messages.line(
-            f"coding memory: the running Cognee server (pid {pid}) was started "
-            "without coding mode, so it won't make coding lessons until it restarts. "
-            + _CODING_RESTART_ADVICE.format(mode="coding mode")
-            + " "
-            + kill_now
+            "coding memory: this session expects a Cognee server in coding mode, but the "
+            f"running server (pid {pid}) was started in normal mode, so it won't make "
+            "coding lessons until it restarts. " + _CODING_RESTART_ADVICE + " " + kill_now
         )
     return _messages.line(
-        f"the running Cognee server (pid {pid}) was started in coding "
-        "memory mode, so it runs coding distillation without per-call feedback, and this "
-        "session's normal distillation and feedback won't apply until it restarts. "
-        + _CODING_RESTART_ADVICE.format(mode="normal mode")
-        + " "
-        + kill_now
+        "this session expects a Cognee server in normal mode, but the running server "
+        f"(pid {pid}) was started in coding memory mode, so it runs coding distillation "
+        "without per-call feedback, and this session's normal distillation and feedback "
+        "won't apply until it restarts. " + _CODING_RESTART_ADVICE + " " + kill_now
     )
 
 

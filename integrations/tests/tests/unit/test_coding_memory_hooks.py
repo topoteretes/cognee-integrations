@@ -132,9 +132,10 @@ def test_coding_session_on_a_normal_server_is_told(session_start, pc, closed_por
     pc.write_server_pidfile(_port(closed_port_url), pid, coding_memory=False)
     result = _join(session_start, closed_port_url, monkeypatch, coding=True)
     note = result["systemMessage"]
-    assert f"(pid {pid}) was started without coding mode" in note
+    assert "this session expects a Cognee server in coding mode" in note
+    assert f"(pid {pid}) was started in normal mode" in note
     assert f"`kill {pid}`" in note
-    assert "close the other sessions that use Cognee (Claude Code, Codex, Cursor," in note
+    _assert_lasting_fix(note)
     assert "wasn't started by the plugin" not in note
     assert result["hookSpecificOutput"]["systemMessage"].endswith(note.split("\n\n")[-1])
 
@@ -144,8 +145,22 @@ def test_normal_session_on_a_coding_server_is_told(session_start, pc, closed_por
     pc.write_server_pidfile(_port(closed_port_url), pid, coding_memory=True)
     result = _join(session_start, closed_port_url, monkeypatch, coding=False)
     note = result["systemMessage"]
+    assert "this session expects a Cognee server in normal mode" in note
     assert f"(pid {pid}) was started in coding memory mode" in note
     assert f"`kill {pid}`" in note
+    _assert_lasting_fix(note)
+
+
+def _assert_lasting_fix(note: str) -> None:
+    """The note names the one setting that ends a mismatch, for every plugin, and no
+    longer promises which mode the next session picks."""
+    assert "keeps the mode of the session that started it" in note
+    assert "COGNEE_CODING_MEMORY=true for coding mode" in note
+    assert "COGNEE_CODING_MEMORY=false for normal mode" in note
+    assert "~/.cognee/.env" in note
+    assert "starts it in that mode" in note
+    assert "next session starts it in coding mode" not in note
+    assert "next session starts it in normal mode" not in note
 
 
 @pytest.mark.parametrize("coding", [True, False])
@@ -537,7 +552,7 @@ def test_health_wins_over_the_pidfile_stamp(pc, closed_port_url, monkeypatch, st
     if reported:
         assert note == ""  # the server says coding mode: nothing to tell
     else:
-        assert f"(pid {pid}) was started without coding mode" in note
+        assert f"(pid {pid}) was started in normal mode" in note
 
 
 def test_health_answers_for_a_server_the_plugin_did_not_start(pc, closed_port_url, monkeypatch):
@@ -583,7 +598,7 @@ def test_an_explicit_setting_is_never_announced(
     assert not pc._CODING_DEFAULT_NOTICE_MARKER.exists()
 
 
-def test_the_mismatch_note_names_the_opt_out_while_on_by_default(
+def test_the_mismatch_note_names_the_lasting_fix_while_on_by_default(
     suite, session_start, pc, closed_port_url, monkeypatch
 ):
     _default_on(suite, monkeypatch)
@@ -591,12 +606,8 @@ def test_the_mismatch_note_names_the_opt_out_while_on_by_default(
     pc._CODING_DEFAULT_NOTICE_MARKER.write_text("seen", encoding="utf-8")
     pc.write_server_pidfile(_port(closed_port_url), os.getpid(), coding_memory=False)
     note = session_start._coding_server_note(closed_port_url, True, managed=False)
-    assert "was started without coding mode" in note
-    assert note.endswith(pc.CODING_OPT_OUT)
-    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
-    assert pc.CODING_OPT_OUT not in session_start._coding_server_note(
-        closed_port_url, True, managed=False
-    )
+    assert "was started in normal mode" in note
+    _assert_lasting_fix(note)
 
 
 def test_codex_stays_off_by_default_and_names_a_claude_code_coding_server(
@@ -612,4 +623,5 @@ def test_codex_stays_off_by_default_and_names_a_claude_code_coding_server(
     pc.write_server_pidfile(_port(closed_port_url), os.getpid(), coding_memory=True)
     note = session_start._coding_server_note(closed_port_url, True, managed=False)
     assert "was started in coding" in note
+    _assert_lasting_fix(note)
     assert "now on by default" not in note

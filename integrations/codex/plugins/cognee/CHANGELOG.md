@@ -47,8 +47,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so the server judges lessons
   against the code. Any client of that server can then name a path on this disk.
 - **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
-  cognee PR #7204) before the pidfile record, and the restart advice names every plugin that
-  shares the server (Claude Code, Codex, Cursor, Antigravity, Hermes).
+  cognee PR #7204) before the pidfile record.
+- **The note about a server in the other mode says how to fix it for good.** It names the mode
+  this session expects and the mode the server was started in, explains that the server keeps
+  the mode of the session that started it (Claude Code starts it in coding mode by default,
+  the other plugins in normal mode), and tells you to set the same `COGNEE_CODING_MEMORY`
+  (`true` or `false`) in `~/.cognee/.env` for every plugin before closing the sessions. It no
+  longer says that the next session starts the server in this session's mode, which was wrong
+  whenever another plugin started it next.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

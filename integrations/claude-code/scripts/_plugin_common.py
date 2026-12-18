@@ -6039,7 +6039,6 @@ from _coding_server import (  # noqa: E402,F401
     _CODING_DEFAULT_NOTICE_MARKER,
     _CODING_RESTART_ADVICE,
     _CODING_UNOWNED_ADVICE,
-    CODING_OPT_OUT,
     coding_default_notice,
     coding_server_note,
     coding_unowned_server_note,
