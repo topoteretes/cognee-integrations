@@ -18,8 +18,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   plugin never turns coding mode on by default. The server pidfile now records whether the
   server was started in coding mode (`coding_memory`).
 - **A session start says when the shared server runs in coding mode.** In local mode, when
-  the shared server runs in coding mode (a Claude Code or Codex session started it) and this
-  plugin did not ask for it, the session start shows one line: Antigravity's memory learns less
+  the shared server runs in coding mode (a Claude Code session started it, where coding mode
+  is the default, or a Codex session with `COGNEE_CODING_MEMORY=true`) and this plugin did
+  not ask for it, the session start shows one line: Antigravity's memory learns less
   while that server runs. It does not learn from feedback on its answers (unless the server
   reports that `AUTO_FEEDBACK` is on), and it adds new lessons only when a session ends. The
   line says how to change that: set `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` and close

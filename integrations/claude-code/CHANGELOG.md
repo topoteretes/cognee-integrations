@@ -268,7 +268,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   behaviour in local mode, and `true` still turns it on in cloud mode. A local server that is
   already running keeps the mode it started with, and session start says how to restart it.
   The first session on a machine where coding memory is on only by default says so once, with
-  the opt-out.
+  the opt-out. Session start, the URL resolvers and the session sync record the decision in
+  `COGNEE_PLUGIN_CODING_MEMORY` before they write `COGNEE_BASE_URL`, and the processes they
+  start inherit it, so a session and its workers keep one answer.
 - **A server started in coding mode accepts local file paths.** The plugin starts it with
   `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so lessons are judged against
   the code and found by file. Any client of that server can then name a path on this disk.
@@ -329,15 +331,6 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
-- **Coding memory stays on after session start writes the local URL.** With
-  `COGNEE_CODING_MEMORY` unset, coding memory is on in local mode, and local mode means no
-  `COGNEE_BASE_URL`. Session start, the URL resolvers and the session sync write the local
-  URL into `COGNEE_BASE_URL` of their own process, so from then on that process, the
-  bootstrap worker and the watchers read local mode as cloud mode: session start warned
-  that the plugin's own coding-mode server would not apply this session's normal
-  distillation, and ran the recap and the memory preference that coding memory skips.
-  `pin_coding_memory` now records the decision before each write, in
-  `COGNEE_PLUGIN_CODING_MEMORY`, and children inherit it.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity
