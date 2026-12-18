@@ -504,8 +504,9 @@ addressed by UUID because a name only resolves among the datasets your identity 
 ## Coding memory
 
 Coding memory is a mode built for the server's coding distillation (`DISTILLATION_MODE=coding`,
-cognee PR #6568). It is on by default in local mode (no `COGNEE_BASE_URL`, or
-`COGNEE_BACKEND=local`) and off in cloud mode. `COGNEE_CODING_MEMORY=false` (in the environment
+cognee PR #6568). It is on by default in local mode (no `COGNEE_BASE_URL`, one on this machine
+such as `http://localhost:8011`, or `COGNEE_BACKEND=local`) and off in cloud mode (a remote
+`COGNEE_BASE_URL`, or `COGNEE_BACKEND=cloud`). `COGNEE_CODING_MEMORY=false` (in the environment
 or `~/.cognee/.env`) turns it off, and `COGNEE_CODING_MEMORY=true` turns it on in cloud mode too.
 With coding memory off, nothing below applies.
 

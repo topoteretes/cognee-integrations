@@ -262,7 +262,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   server. A resumed session and a compaction still get the most used lessons at session
   start. The line about a server that cannot read the checkout comes with them.
 - **Coding memory is on by default in local mode.** With `COGNEE_CODING_MEMORY` unset, a
-  local-mode session (no `COGNEE_BASE_URL`, or `COGNEE_BACKEND=local`) now runs coding memory,
+  local-mode session (no `COGNEE_BASE_URL`, one on this machine such as `http://localhost:8011`,
+  or `COGNEE_BACKEND=local`) now runs coding memory,
   and a cloud-mode session does not, as before. `COGNEE_CODING_MEMORY=false` keeps the old
   behaviour in local mode, and `true` still turns it on in cloud mode. A local server that is
   already running keeps the mode it started with, and session start says how to restart it.

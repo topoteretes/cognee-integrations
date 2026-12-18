@@ -105,10 +105,8 @@ def test_spawn_records_the_distillation_mode(
 
 def _join(session_start, closed_port_url, monkeypatch, *, coding: bool) -> dict:
     """Run ``_start`` against an already-running local server (heavy path faked)."""
-    if coding:
-        monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
-    else:
-        monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
+    # Explicit both ways: a localhost URL is local mode, where Claude Code's default is on.
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true" if coding else "false")
     monkeypatch.setenv("COGNEE_BASE_URL", closed_port_url)
     monkeypatch.setattr(
         session_start, "server_presence", lambda *a, **k: (session_start.PRESENCE_READY, {})

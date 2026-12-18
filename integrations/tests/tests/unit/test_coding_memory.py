@@ -99,6 +99,12 @@ def _transcript(cm, tmp_path: Path, calls=None) -> Path:
         ({}, True),  # local mode: on by default
         ({"COGNEE_BACKEND": "local", "COGNEE_BASE_URL": "https://example.invalid"}, True),
         ({"COGNEE_BASE_URL": "https://example.invalid"}, False),  # cloud mode: off by default
+        # A URL on this machine is local mode: the plugin starts and owns that server.
+        ({"COGNEE_BASE_URL": "http://localhost:8011"}, True),
+        ({"COGNEE_BASE_URL": "127.0.0.1:9000"}, True),
+        ({"COGNEE_BASE_URL": "http://[::1]:8011"}, True),
+        ({"COGNEE_BASE_URL": "http://localhost:8011", "COGNEE_CODING_MEMORY": "false"}, False),
+        ({"COGNEE_BASE_URL": "http://localhost:8011", "COGNEE_BACKEND": "cloud"}, False),
         ({"COGNEE_BACKEND": "cloud"}, False),
         ({"COGNEE_CODING_MEMORY": "false"}, False),
         ({"COGNEE_CODING_MEMORY": "true", "COGNEE_BASE_URL": "https://example.invalid"}, True),
