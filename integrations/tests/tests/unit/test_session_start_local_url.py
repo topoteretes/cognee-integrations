@@ -1,8 +1,9 @@
 """SessionStart on a local server other than the default one.
 
-``COGNEE_LOCAL_API_URL`` points every hook at a local server; the session has to
-boot and register on the same one, or the hooks talk to one server while the
-session identity lives on another. And a server from before the enola routes
+``COGNEE_LOCAL_API_URL`` points every hook at a local server when no
+``COGNEE_BASE_URL`` is set; the session has to boot and register on the same one,
+in every host, or the hooks talk to one server while the session identity lives
+on another. And a server from before the enola routes
 answers the edits area's refresh with 404: with coding memory on, the start says
 so, because no edit is then checked or reviewed.
 """
@@ -14,13 +15,18 @@ import pytest
 
 @pytest.fixture
 def session_start(suite, hook_module, monkeypatch):
-    if suite.name != "claude-code":
-        pytest.skip(f"{suite.name}: the local URL override is a Claude Code feature")
     module = hook_module(suite, "session-start.py")
     monkeypatch.setattr(module, "hook_log", lambda *a, **k: None)
     monkeypatch.delenv("COGNEE_BASE_URL", raising=False)
     monkeypatch.delenv("COGNEE_LOCAL_API_URL", raising=False)
     return module
+
+
+@pytest.fixture
+def claude_session_start(suite, session_start):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the enola refresh at start is a Claude Code feature")
+    return session_start
 
 
 def _probe_only(session_start, monkeypatch) -> list:
@@ -56,18 +62,24 @@ def test_without_an_override_the_default_server_stays(session_start, monkeypatch
     assert probed == ["http://localhost:8011/health"]
 
 
-def test_a_configured_base_url_wins_over_the_override(session_start, monkeypatch):
+def test_a_base_url_wins_over_the_override_for_the_session_and_the_hooks(
+    session_start, monkeypatch
+):
     monkeypatch.setenv("COGNEE_LOCAL_API_URL", "http://127.0.0.1:8765")
+    monkeypatch.setenv("COGNEE_BASE_URL", "http://127.0.0.1:8031")
     _probe_only(session_start, monkeypatch)
 
+    # Session start reads COGNEE_BASE_URL as config["base_url"].
     config = {"base_url": "http://127.0.0.1:8031"}
     session_start._ensure_local_server_running(config, health_timeout=1.0)
 
     assert config["base_url"] == "http://127.0.0.1:8031"
+    # The hooks resolve the same server (``_plugin_common._local_api_url``).
+    assert session_start._local_api_url() == "http://127.0.0.1:8031"
 
 
 @pytest.fixture
-def enola_at_start(session_start, mock_server, monkeypatch, tmp_path):
+def enola_at_start(claude_session_start, mock_server, monkeypatch, tmp_path):
     """The start's enola refresh against the mock server, which has no enola routes."""
     import _enola
 
@@ -76,7 +88,7 @@ def enola_at_start(session_start, mock_server, monkeypatch, tmp_path):
     monkeypatch.setattr(_enola, "find_checkout", lambda cwd, deadline=None: str(tmp_path))
 
     def at_start(source: str = "startup") -> dict:
-        return session_start._request_enola_refresh_at_start(
+        return claude_session_start._request_enola_refresh_at_start(
             {}, {"cwd": str(tmp_path), "source": source}
         )
 

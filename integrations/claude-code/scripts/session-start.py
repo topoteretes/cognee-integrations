@@ -766,10 +766,11 @@ def _with_scheme(url: str) -> str:
 def _local_service_url() -> str:
     """The local server this session boots and registers on.
 
-    ``COGNEE_LOCAL_API_URL``, else ``COGNEE_BASE_URL``, else the default, as every
-    hook resolves it (``_plugin_common._local_api_url``): a session that points the
-    hooks at another local port must register there too, or the hooks talk to one
-    server and the session identity lives on another.
+    ``COGNEE_LOCAL_API_URL`` (``COGNEE_BASE_URL`` is ``config["base_url"]`` and is
+    read before this), else the default: the order every hook resolves it in
+    (``_plugin_common._local_api_url``). A session that points the hooks at another
+    local port must register there too, or the hooks talk to one server and the
+    session identity lives on another.
     """
     return _with_scheme(_local_api_url() or _LOCAL_SERVICE_URL)
 

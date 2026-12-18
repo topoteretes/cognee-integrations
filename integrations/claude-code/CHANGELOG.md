@@ -306,8 +306,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity
   lived on another, and every edit went untracked (`edits-checkout.json` empty, registration
-  `401`). The override, then `COGNEE_BASE_URL`, then the default now decide the server the
-  session boots and registers on, as for every hook (`_local_service_url`).
+  `401`). Session start and every hook now resolve the server in one order:
+  `COGNEE_BASE_URL`, then `COGNEE_LOCAL_API_URL`, then the default (`_local_service_url`).
+  The hooks used to check `COGNEE_LOCAL_API_URL` first, so with both set they still split
+  from the session; now `COGNEE_BASE_URL` wins in both, as it already did in session start
+  and in the remember and search commands.
 - **The enola pause is per server.** After a server could not answer a checkout's enola
   questions, the five-minute pause applied to that checkout on every server, so pointing the
   hooks at a server that has the routes still got no answers until it expired. The marker now
