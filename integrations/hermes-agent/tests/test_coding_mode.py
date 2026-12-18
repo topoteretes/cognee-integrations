@@ -90,6 +90,23 @@ def test_apply_coding_mode_env_changes_nothing_when_off():
     assert env == {"COGNEE_CODING_MEMORY": "false"}
 
 
+@pytest.mark.parametrize("value, coding", [("true", True), ("false", False)])
+def test_a_spawned_server_is_recorded_where_the_other_plugins_look(state, value, coding):
+    """Claude Code, Codex, Cursor and Antigravity read only the shared pidfile."""
+    _spawned_env(state, COGNEE_CODING_MEMORY=value)
+    record = json.loads((state / "server-8011.pid").read_text())
+    assert record["pid"] == 4321
+    assert record["port"] == 8011
+    assert record["coding_memory"] is coding
+    assert _pidfile_record()["pid"] == 4321  # Hermes's own record stays
+
+
+def test_a_failed_shared_record_never_stops_the_spawn(state, monkeypatch):
+    (state / "server-8011.pid").mkdir(parents=True)  # unwritable as a file
+    _spawned_env(state, COGNEE_CODING_MEMORY="true")
+    assert _pidfile_record()["coding_memory"] is True
+
+
 def test_the_pidfile_omits_the_stamp_when_not_given(state):
     runtime_env.write_server_pidfile(1, 8011, "/py")
     assert "coding_memory" not in _pidfile_record()

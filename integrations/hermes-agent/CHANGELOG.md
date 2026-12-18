@@ -18,8 +18,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `ACCEPT_LOCAL_FILE_PATH=true`, the settings the Claude Code and Codex plugins use for their
   coding memory. An explicit setting of any of these still wins. Unset, or any value other
   than `1`, `true`, `yes` or `on`, starts the server in normal mode, as before. The server's
-  pidfile now records `coding_memory` (`true` or `false`), under the same key the Claude Code
-  plugin uses.
+  pidfile now records `coding_memory` (`true` or `false`), and a server Hermes starts is also
+  recorded in `~/.cognee-plugin/server-<port>.pid`, the record the Claude Code, Codex, Cursor
+  and Antigravity plugins read. They now see a Hermes server's mode, instead of taking it for a
+  server no plugin started.
 - **A warning when Hermes joins a server in coding mode.** When a session starts against the
   local server, the server runs in coding mode, and Hermes did not ask for it, Hermes logs a
   warning once: coding mode makes Hermes's memory learn less (no learning from feedback on

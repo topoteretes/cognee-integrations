@@ -284,7 +284,9 @@ def write_server_pidfile(
     ``install-runtime`` stops servers by these files only (see
     :func:`plugin_servers`), never by searching the process list.
     ``coding_memory`` records whether it was started in coding mode
-    (DISTILLATION_MODE=coding), under the key the Claude Code plugin uses.
+    (DISTILLATION_MODE=coding). The other plugins never read this file: the
+    spawn also records the server in the shared pidfile they read
+    (``server_bootstrap.write_shared_server_record``).
     """
     try:
         record = {"pid": int(pid), "port": int(port), "python": str(python)}

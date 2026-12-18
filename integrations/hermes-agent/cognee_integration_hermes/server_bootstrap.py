@@ -99,9 +99,34 @@ _CODING_MODE_ENV = (
     ("AUTO_FEEDBACK", "false"),
     ("ACCEPT_LOCAL_FILE_PATH", "true"),
 )
-# The pidfile the Claude Code and Codex plugins write for the server they start;
-# it carries their ``coding_memory`` stamp.
+# The pidfile the Claude Code, Codex, Cursor and Antigravity plugins write for the
+# server they start, and read to learn a running server's mode (``coding_memory``).
+# Hermes writes it too, next to its own, so they see a Hermes server's mode.
 _SHARED_SERVER_PIDFILE = "server-{port}.pid"
+
+
+def write_shared_server_record(pid, port, coding_memory):
+    """Record a server Hermes started in the shared pidfile, best-effort.
+
+    The other plugins read only this file: without it they take a Hermes server
+    for one no plugin started, and cannot tell its mode. Hermes still stops
+    servers by its own pidfile (``runtime_env.write_server_pidfile``); the other
+    plugins drop this record once its process is gone.
+    """
+    try:
+        path = SHARED_PLUGIN_STATE_DIR / _SHARED_SERVER_PIDFILE.format(port=int(port))
+        record = {
+            "pid": int(pid),
+            "port": int(port),
+            "created_at": time.time(),
+            "coding_memory": bool(coding_memory),
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        pass
 
 
 def coding_memory_requested(env=None):
@@ -427,7 +452,9 @@ def _spawn(port, data_root, system_root, log_path, python=None):
             start_new_session=True,  # detach: outlive the spawning call
         )
         # What `install-runtime` stops this server by (runtime_env.plugin_servers).
-        write_server_pidfile(proc.pid, port, python, coding_memory=_runs_coding_distillation(env))
+        coding = _runs_coding_distillation(env)
+        write_server_pidfile(proc.pid, port, python, coding_memory=coding)
+        write_shared_server_record(proc.pid, port, coding)
         return proc
     finally:
         # The child inherited its own dup of the fd; close the parent's copy so we
