@@ -13,6 +13,8 @@ date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
 
 ## [Unreleased]
 
+## [2026.12.18]
+
 ### Changed
 - **Bundled cognee is 1.6.13** (was 1.6.6; `COGNEE_VERSION` in `src/server.ts`), and
   `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.13`. The shared
