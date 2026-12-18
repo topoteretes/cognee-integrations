@@ -81,11 +81,13 @@ def test_endpoint_defaults_to_localhost(pc):
 
 
 def test_endpoint_env_vars_precedence(pc, monkeypatch):
-    monkeypatch.setenv("COGNEE_BASE_URL", "http://from-base-env:8013")
-    assert pc._local_api_url_with_source() == ("http://from-base-env:8013", "env_service_url")
-
     monkeypatch.setenv("COGNEE_LOCAL_API_URL", "http://from-local-env:8014")
     assert pc._local_api_url_with_source() == ("http://from-local-env:8014", "env_local_api_url")
+
+    # COGNEE_BASE_URL wins over the local override, as in session start, whose
+    # config["base_url"] is COGNEE_BASE_URL: both halves pick the same server.
+    monkeypatch.setenv("COGNEE_BASE_URL", "http://from-base-env:8013")
+    assert pc._local_api_url_with_source() == ("http://from-base-env:8013", "env_service_url")
 
 
 def test_legacy_config_json_is_ignored(pc, suite, isolated_modules, temp_home):

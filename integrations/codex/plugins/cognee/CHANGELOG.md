@@ -68,6 +68,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
+  everywhere.** Session start booted, waited for and registered on `localhost:8011`
+  whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session
+  identity lived on one server and the hooks called another. Session start now falls back
+  to `COGNEE_LOCAL_API_URL` before the default, and the hooks and the status line check
+  `COGNEE_BASE_URL` first, as session start does: with both set, both halves use
+  `COGNEE_BASE_URL`.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

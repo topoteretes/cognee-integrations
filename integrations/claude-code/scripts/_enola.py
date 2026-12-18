@@ -42,6 +42,9 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _UNAVAILABLE_FOLDER = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 #: After a server could not answer for a checkout, it is not asked again for this long.
 UNAVAILABLE_SECONDS = 300
+#: The reason of a refresh a server answered with 404, and the route name of its marker:
+#: a server from before the enola routes (``_request_enola_refresh_at_start`` says so).
+NO_ROUTES = "no_routes"
 REFRESH_EVERY_SECONDS = 30
 CALL_PATH = "/api/v1/enola/call"
 REFRESH_PATH = "/api/v1/enola/refresh"
@@ -106,10 +109,21 @@ def _read_answer_text(body: dict) -> str:
 _STATUS_ROUTE = "refresh_status"
 
 
+def _server_for_markers() -> str:
+    """The server the markers are kept for: a pause is per checkout and per server, so
+    pointing the hooks at another server asks it at once."""
+    try:
+        common = _plugin_loader.load_plugin_common_without_reexec()
+        return str(common._local_api_url() or "")
+    except Exception:
+        return ""
+
+
 def _unavailable_marker_path(checkout: str, route: str = "") -> Path:
     """The file whose change time says when ``checkout``'s server last could not answer:
     any enola question, or with ``route`` the questions of that one route."""
-    name = hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
+    key = checkout + "\n" + _server_for_markers()
+    name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     return _UNAVAILABLE_FOLDER / (name + "-" + route if route else name)
 
 
@@ -326,6 +340,9 @@ def request_enola_refresh(
         return RefreshResult(False)
     except Exception as exc:
         _log_request_error(checkout, "refresh", exc)
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+            _mark_unavailable(checkout, NO_ROUTES)
+            return RefreshResult(False, NO_ROUTES)
         return RefreshResult(False)
     if not (isinstance(body, dict) and body.get("available")):
         reason = str(body.get("reason") or "") if isinstance(body, dict) else ""

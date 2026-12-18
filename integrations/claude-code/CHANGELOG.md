@@ -302,6 +302,25 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
+  session booted, waited for and registered on `localhost:8011` whatever it said, so a
+  plugin pointed at another local port talked to one server while its session identity
+  lived on another, and every edit went untracked (`edits-checkout.json` empty, registration
+  `401`). Session start and every hook now resolve the server in one order:
+  `COGNEE_BASE_URL`, then `COGNEE_LOCAL_API_URL`, then the default (`_local_service_url`).
+  The hooks used to check `COGNEE_LOCAL_API_URL` first, so with both set they still split
+  from the session; now `COGNEE_BASE_URL` wins in both, as it already did in session start
+  and in the remember and search commands.
+- **The enola pause is per server.** After a server could not answer a checkout's enola
+  questions, the five-minute pause applied to that checkout on every server, so pointing the
+  hooks at a server that has the routes still got no answers until it expired. The marker now
+  names the server too.
+- **Session start says when the server has no enola routes.** With coding memory on, a
+  server whose `/api/v1/enola/refresh` answers 404 (the releases through 1.6.12) leaves
+  every edit verdict unknown, so no change is checked or reviewed, and nothing said why.
+  The start now shows `Cognee · edits are not checked or reviewed: this Cognee server has no
+  code index service (its /api/v1/enola routes answer 404; ...)`, at the first session that
+  meets the server and at every session within the pause (the refresh's `no_routes` marker).
 - **A large change is checked and reviewed (SDK-2161).** An edit that changed more than
   eight symbols was not asked about: its verdict was `unknown` (`too_many_symbols`), so it
   was never stopped, and the turn ended with "no review: couldn't check who uses the edits".

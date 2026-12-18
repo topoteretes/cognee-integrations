@@ -114,16 +114,17 @@ def test_a_cloud_session_says_what_leaves_the_machine(start, repo, monkeypatch):
 @pytest.mark.parametrize(
     ("local_api_url", "base_url", "asked_about"),
     [
-        (CLOUD, LOCAL, CLOUD),
-        (LOCAL, CLOUD, LOCAL),
+        (CLOUD, LOCAL, LOCAL),
+        (LOCAL, CLOUD, CLOUD),
         ("", CLOUD, CLOUD),
+        (LOCAL, "", LOCAL),
     ],
 )
 def test_the_question_is_about_the_server_recall_uses(
     start, repo, monkeypatch, local_api_url, base_url, asked_about
 ):
     """Recall is what reads the graph, so the question asks about the server
-    the hooks talk to (COGNEE_LOCAL_API_URL before COGNEE_BASE_URL), describes
+    the hooks talk to (COGNEE_BASE_URL before COGNEE_LOCAL_API_URL), describes
     that one, and its command indexes there whatever the shell would resolve."""
     monkeypatch.setenv("COGNEE_LOCAL_API_URL", local_api_url)
     monkeypatch.setenv("COGNEE_BASE_URL", base_url)

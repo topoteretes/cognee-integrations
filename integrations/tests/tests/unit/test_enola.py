@@ -645,3 +645,23 @@ def test_a_text_that_is_not_recognised_gives_nothing(answers, text):
     assert answers.parse_locations(text) == {}
     assert answers.parse_file_symbols(text) == []
     assert answers.parse_overview(text) == answers.Overview()
+
+
+# --- the pause is per checkout and per server --------------------------------------------
+
+
+def test_the_pause_is_per_server(enola, monkeypatch):
+    enola._mark_unavailable(CHECKOUT)
+    assert enola.was_unavailable_lately(CHECKOUT)
+
+    # The hooks are pointed at another local server: it is asked at once.
+    monkeypatch.setenv("COGNEE_BASE_URL", "http://localhost:9")
+    assert not enola.was_unavailable_lately(CHECKOUT)
+
+
+def test_a_refresh_a_server_answers_404_says_it_has_no_routes(enola, mock_server):
+    result = enola.request_enola_refresh(CHECKOUT)
+
+    assert result == (False, enola.NO_ROUTES)
+    assert enola.was_unavailable_lately(CHECKOUT, enola.NO_ROUTES)
+    assert enola.was_unavailable_lately(CHECKOUT)

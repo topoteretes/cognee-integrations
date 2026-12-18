@@ -258,14 +258,14 @@ def _active_base_url() -> str:
     """The server URL this session is actually talking to — never empty.
 
     Mirrors the hooks' resolution (``_plugin_common._local_api_url_with_source``)
-    exactly, including the ``COGNEE_LOCAL_API_URL`` precedence and the localhost
+    exactly, including ``COGNEE_BASE_URL`` before ``COGNEE_LOCAL_API_URL`` and the localhost
     default, because the value is compared against the ``base_url`` those hooks stamp
     into the markers. It used to return "" when nothing was configured — the common
     local setup — which made the mismatch guard below toothless: with no URL of our
     own to compare, a marker written for someone else's *cloud* tenant was accepted by
     a *local* session. Defaulting here is what gives that guard teeth.
     """
-    for var in ("COGNEE_LOCAL_API_URL", "COGNEE_BASE_URL"):
+    for var in ("COGNEE_BASE_URL", "COGNEE_LOCAL_API_URL"):
         url = os.environ.get(var, "").strip()
         if url:
             return url.rstrip("/")
