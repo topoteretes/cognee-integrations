@@ -31,8 +31,9 @@ project, or a check script of your own.
   When it warns that the index may not include the latest edits, read the files
   yourself before you rely on the answer.
 - Type both commands with this exact path. Their folder is not on `PATH`, so the
-  short names `cognee-adhoc` and `cognee-enola` are not found. The rules that let
-  them run without asking the user name this spelling, starting with `~/`.
+  short names `cognee-adhoc` and `cognee-enola` are not found. When the user
+  answers a permission prompt with "don't ask again", Claude Code saves the
+  command with this spelling, starting with `~/`.
 - Keep each test small and aimed at one conclusion.
 
 Reading the code is how you find what to test. It is not a test.

@@ -295,6 +295,78 @@ def test_the_first_prompt_gives_the_start_lessons_when_session_start_could_not(c
     )
 
 
+@pytest.mark.parametrize("source", ["startup", "clear"])
+def test_a_new_conversation_gets_nothing_at_start_and_its_first_prompt_ranks_the_start(
+    suite, cl, server, temp_home, source
+):
+    server.rows[DATASET] = [
+        lesson(1, "About the earlier session's work.", uses=9, distance=0.9),
+        lesson(2, "About the queue.", distance=0.2),
+        lesson(3, "About another project.", distance=0.1, sets=OTHER),
+    ]
+    server.todo = [{"id": "t1", "text": "Finish the queue", "updatedAt": "2026-12-09"}]
+
+    assert cl.at_start(SESSION, str(cl.root), source) == ("", "")
+    assert server.requests == []
+
+    context, line = cl.for_prompt(SESSION, PROMPT, "how does the queue work?", str(cl.root))
+
+    # One request: the start lessons ranked by the prompt, of this project only, with
+    # the branch's open items, and no cutoff, so a far lesson still fills the block.
+    assert len(server.requests) == 1
+    (_dataset, body) = server.requests[0]
+    assert body["query"] == "how does the queue work?" and body["projects"] == "own"
+    assert body["gitBranch"] == "main" and body["limit"] == cl.START_LIMIT
+    assert "maxDistance" not in body
+    assert line.splitlines() == [
+        "Cognee · shop · 2 lessons · 1 open item",
+        '- "About the queue." · learned 2 Dec from a session on main',
+        '- "About the earlier session\'s work." · learned 1 Dec from a session on main',
+        '- open: "Finish the queue (from 9 Dec)"',
+    ]
+    assert context.index("[L-000002]") < context.index("[L-000001]")
+    assert "[L-000003]" not in context
+    assert _events(suite, temp_home, "coding_start_lessons")[-1]["source"] == "prompt"
+    # The next prompt asks as before, for the nearest lessons it lacks.
+    server.requests.clear()
+    cl.for_prompt(SESSION, "prompt-0002", "and the worker?", str(cl.root))
+    assert [body.get("maxDistance") for _d, body in server.requests] == [0.5]
+
+
+def test_a_cleared_session_whose_start_was_given_ranks_it_again_by_the_next_prompt(cl, server):
+    server.rows[DATASET] = [lesson(1, "A lesson.", distance=0.3)]
+    assert cl.at_start(SESSION, str(cl.root), "compact")[0]
+    cl.at_start(SESSION, str(cl.root), "clear")
+    server.requests.clear()
+    cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert server.requests[0][1]["query"] == "a question"
+
+
+def test_a_new_conversation_in_a_project_without_lessons_asks_other_projects(cl, server):
+    server.rows[DATASET] = [lesson(3, "A lesson of another project.", distance=0.1, sets=OTHER)]
+    cl.at_start(SESSION, str(cl.root), "startup")
+    context, line = cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert [body.get("projects") for _d, body in server.requests] == ["own", "others"]
+    assert "A lesson of another project." in context and "from cognee" in line
+
+
+def test_the_first_prompt_of_a_new_conversation_says_when_the_checkout_cannot_be_read(
+    cl, server, monkeypatch
+):
+    ask = server.ask
+    monkeypatch.setattr(cl, "_ask", lambda *args: {**ask(*args), "stampsChecked": False})
+    cl.at_start(SESSION, str(cl.root), "clear")
+    notice = (
+        "Cognee · lessons are not checked against your code (the Cognee server cannot "
+        "read this checkout)"
+    )
+    # Said with no lessons to give too, and once.
+    assert cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root)) == ("", notice)
+    server.rows[DATASET] = [lesson(1, "A lesson.", distance=0.1)]
+    _context, line = cl.for_prompt(SESSION, "prompt-0002", "a question", str(cl.root))
+    assert notice not in line
+
+
 def test_the_start_shows_the_newest_open_items_and_counts_them_all(cl, server):
     server.rows[DATASET] = [lesson(1, "A lesson.")]
     server.todo = [
@@ -602,3 +674,36 @@ def test_lessons_switched_off_give_nothing_anywhere(cl, server, monkeypatch):
     assert cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root)) == ("", "")
     assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
     assert server.requests == []
+
+
+def test_with_the_credit_line_on_a_turn_s_first_lessons_ask_for_it_once(cl, server, monkeypatch):
+    # The shared environment turns the credit line off (``_credit``); it is on here.
+    monkeypatch.setenv("COGNEE_CREDIT_LINE", "on")
+    credit = __import__("_credit")
+    queue = str(cl.root / "src" / "queue.py")
+    server.rows[DATASET] = [
+        lesson(1, "Most used.", uses=9, distance=0.9),
+        lesson(2, "Near lesson.", distance=0.2),
+        lesson(3, "Retry a queue job at most three times.", files=["src/queue.py"]),
+    ]
+    cl.START_LIMIT = 1
+
+    # SessionStart's whole context leads with the instruction (``session-start.py``),
+    # so the start lessons do not carry it again.
+    start, _ = cl.at_start(SESSION, str(cl.root))
+    assert start.startswith("## Cognee · lessons for shop\n")
+    assert "Crediting Cognee" not in start
+
+    context, _ = cl.for_prompt(SESSION, PROMPT, "how do I run the queue tests?", str(cl.root))
+    # First: a hook's text over 10,000 characters is cut to a preview in Claude Code.
+    assert context.startswith(f"{credit.INSTRUCTION} {credit.FIRST_ADDENDUM}\n\n## Cognee · ")
+
+    # The same turn's first read of a file: its lessons, no second instruction.
+    file_context, _ = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert file_context.startswith("## Cognee · lessons for queue.py\n")
+    assert "Crediting Cognee" not in file_context
+
+    # A subagent's read in the next turn: lessons, and never the instruction.
+    agent_context, _ = cl.for_file(SESSION, "prompt-0002", AGENT, queue, str(cl.root))
+    assert agent_context.startswith("## Cognee · lessons for queue.py\n")
+    assert "Crediting Cognee" not in agent_context

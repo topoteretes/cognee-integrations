@@ -5,9 +5,12 @@ session. With coding memory on, Claude gets lessons at three moments, each from
 the server's lessons request (``POST /api/v1/datasets/{id}/lessons``, cognee
 SDK-2023, capability ``coding_lessons_v1``):
 
-* **Session start** (``at_start``): up to ``START_LIMIT`` lessons of the project,
-  the most used first, and the to-do items earlier sessions on this branch left
-  open. When the server was not up at SessionStart, the first prompt gives them.
+* **Session start**: up to ``START_LIMIT`` lessons of the project and the to-do
+  items earlier sessions on this branch left open. A new conversation (a fresh
+  start or ``/clear``) has asked nothing yet, so its first prompt gives them,
+  nearest to that prompt first (``for_prompt``). A resumed or compacted one gets
+  them at SessionStart (``at_start``), the most used first; so does any session
+  whose SessionStart could not ask the server, at its first prompt.
 * **Each prompt** (``for_prompt``): the project's lessons near the prompt. While
   the project has no lessons of its own, lessons of the user's other projects
   that name no code, from the datasets recall may read.
@@ -47,6 +50,9 @@ from _plugin_common import hook_log
 CAPABILITY = "coding_lessons_v1"
 #: Lessons given at session start.
 START_LIMIT = 10
+#: SessionStart sources of a new conversation: nothing has been asked yet, so the
+#: start lessons wait for the first prompt and are ranked by it.
+PROMPT_RANKED_SOURCES = ("startup", "clear")
 #: New lessons one prompt gives, of ``PROMPT_CANDIDATES`` asked for (some of the
 #: nearest were given before).
 PROMPT_LIMIT = 3
@@ -541,12 +547,20 @@ def _start_parts(project: dict, answer: dict, received: set) -> dict:
 def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
     """SessionStart: the project's most used lessons and its open to-do items.
 
-    Returns the block for the model and the lines for the user. After ``clear``
-    or ``compact`` the main conversation has lost what it got, so everything is
-    given again. Gives nothing when the server cannot be asked: the first prompt
-    then does it (``for_prompt``).
+    Returns the block for the model and the lines for the user. A new
+    conversation (``PROMPT_RANKED_SOURCES``) gets nothing here: its first prompt
+    gives the start lessons, ranked by what it asks (``for_prompt``). After
+    ``compact`` the conversation has lost what it got, so everything is given
+    again. Gives nothing when the server cannot be asked: the first prompt then
+    does it.
     """
     if not session_id or not enabled():
+        return "", ""
+    if source in PROMPT_RANKED_SOURCES:
+        try:
+            _update_state(session_id, lambda data: data.pop("start_given", None))
+        except Exception as exc:
+            hook_log("coding_lessons_failed", {"moment": "start", "error": str(exc)[:200]})
         return "", ""
     try:
         if supported(refresh=True) is not True:
@@ -581,18 +595,27 @@ def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
         },
     )
     message = parts["message"]
-    if project["checkout"] and not answer["stamps_checked"]:
-        # The server was sent the checkout and could not read it: lessons are
-        # stored unjudged and none are found by file. Say so once, at the start.
-        # The cause and its fix, when the server refuses local paths, are in the
-        # line of the reads area (session-start.py), so this line names no fix.
-        hook_log("coding_lessons_unchecked", {"checkout_sent": True})
-        notice = _messages.problem(
-            "lessons are not checked against your code",
-            "the Cognee server cannot read this checkout",
-        )
+    notice = _unchecked_notice(project, answer)
+    if notice:
         message = f"{message}\n{notice}" if message else notice
     return parts["context"], message
+
+
+def _unchecked_notice(project: dict, answer: dict) -> str:
+    """The line for a server that was sent the checkout and could not read it.
+
+    Lessons are then stored unjudged and none are found by file. It is said once,
+    with the start lessons. The cause and its fix, when the server refuses local
+    paths, are in the line of the reads area (session-start.py), so this line
+    names no fix.
+    """
+    if not project["checkout"] or answer["stamps_checked"]:
+        return ""
+    hook_log("coding_lessons_unchecked", {"checkout_sent": True})
+    return _messages.problem(
+        "lessons are not checked against your code",
+        "the Cognee server cannot read this checkout",
+    )
 
 
 # -- Each prompt ------------------------------------------------------------------------
@@ -607,16 +630,23 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
         return None
     answers: dict = {"project": project}
     total = state.get("own_total")
-    if not state.get("start_given") or not total:
+    query = prompt[:QUERY_CAP]
+    owed = not state.get("start_given")
+    if owed or not total:
         # The start lessons are still owed, or the project had none: look again.
+        # Owed, they are ranked by this prompt, the first the conversation asks,
+        # and they are the prompt's lessons too: no second request for those.
+        ranked = {"query": query, "projects": "own"} if owed else {}
         answers["start"] = fetch(
             project,
-            timeout=START_TIMEOUT if not state.get("start_given") else CALL_TIMEOUT,
+            timeout=START_TIMEOUT if owed else CALL_TIMEOUT,
             limit=START_LIMIT,
             gitBranch=project["branch"],
+            **ranked,
         )
         total = answers["start"]["total"]
-    query = prompt[:QUERY_CAP]
+        if owed and total:
+            return answers
     if total:
         answers["near"] = fetch(
             project,
@@ -678,6 +708,7 @@ def for_prompt(
         received = set(record.lessons(session_id, record.MAIN))
         blocks, shown, given = [], [], []
         fields: dict = {}
+        notice = ""
         if "start" in answers:
             start = _start_parts(project, answers["start"], received)
             fields = {"start_given": True, "own_total": answers["start"]["total"]}
@@ -685,6 +716,8 @@ def for_prompt(
                 blocks.append(start["context"])
                 shown.append(start["message"])
                 given.extend(start["lessons"])
+            if not state.get("start_given"):
+                notice = _unchecked_notice(project, answers["start"])
             hook_log(
                 "coding_start_lessons",
                 {
@@ -721,12 +754,23 @@ def for_prompt(
     except Exception as exc:
         hook_log("coding_lessons_failed", {"moment": "prompt", "error": str(exc)[:200]})
         return "", ""
-    if not given:
-        return "", ""
-    line = _turn_lines.admit_chat_line(
-        session_id, prompt_id, "lessons_given", "\n".join(shown), count=len(given)
-    )
-    return "\n\n".join(blocks), line
+    lines = []
+    if given:
+        lines.append(
+            _turn_lines.admit_chat_line(
+                session_id, prompt_id, "lessons_given", "\n".join(shown), count=len(given)
+            )
+        )
+    if notice:
+        lines.append(_turn_lines.admit_chat_line(session_id, prompt_id, "problem", notice))
+    if blocks:
+        import _credit
+
+        # First, not after the lessons: Claude Code puts a hook's text over 10,000
+        # characters in a file and shows a preview, which would cut off the end.
+        credit = _credit.instruction(session_id, prompt_id, lessons=True)
+        blocks = [credit, *blocks] if credit else blocks
+    return "\n\n".join(blocks), "\n".join(line for line in lines if line)
 
 
 # -- The first read of a file -------------------------------------------------------------
@@ -816,7 +860,10 @@ def for_file(
         count=len(new),
         agent_id=agent_id,
     )
-    return _block(f"lessons for {name}", lines), line
+    import _credit
+
+    block = _block(f"lessons for {name}", lines)
+    return _credit.add_instruction(block, session_id, prompt_id, agent_id, lessons=True), line
 
 
 # -- The end of a turn ---------------------------------------------------------------------

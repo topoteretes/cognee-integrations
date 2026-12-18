@@ -307,9 +307,14 @@ def _connection_marker(session_id: str) -> dict:
         if session_id and marked and marked != session_id:
             return {}
         return shared
-    if str(shared.get("state") or "") in _SERVER_WIDE_FAIL_STATES and _checked_at(
-        shared
-    ) > _checked_at(mine):
+    if (
+        str(shared.get("state") or "") in _SERVER_WIDE_FAIL_STATES
+        and _checked_at(shared) > _checked_at(mine)
+        # A failure another host or another server's session recorded is not this
+        # session's outage. The worker no longer rewrites the shared marker every
+        # 20 seconds (CLO-1811), so such a record would otherwise hide our "ready".
+        and not _url_mismatch(_active_base_url(), str(shared.get("base_url") or "").rstrip("/"))
+    ):
         return shared
     return mine
 

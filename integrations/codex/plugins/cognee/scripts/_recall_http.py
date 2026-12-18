@@ -296,7 +296,9 @@ def do_recall(
     )
     _open = opener if opener is not None else _HTTPS_OPENER.open
     try:
-        with _open(req, timeout=timeout) as resp:
+        from _api_key_guard import guarded_open
+
+        with guarded_open(req, _open, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         # Reachable but rejected/failed. NOT an authoritative empty, and NOT a

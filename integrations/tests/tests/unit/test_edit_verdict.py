@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import threading
 import time
 from pathlib import Path
 
@@ -144,13 +146,21 @@ def test_what_enola_does_not_place_in_a_symbol_is_unknown(
     assert _asked(mock_server) == [("locate", "")]
 
 
-def _nine_symbols(recorded) -> dict:
+def _located(recorded, names) -> dict:
+    """``locate``'s answer for a diff that changes the symbols ``names`` of app/queue.py."""
     answer = json.loads(recorded["locate:old:one_symbol"]["text"])
     symbol = answer["diff"]["files"][0]["symbols"][0]
-    answer["diff"]["files"][0]["symbols"] = [
-        {**symbol, "name": f"app/queue.f{n}"} for n in range(9)
-    ]
+    answer["diff"]["files"][0]["symbols"] = [{**symbol, "name": name} for name in names]
     return {"is_error": False, "text": json.dumps(answer)}
+
+
+def _no_users(name: str) -> dict:
+    return {"is_error": False, "text": f"# Impact: {name}\n\nNo dependents found.\n"}
+
+
+def _used_in(name: str, file: str) -> dict:
+    text = f"# Impact: {name}\n\n## Depth 1 (1)\n\n- app/cli.main (symbol) — {file}:9\n"
+    return {"is_error": False, "text": text}
 
 
 def test_an_answer_enola_cut_or_that_is_not_its_format_is_never_trivial(
@@ -175,10 +185,128 @@ def test_an_answer_enola_cut_or_that_is_not_its_format_is_never_trivial(
     assert (
         classify(**{"locate:old": {"is_error": False, "text": "{}"}}).reason == "enola_unparseable"
     )
-    # More symbols than are asked about: unknown, and no question about any.
-    many = classify(**{"locate:old": _nine_symbols(recorded)})
-    assert (many.verdict, many.reason, len(many.symbols)) == ("unknown", "too_many_symbols", 9)
-    assert _asked(mock_server)[-1] == ("locate", "")
+
+
+# -- A large change (SDK-2161) ------------------------------------------------------------------
+
+
+def test_a_change_to_many_symbols_is_asked_about_every_one_up_to_the_limit(
+    verdicts, mock_server, recorded
+):
+    # Nine symbols were past the earlier limit of eight, and were not asked about at all.
+    names = [f"app/queue.f{n}" for n in range(9)]
+    answers = {f"impact_analysis:{name}": _no_users(name) for name in names}
+    mock_server.set_enola_answers({"locate:old": _located(recorded, names), **answers})
+
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+
+    assert (verdict.verdict, verdict.reason, len(verdict.symbols)) == ("trivial", "", 9)
+    assert len([tool for tool, _ in _asked(mock_server) if tool == "impact_analysis"]) == 9
+
+
+def test_a_change_past_the_limit_is_asked_about_its_public_symbols_first(
+    verdicts, mock_server, recorded
+):
+    module = verdicts[0]
+    public = [f"app/queue.f{n}" for n in range(module.MAX_SYMBOLS_ASKED - 4)]
+    private = [f"app/queue._p{n}" for n in range(8)]
+    names = [name for pair in zip(private, public) for name in pair] + public[len(private) :]
+    no_users = {f"impact_analysis:{name}": _no_users(name) for name in names}
+    located = {"locate:old": _located(recorded, names)}
+
+    mock_server.set_enola_answers({**located, **no_users})
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+
+    # Not one of those asked about has a user elsewhere, and four were not asked about.
+    assert (verdict.verdict, verdict.reason) == ("unknown", "too_many_symbols")
+    assert verdict.symbols == tuple(names)
+    asked = [target for tool, target in _asked(mock_server) if tool == "impact_analysis"]
+    assert sorted(asked) == sorted(public + private[:4])
+
+    # One public symbol another file uses is enough for non-trivial.
+    used = {f"impact_analysis:{public[7]}": _used_in(public[7], "app/cli.py")}
+    mock_server.set_enola_answers({**located, **no_users, **used})
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+    assert verdict == module.Verdict("nontrivial", "", ("app/cli.py",), (public[7],))
+
+
+def test_the_symbols_other_files_most_likely_use_are_asked_about_first(verdicts, monkeypatch):
+    module = verdicts[0]
+    monkeypatch.setattr(module, "MAX_SYMBOLS_ASKED", 5)
+    names = (
+        "app/queue._backoff",
+        "app/queue.UploadQueue.drain",
+        "app/queue.UploadQueue.__init__",
+        "app/queue._Cache.get",
+        "app/queue.UploadQueue",
+        "app/queue.run",
+        "app/queue._Cache",
+    )
+
+    # Public classes and functions of the module, then public members, then private ones.
+    assert module.choose_symbols_to_ask(names) == (
+        "app/queue.UploadQueue",
+        "app/queue.run",
+        "app/queue.UploadQueue.drain",
+        "app/queue.UploadQueue.__init__",
+        "app/queue._backoff",
+    )
+    assert module.choose_symbols_to_ask(names[:5]) == names[:5], "up to the limit, all"
+
+
+def test_no_more_than_eight_questions_about_users_are_sent_at_once(verdicts, monkeypatch):
+    module = verdicts[0]
+    lock, running, most = threading.Lock(), [0], [0]
+
+    def ask(questions, name):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        return module.DirectUsers((), True)
+
+    monkeypatch.setattr(module, "_ask_who_uses", ask)
+    names = tuple(f"app/queue.f{n}" for n in range(module.MAX_SYMBOLS_ASKED))
+
+    verdict = module._build_verdict_from_users(None, QUEUE, names)
+
+    assert verdict.verdict == "trivial"
+    assert 1 < most[0] <= 8
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_the_questions_stop_once_answered_or_before_they_would_answer_late(
+    verdicts, mock_server, recorded, monkeypatch, used
+):
+    # Review of PR #760: the 64 questions went out at once. With a server that took
+    # 0.3 s a question, a 70-symbol edit used the hook's whole 2 s, its late answers
+    # stopped the questions about the checkout for a minute, and the edit was unknown.
+    module = verdicts[0]
+    names = [f"app/queue.f{n}" for n in range(70)]
+    mock_server.set_enola_answers({"locate:old": _located(recorded, names)})
+    asked = []
+
+    def slow(questions, name):
+        asked.append(name)
+        time.sleep(0.3)
+        files = ("app/cli.py",) if used and name == "app/queue.f2" else ()
+        return module.DirectUsers(files, True)
+
+    monkeypatch.setattr(module, "_ask_who_uses", slow)
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "2")
+    started = time.monotonic()
+    verdict = _ask(verdicts, recorded["diff:one_symbol"])
+    took = time.monotonic() - started
+    if used:
+        # The first group's answers settle it: no other group is sent.
+        assert (verdict.verdict, verdict.users, len(asked)) == ("nontrivial", ("app/cli.py",), 8)
+    else:
+        # No group is sent that the time left could not hold; the rest were not asked.
+        assert (verdict.verdict, verdict.reason) == ("unknown", "too_many_symbols")
+        assert 8 <= len(asked) < 64 and len(asked) % 8 == 0
+    assert took < 2.2
 
 
 def test_a_server_that_cannot_answer_or_is_late_is_unknown_with_the_reason(
@@ -214,3 +342,98 @@ def test_the_wrong_side_of_a_diff_names_other_symbols_without_an_error(recorded,
     assert parse(recorded["locate:old:deleted_symbol"]["text"]).names == ("app/queue.run",)
     wrong = parse(recorded["locate:old_after_refresh:deleted_symbol"]["text"])
     assert wrong.names == ("app/queue._backoff",)
+
+
+# The line enola puts first when the checkout moved after its last build (SDK-2155).
+STALE = "⚠️ Snapshot may be stale: app (commit moved). Run generate_snapshot to refresh.\n\n"
+
+
+def test_an_answer_under_enolas_stale_snapshot_line_is_still_read(verdicts, mock_server, recorded):
+    # Seen with a real server: every answer started with this line, and each edit
+    # was "enola_unparseable" although the answer under it was whole.
+    def stale(key: str) -> dict:
+        return {"is_error": False, "text": STALE + recorded[key]["text"]}
+
+    verdict = _classify(
+        verdicts,
+        mock_server,
+        recorded,
+        "two_symbols",
+        **{
+            "locate:old": stale("locate:old:two_symbols"),
+            "impact_analysis:app/queue.send_batch": stale("impact:app/queue.send_batch"),
+            "impact_analysis:app/queue._send": stale("impact:app/queue._send"),
+        },
+    )
+    assert (verdict.verdict, verdict.reason) == ("nontrivial", "")
+    assert verdict.users == ("app/cli.py", "app/worker.py", "tests/test_queue.py")
+
+
+def test_only_enolas_own_first_line_is_taken_off_an_answer(verdicts):
+    enola = verdicts[1]
+    assert enola.strip_stale_warning(STALE + "# Impact: x") == "# Impact: x"
+    assert enola.strip_stale_warning(STALE.replace("️", "")) == ""
+    # The same words anywhere else are the answer's own.
+    inside = "# Impact: x\n\n" + STALE
+    assert enola.strip_stale_warning(inside) == inside
+    assert enola.strip_stale_warning("Snapshot may be stale: no sign") == (
+        "Snapshot may be stale: no sign"
+    )
+
+
+def test_an_answer_under_an_unknown_first_line_says_what_stood_in_the_way(
+    verdicts, mock_server, recorded
+):
+    # The stale line is matched by its words. Should enola word a notice otherwise, the
+    # verdict is still unreadable, and keeps the notice's line for the log.
+    notice = "ℹ️ Snapshot may be outdated: app (commit moved). " + "x" * 80
+    under = {"is_error": False, "text": notice + "\n\n" + recorded["locate:old:one_symbol"]["text"]}
+    located = _classify(verdicts, mock_server, recorded, "one_symbol", **{"locate:old": under})
+    assert (located.reason, located.answer_start) == ("enola_unparseable", notice)
+    # The same for the answer about a symbol's users.
+    impact = {"is_error": False, "text": "ℹ️ Something new.\n\n# Impact: app/queue._send"}
+    users = _classify(
+        verdicts, mock_server, recorded, "one_symbol", **{"impact_analysis:app/queue._send": impact}
+    )
+    assert (users.reason, users.answer_start) == ("enola_unparseable", "ℹ️ Something new.")
+    # An answer that was read leaves nothing to show.
+    assert _classify(verdicts, mock_server, recorded, "one_symbol").answer_start == ""
+
+
+def test_a_file_the_finished_index_has_no_code_of_is_left_out_not_behind(verdicts, tmp_path):
+    verdict = verdicts[0]
+    test_file = tmp_path / "test_queue.py"
+    test_file.write_text("def test_x():\n    pass\n", encoding="utf-8")
+    path = str(test_file)
+    changed = verdict.read_changed_at(path)
+
+    def left_out(**state) -> bool:
+        state = {"hashes": {path: None}, "refreshing": False, "last_error": None, **state}
+        return verdict.is_left_out_of_index(state, path, changed)
+
+    # Built after the file last changed, and the build is over: no build will add it.
+    assert left_out(indexed_at=changed + 5)
+    # Any doubt, and the index may still catch up: a build runs or failed, the file
+    # changed after the build started, or the server does not say when it started.
+    assert not left_out(indexed_at=changed + 5, refreshing=True)
+    assert not left_out(indexed_at=changed + 5, last_error="load failed")
+    assert not left_out(indexed_at=changed - 5)
+    assert not left_out(indexed_at=None)
+    assert not left_out(indexed_at=changed + 5, hashes={path: "0" * 64})
+    assert verdict.read_changed_at(str(tmp_path / "gone.py")) is None
+    # Right after an edit no build has seen it: the edit hooks still say "behind".
+    state = {"hashes": {path: None}, "indexed_at": changed + 5}
+    assert verdict.explain_missing_side(state).reason == "index_behind"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows gives the creation time instead")
+def test_a_file_moved_with_its_old_modification_time_is_not_taken_for_left_out(verdicts, tmp_path):
+    # mv, git mv and cp -p keep a file's modification time: a build that started a
+    # moment ago has not seen the file at its new path, although it is "newer".
+    verdict = verdicts[0]
+    moved = tmp_path / "orders.py"
+    moved.write_text("def total():\n    return 0\n", encoding="utf-8")
+    month_ago = time.time() - 30 * 86400
+    os.utime(moved, (month_ago, month_ago))
+    state = {"hashes": {str(moved): None}, "refreshing": False, "indexed_at": time.time() - 60}
+    assert not verdict.is_left_out_of_index(state, str(moved), verdict.read_changed_at(str(moved)))

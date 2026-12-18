@@ -80,8 +80,10 @@ def _track_command_changes(payload: dict) -> None:
     if not _edit_area.is_area_on():
         return
     import _edit_after
+    import _edit_handover
 
-    output = _edit_after.run_after_command(payload)
+    # The edit subagent's commands belong to the turn that started it (SDK-2158).
+    output = _edit_after.run_after_command(_edit_handover.at_launch_turn(payload))
     if output:
         print(json.dumps(output))
 

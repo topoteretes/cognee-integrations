@@ -438,6 +438,7 @@ def main():
     detached_final = _DETACHED_ARG in sys.argv
     forced_session_end = _SESSION_END_ARG in sys.argv
     payload_raw = "" if detached_final else sys.stdin.read()
+    session_key_candidate = ""
     if not detached_final and payload_raw.strip():
         try:
             payload = json.loads(payload_raw)

@@ -448,6 +448,21 @@ def _coding_flush(payload_raw: str) -> None:
         hook_log("coding_session_end_flush_failed", {"error": str(exc)[:200]})
 
 
+def _remove_kept_edit_files(payload_raw: str) -> None:
+    """Coding mode (SDK-2161): what the edit and command hooks kept before a call that
+    never ended (refused, interrupted), such as the text of changed code files, goes
+    with the session. A failure never reaches the hook: the sync that follows must run."""
+    try:
+        payload = json.loads(payload_raw)
+        session_id = payload.get("session_id") if isinstance(payload, dict) else None
+        if session_id:
+            import _edits
+
+            _edits.delete_kept_files(str(session_id))
+    except Exception as exc:
+        hook_log("coding_kept_files_cleanup_failed", {"error": str(exc)[:200]})
+
+
 def _send_session_ended() -> None:
     """``Plugin Session Ended`` (``_telemetry``) for this session. A failure,
     the import of the module included, never reaches the hook: the sync that
@@ -467,6 +482,7 @@ def main():
     detached_final = _DETACHED_ARG in sys.argv
     forced_session_end = _SESSION_END_ARG in sys.argv
     payload_raw = "" if detached_final else sys.stdin.read()
+    session_key_candidate = ""
     if not detached_final and payload_raw.strip():
         try:
             payload = json.loads(payload_raw)
@@ -503,6 +519,7 @@ def main():
 
     if is_session_end and not detached_final and payload_raw.strip():
         _coding_flush(payload_raw)
+        _remove_kept_edit_files(payload_raw)
     if is_session_end and not detached_final:
         _send_session_ended()
 

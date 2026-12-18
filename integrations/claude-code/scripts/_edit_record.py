@@ -77,6 +77,29 @@ def read_turn_edits(session_id: str, prompt_id: str) -> dict:
     return turn if isinstance(turn, dict) else {}
 
 
+def list_agent_edits(session_id: str, agent_id: str) -> list:
+    """The edits one subagent made, from every turn kept, oldest turn first.
+
+    By its id, not by turn: the edit subagent's edits are recorded under the turn that
+    started it (``_edit_handover.at_launch_turn``), but an edit whose hook could not
+    read that launch stays under the ``prompt_id`` its hook carries, the prompt
+    current when it ran (SDK-2158).
+    """
+    if not agent_id:
+        return []
+    try:
+        record = _load_record(_find_record_path(session_id))
+    except (OSError, ValueError):
+        return []
+    edits = []
+    for prompt_id in record.get("order") or []:
+        turn = record["turns"].get(prompt_id)
+        for edit in (turn.get("edits") or []) if isinstance(turn, dict) else []:
+            if isinstance(edit, dict) and edit.get("agent_id") == agent_id:
+                edits.append(edit)
+    return edits
+
+
 def list_turn_files(session_id: str, prompt_id: str) -> list:
     """The files the turn changed, as absolute paths."""
     files = read_turn_edits(session_id, prompt_id).get("changed_files") or []

@@ -126,7 +126,13 @@ api_get() {
 
 case "$CMD" in
     datasets)
-        api_get "${SERVICE_URL}/api/v1/datasets"
+        # Cognee Cloud routes the collection with a trailing slash, the
+        # open-source server without one; the other spelling answers 307.
+        host="${SERVICE_URL#*://}"; host="${host%%[:/]*}"
+        case "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" in
+            cognee.ai|*.cognee.ai) api_get "${SERVICE_URL}/api/v1/datasets/" ;;
+            *) api_get "${SERVICE_URL}/api/v1/datasets" ;;
+        esac
         ;;
     data)
         [ -n "${2:-}" ] || { echo "Error: data requires <dataset_id>" >&2; usage; exit 1; }

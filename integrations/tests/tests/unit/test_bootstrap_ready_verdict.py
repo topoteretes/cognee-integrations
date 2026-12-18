@@ -146,6 +146,9 @@ def _worker(module, monkeypatch, *, healthy: bool):
     seen = _phases(module, monkeypatch)
     monkeypatch.setattr(module, "_health_ok", lambda *a, **k: healthy)
     monkeypatch.setattr(module, "_wait_for_health", lambda *a, **k: healthy)
+    # Never boot a real server: where none runs, as on CI, the boot waits its whole
+    # deadline (600 s) for /health before the worker goes on.
+    monkeypatch.setattr(module, "_ensure_local_server_running", lambda *a, **k: None)
     monkeypatch.setattr(module, "_SETTING_UP_HEARTBEAT_SECONDS", 0.01)
     touches: list = []
     monkeypatch.setattr(module, "phase_touch", lambda phase, **kw: touches.append(phase))
@@ -183,8 +186,13 @@ def test_the_worker_ends_the_phase_once_when_the_heavy_path_never_calls_back(
 
 def test_a_server_that_never_answers_is_reported_as_not_ready(session_start, monkeypatch):
     seen, _ = _worker(session_start, monkeypatch, healthy=False)
+    boots: list = []
+    monkeypatch.setattr(
+        session_start, "_ensure_local_server_running", lambda *a, **k: boots.append(k)
+    )
     monkeypatch.setattr(session_start, "_bootstrap_singleflight", lambda: _NoLock())
     asyncio.run(session_start._run_bootstrap({"session_id": "sid", "session_key": "k"}))
+    assert len(boots) == 1, "the worker that wins the lock boots the server"
     assert seen["end"] == [("setting_up", {"session_key": "k", "ok": False})]
 
 

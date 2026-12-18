@@ -2,9 +2,10 @@
 
 Cognee's subagents write them. The folder is kept out of git through
 ``info/exclude``. ``cognee-adhoc`` runs one script with a time limit, through a
-launcher at a fixed path: the plugin's own path changes with each version, and a
-permission rule names the exact command. ``cognee-adhoc --allow`` adds the rules that
-let check scripts run without a permission prompt, and the answer is remembered here.
+launcher at a fixed path, so the subagents can type one command whatever the plugin's
+version. Each run asks for permission as usual: the plugin writes no permission rules.
+Earlier versions offered ``cognee-adhoc --allow``, which added allow rules to the
+checkout's ``.claude/settings.local.json``; ``remove_allow_rules`` takes those back out.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from pathlib import Path
 
 ADHOC = Path(".cognee") / "adhoc"
 EXCLUDE_LINE = "/.cognee/adhoc/"
-SETTINGS_EXCLUDE_LINE = "/.claude/settings.local.json"
 
 
 def state_dir() -> Path:
@@ -98,17 +98,16 @@ def typed_launcher(command: str = ADHOC_COMMAND) -> str:
     """The launcher as Cognee's subagents type it: ``~/.cognee-plugin/claude-code/bin/<command>``.
 
     Its folder is not on ``PATH``, so the skill ``cognee-subagent-rules`` gives this
-    path. Claude Code compares a command with a rule as text and does not expand
-    ``~``, so this spelling needs rules of its own.
+    path.
     """
     return "~/" + launcher(command).relative_to(Path.home()).as_posix()
 
 
-def allow_rules(root: str) -> list:
-    """Run the two launchers, and write files under the checkout's ``.cognee/adhoc/``.
+def legacy_allow_rules(root: str) -> list:
+    """The allow rules that ``cognee-adhoc --allow`` wrote, before 1.8.17.
 
-    Each launcher has two rules: one with the path from ``~``, as the subagents type
-    it, and one with the path from the root folder.
+    The plugin no longer writes them: ``cognee-adhoc`` runs any script, so a rule
+    that runs it without a prompt approves whatever a script does.
     """
     folder = Path(root, ADHOC).as_posix()
     return [
@@ -120,47 +119,80 @@ def allow_rules(root: str) -> list:
     ]
 
 
-def add_allow_rules(root: str) -> Path:
-    """Add the rules to ``<root>/.claude/settings.local.json``, keeping everything else."""
-    path = Path(root) / ".claude" / "settings.local.json"
-    created = not path.exists()
-    settings = json.loads(path.read_text(encoding="utf-8") or "{}") if path.exists() else {}
-    allow = settings.setdefault("permissions", {}).setdefault("allow", [])
-    allow.extend(rule for rule in allow_rules(root) if rule not in allow)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".settings.local-")
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump(settings, stream, indent=2)
-        stream.write("\n")
-    os.replace(temporary, path)
-    if created:
-        # A file this plugin made holds paths of this machine: it stays out of git, as
-        # one that Claude Code makes does. A file that was there is the user's to decide.
-        try:
-            exclude_adhoc_from_git(root, SETTINGS_EXCLUDE_LINE)
-        except (OSError, subprocess.SubprocessError):
-            pass  # not a git checkout: nothing to keep it out of
-    return path
-
-
 def _decision_path(root: str) -> Path:
     digest = hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:16]
     return state_dir() / "adhoc" / f"{digest}.json"
 
 
-def read_allow_decision(root: str) -> str:
-    """``allowed``, ``declined``, or "" when the user was not asked yet."""
+def remove_allow_rules(root: str) -> bool:
+    """Take the rules an earlier ``cognee-adhoc --allow`` wrote out of the checkout's settings.
+
+    Only a checkout whose recorded answer was "allowed" is touched, and only the
+    exact rules the plugin wrote are removed: every other rule and setting stays.
+    The recorded answer is deleted afterwards, so this runs once. True when the
+    settings file changed.
+    """
+    decision = _decision_path(root)
     try:
-        return str(json.loads(_decision_path(root).read_text(encoding="utf-8"))["decision"])
+        answer = str(json.loads(decision.read_text(encoding="utf-8"))["decision"])
     except (OSError, ValueError, KeyError, TypeError):
+        return False
+    changed = False
+    if answer == "allowed":
+        changed = _drop_rules(Path(root) / ".claude" / "settings.local.json", root)
+    decision.unlink(missing_ok=True)
+    return changed
+
+
+def _drop_rules(path: Path, root: str) -> bool:
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except (OSError, ValueError):
+        return False
+    permissions = settings.get("permissions") if isinstance(settings, dict) else None
+    allow = permissions.get("allow") if isinstance(permissions, dict) else None
+    if not isinstance(allow, list):
+        return False
+    ours = set(legacy_allow_rules(root))
+    kept = [rule for rule in allow if rule not in ours]
+    if len(kept) == len(allow):
+        return False
+    permissions["allow"] = kept
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".settings.local-")
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(settings, stream, indent=2)
+        stream.write("\n")
+    os.replace(temporary, path)
+    return True
+
+
+def _prompt_notice_path() -> Path:
+    return state_dir() / "adhoc" / "prompt-notice-shown"
+
+
+def prompt_notice() -> str:
+    """The line that tells the user about the check-script prompt, once per machine.
+
+    The first check script a reviewer runs in a project gets Claude Code's own
+    permission prompt. Its "don't ask again" answer names the launcher, so it
+    covers every later check script in that project. The plugin writes no rule:
+    this line only says what the prompt is. "" after the first time, or when the
+    marker cannot be written (the line is then not repeated each session).
+    """
+    import _messages
+
+    path = _prompt_notice_path()
+    if path.exists():
         return ""
-
-
-def record_allow_decision(root: str, value: str) -> None:
-    path = _decision_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    path.write_text(json.dumps({"root": root, "decision": value, "at": stamp}), encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(datetime.now(timezone.utc).isoformat(timespec="seconds"), encoding="utf-8")
+    except OSError:
+        return ""
+    return _messages.line(
+        "reviewers ask once per project to run their check scripts",
+        reason='"don\'t ask again" in that prompt covers the later ones',
+    )
 
 
 # ---------------------------------------------------------------------------

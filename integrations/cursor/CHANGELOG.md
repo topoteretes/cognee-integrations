@@ -69,17 +69,61 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
+  1.6.13 answers a git URL with HTTP 403 unless the server runs with
+  `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
+  COGNEE_API_KEY"; it now quotes the server, which names the setting. The plugin still sets
+  neither `ALLOW_HTTP_REQUESTS` nor `ACCEPT_LOCAL_FILE_PATH` on the server it starts.
 - **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in the plugin's logs
   comes from one helper, `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so lines
   written in the same second keep their order.
-- **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
-  server took the empty string as a session, rejected it and logged a warning on every
-  prompt; the key is now left out when there is no session.
 - **Two hooks that open a new lock file at once no longer fail on Windows (SDK-2025).** On
   Windows, `_file_lock.py` writes one byte into a new lock file and then locks that byte. When
   two processes opened the new file at the same time, Windows refused the second write,
   because the first process had already locked the byte, and Python raised `PermissionError`.
   The second process now skips the write and waits for the lock.
+
+## [0.1.4]
+
+### Fixed
+
+- **A key the workspace refuses is paused for 24 hours (CLO-1938).** When Cognee Cloud
+  answers 401 with `WWW-Authenticate: ApiKey error="api_key_rejected"`, the plugin records
+  that this workspace refuses that key (a hash under `~/.cognee-plugin/rejected-api-keys/`,
+  never the key) and sends nothing more with it for 24 hours: recall, saves and code-graph
+  calls all stop, and the writes that were buffered stay buffered. Requests resume at once
+  when the key resolved from your configuration changes; otherwise the key is tried once
+  more after 24 hours, and another refusal starts a new day. Captures queued while the key
+  is refused wait up to 30 days for it; those of a key you replace are not sent with the new
+  one, which may belong to another account, and are dropped after 7 days. A plain 401 without the marker behaves as before. A refused key of
+  your own is reported once per host, at session start and on the next prompt; a refused
+  per-machine agent key is replaced with your key at session start, with no message. On a
+  Cognee Cloud address the plugin never tries a password login.
+- **The dataset list is asked for at the address each server answers.** Cognee Cloud routes
+  `/api/v1/datasets/` and the open-source server `/api/v1/datasets`, and each answers the
+  other spelling with a redirect, a second request. The spelling now follows the server.
+
+## [0.1.3]
+
+### Fixed
+- **Host notifications no longer trigger automatic recall (CLO-1866).** Prompts the host
+  sends on its own (`<task-notification>`, `<system-reminder>`, `<scheduled-task>`,
+  `<cross-session-message>`, slash-command metadata, an interrupted request, a "suggest the
+  next message" request, a Codex file list with no request) were sent to recall as the
+  question: each cost a recall and added unrelated passages to the context, and in coding
+  memory mode used up the turn. The prompt hook now strips these envelopes from the start of
+  the prompt and recalls only on what the user typed (slash-command arguments count), or
+  skips recall when nothing is left and logs `recall.lookup_machine_prompt_skipped` with the
+  tag name only. Explicit searches, session-start recall and prompt capture are unchanged.
+- **`cognee-forget.sh sync` flushes the live session (#559).** Run from the agent's
+  shell the sync gets no hook payload, so it did not know which session it belonged to:
+  it synced a new, empty session and left the live one unflushed, and a forget could not
+  find what was said in the current conversation. It now finds the launch the way a
+  dataset switch does (the host's session id where one is exported, then the process and
+  the working directory).
+- **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
+  server took the empty string as a session, rejected it and logged a warning on every
+  prompt; the key is now left out when there is no session.
 
 ## [0.1.2]
 

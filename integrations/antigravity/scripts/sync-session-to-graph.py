@@ -466,6 +466,7 @@ def main() -> int:
     forced_session_end = _SESSION_END_ARG in sys.argv
     detached_worker = detached_final or detached_execution
     payload_raw = "" if detached_worker else sys.stdin.read()
+    session_key_candidate = ""
     payload = {}
     if not detached_worker and payload_raw.strip():
         try:

@@ -9,7 +9,8 @@ area is on (coding memory, and ``COGNEE_CODING_REVIEW`` not off).
   plugin is imported for it.
 - SubagentStart and SubagentStop of a reviewer: which reviewer is working, and
   the conclusion list it returned.
-- UserPromptSubmit: a review whose turn the user interrupted is closed, and a
+- UserPromptSubmit: a prompt that brings a reviewer's report is noted as a report
+  turn of its review, a review whose turn the user interrupted is closed, and a
   problem a reviewer proved after its turn had ended is given to Claude once.
 
 Synchronous, so the record is current for the next hook. A failure only reaches
@@ -63,6 +64,7 @@ def main() -> None:
         elif event == "SubagentStop":
             _review.reviewer_returned(payload)
         elif event == "UserPromptSubmit":
+            _review.note_report_turn(payload)
             _review.close_interrupted(payload)
             text = _review.late_context(payload)
             if text:

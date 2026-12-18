@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import urllib.error
 
 import pytest
 
@@ -56,6 +57,29 @@ def test_tool_trace_is_buffered_without_identity_probes(store):
         )
     )
     assert _identity_requests(store) == []
+    assert len(store.buffered) == 1
+
+
+def test_first_explicit_rejection_buffers_the_failed_write(store, suite, monkeypatch):
+    if suite.name == "antigravity":
+        pytest.skip("Scoped rejected-key client family")
+    import _api_key_guard as guard
+
+    monkeypatch.setattr(store, "server_usable", lambda *a, **k: True)
+    if hasattr(store, "cloud_enabled"):
+        monkeypatch.setattr(store, "cloud_enabled", lambda *a, **k: False)
+
+    def rejected(*a, **k):
+        raise urllib.error.HTTPError(
+            "https://tenant.example", 401, "Unauthorized", {"WWW-Authenticate": guard.MARKER}, None
+        )
+
+    monkeypatch.setattr(store, "remember_entry_via_http", rejected)
+    asyncio.run(
+        store._store_tool_call(
+            {"tool_name": "Grep", "tool_input": {"pattern": "x"}, "tool_response": "ok"}
+        )
+    )
     assert len(store.buffered) == 1
 
 

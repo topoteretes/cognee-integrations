@@ -152,7 +152,9 @@ def _connection_session_id(service_url: str, api_key: str, https_context) -> str
     )
     try:
         context = https_context() if https_context else None
-        with urllib.request.urlopen(req, timeout=15.0, context=context) as resp:
+        from _api_key_guard import urlopen
+
+        with urlopen(req, timeout=15.0, context=context) as resp:
             payload = json.loads(resp.read().decode("utf-8") or "{}")
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return ""
