@@ -2163,13 +2163,13 @@ def touch_activity() -> None:
 
 
 def _local_api_url_with_source() -> tuple[str, str]:
-    """Resolve the runtime endpoint without assuming hook env propagation."""
-    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
-    if local_env:
-        return local_env, "env_local_api_url"
+    """COGNEE_BASE_URL, else COGNEE_LOCAL_API_URL, else localhost: session start's order."""
     service_env = str(os.environ.get("COGNEE_BASE_URL", "") or "").strip()
     if service_env:
         return service_env, "env_service_url"
+    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
+    if local_env:
+        return local_env, "env_local_api_url"
 
     return _DEFAULT_LOCAL_SERVICE_URL, "default_local"
 

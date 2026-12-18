@@ -1286,8 +1286,16 @@ restart the server. With this setting, any client of that server can name a path
 disk for the server to read. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS` limits the folders that
 clients can name. The plugin sets `ACCEPT_LOCAL_FILE_PATH=true` only on a server it starts in
 [coding memory](#coding-memory), and never sets `COGNEE_ALLOWED_LOCAL_FILE_ROOTS`. After a
-server refusal, the plugin
-pauses index requests for that checkout for five minutes.
+server refusal, the plugin pauses index requests for that checkout, on that server, for five
+minutes: pointing the hooks at another server (`COGNEE_BASE_URL`, or `COGNEE_LOCAL_API_URL`
+when no base URL is set) asks it at once.
+
+If the server has no enola routes at all (its `/api/v1/enola` answers 404, as the releases
+through 1.6.12 do) and coding memory is on, session start says so in one line: `Cognee ·
+edits are not checked or reviewed: this Cognee server has no code index service (...)`.
+The edits area asks those routes who uses the code an edit changes; without them every
+verdict stays unknown and no change is checked or reviewed. The line comes with the first
+session that meets the server, and with every session within the five-minute pause.
 
 **Chains of commands.** A Bash command can join parts with `&&`, `||` or `;`. Each part
 can end in `2>/dev/null` and pipe its output into `grep`, `sort`, `uniq`, `head`,
@@ -2231,7 +2239,7 @@ Keys are letters, digits, and underscores. Values are taken literally — no `$V
 | `api_key` | `COGNEE_API_KEY` | unset | API key; auto-minted if absent in local mode |
 | mode switch | `COGNEE_BACKEND` | unset | `local` or `cloud` — pins the terminal's mode, overriding the URL rule; flips the Claude Code **and** Codex plugins |
 | plugin-only mode switch | `COGNEE_CLAUDE_BACKEND` | unset | Same, for this plugin only; beats `COGNEE_BACKEND` |
-| local URL override | `COGNEE_LOCAL_API_URL` | `http://localhost:8011` | Local API base URL |
+| local URL override | `COGNEE_LOCAL_API_URL` | `http://localhost:8011` | Local API base URL, used when `COGNEE_BASE_URL` is unset (`COGNEE_BASE_URL` wins when both are set). The hooks, and the session start that boots and registers on it, all follow it |
 | local LLM | `LLM_API_KEY`, `LLM_MODEL` | unset | Required for local mode runtime |
 | idle watcher poll | `COGNEE_IDLE_POLL` | `10` | Idle watcher poll interval in seconds |
 | improve cooldown | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session |

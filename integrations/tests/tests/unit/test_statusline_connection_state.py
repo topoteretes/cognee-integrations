@@ -280,10 +280,14 @@ def test_active_base_url_defaults_to_localhost(statusline):
     assert statusline._active_base_url() == statusline._DEFAULT_LOCAL_BASE_URL
 
 
-def test_active_base_url_honours_the_local_api_url_var_first(sl, monkeypatch):
+def test_active_base_url_honours_the_base_url_var_first(sl, monkeypatch):
     """Mirrors _plugin_common._local_api_url_with_source, which stamps the markers."""
+    monkeypatch.delenv("COGNEE_BASE_URL", raising=False)
     monkeypatch.setenv("COGNEE_LOCAL_API_URL", "http://127.0.0.1:9999/")
     assert sl._active_base_url() == "http://127.0.0.1:9999"
+
+    monkeypatch.setenv("COGNEE_BASE_URL", "http://127.0.0.1:8000/")
+    assert sl._active_base_url() == "http://127.0.0.1:8000"
 
 
 def test_a_cloud_marker_is_rejected_by_a_default_local_session(statusline):
