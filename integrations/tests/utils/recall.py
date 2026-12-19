@@ -195,10 +195,10 @@ def drive_recall(
     fake ``cognee`` package is installed whose ``recall`` coroutine is
     ``sdk_recall`` — an ``async`` callable ``(prompt, **kwargs)`` or a
     ``{scope: results}`` map — and the local-only seams (readiness, user
-    resolution, the trace fallback and the dim-mismatch probe) are stubbed to
-    no-ops so the test sees the fan-out alone. Calls land in ``run.calls`` /
-    ``run.kwargs`` either way; ``run.timeouts`` is HTTP-only, because the SDK
-    branch bounds each call with ``asyncio.wait_for`` rather than a kwarg.
+    resolution and the trace fallback) are stubbed to no-ops so the test sees
+    the fan-out alone. Calls land in ``run.calls`` / ``run.kwargs`` either way;
+    ``run.timeouts`` is HTTP-only, because the SDK branch bounds each call with
+    ``asyncio.wait_for`` rather than a kwarg.
     """
     run = RecallRun()
     local_sdk = mode == "local_sdk"
@@ -327,8 +327,6 @@ def _install_local_sdk(module, monkeypatch, run: RecallRun, sdk_recall) -> None:
         "resolve_user": _noop_async,
         "_load_user_id": lambda: "user-1",
         "_recent_trace_fallback": _empty_async,
-        "service_url_is_local": lambda url="": False,
-        "bounded_dim_mismatch_hint": _noop_async,
     }.items():
         monkeypatch.setattr(module, name, impl)
 
