@@ -35,7 +35,6 @@ from _plugin_common import (
     _float_env,
     authed_liveness,
     auto_recall_active,
-    bounded_dim_mismatch_hint,
     buffered_saves_segments,
     clear_payment_required,
     clear_slow_streak,
@@ -60,7 +59,6 @@ from _plugin_common import (
     same_connection_target,
     saves_segment,
     server_ready_hint,
-    service_url_is_local,
     set_session_key,
     slow_streak_threshold,
     warmup_backlog,
@@ -860,32 +858,16 @@ async def _run(prompt: str, cwd: str = "") -> dict | None:
         )
         notify(f"injected context ({counts}); saves last turn {saves_last_turn}")
     else:
-        # Zero results can mean a genuine miss OR that the embedding model changed
-        # since indexing (stored vs query vectors differ in size, so nothing can
-        # match). Only the local store is introspectable here; surface a one-line
-        # actionable error when a mismatch is positively confirmed, else fall back
-        # to the normal "no matches" line.
-        dim_message = None
-        if service_url_is_local(service_url):
-            try:
-                dim_message = await bounded_dim_mismatch_hint(timeout=2.0)
-            except Exception as exc:
-                hook_log("dim_check_error", {"error": str(exc)[:200]})
-        if dim_message:
-            full_context = f"{header}\n\n{dim_message}"
-            hook_log("context_lookup_dim_mismatch", {"message": dim_message})
-            notify(dim_message)
-        else:
-            full_context = f"{header}\n\n(no memory matches for this prompt)"
-            hook_log(
-                "context_lookup_empty",
-                {
-                    "per_scope": per_scope,
-                    "saves_last_turn": saves_last_turn,
-                    "elapsed_ms": elapsed_ms(recall_start),
-                },
-            )
-            notify(f"no recall matches; saves last turn {saves_last_turn}")
+        full_context = f"{header}\n\n(no memory matches for this prompt)"
+        hook_log(
+            "context_lookup_empty",
+            {
+                "per_scope": per_scope,
+                "saves_last_turn": saves_last_turn,
+                "elapsed_ms": elapsed_ms(recall_start),
+            },
+        )
+        notify(f"no recall matches; saves last turn {saves_last_turn}")
 
     # Audit log: persist full recall details per turn for debugging.
     try:

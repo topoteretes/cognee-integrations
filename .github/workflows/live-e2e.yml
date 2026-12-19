@@ -146,9 +146,14 @@ jobs:
       # ~/.cognee/logs, falling back to /tmp/cognee_logs). Tail both, then pull
       # every recall traceback in full so it survives even when the tail is
       # dominated by later request noise.
+      #
+      # The full report goes to an artifact. The job summary gets it only up to
+      # GitHub's 1 MiB cap: past that the whole summary upload is aborted, which
+      # is how a 3.5 MB report once left a failed run with no logs at all.
       - name: Collect plugin logs on failure
         if: failure()
         run: |
+          report="$RUNNER_TEMP/live-plugin-logs.md"
           {
             echo "### hook logs from temp HOMEs"
             find /tmp /var/folders -name 'hook.log' -path '*cognee-plugin*' 2>/dev/null | while read -r f; do
@@ -182,7 +187,28 @@ jobs:
             { find /tmp /var/folders \( -name 'server-console.log*' -o -path '*/.cognee/logs/*.log' \) 2>/dev/null; ls /tmp/cognee_logs/*.log 2>/dev/null; } \
               | xargs -r grep -n -A 60 'Recall endpoint error' 2>/dev/null \
               || echo "(no 'Recall endpoint error' in any server log)"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } > "$report"
+
+          limit=900000
+          if [ "$(wc -c < "$report")" -le "$limit" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "> The plugin log report is $(wc -c < "$report") bytes, over the summary's limit."
+              echo "> Below is its first ${limit} bytes; the whole report is the \`live-plugin-logs\` artifact."
+              echo
+              head -c "$limit" "$report"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload plugin logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-plugin-logs
+          path: ${{ runner.temp }}/live-plugin-logs.md
+          if-no-files-found: ignore
+          retention-days: 14
 
   cloud:
     name: live tier (cloud tenant)
