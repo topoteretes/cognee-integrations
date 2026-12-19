@@ -11,6 +11,7 @@ from typing import Callable
 
 _CONTEXT_TAG = re.compile(
     r"\A\s*<(system-reminder|task-notification|scheduled-task|cross-session-message|"
+    r"in-app-browser-context|t3_code_instructions|t3_code_orchestration_instructions|"
     r"local-command-caveat|local-command-stdout|command-name|command-message|command-args)\b[^>]*>"
 )
 _CONTEXT_PREFIXES = {
@@ -41,6 +42,7 @@ def recall_user_prompt(payload: dict, on_skip: Callable[[str], None] | None = No
             return skip("files_context")
         prompt = request.strip()
     user_parts = []
+    t3_envelope = False
     last_tag = None
     while match := _CONTEXT_TAG.match(prompt):
         tag = match.group(1)
@@ -55,8 +57,22 @@ def recall_user_prompt(payload: dict, on_skip: Callable[[str], None] | None = No
             args = prompt[match.end() : end].strip()
             if args:
                 user_parts.append(args)
+        t3_envelope = t3_envelope or tag in {
+            "t3_code_instructions",
+            "t3_code_orchestration_instructions",
+        }
         last_tag = tag
         prompt = prompt[end + len(closing) :].lstrip()
+    if t3_envelope:
+        # T3 wraps both human requests and host notifications in user_request.
+        # Only unwrap after a recognized T3 envelope, and run the inner text
+        # through the same gate (a task notification is still not user text).
+        request = re.fullmatch(r"<user_request>\s*(.*?)\s*</user_request>\s*", prompt, re.DOTALL)
+        if request:
+            inner = request.group(1)
+            if not inner:
+                return skip("t3_empty_request")
+            return recall_user_prompt({"prompt": inner}, on_skip=on_skip)
     if user_parts:
         return "\n".join(user_parts + ([prompt] if prompt else []))
     if not prompt and last_tag:
