@@ -147,46 +147,83 @@ jobs:
       # every recall traceback in full so it survives even when the tail is
       # dominated by later request noise.
       #
-      # The full report goes to an artifact. The job summary gets it only up to
-      # GitHub's 1 MiB cap: past that the whole summary upload is aborted, which
-      # is how a 3.5 MB report once left a failed run with no logs at all.
+      # Only the failed tests' HOMEs are reported. Every test leaves a HOME, so
+      # scanning them all buried the failures under the logs of ~100 passing
+      # tests (3.5 MB). The live_artifacts fixture prints "[live artifacts]
+      # home=<path>" only for a test that failed, so pytest-live.log names
+      # exactly those. When it names none (a session error before any test
+      # ran), every HOME is scanned as a fallback.
+      #
+      # The report also goes to an artifact. The job summary gets at most the
+      # first 900 KB: past GitHub's 1 MiB cap the step's summary is dropped whole.
       - name: Collect plugin logs on failure
         if: failure()
         run: |
           report="$RUNNER_TEMP/live-plugin-logs.md"
+          mapfile -t homes < <(
+            grep -oE '\[live artifacts\] home=[^ ]+' integrations/tests/pytest-live.log 2>/dev/null \
+              | sed 's/^.*home=//' | sort -u
+          )
+          if [ "${#homes[@]}" -gt 0 ]; then
+            roots=("${homes[@]}")
+            scope="the ${#homes[@]} HOME(s) of the failed tests"
+          else
+            roots=(/tmp /var/folders)
+            scope="every temp HOME (no failed test named its HOME in pytest-live.log)"
+          fi
+
           {
-            echo "### hook logs from temp HOMEs"
-            find /tmp /var/folders -name 'hook.log' -path '*cognee-plugin*' 2>/dev/null | while read -r f; do
-              echo "--- $f"
-              tail -80 "$f"
-            done
+            echo "## plugin logs from ${scope}"
+            for root in "${roots[@]}"; do
+              [ -d "$root" ] || { echo; echo "### $root (gone)"; continue; }
+              echo
+              echo "### $root"
 
-            echo
-            echo "### server console (stdout/stderr of the booted server)"
-            find /tmp /var/folders -name 'server-console.log*' -path '*cognee-plugin*' 2>/dev/null | while read -r f; do
-              echo "--- $f"
-              tail -200 "$f"
-            done
-            find /tmp /var/folders -name 'server-console.log*' -path '*cognee-plugin*' 2>/dev/null | grep -q . || \
-              echo "(no server console log — the boot never got that far)"
-
-            echo
-            echo "### cognee server file log (newest per HOME)"
-            logs="$( { find /tmp /var/folders -path '*/.cognee/logs/*.log' 2>/dev/null; ls /tmp/cognee_logs/*.log 2>/dev/null; } | xargs -r ls -t 2>/dev/null)"
-            if [ -n "$logs" ]; then
-              echo "$logs" | head -3 | while read -r f; do
+              echo
+              echo "#### hook logs"
+              find "$root" -name 'hook.log' -path '*cognee-plugin*' 2>/dev/null | while read -r f; do
                 echo "--- $f"
-                tail -200 "$f"
+                tail -80 "$f"
               done
-            else
-              echo "(no cognee file log found)"
+
+              echo
+              echo "#### server console (stdout/stderr of the booted server)"
+              consoles="$(find "$root" -name 'server-console.log*' -path '*cognee-plugin*' 2>/dev/null)"
+              if [ -n "$consoles" ]; then
+                echo "$consoles" | while read -r f; do
+                  echo "--- $f"
+                  tail -200 "$f"
+                done
+              else
+                echo "(no server console log — the boot never got that far)"
+              fi
+
+              echo
+              echo "#### cognee server file log (newest)"
+              newest="$(find "$root" -path '*/.cognee/logs/*.log' 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1)"
+              if [ -n "$newest" ]; then
+                echo "--- $newest"
+                tail -200 "$newest"
+              else
+                echo "(no cognee file log under this HOME)"
+              fi
+            done
+
+            # cognee falls back to this shared dir when ~/.cognee/logs is not
+            # writable; it belongs to no single HOME.
+            shared="$(ls -t /tmp/cognee_logs/*.log 2>/dev/null | head -1 || true)"
+            if [ -n "$shared" ]; then
+              echo
+              echo "### shared cognee log fallback (newest)"
+              echo "--- $shared"
+              tail -200 "$shared"
             fi
 
             echo
             echo "### recall endpoint tracebacks (every occurrence, with context)"
-            { find /tmp /var/folders \( -name 'server-console.log*' -o -path '*/.cognee/logs/*.log' \) 2>/dev/null; ls /tmp/cognee_logs/*.log 2>/dev/null; } \
+            { find "${roots[@]}" \( -name 'server-console.log*' -o -path '*/.cognee/logs/*.log' \) 2>/dev/null; [ -n "$shared" ] && echo "$shared"; } \
               | xargs -r grep -n -A 60 'Recall endpoint error' 2>/dev/null \
-              || echo "(no 'Recall endpoint error' in any server log)"
+              || echo "(no 'Recall endpoint error' in these logs)"
           } > "$report"
 
           limit=900000
