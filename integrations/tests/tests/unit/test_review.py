@@ -641,7 +641,7 @@ def test_the_security_reviewer_is_asked_for_a_changed_permission_check(turn):
         "(behaviour, cross-system, security)"
     )
     assert "cognee-memory:cognee-review-security" in output["reason"]
-    assert turn.review()["turns"][PROMPT]["security"] == ["word permission"]
+    assert turn.review()["turns"][PROMPT]["security"] == ["word permission in src/sender.py"]
 
 
 def test_the_security_reviewer_is_not_asked_for_a_renamed_function(turn):
@@ -660,10 +660,16 @@ def test_the_security_reviewer_is_not_asked_for_a_renamed_function(turn):
     ("line", "reason"),
     [
         ("    os.remove(path)", "api os.remove"),
-        ("    return requests.get(url)", "api requests."),
+        ("    return requests.get(url)", "api requests.get"),
         ("    cursor.execute('DELETE FROM jobs')", "api delete from"),
         ("    token = settings.API_KEY", "word api_key"),
         ("    with open(path) as stream:", "api open("),
+        ("    client = httpx.AsyncClient(timeout=5)", "api httpx.asyncclient("),
+        ("    pool.submit(shutil.rmtree, path)", "api shutil.rmtree"),
+        ("    from urllib.request import urlopen", "api urllib"),
+        ("    return role", "word role"),
+        ("    raise Unauthorized", "word authoriz"),
+        ("        tenant,", "word tenant"),
     ],
 )
 def test_file_network_deletion_and_credentials_call_for_the_security_reviewer(
@@ -671,7 +677,121 @@ def test_file_network_deletion_and_credentials_call_for_the_security_reviewer(
 ):
     (turn.root / "src" / "sender.py").write_text("def sender():\n" + line + "\n", encoding="utf-8")
 
-    assert review.security_reasons(str(turn.root), ["src/sender.py"]) == [reason]
+    assert review.security_reasons(str(turn.root), ["src/sender.py"]) == [
+        reason + " in src/sender.py"
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "    # the caller needs the read permission",
+        "    raise ValueError('no read permission')",
+        '    """Checks the permission of the user."""',
+        "    A credential that never synced has no entry. Like the others, only",
+        "    cannot read raises ``PermissionDeniedError`` rather than matching nothing.",
+        "import httpx",
+        "    def handler(request: httpx.Request) -> None:",
+        "    except httpx.HTTPError:",
+        "    return 1  # uses httpx. Sends nothing",
+    ],
+)
+def test_a_word_or_a_module_that_decides_nothing_does_not_call_for_the_security_reviewer(
+    turn, review, line
+):
+    """A comment, what a string says, a docstring's sentence, a plain import and a
+    type are not code that decides who may do what, or that reaches a file or the
+    network: each of these lines called for the security reviewer before."""
+    (turn.root / "src" / "sender.py").write_text("def sender():\n" + line + "\n", encoding="utf-8")
+
+    assert review.security_reasons(str(turn.root), ["src/sender.py"]) == []
+
+
+def test_tests_and_documents_never_call_for_the_security_reviewer(turn, review):
+    risky = "def clean(user, path):\n    if user.has_permission('rm'):\n        os.remove(path)\n"
+    names = [
+        "tests/test_clean.py",
+        "src/tests/helpers.py",
+        "src/clean_test.go",
+        "web/clean.spec.ts",
+        "tests/auth/conftest.py",
+        "docs/security/permissions.md",
+    ]
+    for name in names:
+        (turn.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (turn.root / name).write_text(risky, encoding="utf-8")
+
+    assert review.security_reasons(str(turn.root), names) == []
+    # The same lines in the product's code, and a role in a configuration file, do.
+    (turn.root / "src" / "sender.py").write_text(risky, encoding="utf-8")
+    (turn.root / "roles.yaml").write_text("admin:\n  roles: [owner]\n", encoding="utf-8")
+    assert review.security_reasons(str(turn.root), ["roles.yaml"]) == ["word roles in roles.yaml"]
+    assert review.security_reasons(str(turn.root), [*names, "src/sender.py"]) == [
+        "word permission in src/sender.py",
+        "api os.remove in src/sender.py",
+    ]
+
+
+#: The session this was narrowed for (2026-12-20, cognee SDK): both of its reviews
+#: logged ``"security": ["word permission", "api httpx."]``. Lines of that change: the
+#: router lost its own permission call (it moved to another module), and a new test
+#: mocked the HTTP client.
+ROUTER_BEFORE = """\
+from cognee.modules.users.permissions.methods.get_specific_user_permission_datasets import (
+    get_specific_user_permission_datasets,
+)
+
+
+async def runs(user_id, dataset_id):
+    permitted_datasets = await get_specific_user_permission_datasets(
+        user_id, "read", [dataset_id]
+    )
+    return permitted_datasets
+"""
+ROUTER_AFTER = """\
+from cognee.modules.operations.run_visibility import visible_dataset_ids
+
+
+async def runs(user_id, dataset_id):
+    return await visible_dataset_ids(user_id, dataset_id)
+"""
+MOCKED_CLIENT_TEST = """\
+import httpx
+
+
+def test_reports(monkeypatch, client):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"since": "s", "until": "u"})
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"detail": "no read permission"})
+
+    monkeypatch.setattr(client, "client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+"""
+
+
+def test_the_trigger_lists_of_the_session_this_was_narrowed_for(turn, review):
+    router, test = "cognee/api/get_activity_router.py", "cognee-mcp/tests/test_memory_reports.py"
+    for name in (router, test):
+        (turn.root / name).parent.mkdir(parents=True, exist_ok=True)
+    (turn.root / router).write_text(ROUTER_BEFORE, encoding="utf-8")
+    git(turn.root, "add", "-A")
+    git(turn.root, "commit", "-q", "-m", "the router asks for the permission itself")
+    (turn.root / test).write_text(MOCKED_CLIENT_TEST, encoding="utf-8")
+
+    # The new test alone. Before: ["word permission", "api httpx."], for a message a
+    # mocked answer holds and for the type of a mocked request.
+    assert review.security_reasons(str(turn.root), [test]) == []
+
+    # With the router's change, as in the session. Before: ["word permission",
+    # "api httpx."] again. The reviewer is still asked for, since the change moved a
+    # permission check, and the reason names the file that holds it.
+    (turn.root / router).write_text(ROUTER_AFTER, encoding="utf-8")
+    assert review.security_reasons(str(turn.root), [router, test]) == [
+        "word permission in " + router
+    ]
 
 
 def test_a_new_file_under_an_auth_path_calls_for_the_security_reviewer(turn, review):
@@ -681,6 +801,7 @@ def test_a_new_file_under_an_auth_path_calls_for_the_security_reviewer(turn, rev
     assert review.security_reasons(str(turn.root), ["src/auth/rules.py"]) == [
         "path src/auth/rules.py"
     ]
+    # LIMIT = 3 names no permission and reaches nothing: the path is the only reason.
 
 
 # -- The review's inputs: one record of the turn, written once -----------------------------------
@@ -718,7 +839,8 @@ def test_a_commit_in_the_turn_still_calls_for_the_security_reviewer(turn, claude
     assert inputs["files"] == ["src/sender.py"]
     assert inputs["root"] == str(turn.root) and inputs["prompt_id"] == PROMPT
     decided = turn.events("decided")[-1]
-    assert decided["base"] == "start" and decided["security"] == ["api os.remove"]
+    assert decided["base"] == "start"
+    assert decided["security"] == ["api os.remove in src/sender.py"]
 
 
 def test_without_its_own_start_record_the_base_is_head_not_another_prompts_commit(
@@ -755,7 +877,7 @@ def test_a_repository_without_a_commit_has_no_base_and_reads_the_files_whole(rev
 
     assert review._base_commit({}, PROMPT, str(empty), 5.0) == (None, "none")
     assert review.security_reasons(str(empty), ["job.py", "gone.py"], 5.0, None) == [
-        "api os.remove"
+        "api os.remove in job.py"
     ]
 
 
@@ -793,9 +915,11 @@ def test_the_inputs_keep_this_turns_finished_runs_and_never_change(turn):
     held(turn)
 
     path = _inputs_path(turn, PROMPT)
+    # Recorded without the hashes of the changed files, as before they were kept: stale.
+    kept = {"args": ["-q"], "stale": True}
     assert _inputs(turn)["runs"] == [
-        {"script": ".cognee/adhoc/empty_batch.py", "args": ["-q"], "exit_code": 0, "agent_id": ""},
-        {"script": ".cognee/adhoc/slow.py", "args": ["-q"], "exit_code": 124, "agent_id": "a-sub"},
+        {"script": ".cognee/adhoc/empty_batch.py", "exit_code": 0, "agent_id": "", **kept},
+        {"script": ".cognee/adhoc/slow.py", "exit_code": 124, "agent_id": "a-sub", **kept},
     ]
     assert _inputs(turn)["runs_dropped"] == 0
     written = path.read_bytes()
@@ -804,6 +928,196 @@ def test_the_inputs_keep_this_turns_finished_runs_and_never_change(turn):
         stream.write(run(".cognee/adhoc/reviewer.py", agent_id=BEHAVIOUR) + "\n")
     turn.stop()
     assert path.read_bytes() == written
+
+
+def test_a_run_made_before_a_changed_file_was_edited_again_is_stale(turn):
+    """The session this is for: a reviewer ran a recorded script again that asserted
+    what the code did before a later edit of the same turn changed it on purpose,
+    and reported its failure as a problem."""
+    turn.session.mkdir(parents=True, exist_ok=True)
+    paths = {name: str(turn.root / "src" / name) for name in ("sender.py", "queue.py", "worker.py")}
+    now = {path: _hash(Path(path)) for path in paths.values()}
+
+    def run(script, files):
+        row = {"script": script, "args": [], "exit_code": 0, "duration": 0.1, "files": files}
+        return json.dumps({**row, "session_id": SESSION, "prompt_id": PROMPT, "agent_id": ""})
+
+    rows = [
+        # sender.py was edited after this run.
+        run(".cognee/adhoc/before_the_edit.py", {**now, paths["sender.py"]: "0" * 64}),
+        # worker.py had not been changed yet when this one ran.
+        run(".cognee/adhoc/before_worker.py", {paths["sender.py"]: now[paths["sender.py"]]}),
+        run(".cognee/adhoc/after_all.py", now),
+    ]
+    (turn.session / "adhoc-runs.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    held(turn)
+
+    inputs = _inputs(turn)
+    assert [(run["script"], run["stale"]) for run in inputs["runs"]] == [
+        (".cognee/adhoc/before_the_edit.py", True),
+        (".cognee/adhoc/before_worker.py", True),
+        (".cognee/adhoc/after_all.py", False),
+    ]
+    assert all("files" not in run for run in inputs["runs"])
+    [about_runs] = [note for note in inputs["notes"] if note.startswith("runs:")]
+    assert "stale true ran against code that has changed since" in about_runs
+    assert "A recorded script that fails now is never a problem by itself" in about_runs
+    decided = turn.events("decided")[-1]
+    assert decided["runs"] == 3 and decided["stale_runs"] == 2
+
+
+@pytest.mark.parametrize("name", ["behaviour", "cross-system", "security"])
+def test_each_reviewer_is_told_what_a_stale_run_and_a_passed_check_mean(claude, name):
+    text = (claude.scripts_dir.parent / "agents" / f"cognee-review-{name}.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "`stale`" in text and "`checks`" in text and "`notes`" in text
+    assert "not a problem by itself" in text or "never a problem by itself" in text
+    assert "judge" in text and "the code as it is now" in text
+    assert "whose `unchanged` is true" in text and "do not test it again" in text
+    if name == "behaviour":
+        assert "A script that passed before and fails now is a problem" not in text
+        assert "Report a `problem` only when a test of your own shows" in text
+
+
+# -- What the check subagent already tested ------------------------------------------------------
+
+
+def _checked(turn, request: str, *conclusions, prompt=PROMPT, agent="cognee-check") -> None:
+    """The check subagent returns in the foreground: the ``Agent`` call's PostToolUse."""
+    content = [{"type": "text", "text": answer(*conclusions)}]
+    _handover(
+        turn,
+        "PostToolUse",
+        prompt,
+        tool_name="Agent",
+        tool_input={"subagent_type": "cognee-memory:" + agent, "prompt": request},
+        tool_response={
+            "content": content,
+            "agentId": CHECKER,
+            "totalTokens": 1,
+            "totalDurationMs": 1,
+        },
+    )
+
+
+SKIPPED = ("empty batches are skipped", "passed")
+NO_BEHAVIOUR = "Cognee · reviewing 3 changed files before Claude finishes (cross-system)"
+
+
+def test_shared_code_a_check_passed_on_is_not_given_to_the_behaviour_reviewer(turn):
+    """The session this is for: the check subagent had tested the shared edits of the
+    turns, and the behaviour reviewer then tested the same change again."""
+    turn.edits(("sender.py", "nontrivial"), ("queue.py", "trivial"), ("worker.py", "trivial"))
+    _checked(turn, "skip empty batches. Changed: src/sender.py, src/queue.py.", SKIPPED)
+
+    output = turn.stop()
+
+    assert NO_BEHAVIOUR in output["systemMessage"]
+    assert "cognee-review-behaviour" not in output["reason"]
+    assert "cognee-memory:cognee-review-cross-system" in output["reason"]
+    state = turn.review()["turns"][PROMPT]
+    assert state["reviewers"] == ["cross-system"] and state["shared_checked"] is True
+    decided = turn.events("decided")[-1]
+    assert decided["shared_checked"] is True and decided["checks"] == 1
+    # The reviewers that do run are given what the check concluded.
+    [check] = _inputs(turn)["checks"]
+    assert check == {
+        "agent": "cognee-check",
+        "files": ["src/sender.py", "src/queue.py"],
+        "unchanged": True,
+        "conclusions": [
+            {
+                "conclusion": "empty batches are skipped",
+                "command": "cognee-adhoc check.py",
+                "output": "ok",
+                "verdict": "passed",
+            }
+        ],
+    }
+    [about_checks] = [note for note in _inputs(turn)["notes"] if note.startswith("checks:")]
+    assert "unchanged true" in about_checks and "do not test it again" in about_checks
+
+
+def _edit_sender_again(turn) -> None:
+    (turn.root / "src" / "sender.py").write_text("def sender():\n    return 2\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("request_", "conclusions", "after"),
+    [
+        # An edit to the shared file after the check passed on it.
+        ("Changed: src/sender.py", [SKIPPED], _edit_sender_again),
+        # The check was not given the shared file.
+        ("Changed: src/queue.py", [SKIPPED], None),
+        # A longer path that ends like it is another file.
+        ("Changed: vendor/src/sender.py and src/sender.py.bak", [SKIPPED], None),
+        # A check that left something untested, found a problem, or tested nothing.
+        ("Changed: src/sender.py", [SKIPPED, ("the retry still works", "unchecked")], None),
+        ("Changed: src/sender.py", [SKIPPED, ("worker.py breaks", "problem")], None),
+        ("Changed: src/sender.py", [], None),
+    ],
+)
+def test_the_behaviour_reviewer_is_asked_for_unless_all_shared_code_was_checked_as_it_is(
+    turn, request_, conclusions, after
+):
+    turn.edits(("sender.py", "nontrivial"), ("queue.py", "trivial"), ("worker.py", "trivial"))
+    _checked(turn, request_, *conclusions)
+    if after:
+        after(turn)
+
+    output = turn.stop()
+
+    assert STARTED in output["systemMessage"]
+    state = turn.review()["turns"][PROMPT]
+    assert state["reviewers"] == ["behaviour", "cross-system"]
+    assert state["shared_checked"] is False
+    if after:
+        assert [check["unchanged"] for check in _inputs(turn)["checks"]] == [False]
+
+
+def test_a_large_change_keeps_its_behaviour_reviewer_whatever_the_check_said(turn):
+    turn.edits(("sender.py", "nontrivial", "", 101), ("queue.py", "trivial"))
+    _checked(turn, "Changed: src/sender.py", SKIPPED)
+
+    turn.stop()
+
+    state = turn.review()["turns"][PROMPT]
+    assert state["why"] == ["shared", "large"]
+    assert state["reviewers"] == ["behaviour", "cross-system"]
+
+
+def test_the_edit_subagents_own_tests_do_not_stand_for_a_check(turn):
+    turn.edits(("sender.py", "nontrivial"))
+    _checked(turn, "Change src/sender.py", SKIPPED, agent="cognee-edit")
+
+    turn.stop()
+
+    assert turn.review()["turns"][PROMPT]["reviewers"] == ["behaviour", "cross-system"]
+
+
+def test_a_check_started_in_the_background_counts_the_code_it_started_from(turn):
+    """A file edited while the check worked was not what it tested."""
+    turn.edits(("sender.py", "nontrivial"))
+    _handover(
+        turn,
+        "PostToolUse",
+        PROMPT,
+        tool_name="Agent",
+        tool_input={"subagent_type": "cognee-memory:cognee-check", "prompt": "src/sender.py"},
+        tool_response={"status": "async_launched", "isAsync": True, "agentId": CHECKER},
+    )
+    _edit_sender_again(turn)
+    _ends(turn, "cognee-check", CHECKER, PROMPT)
+
+    turn.stop(background_tasks=[])
+
+    state = turn.review()["turns"][PROMPT]
+    assert state["reviewers"] == ["behaviour", "cross-system"]
+    [check] = _inputs(turn)["checks"]
+    assert check["files"] == ["src/sender.py"] and check["unchanged"] is False
 
 
 def test_inputs_that_cannot_be_written_leave_no_hold(turn):

@@ -6,6 +6,7 @@ as Claude Code runs it.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import threading
@@ -168,6 +169,38 @@ def test_the_check_subagents_list_becomes_the_users_line(agent_call, claude, tem
         ("cognee-check", True, 0),
         ("cognee-check", False, 0),
     ]
+
+
+def test_what_the_two_subagents_concluded_is_kept_with_the_code_it_is_about(
+    agent_call, claude, root, temp_home
+):
+    """For the review of the whole change: the check's conclusions with the hashes of
+    the changed files it was given by name, and the edit subagent's with those of the
+    files it changed. Secrets in a subagent's words are masked."""
+    record = importlib.import_module("_edit_record")
+    queue, cli = str(root / "src" / "queue.py"), str(root / "src" / "cli.py")
+    edits = [{"path": queue, "agent_id": EDITOR, "verdict": "nontrivial", "users": []}]
+    edits.append({"path": cli, "agent_id": "", "verdict": "trivial", "users": []})
+    record.add_edits(SESSION, PROMPT, edits, [False, False])
+    said = _answer(("the key AKIAIOSFODNN7EXAMPLE is not logged", "passed"))
+    digest = hashlib.sha256(b"x = 1\n").hexdigest()
+
+    agent_call("PostToolUse", "cognee-memory:cognee-edit", tool_response=_response(said, EDITOR))
+    request = {"subagent_type": "cognee-memory:cognee-check", "prompt": "Check src/cli.py."}
+    agent_call(
+        "PostToolUse",
+        "cognee-memory:cognee-check",
+        tool_input=request,
+        tool_response=_response(said, CHECKER),
+    )
+
+    edit, check = record.read_turn_edits(SESSION, PROMPT)["agents"]
+    assert (edit["agent"], edit["files"]) == ("cognee-edit", {queue: digest})
+    assert (check["agent"], check["files"]) == ("cognee-check", {cli: digest})
+    [conclusion] = check["conclusions"]
+    assert conclusion["verdict"] == "passed" and conclusion["command"] == "cognee-adhoc check.py"
+    assert "is not logged" in conclusion["conclusion"]
+    assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps([edit, check])
 
 
 def test_an_answer_the_subagent_handed_back_is_read(agent_call, claude, temp_home, tmp_path):

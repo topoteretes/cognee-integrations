@@ -672,23 +672,38 @@ moved does not count.
 
 Each reviewer gets the user's request and the review's inputs, a file the hook writes once when
 it holds the turn (`sessions/<id>/review-inputs/<hash>.json`): the commit the turn started from,
-every file the turn changed and the check scripts this turn ran, with their arguments and exit
-codes. The reviewers compare the code with that commit (`git diff <base_commit> -- <files>`),
+every file the turn changed, the check scripts this turn ran, with their arguments and exit
+codes, and what the edit and check subagents of the turn concluded. Each run is marked `stale`
+when one of the changed files no longer has the content it had when the script started
+(`cognee-adhoc` keeps the hashes of the session's changed files with every run): such a script
+tested other code, so a reviewer runs it again only as a starting point, and a recorded script
+that fails now is never a problem by itself. Each entry of `checks` has the files it is about
+and `unchanged`, whether they still have the content they had then: a conclusion that passed
+on unchanged code is not tested again. The reviewers compare the code with that commit (`git diff <base_commit> -- <files>`),
 so a commit Claude made in the turn is still part of the change, and so are the files past the
 first 20 that Claude is shown. The commit is the one the prompt hook recorded for this prompt;
 without that record it is `HEAD` at Stop, which misses what the turn committed. The security
 check below reads the same diff. The inputs of the last 8 held turns are kept.
 
 - The **behaviour** reviewer (`agents/cognee-review-behaviour.md`) checks that the change does
-  what was asked. It runs again exactly the check scripts in the inputs, and the project's tests
-  that reach the change.
+  what was asked. It runs again the check scripts in the inputs, as a starting point, and the
+  project's tests that reach the change. It is not asked for when the change is reviewed only
+  because it touches code other files use (not because it is large) and the check subagent has
+  already tested every file with such an edit as it is now: the check was given the file by
+  name, its conclusion list has at least one `passed` and neither a `problem` nor an
+  `unchecked`, and the file still has the content it had for that check. The user then sees
+  `Cognee · reviewing 3 changed files before Claude finishes (cross-system)`.
 - The **cross-system** reviewer reads the whole diff, finds data that other components read or
   write, and runs a check script for each such component.
 - The **security** reviewer is asked for only when the diff touches permissions, which user sees
   which data, file or network access, or deletion. The hook decides that from the changed lines
-  and paths, with no model: words such as `permission`, `role`, `tenant`, `password` or
-  `api_key`, calls such as `open(`, `os.remove`, `subprocess.`, `requests.` or `DELETE FROM`,
-  and paths such as `auth/` or `permissions/`.
+  and paths, with no model: names such as `permission`, `role`, `tenant`, `password` or
+  `api_key`, calls such as `open(`, `os.remove`, `subprocess.run`, `requests.get`,
+  `httpx.AsyncClient(` or `DELETE FROM`, and paths such as `auth/` or `permissions/`. Only code
+  that can decide or reach something counts: not a test or a document (`.md`, `.rst`, `.txt`),
+  and in a code file not a comment, a plain `import`, a sentence of a docstring, the words inside
+  a string (for the names), or a module used only as a type (`httpx.Request`). A configuration
+  file counts as it is, and so does any line the hook cannot place.
 
 The reviewers only test: they read, search and run commands, and write check scripts under
 `.cognee/adhoc/` of the git checkout. The Write tool is refused anywhere else, and so is a Bash
@@ -1366,7 +1381,9 @@ whole change takes it.
   after an hour, or after 15 minutes for a command, and the end of the session removes
   all of it. The record itself, `sessions/<id>/edits.json`, holds paths,
   hashes, verdicts and the files that use the changed code, for the last 8 turns. Never
-  the content of an edit, which is not logged either.
+  the content of an edit, which is not logged either. It also holds what the edit and check
+  subagents concluded, in their own words with secrets masked (each conclusion, its command
+  and the lines of output it quoted, 600 characters each), for the review of the whole change.
 
 Two commands come with it, for the subagents the plugin starts. Both are installed at
 session start beside each other in `~/.cognee-plugin/claude-code/bin/`. That folder is not on
