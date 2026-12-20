@@ -302,6 +302,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **The request for the check no longer passes off a stale, cut copy as the item.** After
+  the edit subagent returned, Claude was told to give the check subagent "the item, word
+  for word", next to the plugin's copy of it: the text the edit subagent was started
+  with, cut at 600 characters without a mark. In a real session Claude had changed the
+  item while the subagent worked, by a message to it, and the request still showed the
+  item as first given, cut in the middle of a sentence. The plugin now keeps each
+  message Claude sends to an edit subagent working in the background (`SendMessage` to
+  its id; `handover.revised`), and the request shows the first text, then each message
+  in order: a message can add to the item or replace it, and nothing in it says which.
+  A copy that was cut ends in `[… cut here]`, and Claude is asked for the item as it
+  last gave it, in its own full words, not from the copy. A message sent to the subagent
+  by a name is not seen. A request whose item is in the plugin's words (a change Claude
+  or a command made) is unchanged.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity

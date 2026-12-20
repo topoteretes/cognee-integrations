@@ -43,7 +43,10 @@ from _logfiles import append_event
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 #: How many unread callers a request names at most.
 MAX_UNREAD_CALLERS = 10
+#: How much of a text Claude gave the edit subagent the plugin keeps and shows.
 _ITEM_CHARS = 600
+#: What ends a kept text that was longer.
+CUT_MARK = " [… cut here]"
 
 
 def _log(event: str, **detail) -> None:
@@ -71,11 +74,25 @@ def list_unread_callers(session_id: str, root: str, users) -> list:
     return unread[:MAX_UNREAD_CALLERS]
 
 
-def build_check_request_text(item: str, changed_files, unread_callers) -> str:
+def keep_item_text(text) -> str:
+    """The plugin's copy of a text Claude gave the edit subagent: its first
+    ``_ITEM_CHARS`` characters, ending in ``CUT_MARK`` when there were more. The copy
+    says what a change was for; it is not what the check subagent is to be given."""
+    text = str(text or "")
+    return text if len(text) <= _ITEM_CHARS else text[:_ITEM_CHARS] + CUT_MARK
+
+
+def build_check_request_text(item: str, changed_files, unread_callers, revisions=None) -> str:
     """What Claude is told when a change to shared code is finished: start the check.
 
     ``item`` is what the change was for, in Claude's own words or the plugin's; the
-    files are relative to the checkout.
+    files are relative to the checkout. ``revisions`` is None for an item in the
+    plugin's words. For one Claude gave the edit subagent it lists the messages
+    Claude sent that subagent afterwards, in order: such a message can add to the
+    item or replace it, and nothing in it says which, so the first text and each
+    message are shown, and Claude, who wrote them, is asked for the item as it last
+    stood. Its own text is asked for, not the plugin's copy, which can be cut and
+    lacks a message no hook saw (one sent to the subagent by a name).
     """
     import _messages
 
@@ -84,10 +101,26 @@ def build_check_request_text(item: str, changed_files, unread_callers) -> str:
         "The change for this item touched code other files use: {}".format(
             item.strip() or "(no text)"
         ),
-        "Start the `{}` subagent with the Agent tool. Give it:".format(CHECK_AGENT),
-        "- the item, word for word;",
-        "- the files that changed: {}.".format(", ".join(changed_files) or "(none recorded)"),
     ]
+    if revisions:
+        lines.append("You then sent the edit subagent, in this order:")
+        lines.extend(
+            "{}. {}".format(number, str(text).strip())
+            for number, text in enumerate(revisions, start=1)
+        )
+    lines.append("Start the `{}` subagent with the Agent tool. Give it:".format(CHECK_AGENT))
+    if revisions is None:
+        lines.append("- the item, word for word;")
+    else:
+        lines.append(
+            "- the item as you last gave it to the edit subagent, word for word and in "
+            "full: the text you started it with, changed by each message you sent it "
+            "afterwards. Take it from what you wrote, not from the copy above, which "
+            "is cut where marked and holds only the messages the plugin saw;"
+        )
+    lines.append(
+        "- the files that changed: {}.".format(", ".join(changed_files) or "(none recorded)")
+    )
     if unread_callers:
         lines.append(
             "- these files, which use the changed code and which nobody has opened in "
@@ -110,10 +143,13 @@ def _read_turn_of_main_conversation(payload: dict):
     return session_id, prompt_id, edits
 
 
-def _build_check_request(payload: dict, session_id: str, edits: list, item: str) -> str:
+def _build_check_request(
+    payload: dict, session_id: str, edits: list, item: str, revisions=None
+) -> str:
     """The request for a check of ``edits``, or "" when there is nothing to check.
 
     ``item`` is what the change was for; a ``{}`` in it stands for the changed files.
+    ``revisions``: as in ``build_check_request_text``, where a ``{}`` is left as it is.
     The files that use the change are those the edits' verdicts name, and those the
     stop of an edit to one of these files named: an edit recorded while the index was
     behind has no verdict, and would name none.
@@ -129,7 +165,9 @@ def _build_check_request(payload: dict, session_id: str, edits: list, item: str)
     named = [*(user for edit in edits for user in edit.get("users") or []), *at_stop]
     users = [user for user in dict.fromkeys(named) if user not in changed]
     unread = list_unread_callers(session_id, checkout.root, users)
-    return build_check_request_text(item.replace("{}", ", ".join(changed)), changed, unread)
+    if revisions is None:
+        item = item.replace("{}", ", ".join(changed))
+    return build_check_request_text(item, changed, unread, revisions)
 
 
 def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
@@ -141,12 +179,14 @@ def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
     session_id, _prompt_id, edits = turn
     agent_edits = [edit for edit in edits if edit.get("agent_id") == agent_id]
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    item = str(tool_input.get("prompt") or "")[:_ITEM_CHARS]
-    return _build_check_request(payload, session_id, agent_edits, item)
+    # A subagent in the foreground holds the conversation until it returns: Claude
+    # could send it nothing meanwhile.
+    item = keep_item_text(tool_input.get("prompt"))
+    return _build_check_request(payload, session_id, agent_edits, item, revisions=[])
 
 
 def build_check_request_after_background_edit(
-    payload: dict, agent_id: str, prompt_id: str, item: str
+    payload: dict, agent_id: str, prompt_id: str, item: str, revisions=()
 ) -> str:
     """The check of what an edit subagent changed in the background, or "" when it
     changed nothing (SDK-2158).
@@ -155,14 +195,15 @@ def build_check_request_after_background_edit(
     edits are the subagent's own, found by its id: under the turn that started it, or,
     when a hook could not read that launch, under the prompt current then. ``prompt_id``
     is the turn that started it, whose stopped edits name the files that use the
-    change, and ``item`` is what that turn asked of it.
+    change, ``item`` is what that turn asked of it, and ``revisions`` are the messages
+    Claude sent it while it worked, both as the plugin kept them (``keep_item_text``).
     """
     session_id = str(payload.get("session_id") or "")
     if payload.get("agent_id") or not (session_id and prompt_id and agent_id):
         return ""
     agent_edits = _edit_record.list_agent_edits(session_id, agent_id)
     started = {**payload, "prompt_id": prompt_id}
-    return _build_check_request(started, session_id, agent_edits, item[:_ITEM_CHARS])
+    return _build_check_request(started, session_id, agent_edits, item, list(revisions))
 
 
 #: The review of the whole change at the end of a turn (SDK-2028), and the key of its

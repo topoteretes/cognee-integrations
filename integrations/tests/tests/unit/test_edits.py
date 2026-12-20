@@ -1592,7 +1592,7 @@ def test_the_callers_the_stop_knew_are_kept_for_the_check_of_the_change(session,
     payload = {"session_id": SESSION, "prompt_id": PROMPT, "cwd": str(session.cwd)}
     asked = {}
 
-    def keep(item, changed, unread):
+    def keep(item, changed, unread, revisions=None):
         asked.update(changed=changed, unread=unread)
         return "request"
 

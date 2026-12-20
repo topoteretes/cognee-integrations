@@ -484,6 +484,7 @@ EVENT_NAMES = {
     "_edit_handover:rewritten": "handover.rewritten",
     "_edit_handover:returned": "handover.returned",
     "_edit_handover:launched": "handover.launched",
+    "_edit_handover:revised": "handover.revised",
     "_edit_handover:delivered": "handover.delivered",
     "_edit_handover:waiting": "handover.waiting",
     "_edit_handover:gone": "handover.gone",
