@@ -135,6 +135,7 @@ def cl(suite, isolated_modules, monkeypatch, server, tmp_path):
         "scopes": [SCOPE],
         "name": "shop",
         "root": str(root),
+        "folder": str(root),
         "checkout": str(root),
         "branch": "main",
     }
@@ -238,6 +239,87 @@ def test_nothing_is_given_at_start_without_the_servers_lessons_request(cl, serve
     assert cl.unsupported_notice() == (
         "Cognee · lessons are off (this Cognee server has no lesson store; update cognee)"
     )
+
+
+# -- Lessons the instruction files already hold ----------------------------------------------
+
+
+def test_a_lesson_that_an_instruction_file_holds_word_for_word_is_never_given(
+    suite, cl, server, temp_home
+):
+    # CLAUDE.md imports AGENTS.md, as this repository's does; Claude Code loads both.
+    (cl.root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    (cl.root / "AGENTS.md").write_text(
+        "# Guidance\n\n**Methodology**: surgical changes only;\nfix root causes, not symptoms.\n\n"
+        "- [`workers/`](workers/) contains the subprocess workers.\n",
+        encoding="utf-8",
+    )
+    (cl.root / "README.md").write_text("Read the README first.\n", encoding="utf-8")
+    (cl.root / "queue.py").write_text("pass\n", encoding="utf-8")
+    server.rows[DATASET] = [
+        # A paragraph of AGENTS.md, wrapped there over two lines.
+        lesson(1, "**Methodology**: surgical changes only; fix root causes, not symptoms.", uses=9),
+        lesson(
+            2,
+            "[`workers/`](workers/) contains the subprocess workers.",
+            uses=8,
+            distance=0.1,
+            files=["queue.py"],
+        ),
+        lesson(
+            3, "Run the tests with `ENV=test pytest`.", uses=1, distance=0.2, files=["queue.py"]
+        ),
+        # README.md is not an instruction file: Claude Code does not load it.
+        lesson(4, "Read the README first.", uses=0, origin="markdown"),
+    ]
+
+    context, message = cl.at_start(SESSION, str(cl.root), "resume")
+
+    assert message.splitlines() == [
+        "Cognee · shop · 4 lessons",
+        '- "Run the tests with `ENV=test pytest`." · learned 3 Dec from a session on main',
+        '- "Read the README first." · from README.md',
+    ]
+    assert "Methodology" not in context and "workers/" not in context
+    assert _events(suite, temp_home, "coding_lessons_restated") == [
+        {"lessons": [str(uuid.UUID(int=1 << 104)), str(uuid.UUID(int=2 << 104))]}
+    ]
+    assert sorted(_state(suite, temp_home)["known"]) == [
+        str(uuid.UUID(int=3 << 104)),
+        str(uuid.UUID(int=4 << 104)),
+    ]
+    # Neither a prompt near it nor the first read of its file gives it.
+    assert cl.for_prompt(SESSION, PROMPT, "where are the workers?", str(cl.root)) == ("", "")
+    block, _line = cl.for_file(SESSION, PROMPT, AGENT, str(cl.root / "queue.py"), str(cl.root))
+    assert "[L-000003]" in block and "[L-000002]" not in block
+
+
+def test_the_instruction_files_are_those_of_the_sessions_folders_and_their_imports(cl):
+    package = cl.root / "packages" / "api"
+    (package / ".claude").mkdir(parents=True)
+    (cl.root / "docs").mkdir()
+    (cl.root / "CLAUDE.md").write_text(
+        "Root rules.\nSee @docs/style.md.\nNot `@docs/quoted.md`.\n```\n@docs/fenced.md\n```\n",
+        encoding="utf-8",
+    )
+    # A relative import counts from the importing file; a file may import its importer.
+    (cl.root / "docs" / "style.md").write_text("Style rules. @more.md @../CLAUDE.md\n", "utf-8")
+    (cl.root / "docs" / "more.md").write_text("More   rules.\n", encoding="utf-8")
+    (cl.root / "docs" / "quoted.md").write_text("Quoted.\n", encoding="utf-8")
+    (cl.root / "docs" / "fenced.md").write_text("Fenced.\n", encoding="utf-8")
+    (cl.root / "CLAUDE.local.md").write_text("Local rules.\n", encoding="utf-8")
+    (package / ".claude" / "CLAUDE.md").write_text("Package rules.\n", encoding="utf-8")
+    (cl.root / "packages" / "web").mkdir()
+    (cl.root / "packages" / "web" / "CLAUDE.md").write_text("Web rules.\n", encoding="utf-8")
+    (cl.root / "AGENTS.md").write_text("Nothing imports this.\n", encoding="utf-8")
+
+    texts = " | ".join(cl.instruction_texts({"root": str(cl.root), "folder": str(package)}))
+
+    for held in ("Root rules.", "Style rules.", "More rules.", "Local rules.", "Package rules."):
+        assert held in texts
+    for absent in ("Quoted.", "Fenced.", "Web rules.", "Nothing imports this."):
+        assert absent not in texts
+    assert texts.count("Root rules.") == 1
 
 
 # -- Each prompt ---------------------------------------------------------------------------

@@ -302,6 +302,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A lesson that repeats the checkout's instruction files is no longer given.** In one
+  session 3 of the 10 start lessons were paragraphs of the repository's `AGENTS.md`, which
+  `CLAUDE.md` imports, so Claude already had them. A lesson whose statement stands word for
+  word in `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` (of each folder from the
+  repository's root down to the session's folder) or in a file they import is now left out at
+  session start, on a prompt and on the first read of a file, and logged as
+  `coding.lessons_restated`. The server cannot leave it out of its limit yet, so the start may
+  give fewer than 10. Claude Code only.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity

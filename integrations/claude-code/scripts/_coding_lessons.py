@@ -17,6 +17,10 @@ SDK-2023, capability ``coding_lessons_v1``):
 * **The first read of a file in a context** (``for_file``): the lessons stamped
   on that file, with what happened to the code since (``status_note``).
 
+A lesson whose statement one of the checkout's instruction files already holds word
+for word (``CLAUDE.md`` and what it imports, which Claude Code gives Claude itself)
+is given at none of them (``instruction_texts``).
+
 A context (the main conversation, or one subagent) gets a lesson at most once:
 ``_context_record`` keeps the ids. Every lesson carries a tag such as
 ``[L-3f2a1c]`` that Claude writes where it follows the lesson; ``end_of_turn``
@@ -107,6 +111,11 @@ _STATUS_NOTES = {
 _TAG_RE = re.compile(r"\[L-([0-9a-f]{6})\]")
 _PROJECT_TAG_RE = re.compile(r"^project-(.+)-[0-9a-f]{16}$")
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+#: The files Claude Code loads as instructions from a folder of the checkout.
+INSTRUCTION_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+#: An import in an instruction file: ``@AGENTS.md``. Code blocks and code spans hold none.
+_IMPORT_RE = re.compile(r"(?:^|\s)@([^\s`]+)")
+_CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 
 
 # -- Settings and server support ----------------------------------------------------
@@ -227,7 +236,8 @@ def project_of(cwd: str) -> dict | None:
 
     ``scopes`` are the node sets the project's lessons may carry (the server
     takes one per request). ``checkout`` is sent only to a server on this
-    machine, the only one that can read it.
+    machine, the only one that can read it. ``folder`` is the session's folder
+    inside ``root``, for the instruction files Claude Code loads there.
     """
     import _coding_memory
     from _plugin_common import service_url_is_local
@@ -245,6 +255,7 @@ def project_of(cwd: str) -> dict | None:
         "scopes": _coding_memory.project_read_scopes(dataset, session_id, cwd),
         "name": identity["name"],
         "root": identity["checkout"],
+        "folder": cwd,
         "checkout": identity["checkout"] if service_url_is_local() else "",
         "branch": _coding_memory.git_branch(cwd),
     }
@@ -313,6 +324,55 @@ def _lesson(row: dict, dataset_id: str) -> dict | None:
     }
 
 
+def instruction_texts(project: dict) -> list:
+    """The text of the files Claude Code gives Claude as this checkout's instructions.
+
+    ``INSTRUCTION_FILES`` of every folder from the checkout's root down to the
+    session's folder, and the files they import (``@AGENTS.md``; a relative path
+    counts from the importing file), each with its whitespace collapsed as a
+    lesson's statement is. A file that cannot be read holds nothing.
+    """
+    root = Path(project["root"])
+    folders = [root]
+    try:
+        below = Path(os.path.realpath(project["folder"])).relative_to(os.path.realpath(root))
+    except (OSError, ValueError):
+        below = Path()
+    for part in below.parts:
+        folders.append(folders[-1] / part)
+    waiting = [folder / name for folder in folders for name in INSTRUCTION_FILES]
+    seen: set = set()
+    texts = []
+    while waiting:
+        path = waiting.pop()
+        key = os.path.normpath(str(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+        texts.append(" ".join(text.split()))
+        for target in _IMPORT_RE.findall(_CODE_RE.sub(" ", text)):
+            target = os.path.expanduser(target.rstrip(".,;:!?)"))
+            waiting.append(path.parent / target)  # an absolute target replaces the parent
+    return texts
+
+
+def _without_restated(project: dict, lessons: list) -> list:
+    """``lessons`` without those an instruction file of the checkout holds word for
+    word: Claude has that file, so the lesson would tell it nothing."""
+    if not lessons:
+        return lessons
+    texts = instruction_texts(project)
+    kept = [item for item in lessons if not any(item["statement"] in text for text in texts)]
+    if len(kept) < len(lessons):
+        restated = [item["id"] for item in lessons if item not in kept]
+        hook_log("coding_lessons_restated", {"lessons": restated})
+    return kept
+
+
 def _ask(dataset_id: str, body: dict, timeout: float) -> dict:
     from _plugin_common import _json_http_request
 
@@ -328,6 +388,9 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     "todo", "stamps_checked"}``, the lessons in the server's order: nearest first
     with a query, else most used first. The first scope is the one the project
     writes with: its failure is the caller's; an earlier scope's is ignored.
+    A lesson that restates the checkout's instruction files is left out
+    (``_without_restated``), after the server's ``limit``: the server cannot leave
+    it out, so fewer than ``limit`` may come back. ``total`` still counts it.
     """
     options = {key: value for key, value in options.items() if value not in (None, "")}
 
@@ -359,7 +422,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         for row in answer.get("todoItems") or []:
             if isinstance(row, dict) and str(row.get("text") or "").strip():
                 todo.setdefault(str(row.get("id") or row.get("text")), row)
-    merged = list(lessons.values())
+    merged = _without_restated(project, list(lessons.values()))
     if "query" in options:
         merged.sort(key=lambda item: item["distance"] if item["distance"] is not None else 9.0)
     else:
