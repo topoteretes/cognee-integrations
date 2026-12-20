@@ -254,6 +254,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the 10 nearest to that prompt, with the branch's open items, in one request to the
   server. A resumed session and a compaction still get the most used lessons at session
   start. The line about a server that cannot read the checkout comes with them.
+- **Bundled cognee is 1.6.17** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
+  1.6.14 added the route that says which content the server's code index holds
+  (`POST /api/v1/enola/refresh/status`), which the 1.6.13 this plugin installed answers
+  with 404: there, every edit to code had the verdict `unknown` and none was stopped.
+  No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Codex, Cursor, Antigravity,
+  OpenClaw and Hermes plugins, which share the venv or the database, move to 1.6.17 at
+  the same time. **Update every Cognee plugin on the machine together.**
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

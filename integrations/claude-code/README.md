@@ -44,7 +44,7 @@ capture off; recall and explicit remember keep working.
 Memory is kept until you delete it (the `cognee-forget` skill, or deleting the
 dataset). The plugin never expires server-side memory on its own.
 
-**Other network calls.** Local mode installs `cognee==1.6.13` from PyPI into
+**Other network calls.** Local mode installs `cognee==1.6.17` from PyPI into
 `~/.cognee-plugin/venv` once. The install is `scripts/session-start.py`, which runs
 `uv pip install` with that pinned version (a `uv` already on PATH, or the copy an
 earlier plugin version left under `~/.cognee-plugin/uv`), or `python -m pip install`
@@ -1386,8 +1386,9 @@ coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is l
 `edit.classified` (see `EVENTS.md`).
 
 The verdict depends on a route of the server that says which content its index holds
-(`POST /api/v1/enola/refresh/status`). No cognee release has it yet: until one does,
-every edit to code is unknown, and no edit is stopped.
+(`POST /api/v1/enola/refresh/status`). Cognee 1.6.14 and later have it, the release the
+plugin installs among them. On an older server every edit to code is unknown, and no edit
+is stopped.
 
 #### An edit to shared code is stopped once
 

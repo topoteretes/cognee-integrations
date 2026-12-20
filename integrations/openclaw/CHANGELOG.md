@@ -14,6 +14,13 @@ date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
 ## [Unreleased]
 
 ### Changed
+- **Bundled cognee is 1.6.17** (was 1.6.13; `COGNEE_VERSION` in `src/server.ts`), and
+  `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.17`. The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store). No route
+  was removed from the server's API. The Claude Code, Codex, Cursor and Antigravity
+  plugins, which share the venv, and Hermes, which shares the database, move to 1.6.17
+  at the same time.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `COGNEE_VERSION` in `src/server.ts`), and
   `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.13`. The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four

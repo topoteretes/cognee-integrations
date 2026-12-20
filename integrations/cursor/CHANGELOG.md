@@ -18,6 +18,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   as Claude Code.
 
 ### Changed
+- **Bundled cognee is 1.6.17** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
+  No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Codex, Antigravity,
+  OpenClaw and Hermes plugins, which share the venv or the database, move to 1.6.17 at
+  the same time. **Update every Cognee plugin on the machine together.**
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
