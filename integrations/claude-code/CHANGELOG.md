@@ -305,7 +305,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **A subagent's report no longer costs a recall.** Claude Code submits another agent's
   message, such as the report a background subagent hands back, to the prompt hooks as one
   `<agent-message from="...">` envelope. Nobody typed it, but the prompt hook, which holds
-  Claude Code while it runs, sent the report to recall as the question: in one session 15
+  Claude Code while it runs, sent the report to recall as the question: in one session 14
   of 42 prompts were such reports, three of them among the five slowest lookups (11 to
   20 s), and in coding memory mode each used up a turn and waited up to 2 s for lessons. The
   envelope now joins the ones the hook skips (`recall.lookup_machine_prompt_skipped`,

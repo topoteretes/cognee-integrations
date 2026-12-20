@@ -3,7 +3,7 @@
 Claude Code submits another agent's message to the UserPromptSubmit hooks as one
 ``<agent-message from="...">`` envelope. The lookup hook is synchronous, so a
 recall for it made the session wait for memory nobody asked for: in one session
-15 of 42 prompts were such reports, and three of them were among the five
+14 of 42 prompts were such reports, and three of them were among the five
 slowest lookups (11 to 20 s). The store hook still records the prompt, and on a
 local server it does so without asking the server who the user is.
 """
