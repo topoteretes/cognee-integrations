@@ -302,6 +302,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A learning run no longer fails because a hook was sending the session's queue.** One
+  drain of the queued capture runs at a time, and a drain that finds the lock taken reports
+  the whole queue as remaining at once. A learning run starts at the end of a turn, at the
+  moment that turn's hooks drain: in a real session it was refused the lock twice within
+  2 s, asked the server to learn without the 54 (then 31) entries a hook sent seconds
+  later, and was logged as failed (`coding.learning_run` `ok: false`, `reason:
+  incomplete_drain`), 2 runs of 3. The run, which is detached, now waits for the drain in
+  progress and sends what it left before it asks the server to learn, within the time a
+  background drain already has (`COGNEE_DRAIN_BUDGET_FINAL`). The hooks' own time limit
+  (`COGNEE_DRAIN_BUDGET`) is unchanged, and entries the server does not take are still
+  reported as `incomplete_drain`.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity

@@ -604,7 +604,10 @@ signals in its tool calls start one in the background, with no model involved:
 
 The user sees `Cognee · learning from this turn (a command failed, then passed)`, and later, on
 the first prompt after the run reported, `Cognee · learned "…"` when it stored a lesson. A run
-that stores nothing is silent. A project runs one learning run at a time and at most one every
+that stores nothing is silent. Before it asks the server to learn, the run waits for the
+session's queued capture to reach the server: for a hook that is sending it at that moment,
+then for what that hook left, within the time a background drain has
+(`COGNEE_DRAIN_BUDGET_FINAL`, 120 s). A project runs one learning run at a time and at most one every
 10 minutes (`COGNEE_LEARNING_GAP`, seconds); a turn that signals inside that time is learned
 from at the end of the session, like every turn without a signal. `COGNEE_LEARNING_SIGNALS=log`
 only logs the signals (`coding.learning_signal` in `hook.log`), and `off` ignores them.
