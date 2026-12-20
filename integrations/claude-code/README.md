@@ -1454,6 +1454,22 @@ for the main conversation: a subagent may not be able to edit, and a finding is 
 once. A turn that ends before that leaves the finding for a later one. enola finds cycles between
 packages, not between two files of one package.
 
+Two kinds of finding are left out, because the edits did not add them to the project:
+
+- one about a check script under `.cognee/adhoc/`. enola reads neither `.gitignore` nor
+  `.git/info/exclude`, so it indexes those scripts as any other file;
+- a dead-code candidate that is the `upgrade` or `downgrade` function of a file in a
+  `versions/` folder: Alembic calls a migration's two steps by name. Other functions a
+  framework calls by name (a plugin entry point, a hook looked up with `getattr`) are
+  still reported: enola 0.5.4 has no setting that declares one, so say in your answer
+  why it stays.
+
+Your own `enola check` or `enola --generate` in the checkout counts the check scripts
+too, as new symbols and new coupling. `ignore:` in the checkout's `mcp-arch.yaml`
+leaves a folder out (`".cognee/adhoc/**"`), but in enola 0.5.4 that list replaces the
+built-in one (test files and `.venv/` among them), so list those again with it. The plugin does not write that file, and the Cognee server's own index does not
+read it.
+
 ## Forget (delete) behavior
 
 `cognee-forget` deletes memory the user asks to forget ("forget what we talked about
