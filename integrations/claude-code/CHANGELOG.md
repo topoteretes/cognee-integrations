@@ -248,6 +248,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **The first read of a file asks for its lessons only when the file has one.** A Cognee
+  server that names the files with a stamped lesson in its lessons answer (`stampedFiles`,
+  cognee #7313) is asked on the first read of those files only; the session keeps the list
+  from session start and from each prompt (`lessons.json`, `stamped`), and subagents go by
+  the same list. In one session about 100 first reads each asked the server (0.4 to 1.0 s
+  against about 0.09 s for a read that asks nothing), none of them had a lesson, and five ran
+  out of the 2-second limit (`server.late`, four in subagents). A server without the field
+  is asked for every file, as before. A lesson stamped during a session is found by file
+  from the next prompt on.
 - **A new conversation gets the lessons of its first prompt.** At a fresh start and after
   `/clear`, session start no longer gives the project's 10 most used lessons, which were
   about whatever the earlier sessions did. The first prompt gives the start lessons instead,
