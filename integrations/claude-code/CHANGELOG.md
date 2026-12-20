@@ -302,6 +302,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **Check scripts stay out of the code index.** The scripts Cognee's subagents write under
+  `.cognee/adhoc/` were indexed as the repository's code, because enola does not read
+  `.git/info/exclude`: an impact question about `note_recall_entries` was answered for a
+  reviewer's leftover copy of the module (`.cognee/adhoc/_old_recall_outcome.note_recall_entries`,
+  "No dependents found"), and one `enola check` counted the scripts as 255 new coupling
+  edges. The plugin now writes a `.gitignore` holding `*` into the folder, which it creates
+  at session start, and at each `cognee-adhoc` run when the folder has none. It takes effect
+  with a Cognee server whose enola is 0.5.8 or later, the first that leaves out what a
+  `.gitignore` names (cognee #7312); with an older one nothing changes. Scripts already in
+  the index leave it with the next index build.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity

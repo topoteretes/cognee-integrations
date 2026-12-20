@@ -3573,11 +3573,12 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
 
 
 def _prepare_check_scripts(payload: dict | None = None) -> None:
-    """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``
-    and ``cognee-enola``.
+    """Coding memory: keep ``.cognee/adhoc/`` out of git and out of the code index,
+    and install ``cognee-adhoc`` and ``cognee-enola``.
 
     A check script is a throwaway test run with ``cognee-adhoc``. At every start the
-    folder is excluded and the launcher is pointed at this plugin version. The plugin
+    folder is excluded, created with a ``.gitignore`` of its own before any script is
+    written into it, and the launcher is pointed at this plugin version. The plugin
     writes no permission rules: a checkout where an earlier version's
     ``cognee-adhoc --allow`` added some has those rules taken out, once.
     """
@@ -3589,6 +3590,7 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
         if not root:
             return
         _adhoc.exclude_adhoc_from_git(root)
+        _adhoc.ignore_adhoc_contents(root)
         scripts = Path(__file__).resolve().parent
         _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
         _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)

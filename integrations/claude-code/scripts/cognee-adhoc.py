@@ -108,6 +108,10 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
         _adhoc.exclude_adhoc_from_git(root)
     except Exception:
         pass  # not a git checkout: nothing to exclude from
+    try:
+        _adhoc.ignore_adhoc_contents(root)
+    except OSError:
+        pass  # the code index may then read the scripts: that never costs a run
     whose = _run_notes.take_run_note(root, script.name)
     started, clock = datetime.now(timezone.utc).isoformat(timespec="seconds"), time.monotonic()
     process = subprocess.Popen(
