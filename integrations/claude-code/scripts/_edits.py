@@ -396,6 +396,17 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
         created, changed_at = not kept["existed"], kept.get("changed_at")
         verdict = verdicts.explain_missing_side(state, call.path, created, changed_at)
         return Classified(verdict, diff)
+    return classify_diff_on_side(call, root, state, diff, side, deadline)
+
+
+def classify_diff_on_side(
+    call: EditCall, root: str, state: dict, diff: str, side: str, deadline: float
+) -> Classified:
+    """The verdict of the change ``diff`` to the file of ``call``, asked on the ``side``
+    of it that the index described by ``state`` holds, until ``deadline``."""
+    import _edit_verdict as verdicts
+    import _enola
+
     if side == "old" and state.get("refreshing"):
         # A build is under way, and it reads the file as it is now. enola answers from
         # the new index a moment before the server changes its hashes (cognee #7141):

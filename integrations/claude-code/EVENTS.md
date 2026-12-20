@@ -63,6 +63,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edit_handover:gone` | `handover.gone` |
 | `_edit_handover:delivery_failed` | `handover.delivery_failed` |
 | `_edit_check:refused` | `handover.refused` |
+| `_edit_check:check_asked` | `handover.check_asked` |
 | `_edit_handover:failed` | `handover.failed` |
 | `_edit_handover:turn_numbers` | `handover.turn_numbers` |
 | `_edit_structure:finding` | `structure.finding` |
@@ -764,7 +765,12 @@ the subagent's own transcript, read when neither held a list), the counts `probl
 reports them. `handover.rewritten`:
 its `Agent` call was asked to run in the foreground; Claude Code 2.1.198 and later no
 longer read that request. `handover.refused`: the check
-subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step failed, with
+subagent tried to write outside `.cognee/adhoc/`. `handover.check_asked`: Claude was asked
+to start the check subagent for a change to code other files use that a command of the
+main conversation made, right after the command (`after`: `command`), with `prompt_id`
+and the number of `files`, of `symbols` that changed and of `users`, the files that use
+them. Once per file per turn; the requests after an edit subagent's return and after a
+repeated edit are not logged. `handover.failed`: a step failed, with
 `step` and `error`; the call went through unchanged.
 
 In the background (SDK-2158): `handover.launched`, the `Agent` call started the

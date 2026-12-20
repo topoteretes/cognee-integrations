@@ -148,24 +148,45 @@ def _ask_verdict_before_edit(call, root: str, kept: dict, after_text: str):
     return verdicts.classify_change(questions, rel_path, diff, "old"), questions.late_line
 
 
+class SharedCode(NamedTuple):
+    """A non-trivial verdict in words: ``what`` changed ("send_batch", "3 symbols"),
+    the verb that goes with it, and in how many ``others`` it is used."""
+
+    what: str
+    are: str
+    others: str
+
+
+def name_shared_code(verdict: Verdict) -> SharedCode:
+    from _read_answers import _get_unqualified_name
+
+    names = [_get_unqualified_name(name) for name in verdict.symbols]
+    what = " and ".join(names) if len(names) <= 2 else "{} symbols".format(len(names))
+    files = len(verdict.users)
+    others = "{} other file{}".format(files, "" if files == 1 else "s")
+    return SharedCode(what, "is" if len(names) == 1 else "are", others)
+
+
+def describe_shared_code(verdict: Verdict, rel_path: str) -> str:
+    """One sentence for Claude: the symbols of ``rel_path`` that changed, and the
+    files that use them, of which at most five are named."""
+    what, are, others = name_shared_code(verdict)
+    listed = ", ".join(verdict.users[:5]) + (", …" if len(verdict.users) > 5 else "")
+    return "`{}` in `{}` {} used in {}: {}.".format(what, rel_path, are, others, listed)
+
+
 def _build_refusal(call, root: str, verdict: Verdict):
     """The refusal of one edit: what Claude is told to do, and the user's line."""
     import _messages
     import _turn_lines
-    from _read_answers import _get_unqualified_name
     from _read_decision import Denial
 
-    names = [_get_unqualified_name(name) for name in verdict.symbols]
-    what = " and ".join(names) if len(names) <= 2 else "{} symbols".format(len(names))
-    are = "is" if len(names) == 1 else "are"
-    files = len(verdict.users)
-    others = "{} other file{}".format(files, "" if files == 1 else "s")
-    listed = ", ".join(verdict.users[:5]) + (", …" if files > 5 else "")
+    what, are, others = name_shared_code(verdict)
     rel_path = name_file_in_checkout(root, call.path)
     reason = "\n".join(
         [
             _messages.header("this edit changes code other files use"),
-            "`{}` in `{}` {} used in {}: {}.".format(what, rel_path, are, others, listed),
+            describe_shared_code(verdict, rel_path),
             "The edit was not made. A change to shared code goes to the `{}` subagent, "
             "which makes it with those files in view and tests it:".format(EDIT_AGENT),
             "1. Write one to-do item for each change this needs.",

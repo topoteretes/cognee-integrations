@@ -463,18 +463,68 @@ def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
 SED = "sed -i s/info/debug/ app/queue.py"
 
 
-def test_a_file_a_command_changed_is_an_edit_of_the_turn(session, claude, temp_home):
-    session.serve("one_symbol", side="new")
+def test_a_file_a_command_changed_is_an_edit_of_the_turn(session, claude, temp_home, recorded):
+    # Seen in a real session: 83 of 112 edits were made by commands, and 61 of them
+    # stayed "index_behind", since only an index that already held the file as the
+    # command left it was asked. The index holds the file from before the command, as
+    # the last commit has it: the command's change is placed there.
+    session.serve("one_symbol")
     output = session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
-    assert output == {}
+    assert output == {"systemMessage": SMALL}, "a trivial change asks Claude for nothing"
     [edit] = session.edits(temp_home)
     assert (edit["path"], edit["tool"]) == (str(session.queue), "Bash")
-    # The index still holds the file from before the command, and a command gives no
-    # diff of its own to place there: unknown, and a new index is asked for.
-    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert (edit["verdict"], edit["reason"]) == ("trivial", "")
     assert (edit["before_hash"], edit["after_hash"]) == (None, _hash(session.queue))
-    assert session.asked() == [] and session.server.calls[-1]["path"] == REFRESH
+    locate = next(c["json"] for c in session.server.calls if c["json"].get("tool") == "locate")
+    assert locate["arguments"] == {"diff": recorded["diff:one_symbol"], "side": "old"}
+    assert session.server.calls[-1]["path"] == REFRESH
     assert _classified(claude, temp_home)[0]["tool"] == "Bash"
+
+
+def test_a_later_command_is_asked_about_from_the_text_kept_before_it(session, temp_home):
+    session.serve("one_symbol")
+    session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
+    # A second command before any build: the index still holds the file as the last
+    # commit has it, not as the first command left it. Its lines cannot be placed.
+    asked = len(session.asked())
+    assert (
+        session.bash("sed -i 2 app/queue.py", lambda: session.replace(session.queue, *OTHER)) == {}
+    )
+    assert session.edits(temp_home)[-1]["reason"] == "index_behind"
+    assert len(session.asked()) == asked, "enola is not asked about lines it would misplace"
+    # The index has caught up. The third command changed a file git already listed as
+    # changed: the diff is made from its text kept before the command, and holds this
+    # command's change only, not all that differs from the last commit.
+    session.index(session.queue)
+    end = ("    return len(batch)\n", "    return len(batch) or 0\n")
+    session.bash("sed -i 3 app/queue.py", lambda: session.replace(session.queue, *end))
+    assert [e["verdict"] for e in session.edits(temp_home)] == ["trivial", "unknown", "trivial"]
+    locate = [c["json"] for c in session.server.calls if c["json"].get("tool") == "locate"][-1]
+    changed = [
+        line for line in locate["arguments"]["diff"].splitlines()[2:] if line.startswith(("+", "-"))
+    ]
+    assert changed == ["-" + end[0].rstrip("\n"), "+" + end[1].rstrip("\n")]
+    assert locate["arguments"]["side"] == "old"
+    # While a build runs, enola may already answer from the index that has the change.
+    asked = session.asked().count(("locate", ""))
+    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, refreshing=True)
+    session.bash("sed -i 4 app/queue.py", lambda: session.replace(session.queue, "or 0", "or 1"))
+    assert session.edits(temp_home)[-1]["reason"] == "index_behind"
+    assert session.asked().count(("locate", "")) == asked
+
+
+def test_a_command_is_not_asked_about_a_file_whose_text_before_it_is_not_what_the_index_holds(
+    session, temp_home
+):
+    # Changed outside the hooks, by the user's editor: nothing kept that text.
+    session.serve("one_symbol")
+    session.replace(session.queue, *OTHER)
+    session.index(session.queue)
+    git(session.root, "stash", "-q")  # as the last commit has it: git lists nothing
+    assert session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG)) == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert session.asked() == []
 
 
 def test_a_command_is_classified_when_the_index_already_has_its_change(session, temp_home):
@@ -1155,6 +1205,40 @@ def test_a_slow_server_leaves_a_command_the_time_to_count_its_lines(
     assert logged == [("Edit", 121, "edit"), ("Bash", 2, "command")]
 
 
+def test_a_command_is_not_asked_about_once_the_servers_time_is_over(
+    session, temp_home, monkeypatch
+):
+    # A formatter changes many files at once. A question sent with no time left is a
+    # late answer, which stops every question about the checkout for a minute.
+    session.serve("one_symbol")
+    for name, value in {**CODING, "COGNEE_HOOK_SERVER_WAIT": "0.5"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    commands = importlib.import_module("_command_edits")
+    held = {"hashes": {str(session.queue): _hash(session.queue)}, "refreshing": False}
+
+    def late(root, files, deadline):
+        time.sleep(0.6)  # past all the time the server has
+        return held
+
+    monkeypatch.setattr(commands, "_ask_what_index_holds", late)
+    payload = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "cwd": str(session.cwd),
+        "tool_name": "Bash",
+        "tool_input": {"command": SED},
+        "tool_use_id": "toolu_late",
+    }
+    commands.save_changed_files_before_command({**payload, "hook_event_name": "PreToolUse"})
+    session.replace(session.queue, INFO, DEBUG)
+    tracked = commands.track_command_changes({**payload, "hook_event_name": "PostToolUse"})
+    assert tracked == ("", ())
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert session.asked() == []
+
+
 def test_the_lines_of_a_large_file_are_counted_in_a_bounded_time(claude, isolated_modules):
     # Review of PR #760: difflib took 8.5 s for 20,000 lines with every other one
     # changed, longer than the hook has. Past 2,000 lines, lines are counted without
@@ -1524,6 +1608,76 @@ def test_a_command_that_changed_shared_code_is_followed_by_the_request_for_a_che
     [edit] = session.edits(temp_home)
     assert (edit["tool"], edit["verdict"]) == ("Bash", "nontrivial")
     # Once per file per turn.
+    assert session.bash("make docs", lambda: (session.root / "n.txt").write_text("x\n")) == {}
+
+
+def test_the_request_after_a_command_names_the_symbols_and_the_files_that_use_them(
+    session, claude, temp_home, recorded
+):
+    # Seen in a real session: none of 83 changes made by commands led to a message,
+    # one that changed a function other files use among them. The index holds the
+    # file as the last commit has it, as it does when a command changes a clean file.
+    session.serve("two_symbols")
+
+    def change():
+        session.replace(session.queue, *SHARED)
+        session.replace(session.queue, INFO, DEBUG)
+
+    output = session.bash("python fix.py", change)
+    request = output["hookSpecificOutput"]["additionalContext"].splitlines()
+    assert request[:3] == [
+        "## Cognee · check this change before you go on",
+        "The change for this item touched code other files use: "
+        "the change your last command made to app/queue.py",
+        "`send_batch` in `app/queue.py` is used in 3 other files: "
+        "app/cli.py, app/worker.py, tests/test_queue.py.",
+    ]
+    assert request[3] == "Start the `cognee-check` subagent with the Agent tool. Give it:"
+    locate = next(c["json"] for c in session.server.calls if c["json"].get("tool") == "locate")
+    assert locate["arguments"] == {"diff": recorded["diff:two_symbols"], "side": "old"}
+    asked = [d for e, d in hook_events(claude, temp_home) if e == "check_asked"]
+    assert [(d["after"], d["files"], d["symbols"], d["users"]) for d in asked] == [
+        ("command", 1, 1, 3)
+    ]
+    # A second command changes the same shared function in the same turn: the check
+    # of that file was asked for, and is not asked for twice.
+    session.index(session.queue)
+    again = ("    if items is None or not items:\n", "    if not items:\n")
+    output = session.bash("python undo.py", lambda: session.replace(session.queue, *again))
+    assert "hookSpecificOutput" not in output
+    assert [e["verdict"] for e in session.edits(temp_home)] == ["nontrivial", "nontrivial"]
+    assert len([e for e, _d in hook_events(claude, temp_home) if e == "check_asked"]) == 1
+
+
+def test_a_commands_change_that_gets_its_verdict_at_the_end_of_the_turn_is_not_asked_about_later(
+    session, temp_home, monkeypatch
+):
+    # A build runs: the command's change has no verdict, and nothing is asked.
+    session.serve("two_symbols", side="new")
+    hashes = {"app/queue.py": _hash(session.queue)}
+    session.server.set_enola_index(hashes, refreshing=True)
+    assert session.bash("python fix.py", lambda: session.replace(session.queue, *SHARED)) == {}
+    assert session.edits(temp_home)[0]["reason"] == "index_behind"
+    # The end of the turn settles it for the review of the whole change, which holds
+    # the turn. A command Claude runs after that did not make this change.
+    session.index(session.queue)
+    edits = importlib.import_module("_edits")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "20")
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(session.queue)])
+    assert session.edits(temp_home)[0]["verdict"] == "nontrivial"
+    assert session.bash("make docs", lambda: (session.root / "n.txt").write_text("x\n")) == {}
+
+
+@pytest.mark.parametrize("agent", ["cognee-memory:cognee-edit", "cognee-memory:cognee-check"])
+def test_a_command_of_the_edit_or_the_check_subagent_asks_for_no_check(session, temp_home, agent):
+    session.serve("two_symbols")
+    subagent = {"agent_id": AGENT, "agent_type": agent}
+    change = lambda: session.replace(session.queue, *SHARED)  # noqa: E731
+    assert session.bash("python fix.py", change, **subagent) == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["agent_id"], edit["verdict"]) == (AGENT, "nontrivial")
+    # Nor does the main conversation's next command: that change was not its own.
     assert session.bash("make docs", lambda: (session.root / "n.txt").write_text("x\n")) == {}
 
 
