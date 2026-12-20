@@ -302,6 +302,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **An edit is judged while a new code index is being built.** The plugin asked the
+  server which content of a file its index holds, then asked enola about the edit in a
+  second request, and the index could change between the two. So an edit whose earlier
+  content the index held was left unknown (`index_behind`) whenever a build was under
+  way. Each question about an edit tool's change now names the file (`files` of
+  `POST /api/v1/enola/call`), and the answer says which content its own index holds
+  (`hashes`, cognee #7314). An answer is taken only when that is the content the question
+  was about: another hash, no hash, or `hashes: null` (the server cannot say which index
+  answered) leaves the edit `unknown / index_behind`, as an index that holds neither
+  side does, and no further question of that edit is asked. With that check an edit is
+  classified during a build too. A server from before the field sends no `hashes`: the
+  earlier rule holds for it, now told from its first answer, so one `locate` question is
+  sent where none was. Not covered: the verdicts of a Bash command's changes, the
+  verdict asked before an edit, and those at the end of a turn still rely on the status
+  request alone.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity

@@ -1351,9 +1351,13 @@ whole change takes it.
   plugin first asks which content of the file the index has, by hash, and asks who
   uses the changed code only when that is the file just before the edit or just after
   it. Otherwise the edit is unknown, a new index is asked for, and the end of the turn
-  settles it. The answers must come from that same index: when it holds the file from
-  before the edit while a new one is being built, or when an answer carries another
-  build time than the server gave with the hashes, the edit is unknown too. An edit that happened is always recorded: when anything about its
+  settles it. The answers must come from that same index. Each one says which content
+  of the file its index holds, and one from other content, or from an index the server
+  cannot name, is not taken: the edit is unknown. So an edit is also judged while a new
+  index is being built. A server from before those hashes (cognee #7314) does not say:
+  with it, an edit is unknown when the index holds the file from before the edit while
+  a new one is being built. With either server, it is unknown when an answer carries
+  another build time than the server gave with the hashes. An edit that happened is always recorded: when anything about its
   verdict fails, as unknown. A change outside every function and class (an import, a constant) is
   unknown too: enola does not say who uses those lines.
 - **What is kept.** For the moment between the two hooks of an edit, the file's text
