@@ -356,18 +356,45 @@ def test_an_edit_the_index_is_behind_for_is_unknown_until_the_index_has_it(
     assert _classified(claude, temp_home)[-1]["tool"] == "diff"
 
 
-def test_a_new_file_is_placed_only_once_the_index_has_it(session, temp_home, recorded):
+def test_a_file_an_edit_creates_is_trivial_and_enola_is_not_asked(session, claude, temp_home):
+    # Seen in a real session: each of ten new modules stayed "index_behind" until the
+    # end of its turn. No file can use code that was not there before the edit.
     retry = session.root / "app" / "retry.py"
-    content = "".join(line[1:] for line in recorded["diff:new_file"].splitlines(True)[3:])
     session.serve("new_file", side="new")
-    session.edit(retry, "", content, tool="Write")
+    assert session.edit(retry, "", "def retry():\n    return 1\n", tool="Write") == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["before_hash"], edit["verdict"], edit["reason"], edit["users"]) == (
+        None,
+        "trivial",
+        "new_file",
+        [],
+    )
+    assert session.asked() == [], "its symbols have no users to ask about"
+    # The end of the turn leaves that verdict as it is: it settles unknown edits only.
+    session.index(session.queue, retry)
+    edits = importlib.import_module("_edits")
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(retry)], seconds=0)
+    assert [each["reason"] for each in session.edits(temp_home)] == ["new_file"]
+
+
+def test_a_file_removed_and_written_again_is_not_a_new_one(session, temp_home):
+    # The index still holds the removed file: other files may use what it had.
+    session.server.set_enola_answers({})
+    session.queue.unlink()
+    session.edit(session.queue, "", "def send_batch(items):\n    return 0\n", tool="Write")
     [edit] = session.edits(temp_home)
     assert (edit["before_hash"], edit["verdict"], edit["reason"]) == (
         None,
         "unknown",
         "index_behind",
     )
-    assert session.asked() == []
+
+
+def test_a_server_that_cannot_say_what_it_holds_gives_a_new_file_no_verdict(session, temp_home):
+    session.server.set_enola_index({}, last_error="load failed")
+    session.edit(session.root / "app" / "retry.py", "", "def retry():\n    return 1\n", "Write")
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "enola_unavailable")
 
 
 def test_a_server_that_cannot_answer_leaves_the_edit_unknown_with_the_reason(
@@ -508,14 +535,20 @@ def test_a_module_a_command_moves_is_waited_for_not_taken_for_left_out(
     move = lambda: git(session.root, "mv", "app/queue.py", "app/billing.py")  # noqa: E731
     session.bash("git mv app/queue.py app/billing.py", move)
     assert billing.stat().st_mtime < time.time() - 86400, "the move kept the old time"
-    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
-    assert found["billing.py"] == ("unknown", "index_behind")
+    [moved] = session.edits(temp_home)
+    # At its new path the module is a file the command created.
+    assert (Path(moved["path"]).name, moved["reason"]) == ("billing.py", "new_file")
+    # An edit to it right after: the hook before it kept when the file came to be at
+    # its path, which is later than the last build. Behind, not left out.
+    session.edit(billing, INFO, DEBUG)
+    edit = session.edits(temp_home)[-1]
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
     # At the end of the turn the same build, with no hash for the new path: still behind.
     edits = importlib.import_module("_edits")
     monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(billing)], seconds=5)
-    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
-    assert found["billing.py"] == ("unknown", "index_behind")
+    edit = session.edits(temp_home)[-1]
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
 
 
 def test_a_command_that_only_reads_or_a_reviewers_command_is_not_compared(
@@ -596,7 +629,7 @@ def test_a_command_that_changes_many_files_asks_the_server_once(session, temp_ho
     assert asked["files"] == [f"app/m{n}.py" for n in range(4)]
     edits = session.edits(temp_home)
     assert [(Path(e["path"]).name, e["reason"]) for e in edits] == [
-        (f"m{n}.py", "index_behind") for n in range(4)
+        (f"m{n}.py", "new_file") for n in range(4)
     ]
 
 
@@ -650,10 +683,13 @@ def test_the_verdicts_at_the_end_of_a_turn_share_one_time_limit(
     session, claude, temp_home, monkeypatch
 ):
     session.serve("one_symbol", side="new")
+    other = session.root / "app" / "other.py"
+    other.write_text("def g():\n    return 1\n", encoding="utf-8")
+    git(session.root, "add", "-A")
+    git(session.root, "commit", "-q", "-m", "other")
     session.server.set_enola_index({"app/queue.py": "0" * 64})
     session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
-    other = session.root / "app" / "other.py"
-    session.bash("touch app/other.py", lambda: other.write_text("def g():\n    return 2\n"))
+    session.bash("sed -i s/1/2/ app/other.py", lambda: session.replace(other, "1", "2"))
     edits = importlib.import_module("_edits")
     monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
     paths = [str(session.queue), str(other)]
@@ -678,7 +714,9 @@ def test_a_file_the_index_leaves_out_is_not_indexed_rather_than_behind(
     test_file = session.root / "tests" / "test_queue.py"
     session.serve("one_symbol", side="new")
     session.server.set_enola_index({}, indexed_at=time.time() - 60)
-    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    test_file.parent.mkdir()
+    test_file.write_text("def test_send():\n    assert False\n", encoding="utf-8")
+    session.edit(test_file, "assert False", "assert True")
     session.edit(session.queue, INFO, DEBUG)
     # At the edit the last build is older than the file: the index may be behind.
     assert [each["reason"] for each in session.edits(temp_home)][0] == "index_behind"
@@ -706,7 +744,9 @@ def test_a_file_the_caller_knows_is_left_out_is_not_asked_about_while_a_build_ru
 ):
     test_file = session.root / "tests" / "test_queue.py"
     session.server.set_enola_index({}, indexed_at=time.time() - 60)
-    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    test_file.parent.mkdir()
+    test_file.write_text("def test_send():\n    assert False\n", encoding="utf-8")
+    session.edit(test_file, "assert False", "assert True")
     edits = importlib.import_module("_edits")
     monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
     # A build runs: the index cannot tell a file it leaves out from one it is behind on.
@@ -717,6 +757,33 @@ def test_a_file_the_caller_knows_is_left_out_is_not_asked_about_while_a_build_ru
     known = ["tests/test_queue.py"]
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), known, left_out=known)
     assert [e["reason"] for e in session.edits(temp_home)] == ["not_indexed"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows gives the creation time instead")
+def test_a_file_the_last_build_saw_and_left_out_is_not_indexed_at_the_edit(
+    session, claude, temp_home
+):
+    # Seen in a real session: every edit to a test file stayed "index_behind" until the
+    # end of its turn, with a finished build that had seen the file and taken no code of it.
+    test_file = session.root / "tests" / "test_queue.py"
+    test_file.parent.mkdir()
+    test_file.write_text("def test_send():\n    assert False\n", encoding="utf-8")
+    session.server.set_enola_answers({})
+    held = {"app/queue.py": _hash(session.queue)}
+    session.server.set_enola_index(held, indexed_at=time.time() + 1)
+    session.edit(test_file, "assert False", "assert True")
+    # A command, too, for a file git already listed as new before it ran.
+    session.bash(
+        "sed -i s/True/1/ tests/test_queue.py", lambda: session.replace(test_file, "True", "1")
+    )
+    found = [(e["tool"], e["verdict"], e["reason"]) for e in session.edits(temp_home)]
+    assert found == [("Edit", "unknown", "not_indexed"), ("Bash", "unknown", "not_indexed")]
+    assert session.asked() == []
+    # While a build runs or is asked for, as after every edit to code, the index cannot
+    # tell: behind, and the end of the turn settles it.
+    session.server.set_enola_index(held, indexed_at=time.time() + 1, refreshing=True)
+    session.edit(test_file, "assert 1", "assert 2")
+    assert session.edits(temp_home)[-1]["reason"] == "index_behind"
 
 
 # -- After the second review -------------------------------------------------------------------
@@ -754,7 +821,7 @@ def test_an_indexed_subfolder_records_its_own_files_under_their_real_paths(
 
     session.bash("make build", change)
     [edit] = session.edits(temp_home)
-    assert (edit["path"], edit["reason"]) == (str(new), "index_behind")
+    assert (edit["path"], edit["reason"]) == (str(new), "new_file")
     # enola is asked about the git checkout, with paths from its root: the same index
     # the reads area and cognee-enola ask.
     asked = next(c["json"] for c in session.server.calls if c["path"] == STATUS)

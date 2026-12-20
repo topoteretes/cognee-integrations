@@ -424,6 +424,25 @@ def test_a_file_the_finished_index_has_no_code_of_is_left_out_not_behind(verdict
     # Right after an edit no build has seen it: the edit hooks still say "behind".
     state = {"hashes": {path: None}, "indexed_at": changed + 5}
     assert verdict.explain_missing_side(state).reason == "index_behind"
+    # With when the file last changed before the edit, kept by the hook before it, the
+    # same rule answers at the edit.
+    assert verdict.explain_missing_side(state, path, False, changed).reason == "not_indexed"
+    assert verdict.explain_missing_side(state, path, False, changed + 9).reason == "index_behind"
+    building = {**state, "refreshing": True}
+    assert verdict.explain_missing_side(building, path, False, changed).reason == "index_behind"
+
+
+def test_a_file_the_change_created_is_trivial_unless_the_index_holds_the_path(verdicts):
+    verdict = verdicts[0]
+    path = "/repo/app/retry.py"
+    state = {"hashes": {path: None}, "indexed_at": 5.0, "refreshing": True, "last_error": None}
+    assert verdict.explain_missing_side(state, path, True) == ("trivial", "new_file", (), (), "")
+    # Removed and written again: the index still holds what other files may use.
+    held = {**state, "hashes": {path: "0" * 64}}
+    assert verdict.explain_missing_side(held, path, True)[:2] == ("unknown", "index_behind")
+    # A server that cannot say what its index holds has not said it holds nothing.
+    failed = {**state, "last_error": "load failed"}
+    assert verdict.explain_missing_side(failed, path, True)[:2] == ("unknown", "enola_unavailable")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows gives the creation time instead")

@@ -1328,6 +1328,8 @@ is what the review at the end of a turn reads.
 | code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff` for the first of a turn; the others are counted in the turn's summary |
 | code that another file uses | non-trivial, with those files | `Cognee · send_batch is used in 3 other files: stopped once, to hand the change to a subagent`, when the edit is stopped |
 | a file that is not code (a README, a configuration file) | trivial | nothing |
+| a code file that the edit or the command creates | trivial (`new_file`): no file can use code that was not there | nothing |
+| a code file the index leaves out (a test file), when the last build saw the file | unknown (`not_indexed`) | nothing |
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
 | anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
 
