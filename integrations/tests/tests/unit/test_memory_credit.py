@@ -24,8 +24,10 @@ Contract:
 
 from __future__ import annotations
 
+import io
 import json
 import re
+import sys
 
 import pytest
 from utils.recall import drive_recall
@@ -841,6 +843,36 @@ def test_resume_shows_the_notice_once(suite, start):
     assert out["hookSpecificOutput"]["additionalContext"] == out["systemMessage"]
     again = start._apply_sync_notice({}, RESUME)
     assert again == {}
+
+
+def test_codex_resume_emits_valid_session_start_output(suite, start, monkeypatch, capsys):
+    if suite.name != "codex":
+        pytest.skip("only Codex rejects nested hookSpecificOutput.systemMessage")
+    import _plugin_common
+
+    _plugin_common.record_improve_success("claude_resumed", "agent_sessions", "final")
+
+    async def _noop_start(_payload):
+        return {}
+
+    monkeypatch.setattr(start, "_start", _noop_start)
+    monkeypatch.setattr(start, "_send_session_started", lambda _payload: None)
+    monkeypatch.setattr(start, "coding_memory_enabled", lambda: False)
+    monkeypatch.setattr(start, "_apply_host_python_warning", lambda out: out)
+    monkeypatch.setattr(start, "_apply_key_limit_warning", lambda out: out)
+    monkeypatch.setattr(start, "_apply_rejected_key_notice", lambda out: out)
+    monkeypatch.setattr(start, "_apply_recall_mode_notice", lambda out, _p=None: out)
+    monkeypatch.setattr(start, "_apply_telemetry_notice", lambda out: out)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(RESUME)))
+
+    start.main()
+
+    output = json.loads(capsys.readouterr().out)
+    assert "sent to the agent_sessions dataset" in output["systemMessage"]
+    assert output["hookSpecificOutput"] == {
+        "hookEventName": "SessionStart",
+        "additionalContext": output["systemMessage"],
+    }
 
 
 @pytest.mark.parametrize("source", ["compact", "startup", "clear", ""])

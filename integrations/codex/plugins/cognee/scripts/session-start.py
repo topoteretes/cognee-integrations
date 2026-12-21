@@ -2644,6 +2644,21 @@ def _apply_rejected_key_notice(output: dict) -> dict:
     return result
 
 
+def _emit_session_start(output: dict) -> None:
+    """Print SessionStart hook output conforming to Codex's schema.
+
+    Codex permits ``systemMessage`` only at the top level, not nested inside
+    ``hookSpecificOutput``.
+    """
+    payload = dict(output)
+    hso = payload.get("hookSpecificOutput")
+    if isinstance(hso, dict) and "systemMessage" in hso:
+        hso = dict(hso)
+        hso.pop("systemMessage", None)
+        payload["hookSpecificOutput"] = hso
+    print(json.dumps(payload))
+
+
 def main():
     # First run: leave a commented ~/.cognee/.env template so one-time config
     # has a documented file to land in. Values (if any) were already loaded
@@ -2687,7 +2702,7 @@ def main():
             set_session_key(candidate)
         if coding:
             output = _coding_session_start({}, payload)
-        print(json.dumps(output))
+        _emit_session_start(output)
         _send_session_started(payload)
         return
 
@@ -2708,7 +2723,7 @@ def main():
     else:
         output = _apply_recall_mode_notice(output, payload)
     output = _apply_telemetry_notice(output)
-    print(json.dumps(output))
+    _emit_session_start(output)
     _send_session_started(payload)
 
 
