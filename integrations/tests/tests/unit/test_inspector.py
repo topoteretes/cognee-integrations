@@ -1696,7 +1696,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     decided index_waited late_problems_given problem result reviewer_returned
     reviewer_started rewritten report_turn
     returned
-    launched delivered waiting gone
+    launched revised delivered waiting gone
     turn_numbers
     finding
     written

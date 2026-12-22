@@ -568,6 +568,10 @@ the user sees every lesson Claude gets:
   not check the code yet. Only a server on this machine can read the checkout, so only there
   are stamps checked. The first read of a file sends the file's path, relative to the
   repository (`src/queue.py`), to any server, remote ones included.
+  A server that names the files with a stamped lesson in its answers at session start and on
+  each prompt (cognee #7313) is asked only on the first read of those files; a lesson stamped
+  during a session is found by file from the next prompt on. A server that does not name them
+  is asked on the first read of every file.
 - **Other projects.** While the project has no lessons of its own, each prompt asks for lessons
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their
@@ -779,6 +783,7 @@ verdicts (trivial, non-trivial or unknown), so it also needs the edits area
 | `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory-opt-in), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
 | `SubagentStart`, `SubagentStop` (reviewers) | `review-hook.py` records which reviewer is working and the conclusion list it returned |
 | `PreToolUse`, `PostToolUse` (`Agent`), `SubagentStop` (`cognee-edit`, `cognee-check`) | in [coding memory](#coding-memory-opt-in), `edit-handover.py` asks for the edit and check subagents to run in the foreground, asks for the check when the edit subagent returns and shows the check's result; for a subagent in the background it reads the answer when the subagent ends |
+| `PostToolUse` (`SendMessage`) | in [coding memory](#coding-memory-opt-in), `edit-handover.py` keeps a message Claude sent to an edit subagent working in the background, for the request for the check. In a session that started no such subagent it leaves at once |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `PreToolUse` and `PostToolUse` (`Edit`, `Write`, `NotebookEdit`, `MultiEdit`) | [edits](#edits-of-a-turn): `edit-track.py` keeps the file before an edit and records the change with its verdict after it (Claude Code waits for both). For Bash the same is done inside `read-gate.py` and `context-record.py`, so that a command starts no third hook |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once to ask for the check of a change an edit subagent made in the background, or for the review of the whole change |
@@ -1470,7 +1475,12 @@ at once, Claude's turn can end, and the subagent's report reaches Claude later a
 message, in a turn of its own. The plugin reads the subagent's answer when it ends, and
 tells it at the start of that turn, or else at its end, which it then holds once: the
 request for the check, or the check's line. In auto mode a subagent that ends without
-handing its answer back is asked to and ends a second time: its answer is read then. While one of them still works when a turn
+handing its answer back is asked to and ends a second time: its answer is read then.
+The request for the check quotes the item Claude started the edit subagent with (its
+first 600 characters, marked where cut) and, after it, each message Claude sent that
+subagent by its id while it worked, in order: such a message can add to the item or
+replace it. Claude is asked to give the check subagent the item as it last stood, in
+its own full words, not the plugin's copy. While one of them still works when a turn
 ends, the user sees `Cognee · the edit subagent is still working in the background (the
 review of the whole change waits for it)`: the review of the whole change comes at the
 end of the first turn after they have returned, and covers the turns that waited. One

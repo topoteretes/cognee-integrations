@@ -77,6 +77,10 @@ class Server:
         self.requests: list = []
         self.uses: list = []
         self.delay = 0.0
+        #: A server from cognee #7313 on names the files that have a stamped lesson
+        #: (``stampedFiles``); an older one does not, and neither do these scopes.
+        self.names_stamped_files = False
+        self.scopes_without_stamped_files: list = []
 
     def ask(self, dataset_id, body, timeout):
         self.requests.append((dataset_id, dict(body)))
@@ -107,12 +111,20 @@ class Server:
         total = len(rows)
         if body.get("limit"):
             rows = rows[: body["limit"]]
-        return {
+        answer = {
             "stampsChecked": bool(body.get("checkout")),
             "totalLessons": total,
             "lessons": [{k: v for k, v in row.items() if k != "_files"} for row in rows],
             "todoItems": self.todo if dataset_id == DATASET else [],
         }
+        if (
+            self.names_stamped_files
+            and "file" not in body
+            and body["projectNodeSets"] not in self.scopes_without_stamped_files
+        ):
+            # The request's project, whatever its query, distance or limit.
+            answer["stampedFiles"] = sorted({path for row in own for path in row["_files"]})
+        return answer
 
 
 @pytest.fixture
@@ -733,6 +745,116 @@ def test_a_file_outside_the_repository_and_a_project_without_lessons_cost_no_req
     server.requests.clear()
     assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
     assert server.requests == []
+
+
+# -- The files that have a stamped lesson (cognee #7313) ---------------------------------------
+
+
+def test_a_file_the_server_names_no_stamped_lesson_for_costs_no_request(
+    suite, cl, server, temp_home
+):
+    server.names_stamped_files = True
+    queue, worker = str(cl.root / "src" / "queue.py"), str(cl.root / "src" / "worker.py")
+    server.rows[DATASET] = [
+        lesson(1, "Retry a queue job at most three times.", files=["src/queue.py"]),
+        lesson(3, "Most used.", uses=5),
+    ]
+    cl.START_LIMIT = 1
+    cl.at_start(SESSION, str(cl.root))
+    assert _state(suite, temp_home)["stamped"] == {"root": str(cl.root), "files": ["src/queue.py"]}
+    server.requests.clear()
+
+    # Not in the list: no request, in the main conversation and in a subagent.
+    assert cl.for_file(SESSION, PROMPT, "", worker, str(cl.root)) == ("", "")
+    assert cl.for_file(SESSION, PROMPT, AGENT, worker, str(cl.root)) == ("", "")
+    assert server.requests == []
+
+    # In the list: asked as before.
+    context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert "Retry a queue job at most three times." in context
+    assert [body["file"] for _dataset, body in server.requests] == ["src/queue.py"]
+
+
+def test_a_project_whose_lessons_are_stamped_on_no_file_asks_for_no_file(
+    suite, cl, server, temp_home
+):
+    server.names_stamped_files = True
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == []
+    server.requests.clear()
+    assert cl.for_file(SESSION, PROMPT, AGENT, str(cl.root / "queue.py"), str(cl.root)) == ("", "")
+    assert server.requests == []
+
+
+def test_a_server_that_names_no_stamped_files_is_asked_for_every_file(suite, cl, server, temp_home):
+    # An older server: the answer has no ``stampedFiles``.
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    cl.for_prompt(SESSION, PROMPT, "how do we retry a job?", str(cl.root))
+    assert "stamped" not in _state(suite, temp_home)
+    server.requests.clear()
+    assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
+    assert [body["file"] for _dataset, body in server.requests] == ["queue.py"]
+
+
+def test_one_scope_that_names_no_stamped_files_makes_them_not_known(suite, cl, server, temp_home):
+    server.names_stamped_files = True
+    server.scopes_without_stamped_files = [OLD_SCOPE]
+    cl.project["scopes"] = [SCOPE, OLD_SCOPE]
+    server.rows[DATASET] = [
+        lesson(3, "Most used.", uses=5, files=["src/worker.py"]),
+        lesson(1, "Retry a queue job three times.", sets=OLD_SCOPE, files=["queue.py"]),
+    ]
+    cl.START_LIMIT = 1
+    cl.at_start(SESSION, str(cl.root))
+    assert "stamped" not in _state(suite, temp_home)
+    context, _line = cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root))
+    assert "Retry a queue job three times." in context
+
+    # Once every scope names them, the list is their union.
+    server.scopes_without_stamped_files = []
+    cl.for_prompt(SESSION, PROMPT, "how do we retry a job?", str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == ["queue.py", "src/worker.py"]
+
+
+def test_each_later_answer_replaces_the_stamped_files(suite, cl, server, temp_home):
+    server.names_stamped_files = True
+    queue = str(cl.root / "queue.py")
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5, distance=0.9)]
+    cl.at_start(SESSION, str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == []
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root)) == ("", "")
+
+    # A learning run stamps a lesson on the file; the next prompt's answer names it.
+    server.rows[DATASET].append(
+        lesson(1, "Retry a queue job three times.", distance=0.9, files=["queue.py"])
+    )
+    assert cl.for_prompt(SESSION, PROMPT, "an unrelated prompt", str(cl.root)) == ("", "")
+    assert _state(suite, temp_home)["stamped"]["files"] == ["queue.py"]
+    server.requests.clear()
+    context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert "Retry a queue job three times." in context
+    assert [body["file"] for _dataset, body in server.requests] == ["queue.py"]
+
+    # A later answer that names none (one scope did not say) leaves the list as it is.
+    server.scopes_without_stamped_files = [SCOPE]
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5, distance=0.9)]
+    cl.for_prompt(SESSION, PROMPT, "another prompt", str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == ["queue.py"]
+
+
+def test_a_read_from_another_checkout_does_not_go_by_the_sessions_stamped_files(cl, server):
+    server.names_stamped_files = True
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    server.requests.clear()
+    # A subagent in a worktree: the same project, its paths from another root.
+    worktree = cl.root / ".claude" / "worktrees" / "fix"
+    worktree.mkdir(parents=True)
+    cl.project["root"] = str(worktree)
+    cl.for_file(SESSION, PROMPT, AGENT, str(worktree / "queue.py"), str(worktree))
+    assert [body["file"] for _dataset, body in server.requests] == ["queue.py"]
 
 
 # -- The end of a turn -----------------------------------------------------------------------------

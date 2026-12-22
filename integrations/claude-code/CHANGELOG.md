@@ -248,6 +248,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **The first read of a file asks for its lessons only when the file has one.** A Cognee
+  server that names the files with a stamped lesson in its lessons answer (`stampedFiles`,
+  cognee #7313) is asked on the first read of those files only; the session keeps the list
+  from session start and from each prompt (`lessons.json`, `stamped`), and subagents go by
+  the same list. In one session about 100 first reads each asked the server (0.4 to 1.0 s
+  against about 0.09 s for a read that asks nothing), none of them had a lesson, and five ran
+  out of the 2-second limit (`server.late`, four in subagents). A server without the field
+  is asked for every file, as before. A lesson stamped during a session is found by file
+  from the next prompt on.
 - **The review of the whole change no longer repeats the check, trusts an outdated script, or
   asks for the security reviewer for a word.** In one measured session two reviews took about
   ten minutes and 265k tokens and proved nothing, after the check subagent had tested the same
@@ -359,6 +368,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   next command, as "the change your last command made", after the review of the whole
   change had it. Nothing is asked in a subagent, `cognee-edit` and `cognee-check` among
   them. New `handover.check_asked` event. A trivial or unknown change stays silent.
+- **The request for the check no longer passes off a stale, cut copy as the item.** After
+  the edit subagent returned, Claude was told to give the check subagent "the item, word
+  for word", next to the plugin's copy of it: the text the edit subagent was started
+  with, cut at 600 characters without a mark. In a real session Claude had changed the
+  item while the subagent worked, by a message to it, and the request still showed the
+  item as first given, cut in the middle of a sentence. The plugin now keeps each
+  message Claude sends to an edit subagent working in the background (`SendMessage` to
+  its id; `handover.revised`), and the request shows the first text, then each message
+  in order: a message can add to the item or replace it, and nothing in it says which.
+  A copy that was cut ends in `[… cut here]`, and Claude is asked for the item as it
+  last gave it, in its own full words, not from the copy. A message sent to the subagent
+  by a name is not seen. A request whose item is in the plugin's words (a change Claude
+  or a command made) is unchanged.
 - **A new file and a file the index leaves out get their verdict at the edit.** In one
   measured session 80 of 112 recorded edits were `unknown` with the reason `index_behind`,
   and waited for the end of their turn. Two kinds of them are now settled when they are
