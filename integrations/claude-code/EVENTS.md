@@ -817,8 +817,14 @@ settle only under the prompt current when they run.
 `structure.finding`: the code index compared the code before and after an edit and
 found something new in its structure (`_edit_structure.py`), such as a dependency cycle:
 `files` (how many edited files the new index holds) and `found` (how many findings were
-new). They were given to Claude and shown to the user. `structure.failed`: a step
-failed, with `step` and `error`; nothing was reported.
+new). They were given to Claude and shown to the user. A finding about a check script
+under `.cognee/adhoc/`, or a dead-code candidate that is an Alembic migration's
+`upgrade` or `downgrade`, is not counted and not given. `structure.failed`: a step
+failed, with `step` and `error`; nothing was reported. For `step: "compare"` the
+`error` says which: `no answer in time` (enola was late, paused or not available),
+`enola's error: <its first line>`, or `answer not read: <the first line under the
+title>`, the line masked and cut to 80 characters; each ends with `: not asked again`.
+Two indexes that do not differ in structure are not a failure and log nothing.
 
 `edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
 how many were `classified` and how many are `left` unknown: the code index did not

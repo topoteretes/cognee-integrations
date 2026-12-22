@@ -1437,6 +1437,8 @@ def test_enolas_comparison_of_two_indexes_is_read_strictly(claude, isolated_modu
     # A count that does not match what follows is not believed.
     short = recorded["diff_snapshot:cycle"]["text"].replace("introduced (1)", "introduced (2)")
     assert structure.parse_regressions(short) is None
+    # Two indexes that do not differ in structure: enola leaves the count out.
+    assert structure.parse_regressions(recorded["diff_snapshot:unchanged"]["text"]) == []
 
 
 def test_a_cycle_an_edit_added_is_given_to_claude_once_the_index_has_the_edit(
@@ -1494,6 +1496,72 @@ def test_an_edit_that_adds_nothing_to_the_structure_says_nothing(session, temp_h
     session.bash("make more", lambda: (session.root / "more.txt").write_text("x\n"))
     asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
     assert asked.count("diff_snapshot") == 1
+
+
+def test_an_edit_inside_a_function_is_compared_and_is_not_a_failure(
+    session, claude, temp_home, recorded
+):
+    # Seen in a real session: ten ``structure.failed`` that said "no answer in time",
+    # each in a hook that ended within a second. enola had answered that the two
+    # indexes did not differ, which has no count of regressions.
+    session.serve("one_symbol", diff_snapshot=recorded["diff_snapshot:unchanged"])
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    assert session.edit(session.root / "README.md", "hello", "hello there") == {}
+    asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
+    assert asked.count("diff_snapshot") == 1
+    assert [d for event, d in hook_events(claude, temp_home) if event == "failed"] == []
+    structure = importlib.import_module("_edit_structure")
+    assert structure.read_waited_files(SESSION) is None
+
+
+def test_a_finding_that_is_not_the_projects_is_not_given(session, claude, temp_home, recorded):
+    # enola indexes a check script as any other file, and does not know that Alembic
+    # calls a migration's upgrade and downgrade by name.
+    answer = recorded["diff_snapshot:not_the_projects"]
+    titles = [line for line in answer["text"].splitlines() if line.startswith("### ")]
+    assert [title.rsplit("/", 1)[-1] for title in titles] == [
+        "check_retry.build_items",
+        "8e3a_add_index.downgrade",
+        "8e3a_add_index.upgrade",
+        "queue.retry_later",
+    ]
+    session.serve("one_symbol", diff_snapshot=answer)
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    output = session.edit(session.root / "README.md", "hello", "hello there")
+    context = output["hookSpecificOutput"]["additionalContext"]
+    listed = [line for line in context.splitlines() if line.startswith("- ")]
+    assert len(listed) == 1 and listed[0].startswith(
+        "- Dead code candidate: function app/queue.retry_later: "
+    )
+    assert ".cognee/adhoc" not in context and "alembic" not in context
+    found = [d for event, d in hook_events(claude, temp_home) if event == "finding"]
+    assert [(d["files"], d["found"]) for d in found] == [(1, 1)]
+
+
+def test_only_an_alembic_migration_step_is_taken_for_called_by_name(claude, isolated_modules):
+    structure = isolated_modules(claude, "_edit_structure")
+    dead = "Dead code candidate: function "
+
+    def is_of_project(title: str) -> bool:
+        return structure._is_of_project(structure.Regression(title, "nothing references it"))
+
+    assert not is_of_project(dead + "cognee/alembic/versions/7d2f4a6c8e1b_add_column.upgrade")
+    assert not is_of_project(dead + "versions/7d2f4a6c8e1b_add_column.downgrade")
+    # Another function of a migration, another folder, another finding about a migration.
+    assert is_of_project(dead + "alembic/versions/7d2f4a6c8e1b_add_column.backfill")
+    assert is_of_project(dead + "app/upgrades/schema.upgrade")
+    assert is_of_project(dead + "alembic/versions/helpers/rows.upgrade")
+    assert is_of_project("Cyclic dependency detected (2 modules)")
+    assert not is_of_project(dead + ".cognee/adhoc/check_queue.build_items")
+    # The module enola makes of the folder has no slash after it.
+    for modules in ("app -> .cognee/adhoc -> app", ".cognee/adhoc -> app -> .cognee/adhoc"):
+        cycle = f"2 modules form a dependency cycle: {modules}. Break it."
+        in_script = structure.Regression("Cyclic dependency detected (2 modules)", cycle)
+        assert not structure._is_of_project(in_script)
+    assert is_of_project(dead + ".cognee/adhoc-tools/check_queue.build_items")
+    assert is_of_project(dead + "docs/x.cognee/adhoc/check_queue.build_items")
 
 
 def test_a_command_that_changed_shared_code_is_followed_by_the_request_for_a_check(
@@ -1577,6 +1645,23 @@ def test_the_record_comes_first_and_a_comparison_without_an_answer_is_not_asked_
     assert tools.count("diff_snapshot") == 1
     failed = [d for event, d in hook_events(claude, temp_home) if event == "failed"]
     assert [d["step"] for d in failed] == ["compare"]
+    # The log says what enola answered, not that it was late.
+    assert failed[0]["error"].startswith("enola's error: ") and "in time" not in failed[0]["error"]
+    assert failed[0]["error"].endswith(": not asked again")
+
+
+def test_a_comparison_that_could_not_be_read_is_logged_by_what_it_said(
+    session, claude, temp_home, recorded
+):
+    notice = "> A new section of enola's, with " + "sk-ant-api03-" + "a" * 60
+    text = "# Architecture diff\n\n_Baseline a → current b._\n\n" + notice + "\n"
+    session.serve("one_symbol", diff_snapshot={"is_error": False, "text": text})
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    assert session.edit(session.root / "README.md", "hello", "hello there") == {}
+    [failed] = [d for event, d in hook_events(claude, temp_home) if event == "failed"]
+    assert failed["error"].startswith("answer not read: > A new section of enola's, with ")
+    assert "sk-ant" not in failed["error"] and "aaaaaaaaaaaaaaaa" not in failed["error"]
 
 
 def test_a_file_is_waited_for_a_limited_time_and_among_a_limited_number(

@@ -302,6 +302,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **An edit that changes no structure is no longer a failed structure check.** For two
+  indexes that do not differ (an edit inside a function, the most common one) enola
+  answers `**No architectural changes detected.**` with no count of regressions. The
+  plugin could not read that, logged `structure.failed` with `no answer in time: not asked
+  again`, although enola had answered within a second, and no comparison of that kind was
+  ever read: ten in one session. It is now read as "nothing added". `structure.failed`
+  for the comparison says what happened: `no answer in time`, `enola's error: …` or
+  `answer not read: …`, with the first line of what enola said, masked.
+- **The structure check leaves out findings that are not the project's.** A finding about
+  a check script under `.cognee/adhoc/` (enola indexes the folder, since it reads neither
+  `.gitignore` nor `.git/info/exclude`), and a dead-code candidate that is the `upgrade`
+  or `downgrade` of a file in a `versions/` folder, which Alembic calls by name: one was
+  given to Claude as `this change added a problem to the structure of the code`. The
+  README says how to keep the check scripts out of your own `enola check`.
 - **A learning run no longer fails because a hook was sending the session's queue.** One
   drain of the queued capture runs at a time, and a drain that finds the lock taken reports
   the whole queue as remaining at once. A learning run starts at the end of a turn, at the
