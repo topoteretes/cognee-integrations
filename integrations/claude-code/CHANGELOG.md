@@ -351,6 +351,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **An edit is judged while a new code index is being built.** The plugin asked the
+  server which content of a file its index holds, then asked enola about the edit in a
+  second request, and the index could change between the two. So an edit whose earlier
+  content the index held was left unknown (`index_behind`) whenever a build was under
+  way. Each question about a change right after it was made, by an
+  edit tool or a Bash command, now names the file (`files` of
+  `POST /api/v1/enola/call`), and the answer says which content its own index holds
+  (`hashes`, cognee #7314). An answer is taken only when that is the content the question
+  was about: another hash, no hash, or `hashes: null` (the server cannot say which index
+  answered) leaves the edit `unknown / index_behind`, as an index that holds neither
+  side does, and no further question of that edit is asked. With that check an edit is
+  classified during a build too. A server from before the field sends no `hashes`: the
+  earlier rule holds for it, now told from its first answer, so one `locate` question is
+  sent where none was. Not covered: the verdict asked before an edit, and those
+  made from a file's whole `git diff` (at the end of a turn, or for a command whose change
+  the index already holds) still rely on the status request alone.
 - **Check scripts stay out of the code index.** The scripts Cognee's subagents write under
   `.cognee/adhoc/` were indexed as the repository's code, because enola does not read
   `.git/info/exclude`: an impact question about `note_recall_entries` was answered for a
@@ -369,7 +385,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   own change is now made from the file's text before the command (the text kept before it
   for a file git already listed as changed, or the text of the commit `HEAD` named for a
   file that was as that commit has it) and asked about when the index holds that text, by
-  hash, and no new index is being built: the rule an edit tool's change follows. When the
+  hash: the rule an edit tool's change follows. When the
   change is non-trivial, the hook after the command asks Claude to start `cognee-check`,
   and the request now names the symbols that changed and the files that use them, as the
   refusal of a stopped edit does (`` `send_batch` in `app/queue.py` is used in 3 other

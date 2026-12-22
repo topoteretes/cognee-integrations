@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from utils.coding_memory import git
 from utils.hooklog import hook_events
+from utils.mock_cognee import HASHES_OF_INDEX, NO_HASHES_FIELD
 from utils.suites import state_dir
 
 SESSION, PROMPT, AGENT = "session-edits-1", "prompt-0001", "ad83236d7eb2244bf"
@@ -557,12 +558,30 @@ def test_a_later_command_is_asked_about_from_the_text_kept_before_it(session, te
     ]
     assert changed == ["-" + end[0].rstrip("\n"), "+" + end[1].rstrip("\n")]
     assert locate["arguments"]["side"] == "old"
-    # While a build runs, enola may already answer from the index that has the change.
-    asked = session.asked().count(("locate", ""))
+
+
+@pytest.mark.parametrize(
+    "answer_hashes, verdict",
+    [
+        (HASHES_OF_INDEX, ("trivial", "")),
+        ({"app/queue.py": "0" * 64}, ("unknown", "index_behind")),
+        (NO_HASHES_FIELD, ("unknown", "index_behind")),
+    ],
+    ids=["same-content", "other-content", "older-server"],
+)
+def test_a_commands_change_while_a_new_index_is_built_goes_by_the_content_of_the_answers(
+    session, temp_home, answer_hashes, verdict
+):
+    # While a build runs, enola may already answer from the index that has the change:
+    # an answer is taken only when it says that its index holds the text from before.
+    session.serve("one_symbol")
     session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, refreshing=True)
-    session.bash("sed -i 4 app/queue.py", lambda: session.replace(session.queue, "or 0", "or 1"))
-    assert session.edits(temp_home)[-1]["reason"] == "index_behind"
-    assert session.asked().count(("locate", "")) == asked
+    session.server.set_enola_answer_hashes(answer_hashes)
+    session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == verdict
+    calls = [call["json"] for call in session.server.calls if call["path"] == CALL]
+    assert calls and all(call["files"] == ["app/queue.py"] for call in calls)
 
 
 def test_a_command_is_not_asked_about_a_file_whose_text_before_it_is_not_what_the_index_holds(
@@ -1811,10 +1830,12 @@ def test_the_request_after_a_command_names_the_symbols_and_the_files_that_use_th
 def test_a_commands_change_that_gets_its_verdict_at_the_end_of_the_turn_is_not_asked_about_later(
     session, temp_home, monkeypatch
 ):
-    # A build runs: the command's change has no verdict, and nothing is asked.
+    # A build runs, and enola answers from the new index already: the command's change
+    # has no verdict, and Claude is asked for no check.
     session.serve("two_symbols", side="new")
     hashes = {"app/queue.py": _hash(session.queue)}
     session.server.set_enola_index(hashes, refreshing=True)
+    session.server.set_enola_answer_hashes({"app/queue.py": "0" * 64})
     assert session.bash("python fix.py", lambda: session.replace(session.queue, *SHARED)) == {}
     assert session.edits(temp_home)[0]["reason"] == "index_behind"
     # The end of the turn settles it for the review of the whole change, which holds
@@ -2003,18 +2024,87 @@ def test_the_callers_the_stop_knew_are_kept_for_the_check_of_the_change(session,
     assert asked == {"changed": ["app/queue.py"], "unread": ["app/cli.py"]}
 
 
-def test_an_edit_is_not_classified_from_the_old_side_while_a_new_index_is_built(session, temp_home):
-    # The index holds the file from before the edit, and a build is under way. enola
-    # may answer from the new index a moment before the server says so: asked about
-    # the old lines then, it would name other symbols, with no error.
+EDITOR = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+
+
+def _edit_while_a_new_index_is_built(session, temp_home, answer_hashes) -> dict:
+    """The record of an edit made while the index holds the file from before it and a
+    build is under way; ``answer_hashes`` is what enola's answers say of their index."""
     session.serve("one_symbol")
-    hashes = {"app/queue.py": _hash(session.queue)}
-    session.server.set_enola_index(hashes, refreshing=True)
-    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
-    session.try_edit(session.queue, INFO, DEBUG, **editor)
+    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, refreshing=True)
+    session.server.set_enola_answer_hashes(answer_hashes)
+    session.try_edit(session.queue, INFO, DEBUG, **EDITOR)
     [edit] = session.edits(temp_home)
+    return edit
+
+
+def test_an_edit_is_classified_while_a_new_index_is_built_when_the_answers_say_their_content(
+    session, temp_home
+):
+    # The index holds the file from before the edit, and a build is under way. Each
+    # answer says which content of the file its index holds (cognee #7314): the
+    # content the old side was asked of, so the answers are taken.
+    edit = _edit_while_a_new_index_is_built(session, temp_home, HASHES_OF_INDEX)
+    assert (edit["verdict"], edit["reason"]) == ("trivial", "")
+    calls = [call["json"] for call in session.server.calls if call["path"] == CALL]
+    assert [call["tool"] for call in calls] == ["locate", "impact_analysis"]
+    assert all(call["files"] == ["app/queue.py"] for call in calls), "every question names it"
+
+
+def test_an_answer_from_other_content_than_the_side_asked_about_is_not_taken(session, temp_home):
+    # enola answered from the new index, which holds the file as it is after the edit,
+    # a moment before the status route said so: asked about the old lines, it names
+    # other symbols, with no error. The hash that comes with the answer shows it.
+    before = _hash(session.queue)
+    edit = _edit_while_a_new_index_is_built(session, temp_home, {"app/queue.py": "0" * 64})
     assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
-    assert session.asked() == [], "enola was not asked about a side it may have left"
+    assert session.asked() == [("locate", "")], "nothing more is asked of that index"
+    # The same when no build is under way: the status route alone is not believed.
+    session.server.set_enola_index({"app/queue.py": before})
+    session.try_edit(session.queue, DEBUG, INFO, **EDITOR)
+    assert [each["reason"] for each in session.edits(temp_home)] == ["index_behind"] * 2
+
+
+def test_an_answer_of_an_index_that_does_not_hold_the_file_is_not_taken(session, temp_home):
+    edit = _edit_while_a_new_index_is_built(session, temp_home, {})
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+
+
+def test_an_answer_the_server_cannot_name_the_index_of_is_not_taken(session, temp_home):
+    # ``hashes`` is null: the index changed during the question.
+    edit = _edit_while_a_new_index_is_built(session, temp_home, None)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert session.asked() == [("locate", "")]
+
+
+def test_an_answer_from_other_content_about_who_uses_a_symbol_is_not_taken(session, temp_home):
+    # The index changed after ``locate``: the users would be those of another index.
+    users = "impact_analysis:app/queue._send"
+    other = {**session.recorded["impact:app/queue._send"], "hashes": {"app/queue.py": "0" * 64}}
+    session.serve("one_symbol", **{users: other})
+    session.server.set_enola_index({"app/queue.py": _hash(session.queue)}, refreshing=True)
+    session.try_edit(session.queue, INFO, DEBUG, **EDITOR)
+    [edit] = session.edits(temp_home)
+    assert session.asked() == [("locate", ""), ("impact_analysis", "app/queue._send")]
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+
+
+def test_a_server_before_the_hashes_is_not_believed_about_the_old_side_while_it_builds(
+    session, temp_home
+):
+    # A server from before cognee #7314 ignores ``files``: its answers do not say
+    # their content, so while a build is under way the old side stays unknown.
+    edit = _edit_while_a_new_index_is_built(session, temp_home, NO_HASHES_FIELD)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert session.asked() == [("locate", "")], "only the answer says the server is older"
+
+
+def test_a_server_before_the_hashes_is_believed_when_no_index_is_built(session, temp_home):
+    session.serve("one_symbol")
+    session.server.set_enola_answer_hashes(NO_HASHES_FIELD)
+    session.try_edit(session.queue, INFO, DEBUG, **EDITOR)
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("trivial", "")
 
 
 def test_an_edit_is_not_classified_from_answers_of_another_index(session, temp_home):

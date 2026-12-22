@@ -414,11 +414,6 @@ def classify_diff_on_side(
     import _edit_verdict as verdicts
     import _enola
 
-    if side == "old" and state.get("refreshing"):
-        # A build is under way, and it reads the file as it is now. enola answers from
-        # the new index a moment before the server changes its hashes (cognee #7141):
-        # asked about the old side then, it names other symbols and reports no error.
-        return build_unknown(verdicts.INDEX_BEHIND, diff)
     questions = _enola.EnolaCheckoutClient(
         root,
         session_id=call.session_id,
@@ -426,12 +421,22 @@ def classify_diff_on_side(
         agent_id=call.agent_id,
         instead="this edit was not checked",
         deadline=deadline,
+        # Each answer says which content of the file its index holds (cognee #7314),
+        # and only one from this side's content, which ``state`` named, is taken.
+        content={call.path: state["hashes"][call.path]},
+        # A build is under way, and it reads the file as it is now. enola answers from
+        # the new index a moment before the server changes its hashes (cognee #7141):
+        # asked about the old side then, it names other symbols and reports no error.
+        # An answer that does not say its content, from a server before #7314, is
+        # therefore not taken then.
+        needs_hashes=side == "old" and bool(state.get("refreshing")),
     )
     rel_path = name_file_in_checkout(root, call.path)
     verdict = verdicts.classify_change(questions, rel_path, diff, side)
-    if questions.answered_from_another_index(state.get("indexed_at")):
-        # A build finished between the question about the index and enola's answers:
-        # the side was chosen in one index, and the answers came from another.
+    if questions.index_behind or questions.answered_from_another_index(state.get("indexed_at")):
+        # The side was chosen in one index, and an answer came from another: one with
+        # other content of the file, or one built between the question about the
+        # index and enola's answers.
         verdict = Verdict(UNKNOWN, verdicts.INDEX_BEHIND)
     return Classified(verdict, diff, questions.late_line)
 
