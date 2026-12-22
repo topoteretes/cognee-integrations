@@ -35,6 +35,28 @@ def claude(suite):
     return suite
 
 
+def _with_reads_on(load, monkeypatch):
+    """``load``, with the reads area turned on after it: loading a module scrubs the
+    environment, and the area is off until its switch turns it on (SDK-2227)."""
+
+    def loaded(*args, **kwargs):
+        module = load(*args, **kwargs)
+        monkeypatch.setenv("COGNEE_CODING_READS", "true")
+        return module
+
+    return loaded
+
+
+@pytest.fixture
+def isolated_modules(isolated_modules, monkeypatch):
+    return _with_reads_on(isolated_modules, monkeypatch)
+
+
+@pytest.fixture
+def hook_module(hook_module, monkeypatch):
+    return _with_reads_on(hook_module, monkeypatch)
+
+
 @pytest.mark.parametrize("name", ["_read_answers", "_read_memory"])
 def test_the_modules_the_gate_loads_do_not_load_the_gate(claude, isolated_modules, name):
     isolated_modules(claude, name)
@@ -54,6 +76,8 @@ class Session:
     """One Claude Code session: tool calls go through the hooks in order."""
 
     def __init__(self, suite, run_hook, repo, env):
+        # The reads area is off until its switch turns it on (SDK-2227).
+        env = {"COGNEE_CODING_READS": "true", **env}
         self.suite, self.run_hook, self.repo, self.env = suite, run_hook, repo, env
         self.service_url = None  # the server the hooks reach, when a test has one
 
@@ -272,10 +296,10 @@ def test_what_is_never_refused(session, claude, temp_home):
     assert _gate_events(claude, temp_home, "refused") == []
 
 
-def test_the_area_runs_without_coding_memory_and_its_switch_turns_it_off(
+def test_the_area_runs_without_coding_memory_once_its_switch_turns_it_on(
     claude, run_hook, repo, temp_home, closed_port_url
 ):
-    plain = Session(claude, run_hook, repo, {})
+    plain = Session(claude, run_hook, repo, {"COGNEE_CODING_READS": "true"})
     plain.service_url = closed_port_url
     plain.read("queue.py")
     assert _refused(plain.bash("cat queue.py"))
@@ -285,6 +309,16 @@ def test_the_area_runs_without_coding_memory_and_its_switch_turns_it_off(
     (repo / "queue.py").write_text("other line\n" * 600, encoding="utf-8")
     off.read("queue.py")
     assert off.read("queue.py") == {} and off.bash("cat queue.py") == {}
+
+
+def test_the_area_is_off_until_it_is_asked_for(claude, run_hook, repo, temp_home, closed_port_url):
+    """Unset, no call of Claude's is refused or answered in its place (SDK-2227)."""
+    unset = Session(claude, run_hook, repo, {"COGNEE_CODING_READS": ""})
+    unset.service_url = closed_port_url
+    unset.read("queue.py")
+    assert unset.read("queue.py") == {} and unset.bash("cat queue.py") == {}
+    assert unset.bash("rg send_batch") == {}
+    assert _gate_events(claude, temp_home, "refused") == []
 
 
 def test_the_hook_does_nothing_inside_the_observers_claude(
@@ -313,7 +347,8 @@ def test_a_failure_lets_the_read_through(claude, run_hook, repo, temp_home):
         "tool_name": "Bash",
         "tool_input": {"command": "cat queue.py"},
     }
-    result = run_hook(claude, "read-gate.py", stdin=payload, env=CODING)
+    on = {**CODING, "COGNEE_CODING_READS": "true"}
+    result = run_hook(claude, "read-gate.py", stdin=payload, env=on)
     assert result.returncode == 0 and result.stdout.strip() == ""
     assert len(_gate_events(claude, temp_home, "failed")) == 1
     for broken in ("not json", "[]"):

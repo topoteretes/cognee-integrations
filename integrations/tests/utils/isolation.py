@@ -167,7 +167,7 @@ def build_env(
     api_key: str | None = None,
     cwd: Path | str | None = None,
     deterministic: bool = True,
-    extra: dict[str, str] | None = None,
+    extra: dict[str, str | None] | None = None,
 ) -> dict[str, str]:
     """Build a subprocess environment with HOME redirected into ``home``.
 
@@ -175,7 +175,8 @@ def build_env(
     _ENV_MAP reads) and also as ``COGNEE_PLATFORM_API_URL`` so billing calls
     (credits-refresh) can never escape to the real cloud platform API. When
     ``service_url`` is None, COGNEE_BASE_URL is genuinely absent (local mode) —
-    inherited COGNEE_*/LLM_* exports are always scrubbed first.
+    inherited COGNEE_*/LLM_* exports are always scrubbed first. A ``None`` in ``extra``
+    removes the variable, such as a DETERMINISTIC_ENV pin that would win over ``~/.cognee/.env``.
     """
     env = scrub_env_dict(dict(os.environ))
     env["HOME"] = str(home)
@@ -188,8 +189,11 @@ def build_env(
         env.setdefault("COGNEE_PLATFORM_API_URL", service_url)
     if api_key is not None:
         env["COGNEE_API_KEY"] = api_key
-    if extra:
-        env.update(extra)
+    for key, value in (extra or {}).items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     return env
 
 
@@ -202,7 +206,7 @@ def run_hook(
     cwd: Path | str | None = None,
     service_url: str | None = None,
     api_key: str | None = None,
-    extra_env: dict[str, str] | None = None,
+    extra_env: dict[str, str | None] | None = None,
     timeout: float = 30.0,
     python: str | None = None,
 ) -> subprocess.CompletedProcess:

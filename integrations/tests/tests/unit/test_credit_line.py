@@ -486,3 +486,43 @@ def test_a_recall_with_no_memory_has_no_instruction_and_leaves_the_turn_its_own(
     output = run.output or {}
     assert "Crediting Cognee" not in json.dumps(output)
     assert credit.pending(SESSION, PROMPT) == credit.INSTRUCTION, "the turn still has it to give"
+
+
+# ---------------------------------------------------------------------------
+# COGNEE_CREDIT_LINE=off covers the skills and the session-start steer (SDK-2227)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("skill", ["cognee-code", "cognee-architecture"])
+def test_the_code_skills_hold_no_credit_request_of_their_own(suite, skill):
+    """A skill's text cannot follow a switch, so the search script prints the request."""
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the credit line is a Claude Code feature")
+    text = (suite.scripts_dir.parent / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "```cognee" not in text and "language is\n`cognee`" not in text
+    assert "COGNEE_CREDIT_LINE=off" in text
+
+
+@pytest.mark.parametrize("value, asked", [("on", True), ("off", False)])
+def test_a_code_query_asks_for_the_credit_only_while_it_is_on(
+    credit, suite, hook_module, monkeypatch, capsys, value, asked
+):
+    search = hook_module(suite, "cognee_search.py")
+    monkeypatch.setenv("COGNEE_CREDIT_LINE", value)
+    search._ask_for_code_graph_credit()
+    captured = capsys.readouterr()
+    assert captured.out == ""  # stdout stays the result
+    assert (credit.CODE_GRAPH_REQUEST in captured.err) is asked
+
+
+@pytest.mark.parametrize("value, asked", [("on", True), ("off", False)])
+def test_the_session_start_steer_asks_for_a_credit_only_while_it_is_on(
+    suite, hook_module, monkeypatch, value, asked
+):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: the credit line is a Claude Code feature")
+    start = hook_module(suite, "session-start.py")
+    monkeypatch.setenv("COGNEE_CREDIT_LINE", value)
+    steer = start._memory_preference_steer()
+    assert steer.startswith("Use cognee-search for memory")
+    assert ("credit recalled memory" in steer) is asked

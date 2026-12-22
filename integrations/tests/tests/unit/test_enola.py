@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from utils.hooklog import hook_events
+from utils.mock_cognee import NO_HASHES_FIELD
 
 SESSION, PROMPT, CHECKOUT = "session-enola-1", "prompt-0001", "/work/app"
 CALL, REFRESH = "/api/v1/enola/call", "/api/v1/enola/refresh"
@@ -259,6 +260,57 @@ def test_answers_from_another_index_than_the_status_described_are_told_apart(eno
     assert not questions.answered_from_another_index(200.0)
     # A server that does not say the time of its index: nothing to compare.
     assert not questions.answered_from_another_index(None)
+
+
+def _last_question(mock_server) -> dict:
+    return [call["json"] for call in mock_server.calls if call["path"] == CALL][-1]
+
+
+def _ask_of_content(enola, content, needs_hashes=False):
+    """``(answer, client)`` of one question whose answer must come from ``content``."""
+    more = {"content": content, "needs_hashes": needs_hashes}
+    questions = enola.EnolaCheckoutClient(
+        CHECKOUT, agent_id="", deadline=time.monotonic() + 2, **ASK, **more
+    )
+    return questions.ask("explore", {"focus": "send_batch"}), questions
+
+
+def test_an_answer_is_taken_only_from_the_content_it_was_asked_of(enola, mock_server):
+    # The answer says which content of the named files its index holds (cognee
+    # #7314): the status route can describe another index than the one that answers.
+    mock_server.set_enola_answers({"explore": {"is_error": False, "text": TEXT}})
+    mock_server.set_enola_index({"app/queue.py": "a" * 64})
+    asked = {os.path.join(CHECKOUT, "app", "queue.py"): "a" * 64}
+    answer, questions = _ask_of_content(enola, asked)
+    assert (answer.available, answer.text, questions.index_behind) == (True, TEXT, False)
+    assert answer.hashes == {"app/queue.py": "a" * 64}
+    assert _last_question(mock_server)["files"] == ["app/queue.py"]
+    # Other content, a file that index does not hold, and an index the server cannot
+    # name (``hashes`` null): no answer, and the client says the index is behind.
+    for held in ({"app/queue.py": "b" * 64}, {}, None):
+        mock_server.set_enola_answer_hashes(held)
+        answer, questions = _ask_of_content(enola, asked)
+        assert (answer.available, answer.text, questions.index_behind) == (False, "", True)
+        assert not questions.all_answered
+
+
+def test_an_answer_without_hashes_is_taken_unless_the_caller_needs_them(enola, mock_server):
+    # A server from before cognee #7314 ignores ``files`` and sends no ``hashes``.
+    mock_server.set_enola_answers({"explore": {"is_error": False, "text": TEXT}})
+    mock_server.set_enola_index({"app/queue.py": "a" * 64})
+    mock_server.set_enola_answer_hashes(NO_HASHES_FIELD)
+    answer, questions = _ask_of_content(enola, {"app/queue.py": "a" * 64})
+    assert (answer.available, answer.hashes, questions.index_behind) == (True, None, False)
+    answer, questions = _ask_of_content(enola, {"app/queue.py": "a" * 64}, needs_hashes=True)
+    assert (answer.available, questions.index_behind) == (False, True)
+
+
+def test_a_question_without_content_names_no_files(enola, mock_server):
+    mock_server.set_enola_answers({"explore": {"is_error": False, "text": TEXT}})
+    mock_server.set_enola_index({"app/queue.py": "a" * 64})
+    answer, questions = _ask_of_content(enola, None)
+    assert (answer.available, answer.hashes, questions.index_behind) == (True, None, False)
+    assert "files" not in _last_question(mock_server)
 
 
 def test_a_file_outside_the_checkout_is_not_sent_and_has_no_hash(enola, mock_server, tmp_path):

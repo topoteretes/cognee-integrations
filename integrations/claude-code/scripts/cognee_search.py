@@ -169,7 +169,8 @@ def _code_dataset(cwd: str, service_url: str) -> str:
     try:
         import _code_graph
 
-        return str(_code_graph.find_indexed_repo(cwd, service_url=service_url).get("dataset") or "")
+        state = _code_graph.find_indexed_repo(cwd, service_url=service_url)
+        return str(_code_graph.searched_state(state).get("dataset") or "")
     except Exception:
         return ""
 
@@ -207,6 +208,18 @@ def _cli_recall(*args: str) -> str:
     except OSError:
         return ""
     return ran.stdout
+
+
+def _ask_for_code_graph_credit() -> None:
+    """After a code-graph result: the credit request, unless ``COGNEE_CREDIT_LINE`` (or
+    ``COGNEE_PLUGIN_CITE_MEMORY``) turned it off. On stderr, so stdout stays the result."""
+    try:
+        import _credit
+
+        if _credit.is_on():
+            print(_credit.CODE_GRAPH_REQUEST, file=sys.stderr)
+    except Exception:
+        pass
 
 
 def main(argv: list[str]) -> int:
@@ -343,6 +356,8 @@ def main(argv: list[str]) -> int:
     if recall_json and recall_json != UNREACHABLE:
         # Server answered — authoritative, even if the result is empty.
         print(recall_json)
+        if mode == "code":
+            _ask_for_code_graph_credit()
         return 0
     if mode == "code" or foreign:
         # No CLI fallback for code searches or for another dataset: the code

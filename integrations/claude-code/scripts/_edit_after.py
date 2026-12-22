@@ -93,8 +93,14 @@ def run_after_command(payload: dict):
     import _command_edits
     import _edit_check
 
-    return _run_after_tool(
-        payload,
-        _command_edits.track_command_changes,
-        _edit_check.build_check_request_after_command,
-    )
+    shared = []  # this command's changes to code other files use, known once recorded
+
+    def record_change(payload: dict) -> str:
+        tracked = _command_edits.track_command_changes(payload)
+        shared.extend(tracked.shared)
+        return tracked.line
+
+    def build_request(payload: dict) -> str:
+        return _edit_check.build_check_request_after_command(payload, shared)
+
+    return _run_after_tool(payload, record_change, build_request)

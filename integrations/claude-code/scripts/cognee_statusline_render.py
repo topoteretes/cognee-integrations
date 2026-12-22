@@ -1322,6 +1322,16 @@ def _plain(text: str) -> str:
     return _ANSI.sub("", text)
 
 
+def _asks_about_memory(mode: str) -> bool:
+    """Whether the row asks which memory to use (``_auto_memory.should_ask``)."""
+    try:
+        from _auto_memory import should_ask
+
+        return should_ask(mode == "cloud")
+    except Exception:
+        return False
+
+
 def _snapshot(session_id: str, enabled: bool) -> dict:
     """The bar as structured data (``--json``), for the Claude Code mod.
 
@@ -1370,6 +1380,7 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
         "billing_url": billing_url,
         "activity": activity,
         "update": update,
+        "ask_memory": _asks_about_memory(mode),
         "text": line,
     }
 

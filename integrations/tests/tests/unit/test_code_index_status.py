@@ -236,6 +236,8 @@ def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
 def start(claude, hook_module, mock_server, monkeypatch):
     start = hook_module(claude, "session-start.py")
     monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    # The index is asked for at start for the reads area, off until asked for (SDK-2227).
+    monkeypatch.setenv("COGNEE_CODING_READS", "true")
     return start
 
 
@@ -253,6 +255,30 @@ def test_session_start_asks_the_server_to_load_only_a_git_checkout(
     assert start._request_enola_refresh_at_start({}, {"cwd": str(tmp_path)}) == {}
     assert sum(call["path"] == REFRESH for call in mock_server.calls) == expected
     assert not any(event == "unavailable" for event, _ in hook_events(suite, temp_home))
+
+
+@pytest.mark.parametrize(
+    "reads, memory, edits, expected",
+    [
+        (None, None, None, 1),  # local mode: coding memory, and with it the edits area, is on
+        (None, "false", None, 0),
+        ("true", "false", None, 1),
+        (None, "true", None, 1),
+        (None, "true", "false", 0),
+    ],
+)
+def test_the_index_is_asked_for_when_the_reads_or_the_edits_area_needs_it(
+    start, mock_server, monkeypatch, tmp_path, reads, memory, edits, expected
+):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    for area, value in (("READS", reads), ("MEMORY", memory), ("EDITS", edits)):
+        if value is None:
+            monkeypatch.delenv("COGNEE_CODING_" + area, raising=False)
+        else:
+            monkeypatch.setenv("COGNEE_CODING_" + area, value)
+    mock_server.force_response("POST", REFRESH, 200, {"available": True})
+    start._request_enola_refresh_at_start({}, {"cwd": str(tmp_path)})
+    assert sum(call["path"] == REFRESH for call in mock_server.calls) == expected
 
 
 _REFUSAL = (

@@ -5690,6 +5690,10 @@ def drain_warmup_entries(
         deduped = 0
         http_failure = False
         for entry in snapshot:
+            try:
+                os.utime(_DRAIN_LOCK)  # still draining: not stale
+            except OSError:
+                pass
             budget_left = deadline - time.monotonic()
             if budget_left <= 0:
                 hook_log(

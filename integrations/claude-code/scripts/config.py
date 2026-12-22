@@ -220,16 +220,27 @@ def coding_memory_enabled() -> bool:
 CODING_AREAS = ("lessons", "reads", "edits", "review")
 
 
-def coding_area_enabled(area: str) -> bool:
-    """False when ``COGNEE_CODING_<AREA>`` switches this area off; unset means on.
+#: Areas that run only when their switch turns them on. The reads area can refuse a
+#: tool call of Claude's, so it stays off until the user asks for it (SDK-2227).
+OPT_IN_CODING_AREAS = ("reads",)
+_SWITCH_ON = ("1", "true", "yes", "on")
+_SWITCH_OFF = ("0", "false", "no", "off")
 
-    Only the area's own switch: whether coding memory runs at all is
-    ``coding_memory_enabled``, which callers check as before.
+
+def coding_area_enabled(area: str) -> bool:
+    """Whether ``COGNEE_CODING_<AREA>`` leaves this area on.
+
+    Unset means on, except for ``OPT_IN_CODING_AREAS``: ``reads`` is off until
+    ``COGNEE_CODING_READS`` is set to a true value. Only the area's own switch:
+    whether coding memory runs at all is ``coding_memory_enabled``, which callers
+    check as before.
     """
     if area not in CODING_AREAS:
         raise ValueError("unknown coding-memory area: {!r}".format(area))
     value = str(os.environ.get("COGNEE_CODING_" + area.upper(), "")).strip().lower()
-    return value not in ("0", "false", "no", "off")
+    if area in OPT_IN_CODING_AREAS:
+        return value in _SWITCH_ON
+    return value not in _SWITCH_OFF
 
 
 def file_context_lanes() -> list:

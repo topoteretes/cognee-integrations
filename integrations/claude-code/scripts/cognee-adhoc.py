@@ -7,7 +7,8 @@ cognee-adhoc [--timeout SECONDS] <script> [args...]
     Python; .sh with bash. Stopped after SECONDS (COGNEE_ADHOC_TIMEOUT, default
     100); a stopped script exits 124. When this command is itself told to stop,
     it stops the script first. A run a Claude Code session started is added to that
-    session's manifest (script, arguments, exit code, duration, turn), never its output.
+    session's manifest (script, arguments, exit code, duration, turn, and the hashes
+    of the files the session had changed when it started), never its output.
 
 Each run asks for permission as usual: the plugin writes no permission rules.
 """
@@ -108,7 +109,13 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
         _adhoc.exclude_adhoc_from_git(root)
     except Exception:
         pass  # not a git checkout: nothing to exclude from
+    try:
+        _adhoc.ignore_adhoc_contents(root)
+    except OSError:
+        pass  # the code index may then read the scripts: that never costs a run
     whose = _run_notes.take_run_note(root, script.name)
+    # Before the script starts: the code it is about to test.
+    files = _adhoc.hash_changed_files(whose)
     started, clock = datetime.now(timezone.utc).isoformat(timespec="seconds"), time.monotonic()
     process = subprocess.Popen(
         [*command, str(script), *args], cwd=root, start_new_session=os.name != "nt"
@@ -131,6 +138,8 @@ def run(root: str, name: str, args: list, timeout: float) -> int:
             "duration": round(time.monotonic() - clock, 3),
             "started": started,
         }
+        if files is not None:
+            run_["files"] = files
         _adhoc.record_run(whose, run_)
 
 

@@ -145,6 +145,37 @@ describe("session capture (traces + QA)", () => {
     expect(call.entry.generate_feedback_with_llm).toBe(false);
   });
 
+  it("stores one trace when the host reports a tool call twice", async () => {
+    // OpenClaw's Codex harness reports a plugin tool from its execution and
+    // again from the model's post-tool report, prefixed, with one toolCallId.
+    const { emit } = createApi();
+    const ctx = { agentId: "will", sessionId: "s1" };
+
+    await emit("after_tool_call", { toolName: "memory_search", toolCallId: "call_1", params: { query: "q" }, result: "r" }, ctx);
+    await emit("after_tool_call", { toolName: "openclawmemory_search", toolCallId: "call_1", params: { query: "q" }, result: "r" }, ctx);
+    await emit("after_tool_call", { toolName: "memory_search", toolCallId: "call_2", params: { query: "q" }, result: "r" }, ctx);
+    // The same id in another session is another call.
+    await emit("after_tool_call", { toolName: "memory_search", toolCallId: "call_1", params: { query: "q" }, result: "r" }, { agentId: "will", sessionId: "s2" });
+    // Hosts that send no id keep every report.
+    await emit("after_tool_call", { toolName: "exec", params: { command: "ls" }, result: "" }, ctx);
+    await emit("after_tool_call", { toolName: "exec", params: { command: "ls" }, result: "" }, ctx);
+    await flush();
+
+    const names = mockRememberEntry.mock.calls.map((c) => (c[0] as unknown as { entry: { origin_function: string } }).entry.origin_function);
+    expect(names).toEqual(["memory_search", "memory_search", "memory_search", "exec", "exec"]);
+  });
+
+  it("does not capture a denied tool under the host's second name for it", async () => {
+    const { emit } = createApi({ captureDenyTools: ["memory_search"] });
+    const ctx = { agentId: "will", sessionId: "s1" };
+
+    await emit("after_tool_call", { toolName: "memory_search", toolCallId: "call_1", params: { query: "q" }, result: "r" }, ctx);
+    await emit("after_tool_call", { toolName: "openclawmemory_search", toolCallId: "call_1", params: { query: "q" }, result: "r" }, ctx);
+    await flush();
+
+    expect(mockRememberEntry).not.toHaveBeenCalled();
+  });
+
   it("marks failed tool calls with status=error", async () => {
     const { emit } = createApi();
 

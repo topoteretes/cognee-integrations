@@ -15,7 +15,13 @@ SDK-2023, capability ``coding_lessons_v1``):
   the project has no lessons of its own, lessons of the user's other projects
   that name no code, from the datasets recall may read.
 * **The first read of a file in a context** (``for_file``): the lessons stamped
-  on that file, with what happened to the code since (``status_note``).
+  on that file, with what happened to the code since (``status_note``). A
+  server that names the files with a stamped lesson (``stampedFiles``, cognee
+  #7313) is asked only for those.
+
+A lesson whose statement one of the checkout's instruction files already holds word
+for word (``CLAUDE.md`` and what it imports, which Claude Code gives Claude itself)
+is given at none of them (``instruction_texts``).
 
 A context (the main conversation, or one subagent) gets a lesson at most once:
 ``_context_record`` keeps the ids. Every lesson carries a tag such as
@@ -36,6 +42,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from datetime import date
 from pathlib import Path
 
@@ -107,6 +114,16 @@ _STATUS_NOTES = {
 _TAG_RE = re.compile(r"\[L-([0-9a-f]{6})\]")
 _PROJECT_TAG_RE = re.compile(r"^project-(.+)-[0-9a-f]{16}$")
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+#: The files Claude Code loads as instructions from a folder of the checkout.
+INSTRUCTION_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+#: An import in an instruction file: ``@AGENTS.md``. Code blocks and code spans hold none.
+_IMPORT_RE = re.compile(r"(?:^|\s)@([^\s`]+)")
+_CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
+#: How far imports are followed: as many in a row as Claude Code follows, and bounds on
+#: what one request for lessons reads, since a checkout's files can name any path.
+IMPORT_HOPS = 4
+MAX_INSTRUCTION_FILES = 50
+MAX_INSTRUCTION_BYTES = 256 * 1024
 
 
 # -- Settings and server support ----------------------------------------------------
@@ -184,7 +201,8 @@ def _state_path(session_id: str) -> Path:
 
 
 def read_state(session_id: str) -> dict:
-    """``{"start_given", "own_total", "known": {id: {"s", "d"}}, "counted"}``."""
+    """``{"start_given", "own_total", "stamped": {"root", "files"}, "known": {id:
+    {"s", "d"}}, "counted"}``."""
     import _coding_memory
 
     try:
@@ -227,7 +245,8 @@ def project_of(cwd: str) -> dict | None:
 
     ``scopes`` are the node sets the project's lessons may carry (the server
     takes one per request). ``checkout`` is sent only to a server on this
-    machine, the only one that can read it.
+    machine, the only one that can read it. ``folder`` is the session's folder
+    inside ``root``, for the instruction files Claude Code loads there.
     """
     import _coding_memory
     from _plugin_common import service_url_is_local
@@ -245,6 +264,7 @@ def project_of(cwd: str) -> dict | None:
         "scopes": _coding_memory.project_read_scopes(dataset, session_id, cwd),
         "name": identity["name"],
         "root": identity["checkout"],
+        "folder": cwd,
         "checkout": identity["checkout"] if service_url_is_local() else "",
         "branch": _coding_memory.git_branch(cwd),
     }
@@ -313,6 +333,65 @@ def _lesson(row: dict, dataset_id: str) -> dict | None:
     }
 
 
+def instruction_texts(project: dict) -> list:
+    """The text of the files Claude Code gives Claude as this checkout's instructions.
+
+    ``INSTRUCTION_FILES`` of every folder from the checkout's root down to the
+    session's folder, and the files they import (``@AGENTS.md``; a relative path
+    counts from the importing file), each with its whitespace collapsed as a
+    lesson's statement is. A file that cannot be read holds nothing, and neither
+    does one that is not a regular file (a pipe or a device would never end).
+    Imports are followed ``IMPORT_HOPS`` deep, nearest first, up to
+    ``MAX_INSTRUCTION_FILES`` files and ``MAX_INSTRUCTION_BYTES`` of each.
+    """
+    root = Path(project["root"])
+    folders = [root]
+    try:
+        below = Path(os.path.realpath(project["folder"])).relative_to(os.path.realpath(root))
+    except (OSError, ValueError):
+        below = Path()
+    for part in below.parts:
+        folders.append(folders[-1] / part)
+    waiting = deque((folder / name, 0) for folder in folders for name in INSTRUCTION_FILES)
+    seen: set = set()
+    texts = []
+    while waiting and len(texts) < MAX_INSTRUCTION_FILES:
+        path, hops = waiting.popleft()
+        try:
+            # The file itself, whatever links lead to it: links can form a loop.
+            key = os.path.realpath(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not os.path.isfile(key):
+                continue
+            with open(key, "rb") as file:
+                text = file.read(MAX_INSTRUCTION_BYTES).decode("utf-8", "replace")
+        except (OSError, ValueError):
+            continue
+        texts.append(" ".join(text.split()))
+        if hops == IMPORT_HOPS:
+            continue
+        for target in _IMPORT_RE.findall(_CODE_RE.sub(" ", text)):
+            target = os.path.expanduser(target.rstrip(".,;:!?)"))
+            # An absolute target replaces the parent.
+            waiting.append((path.parent / target, hops + 1))
+    return texts
+
+
+def _without_restated(project: dict, lessons: list) -> list:
+    """``lessons`` without those an instruction file of the checkout holds word for
+    word: Claude has that file, so the lesson would tell it nothing."""
+    if not lessons:
+        return lessons
+    texts = instruction_texts(project)
+    kept = [item for item in lessons if not any(item["statement"] in text for text in texts)]
+    if len(kept) < len(lessons):
+        restated = [item["id"] for item in lessons if item not in kept]
+        hook_log("coding_lessons_restated", {"lessons": restated})
+    return kept
+
+
 def _ask(dataset_id: str, body: dict, timeout: float) -> dict:
     from _plugin_common import _json_http_request
 
@@ -325,9 +404,12 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
 
     ``options`` are the request's own (``query``, ``file``, ``limit``,
     ``maxDistance``, ``projects``, ``gitBranch``). Returns ``{"lessons", "total",
-    "todo", "stamps_checked"}``, the lessons in the server's order: nearest first
+    "todo", "stamps_checked", "stamped_files"}``, in the server's order: nearest first
     with a query, else most used first. The first scope is the one the project
     writes with: its failure is the caller's; an earlier scope's is ignored.
+    A lesson that restates the checkout's instruction files is left out
+    (``_without_restated``), after the server's ``limit``: the server cannot leave
+    it out, so fewer than ``limit`` may come back. ``total`` still counts it.
     """
     options = {key: value for key, value in options.items() if value not in (None, "")}
 
@@ -344,14 +426,23 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     todo: dict = {}
     total = 0
     checked = False
+    # The files with a stamped lesson, or None for "not known": a scope that did
+    # not answer, an answer to a ``file`` request and an older server name none.
+    stamped: set | None = set()
     for answer in answers:
         if not isinstance(answer, dict):
+            stamped = None
             continue
         try:
             total += int(answer.get("totalLessons") or 0)
         except (TypeError, ValueError):
             pass
         checked = checked or bool(answer.get("stampsChecked"))
+        named = answer.get("stampedFiles")
+        if stamped is not None and isinstance(named, list):
+            stamped.update(str(path) for path in named)
+        else:
+            stamped = None
         for row in answer.get("lessons") or []:
             item = _lesson(row, project["dataset_id"]) if isinstance(row, dict) else None
             if item and item["id"] not in lessons:
@@ -359,7 +450,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         for row in answer.get("todoItems") or []:
             if isinstance(row, dict) and str(row.get("text") or "").strip():
                 todo.setdefault(str(row.get("id") or row.get("text")), row)
-    merged = list(lessons.values())
+    merged = _without_restated(project, list(lessons.values()))
     if "query" in options:
         merged.sort(key=lambda item: item["distance"] if item["distance"] is not None else 9.0)
     else:
@@ -372,7 +463,17 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         "total": max(total, len(merged)),
         "todo": list(todo.values()),
         "stamps_checked": checked,
+        "stamped_files": None if stamped is None else sorted(stamped),
     }
+
+
+def _stamped_state(project: dict, answer: dict) -> dict:
+    """The state field for the files an answer names as having a stamped lesson,
+    with the checkout their paths count from. Nothing when it names none: an
+    earlier answer's list stays."""
+    if answer["stamped_files"] is None:
+        return {}
+    return {"stamped": {"root": project["root"], "files": answer["stamped_files"]}}
 
 
 def fetch_others(project: dict, query: str) -> list:
@@ -580,6 +681,7 @@ def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
             parts["lessons"],
             start_given=True,
             own_total=answer["total"],
+            **_stamped_state(project, answer),
         )
     except Exception as exc:
         hook_log("coding_lessons_failed", {"moment": "start", "error": str(exc)[:200]})
@@ -628,7 +730,7 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
     project = project_of(cwd)
     if not project:
         return None
-    answers: dict = {"project": project}
+    answers: dict = {"project": project, "stamped": {}}
     total = state.get("own_total")
     query = prompt[:QUERY_CAP]
     owed = not state.get("start_given")
@@ -644,17 +746,20 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
             gitBranch=project["branch"],
             **ranked,
         )
+        answers["stamped"] = _stamped_state(project, answers["start"])
         total = answers["start"]["total"]
         if owed and total:
             return answers
     if total:
-        answers["near"] = fetch(
+        near = fetch(
             project,
             query=query,
             projects="own",
             maxDistance=_distance_env(ENV_CUTOFF, DEFAULT_CUTOFF),
             limit=PROMPT_CANDIDATES,
-        )["lessons"]
+        )
+        answers["near"] = near["lessons"]
+        answers["stamped"].update(_stamped_state(project, near))
     else:
         answers["others"] = fetch_others(project, query)
     return answers
@@ -749,6 +854,11 @@ def for_prompt(
             )
             given.extend(others)
             hook_log("coding_cross_project_lessons", {"lessons": [item["id"] for item in others]})
+        # A learning run may stamp a lesson during the session: each prompt's
+        # answer replaces the list of stamped files, written only when it differs.
+        stamped = answers["stamped"]
+        if stamped and stamped["stamped"] != state.get("stamped"):
+            fields.update(stamped)
         if given or fields:
             _remember(session_id, record.MAIN, given, **fields)
     except Exception as exc:
@@ -785,6 +895,26 @@ def _in_repository(file_path: str, root: str) -> str:
     return relative.as_posix()
 
 
+def _has_no_stamped_lesson(state: dict, file_path: str, cwd: str) -> bool:
+    """Whether the server's last list of stamped files says ``file_path`` has none.
+
+    False when the session holds no list (an older server), and when ``cwd`` is
+    in another checkout than the list's (a subagent in a worktree): the list's
+    project and paths are those of the checkout it was asked for.
+    """
+    from _project_identity import identify_project_and_checkout
+
+    stamped = state.get("stamped")
+    if not isinstance(stamped, dict) or not isinstance(stamped.get("files"), list):
+        return False
+    root = str(stamped.get("root") or "")
+    checkout = identify_project_and_checkout(cwd)["checkout"]
+    if not root or os.path.realpath(checkout) != os.path.realpath(root):
+        return False
+    relative = _in_repository(file_path, root)
+    return bool(relative) and relative not in stamped["files"]
+
+
 def for_file(
     session_id: str,
     prompt_id: str,
@@ -796,7 +926,8 @@ def for_file(
     """PreToolUse(Read): the lessons stamped on a file the context reads first.
 
     Returns the text for the model and the line for the user. A file the context
-    has read, a file outside the repository and a project without lessons cost
+    has read, a file outside the repository, a project without lessons and a
+    file the server named no stamped lesson for (``_has_no_stamped_lesson``) cost
     no request. ``deadline`` ends the hook's limit for the server, which the read
     gate of the same hook shares (``_server_wait.start_deadline``).
     """
@@ -813,6 +944,9 @@ def for_file(
             return "", ""
         state = read_state(session_id)
         if state.get("start_given") and not state.get("own_total"):
+            return "", ""
+        # Not noted as asked: a later list may name the file, and that read asks.
+        if _has_no_stamped_lesson(state, file_path, cwd):
             return "", ""
 
         def request():

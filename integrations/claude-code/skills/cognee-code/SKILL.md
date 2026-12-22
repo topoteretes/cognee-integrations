@@ -32,7 +32,7 @@ accurately. Do not claim Cognee improved the answer merely because a search ran.
 ## Index a repository
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-index-repo.sh" <repo-path-or-git-url> [--dataset <name>] [--index-vectors] [--wait <seconds>]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-index-repo.sh" <repo-path-or-git-url> [--branch <name>] [--dataset <name>] [--index-vectors] [--wait <seconds>]
 ```
 
 - **Local path** (e.g. `.` or `/path/to/repo`): a local server reads it in
@@ -43,6 +43,14 @@ accurately. Do not claim Cognee improved the answer merely because a search ran.
   clone the URL without credentials — a private repository fails.
 - **Git URL** (`https://github.com/org/repo`): the server shallow-clones it.
   Freshness follows *pushed* commits — local edits are invisible to it.
+- `--branch <name>`: index that branch instead of the remote's default, when the
+  user names one ("index the `dev` branch"). It applies when the server clones: a
+  git URL, or a path on a cloud server. A local server reads a path as it is
+  checked out, so there the option is an error: the branch must be checked out, or
+  the git URL passed. Only pushed commits count. The checkout's graph then follows
+  that branch, also when you index it again without the option; name another branch
+  to move it. A server too old for it answers with an error and indexes nothing:
+  tell the user, do not fall back to the default branch on your own.
 - Default dataset is `codebase-<repo-name>-<digest>`, one per indexed repo —
   narrow datasets keep code searches fast, and the path digest keeps two
   checkouts that share a basename (`~/work/a/service`, `~/work/b/service`) from
@@ -90,7 +98,7 @@ again. What the yes means depends on the server, and the question says so:
 | Situation | Behavior |
 |-----------|----------|
 | Local server (default) | The server reads the working tree in place, so the code never leaves the machine |
-| Cloud/remote server | The server clones the checkout's git remote (`https` URL): pushed commits on the default branch only, and it must be cloneable without credentials |
+| Cloud/remote server | The server clones the checkout's git remote (`https` URL): pushed commits on the default branch only (or on the branch `--branch` names), and it must be cloneable without credentials |
 | Cloud/remote server, checkout with no git remote | Not offered; nothing the server could clone |
 | Already-indexed repo | Refreshed without asking — after a turn that changed the tree (local), or at the session start after a push (cloud) |
 | Not a git repo / no code files | Not offered |
@@ -107,7 +115,7 @@ normal, expected behavior — but the results look identical, so know which one 
 | Server | Graph reflects | Stays current via |
 |--------|----------------|-------------------|
 | **Local** (default) | The working tree, **uncommitted and untracked changes included** | Automatic re-index after any turn that changed a file |
-| **Cloud / remote** | The **last pushed commit** on the default branch — the server clones the repo and cannot read this machine's disk | Pushing; the checkout is re-indexed at the next session start (or run the index command again) |
+| **Cloud / remote** | The **last pushed commit** on the default branch, or on the one given with `--branch` — the server clones the repo and cannot read this machine's disk | Pushing; the checkout is re-indexed at the next session start (or run the index command again) |
 
 On a cloud server, local edits are invisible to the graph until they are pushed. Nothing
 errors and nothing looks unusual: a question about a symbol you just renamed locally is
@@ -163,20 +171,9 @@ the actual files before editing.
 
 ## Credit the code graph
 
-When a message of yours relies on what a `--code` query returned (the callers
-of a symbol, what breaks if it changes, a path between two parts), put this block
-at the end of that message, or right before the question the message ends with:
-
-````
-```cognee
-Cognee's code graph <what it showed>, so <what it changed in your answer>
-```
-````
-
-One short sentence, at most 20 words: the plugin shows no line of its own for a
-`--code` query, so the note says both. It can close a message between two tool calls;
-at most four in a turn. The plugin draws it in its place as Cognee's note. Not for a
-query whose result you did not use, and not for what you read in the files.
+A `--code` query may end with a line that starts with `Crediting Cognee:`. Follow it
+when a message of yours relies on what the query returned. When the query prints no
+such line (`COGNEE_CREDIT_LINE=off`), add no credit.
 
 ## Per-file ingestion (no repo index)
 

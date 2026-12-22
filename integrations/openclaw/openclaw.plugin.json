@@ -19,15 +19,10 @@
     "memory_forget": {
       "optional": true
     },
-    "memory_switch_dataset": {
-      "optional": true
-    },
     "memory_code_search": {
-      "optional": true,
       "replaySafe": true
     },
     "memory_recap": {
-      "optional": true,
       "replaySafe": true
     }
   },
@@ -363,7 +358,7 @@
       "chunkSize": {
         "type": "integer",
         "minimum": 1,
-        "description": "Maximum tokens per chunk when syncing memory files, sent to Cognee as chunk_size. Keep it under your embedding model's input limit. Unset: the server default (4096). Not applied to files updated in place"
+        "description": "Maximum tokens per chunk when syncing memory files, sent to Cognee as chunk_size. Keep it under your embedding model's input limit. Unset: the server default (2048). Not applied to files updated in place"
       },
       "searchPrompt": {
         "type": "string",

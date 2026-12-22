@@ -161,7 +161,7 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
-_PINNED_COGNEE_VERSION = "1.6.13"
+_PINNED_COGNEE_VERSION = "1.6.17"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
 # Maps a configured backend provider env var to the cognee package "extra" that
@@ -458,7 +458,7 @@ def _venv_cognee_version() -> str:
 
 
 # One distribution per extra whose presence in the venv proves that extra's
-# drivers are installed (verified against cognee 1.6.13's optional-dependencies:
+# drivers are installed (verified against cognee 1.6.17's optional-dependencies:
 # fastembed and codegraph are empty extras there, their packages being core).
 # Probing the venv is deliberately preferred over recording installed extras in
 # venv-ready.json: that marker is shared with plugins that don't know about
@@ -2605,9 +2605,20 @@ def _evict_own_statusline(reason: str) -> None:
 
 _MEMORY_PREFERENCE_STEER = (
     "Use cognee-search for memory and cognee-remember to save it. "
-    "Before searching, say 'Searching Cognee…' in progress text. "
-    "Briefly credit recalled memory only when used."
+    "Before searching, say 'Searching Cognee…' in progress text."
 )
+#: Added to the steer only while the credit line is on (``_credit.is_on``).
+_MEMORY_CREDIT_STEER = " Briefly credit recalled memory only when used."
+
+
+def _memory_preference_steer() -> str:
+    try:
+        import _credit
+
+        credit = _credit.is_on()
+    except Exception:
+        credit = False
+    return _MEMORY_PREFERENCE_STEER + (_MEMORY_CREDIT_STEER if credit else "")
 
 
 def _apply_memory_preference(output: dict) -> dict:
@@ -2630,9 +2641,8 @@ def _apply_memory_preference(output: dict) -> dict:
     hso = dict(result.get("hookSpecificOutput") or {})
     hso.setdefault("hookEventName", "SessionStart")
     existing = str(hso.get("additionalContext") or "").strip()
-    hso["additionalContext"] = (
-        f"{existing}\n\n{_MEMORY_PREFERENCE_STEER}" if existing else _MEMORY_PREFERENCE_STEER
-    )
+    steer = _memory_preference_steer()
+    hso["additionalContext"] = f"{existing}\n\n{steer}" if existing else steer
     result["hookSpecificOutput"] = hso
     return result
 
@@ -3340,7 +3350,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
             "If the result has `wait_outcome` `errored`, the server could not clone or "
             "parse the repository: say so, and that a private repository is the usual "
             "cause. The graph follows later pushes; if the result has a `note`, tell the "
-            "user what it says."
+            "user what it says. If the user names a branch to index, add `--branch <name>` "
+            "to the command."
         )
     elif service_url_is_local(service_url):
         where = "Cognee's local server reads the folder in place and the code stays on this machine"
@@ -3558,7 +3569,8 @@ def _edits_without_a_code_index(checkout: str, result) -> bool:
 
 
 def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
-    """Ask the server to load this checkout into enola, for the reads area (SDK-2025).
+    """Ask the server to load this checkout into enola, for the reads area (SDK-2025)
+    and the edits area (SDK-2026a), which needs the index to judge the first edit.
 
     The server answers at once and builds the index in the background, so the first
     question of a read hook does not wait for it. Nothing happens with Cognee Cloud,
@@ -3566,9 +3578,10 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
     the read hooks then let every call through.
     """
     try:
+        import _edit_area
         from config import coding_area_enabled
 
-        if not coding_area_enabled("reads"):
+        if not (coding_area_enabled("reads") or _edit_area.is_area_on()):
             return output
         import _enola
 
@@ -3613,11 +3626,12 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
 
 
 def _prepare_check_scripts(payload: dict | None = None) -> None:
-    """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``
-    and ``cognee-enola``.
+    """Coding memory: keep ``.cognee/adhoc/`` out of git and out of the code index,
+    and install ``cognee-adhoc`` and ``cognee-enola``.
 
     A check script is a throwaway test run with ``cognee-adhoc``. At every start the
-    folder is excluded and the launcher is pointed at this plugin version. The plugin
+    folder is excluded, created with a ``.gitignore`` of its own before any script is
+    written into it, and the launcher is pointed at this plugin version. The plugin
     writes no permission rules: a checkout where an earlier version's
     ``cognee-adhoc --allow`` added some has those rules taken out, once.
     """
@@ -3629,6 +3643,7 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
         if not root:
             return
         _adhoc.exclude_adhoc_from_git(root)
+        _adhoc.ignore_adhoc_contents(root)
         scripts = Path(__file__).resolve().parent
         _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
         _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)
@@ -3682,7 +3697,8 @@ def main():
 
         # Native memory is only taken over in cloud mode; anywhere else, give back
         # a setting we changed earlier.
-        notice = sync_auto_memory(cloud_enabled())
+        row_drawn = _band_draws_this_session(str((payload or {}).get("session_id") or ""))
+        notice = sync_auto_memory(cloud_enabled(), row_drawn)
         if notice:
             hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
             hso["systemMessage"] = (str(hso.get("systemMessage") or "") + "\n" + notice).strip()

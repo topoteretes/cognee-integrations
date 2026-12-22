@@ -1001,6 +1001,59 @@ test('the first session on a machine gets the tour under the row, once', async (
   expect(seen.finished).toBe(true)
 })
 
+const ASKING = () => ok(JSON.stringify({ ...SNAPSHOT, mode: 'cloud', ask_memory: true }))
+
+test('cloud mode asks which memory to use before the tour, and "keep both" answers it', async ($, on) => {
+  const calls: Call[] = []
+  wire(on, calls, { 'cognee_statusline_render.py': ASKING, '_auto_memory.py': () => ok('both stay on\n') })
+  fakeStore(on)
+  const toasts: string[] = []
+  on('ui.toast', ($, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /Keep both, or use only Cognee/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'tourNext' })).toBeUndefined()
+  expect(argvOf(calls, '_auto_memory.py')).toBeUndefined()
+  await $.ui.press({ plugin: PLUGIN, key: 'memoryBoth' })
+  expect(argvOf(calls, '_auto_memory.py')!.slice(-2)).toEqual(['--choose', 'both'])
+  expect(toasts.some(t => t.includes('both stay on'))).toBe(true)
+  expect(await ui.find({ type: 'Button', key: 'memoryBoth' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'tourNext' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('"only Cognee" that cannot be saved says so and asks again', async ($, on) => {
+  const calls: Call[] = []
+  const failed = { value: { ...ok('').value, exitCode: 1, stderr: 'settings.json is busy\n' } }
+  wire(on, calls, { 'cognee_statusline_render.py': ASKING, '_auto_memory.py': () => failed })
+  fakeStore(on)
+  const toasts: string[] = []
+  on('ui.toast', ($, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
+  await $.ui.press({ plugin: PLUGIN, key: 'memoryCognee' })
+  expect(argvOf(calls, '_auto_memory.py')!.slice(-2)).toEqual(['--choose', 'cognee'])
+  expect(toasts.some(t => t.includes('settings.json is busy'))).toBe(true)
+  expect(await ui.find({ type: 'Button', key: 'memoryCognee' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with the option on the row does not ask', { options: { disable_claude_memory: true } }, async ($, on) => {
+  const calls: Call[] = []
+  wire(on, calls, { 'cognee_statusline_render.py': ASKING })
+  fakeStore(on)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Button', key: 'memoryBoth' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('skip ends the tour and it is not shown again', async ($, on) => {
   const calls: Call[] = []
   wire(on, calls)
