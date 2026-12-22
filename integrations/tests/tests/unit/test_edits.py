@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -356,18 +357,45 @@ def test_an_edit_the_index_is_behind_for_is_unknown_until_the_index_has_it(
     assert _classified(claude, temp_home)[-1]["tool"] == "diff"
 
 
-def test_a_new_file_is_placed_only_once_the_index_has_it(session, temp_home, recorded):
+def test_a_file_an_edit_creates_is_trivial_and_enola_is_not_asked(session, claude, temp_home):
+    # Seen in a real session: each of ten new modules stayed "index_behind" until the
+    # end of its turn. No file can use code that was not there before the edit.
     retry = session.root / "app" / "retry.py"
-    content = "".join(line[1:] for line in recorded["diff:new_file"].splitlines(True)[3:])
     session.serve("new_file", side="new")
-    session.edit(retry, "", content, tool="Write")
+    assert session.edit(retry, "", "def retry():\n    return 1\n", tool="Write") == {}
+    [edit] = session.edits(temp_home)
+    assert (edit["before_hash"], edit["verdict"], edit["reason"], edit["users"]) == (
+        None,
+        "trivial",
+        "new_file",
+        [],
+    )
+    assert session.asked() == [], "its symbols have no users to ask about"
+    # The end of the turn leaves that verdict as it is: it settles unknown edits only.
+    session.index(session.queue, retry)
+    edits = importlib.import_module("_edits")
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(retry)], seconds=0)
+    assert [each["reason"] for each in session.edits(temp_home)] == ["new_file"]
+
+
+def test_a_file_removed_and_written_again_is_not_a_new_one(session, temp_home):
+    # The index still holds the removed file: other files may use what it had.
+    session.server.set_enola_answers({})
+    session.queue.unlink()
+    session.edit(session.queue, "", "def send_batch(items):\n    return 0\n", tool="Write")
     [edit] = session.edits(temp_home)
     assert (edit["before_hash"], edit["verdict"], edit["reason"]) == (
         None,
         "unknown",
         "index_behind",
     )
-    assert session.asked() == []
+
+
+def test_a_server_that_cannot_say_what_it_holds_gives_a_new_file_no_verdict(session, temp_home):
+    session.server.set_enola_index({}, last_error="load failed")
+    session.edit(session.root / "app" / "retry.py", "", "def retry():\n    return 1\n", "Write")
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "enola_unavailable")
 
 
 def test_a_server_that_cannot_answer_leaves_the_edit_unknown_with_the_reason(
@@ -413,22 +441,73 @@ def test_the_hook_does_nothing_inside_the_servers_own_claude_process(session, te
     assert hook.OBSERVER_CHILD_ENV == importlib.import_module("_plugin_common").OBSERVER_CHILD_ENV
 
 
+@pytest.mark.parametrize("where", ["environment", "file"])
 @pytest.mark.parametrize("memory", ["", "true", "1", "ON", " yes ", "false", "0", "maybe"])
 @pytest.mark.parametrize("area", [None, "", "false", "0", "OFF", " no ", "true", "maybe"])
 def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
-    claude, isolated_modules, monkeypatch, memory, area
+    claude, isolated_modules, monkeypatch, temp_home, where, memory, area
 ):
-    # The hooks decide from the environment alone, before they load the plugin: a
-    # session without coding memory pays for the start of the process only.
-    light = isolated_modules(claude, "_edit_area")
-    config = importlib.import_module("config")
-    monkeypatch.setenv("COGNEE_CODING_MEMORY", memory)
-    monkeypatch.delenv("COGNEE_CODING_EDITS", raising=False)
+    # The hooks decide before they load the plugin: a session without coding memory
+    # pays for the start of the process and the settings file only. The settings count
+    # the same in ~/.cognee/.env as in the environment (the README says either).
+    settings = {"COGNEE_CODING_MEMORY": memory}
     if area is not None:
-        monkeypatch.setenv("COGNEE_CODING_EDITS", area)
-    settings = config.coding_memory_enabled() and config.coding_area_enabled("edits")
-    assert light.is_area_on() == settings
-    assert light.is_coding_memory_on() == config.coding_memory_enabled()
+        settings["COGNEE_CODING_EDITS"] = area
+    for name in ("COGNEE_CODING_MEMORY", "COGNEE_CODING_EDITS"):
+        monkeypatch.delenv(name, raising=False)  # also takes back what the file sets
+    if where == "file":
+        _write_settings_file(temp_home, settings)
+    light = isolated_modules(claude, "_edit_area")  # clears COGNEE_* from the environment
+    if where == "environment":
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+    # Asked first, as in the hooks: the plugin's modules read the file when they load.
+    memory_on, area_on = light.is_coding_memory_on(), light.is_area_on()
+    assert "_plugin_common" not in sys.modules and "config" not in sys.modules
+    # As the hooks that load the plugin see the settings (doctor, session start).
+    config = importlib.import_module("config")
+    assert memory_on == config.coding_memory_enabled()
+    assert memory_on == (memory.strip().lower() in ("1", "true", "yes", "on"))
+    assert area_on == (config.coding_memory_enabled() and config.coding_area_enabled("edits"))
+    assert (light.is_coding_memory_on(), light.is_area_on()) == (memory_on, area_on)
+
+
+def _write_settings_file(home: Path, settings: dict) -> None:
+    folder = home / ".cognee"
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = ['export {}="{}"'.format(name, value) for name, value in settings.items()]
+    (folder / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("exported, in_file", [("false", "true"), ("true", "false")])
+def test_an_exported_setting_of_the_area_wins_over_the_settings_file(
+    claude, isolated_modules, monkeypatch, temp_home, exported, in_file
+):
+    _write_settings_file(temp_home, {"COGNEE_CODING_MEMORY": in_file})
+    isolated_modules(claude, "_env_file")  # clears COGNEE_* from the environment
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", exported)
+    light = importlib.import_module("_edit_area")
+    assert light.is_area_on() == (exported == "true")
+    assert importlib.import_module("config").coding_memory_enabled() == (exported == "true")
+
+
+def test_coding_memory_set_in_the_settings_file_alone_turns_the_area_on(session, temp_home):
+    # With the setting only in ~/.cognee/.env the lessons and the review ran, and
+    # edit-track.py returned at once: no edit was stopped or recorded.
+    session.serve("one_symbol")
+    del session.env["COGNEE_CODING_MEMORY"]
+    assert session.edit(session.queue, INFO, DEBUG) == {}
+    assert session.edits(temp_home) == []
+    _write_settings_file(temp_home, {"COGNEE_CODING_MEMORY": "true"})
+    session.edit(session.queue, DEBUG, INFO)
+    [edit] = session.edits(temp_home)
+    assert (edit["path"], edit["tool"]) == (str(session.queue), "Edit")
+    # The area's own switch counts from the file as well.
+    _write_settings_file(
+        temp_home, {"COGNEE_CODING_MEMORY": "true", "COGNEE_CODING_EDITS": "false"}
+    )
+    assert session.edit(session.queue, INFO, DEBUG) == {}
+    assert len(session.edits(temp_home)) == 1
 
 
 # -- Files a Bash command changed --------------------------------------------------------------
@@ -508,14 +587,59 @@ def test_a_module_a_command_moves_is_waited_for_not_taken_for_left_out(
     move = lambda: git(session.root, "mv", "app/queue.py", "app/billing.py")  # noqa: E731
     session.bash("git mv app/queue.py app/billing.py", move)
     assert billing.stat().st_mtime < time.time() - 86400, "the move kept the old time"
-    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
-    assert found["billing.py"] == ("unknown", "index_behind")
+    [moved] = session.edits(temp_home)
+    # Its path is new and its code is not: other files may use it.
+    assert (Path(moved["path"]).name, moved["reason"]) == ("billing.py", "index_behind")
+    # An edit to it right after: the hook before it kept when the file came to be at
+    # its path, which is later than the last build. Behind, not left out.
+    session.edit(billing, INFO, DEBUG)
+    edit = session.edits(temp_home)[-1]
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
     # At the end of the turn the same build, with no hash for the new path: still behind.
     edits = importlib.import_module("_edits")
     monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(billing)], seconds=5)
-    found = {Path(e["path"]).name: (e["verdict"], e["reason"]) for e in session.edits(temp_home)}
-    assert found["billing.py"] == ("unknown", "index_behind")
+    edit = session.edits(temp_home)[-1]
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+
+
+@pytest.mark.parametrize("command", ["git mv", "mv"])
+def test_a_moved_module_another_file_uses_is_reviewed(session, temp_home, monkeypatch, command):
+    session.server.set_enola_answers({})
+    billing = session.root / "app" / "billing.py"
+
+    def move():
+        if command == "mv":
+            session.queue.rename(billing)
+        else:
+            git(session.root, "mv", "app/queue.py", "app/billing.py")
+
+    session.bash(f"{command} app/queue.py app/billing.py", move)
+    # At the end of the turn the index has the module at its new path, with its users.
+    session.serve("one_symbol", side="new")
+    session.index(billing)
+    edits, review = importlib.import_module("_edits"), importlib.import_module("_review")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(billing)], seconds=5)
+    found = session.edits(temp_home)
+    assert found[-1]["verdict"] == "nontrivial"
+    assert review.why_review(found) == ["shared"]
+
+
+def test_a_file_a_command_creates_is_new_unless_a_code_file_is_gone(session, temp_home):
+    session.server.set_enola_answers({})
+    (session.root / "NOTES.md").write_text("notes\n", encoding="utf-8")
+    git(session.root, "add", "-A")
+    git(session.root, "commit", "-q", "-m", "notes")
+    # A document that is gone cannot be the new module.
+    (session.root / "NOTES.md").unlink()
+    one, two = session.root / "app" / "one.py", session.root / "app" / "two.py"
+    session.bash("make one", lambda: one.write_bytes(b"ONE = 1\n"))
+    assert session.edits(temp_home)[-1]["reason"] == "new_file"
+    # A module an earlier command removed can.
+    session.queue.unlink()
+    session.bash("make two", lambda: two.write_bytes(b"TWO = 2\n"))
+    assert session.edits(temp_home)[-1]["reason"] == "index_behind"
 
 
 def test_a_command_that_only_reads_or_a_reviewers_command_is_not_compared(
@@ -596,7 +720,7 @@ def test_a_command_that_changes_many_files_asks_the_server_once(session, temp_ho
     assert asked["files"] == [f"app/m{n}.py" for n in range(4)]
     edits = session.edits(temp_home)
     assert [(Path(e["path"]).name, e["reason"]) for e in edits] == [
-        (f"m{n}.py", "index_behind") for n in range(4)
+        (f"m{n}.py", "new_file") for n in range(4)
     ]
 
 
@@ -650,10 +774,13 @@ def test_the_verdicts_at_the_end_of_a_turn_share_one_time_limit(
     session, claude, temp_home, monkeypatch
 ):
     session.serve("one_symbol", side="new")
+    other = session.root / "app" / "other.py"
+    other.write_text("def g():\n    return 1\n", encoding="utf-8")
+    git(session.root, "add", "-A")
+    git(session.root, "commit", "-q", "-m", "other")
     session.server.set_enola_index({"app/queue.py": "0" * 64})
     session.bash(SED, lambda: session.replace(session.queue, INFO, DEBUG))
-    other = session.root / "app" / "other.py"
-    session.bash("touch app/other.py", lambda: other.write_text("def g():\n    return 2\n"))
+    session.bash("sed -i s/1/2/ app/other.py", lambda: session.replace(other, "1", "2"))
     edits = importlib.import_module("_edits")
     monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
     paths = [str(session.queue), str(other)]
@@ -678,7 +805,9 @@ def test_a_file_the_index_leaves_out_is_not_indexed_rather_than_behind(
     test_file = session.root / "tests" / "test_queue.py"
     session.serve("one_symbol", side="new")
     session.server.set_enola_index({}, indexed_at=time.time() - 60)
-    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    test_file.parent.mkdir()
+    test_file.write_text("def test_send():\n    assert False\n", encoding="utf-8")
+    session.edit(test_file, "assert False", "assert True")
     session.edit(session.queue, INFO, DEBUG)
     # At the edit the last build is older than the file: the index may be behind.
     assert [each["reason"] for each in session.edits(temp_home)][0] == "index_behind"
@@ -706,7 +835,9 @@ def test_a_file_the_caller_knows_is_left_out_is_not_asked_about_while_a_build_ru
 ):
     test_file = session.root / "tests" / "test_queue.py"
     session.server.set_enola_index({}, indexed_at=time.time() - 60)
-    session.edit(test_file, "", "def test_send():\n    assert True\n", tool="Write")
+    test_file.parent.mkdir()
+    test_file.write_text("def test_send():\n    assert False\n", encoding="utf-8")
+    session.edit(test_file, "assert False", "assert True")
     edits = importlib.import_module("_edits")
     monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
     # A build runs: the index cannot tell a file it leaves out from one it is behind on.
@@ -717,6 +848,33 @@ def test_a_file_the_caller_knows_is_left_out_is_not_asked_about_while_a_build_ru
     known = ["tests/test_queue.py"]
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), known, left_out=known)
     assert [e["reason"] for e in session.edits(temp_home)] == ["not_indexed"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows gives the creation time instead")
+def test_a_file_the_last_build_saw_and_left_out_is_not_indexed_at_the_edit(
+    session, claude, temp_home
+):
+    # Seen in a real session: every edit to a test file stayed "index_behind" until the
+    # end of its turn, with a finished build that had seen the file and taken no code of it.
+    test_file = session.root / "tests" / "test_queue.py"
+    test_file.parent.mkdir()
+    test_file.write_text("def test_send():\n    assert False\n", encoding="utf-8")
+    session.server.set_enola_answers({})
+    held = {"app/queue.py": _hash(session.queue)}
+    session.server.set_enola_index(held, indexed_at=time.time() + 1)
+    session.edit(test_file, "assert False", "assert True")
+    # A command, too, for a file git already listed as new before it ran.
+    session.bash(
+        "sed -i s/True/1/ tests/test_queue.py", lambda: session.replace(test_file, "True", "1")
+    )
+    found = [(e["tool"], e["verdict"], e["reason"]) for e in session.edits(temp_home)]
+    assert found == [("Edit", "unknown", "not_indexed"), ("Bash", "unknown", "not_indexed")]
+    assert session.asked() == []
+    # While a build runs or is asked for, as after every edit to code, the index cannot
+    # tell: behind, and the end of the turn settles it.
+    session.server.set_enola_index(held, indexed_at=time.time() + 1, refreshing=True)
+    session.edit(test_file, "assert 1", "assert 2")
+    assert session.edits(temp_home)[-1]["reason"] == "index_behind"
 
 
 # -- After the second review -------------------------------------------------------------------
@@ -754,7 +912,7 @@ def test_an_indexed_subfolder_records_its_own_files_under_their_real_paths(
 
     session.bash("make build", change)
     [edit] = session.edits(temp_home)
-    assert (edit["path"], edit["reason"]) == (str(new), "index_behind")
+    assert (edit["path"], edit["reason"]) == (str(new), "new_file")
     # enola is asked about the git checkout, with paths from its root: the same index
     # the reads area and cognee-enola ask.
     asked = next(c["json"] for c in session.server.calls if c["path"] == STATUS)
@@ -1385,6 +1543,8 @@ def test_enolas_comparison_of_two_indexes_is_read_strictly(claude, isolated_modu
     # A count that does not match what follows is not believed.
     short = recorded["diff_snapshot:cycle"]["text"].replace("introduced (1)", "introduced (2)")
     assert structure.parse_regressions(short) is None
+    # Two indexes that do not differ in structure: enola leaves the count out.
+    assert structure.parse_regressions(recorded["diff_snapshot:unchanged"]["text"]) == []
 
 
 def test_a_cycle_an_edit_added_is_given_to_claude_once_the_index_has_the_edit(
@@ -1442,6 +1602,72 @@ def test_an_edit_that_adds_nothing_to_the_structure_says_nothing(session, temp_h
     session.bash("make more", lambda: (session.root / "more.txt").write_text("x\n"))
     asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
     assert asked.count("diff_snapshot") == 1
+
+
+def test_an_edit_inside_a_function_is_compared_and_is_not_a_failure(
+    session, claude, temp_home, recorded
+):
+    # Seen in a real session: ten ``structure.failed`` that said "no answer in time",
+    # each in a hook that ended within a second. enola had answered that the two
+    # indexes did not differ, which has no count of regressions.
+    session.serve("one_symbol", diff_snapshot=recorded["diff_snapshot:unchanged"])
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    assert session.edit(session.root / "README.md", "hello", "hello there") == {}
+    asked = [c["json"]["tool"] for c in session.server.calls if c["path"] == CALL]
+    assert asked.count("diff_snapshot") == 1
+    assert [d for event, d in hook_events(claude, temp_home) if event == "failed"] == []
+    structure = importlib.import_module("_edit_structure")
+    assert structure.read_waited_files(SESSION) is None
+
+
+def test_a_finding_that_is_not_the_projects_is_not_given(session, claude, temp_home, recorded):
+    # enola indexes a check script as any other file, and does not know that Alembic
+    # calls a migration's upgrade and downgrade by name.
+    answer = recorded["diff_snapshot:not_the_projects"]
+    titles = [line for line in answer["text"].splitlines() if line.startswith("### ")]
+    assert [title.rsplit("/", 1)[-1] for title in titles] == [
+        "check_retry.build_items",
+        "8e3a_add_index.downgrade",
+        "8e3a_add_index.upgrade",
+        "queue.retry_later",
+    ]
+    session.serve("one_symbol", diff_snapshot=answer)
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    output = session.edit(session.root / "README.md", "hello", "hello there")
+    context = output["hookSpecificOutput"]["additionalContext"]
+    listed = [line for line in context.splitlines() if line.startswith("- ")]
+    assert len(listed) == 1 and listed[0].startswith(
+        "- Dead code candidate: function app/queue.retry_later: "
+    )
+    assert ".cognee/adhoc" not in context and "alembic" not in context
+    found = [d for event, d in hook_events(claude, temp_home) if event == "finding"]
+    assert [(d["files"], d["found"]) for d in found] == [(1, 1)]
+
+
+def test_only_an_alembic_migration_step_is_taken_for_called_by_name(claude, isolated_modules):
+    structure = isolated_modules(claude, "_edit_structure")
+    dead = "Dead code candidate: function "
+
+    def is_of_project(title: str) -> bool:
+        return structure._is_of_project(structure.Regression(title, "nothing references it"))
+
+    assert not is_of_project(dead + "cognee/alembic/versions/7d2f4a6c8e1b_add_column.upgrade")
+    assert not is_of_project(dead + "versions/7d2f4a6c8e1b_add_column.downgrade")
+    # Another function of a migration, another folder, another finding about a migration.
+    assert is_of_project(dead + "alembic/versions/7d2f4a6c8e1b_add_column.backfill")
+    assert is_of_project(dead + "app/upgrades/schema.upgrade")
+    assert is_of_project(dead + "alembic/versions/helpers/rows.upgrade")
+    assert is_of_project("Cyclic dependency detected (2 modules)")
+    assert not is_of_project(dead + ".cognee/adhoc/check_queue.build_items")
+    # The module enola makes of the folder has no slash after it.
+    for modules in ("app -> .cognee/adhoc -> app", ".cognee/adhoc -> app -> .cognee/adhoc"):
+        cycle = f"2 modules form a dependency cycle: {modules}. Break it."
+        in_script = structure.Regression("Cyclic dependency detected (2 modules)", cycle)
+        assert not structure._is_of_project(in_script)
+    assert is_of_project(dead + ".cognee/adhoc-tools/check_queue.build_items")
+    assert is_of_project(dead + "docs/x.cognee/adhoc/check_queue.build_items")
 
 
 def test_a_command_that_changed_shared_code_is_followed_by_the_request_for_a_check(
@@ -1525,6 +1751,23 @@ def test_the_record_comes_first_and_a_comparison_without_an_answer_is_not_asked_
     assert tools.count("diff_snapshot") == 1
     failed = [d for event, d in hook_events(claude, temp_home) if event == "failed"]
     assert [d["step"] for d in failed] == ["compare"]
+    # The log says what enola answered, not that it was late.
+    assert failed[0]["error"].startswith("enola's error: ") and "in time" not in failed[0]["error"]
+    assert failed[0]["error"].endswith(": not asked again")
+
+
+def test_a_comparison_that_could_not_be_read_is_logged_by_what_it_said(
+    session, claude, temp_home, recorded
+):
+    notice = "> A new section of enola's, with " + "sk-ant-api03-" + "a" * 60
+    text = "# Architecture diff\n\n_Baseline a → current b._\n\n" + notice + "\n"
+    session.serve("one_symbol", diff_snapshot={"is_error": False, "text": text})
+    session.edit(session.queue, INFO, DEBUG)
+    session.index(session.queue)
+    assert session.edit(session.root / "README.md", "hello", "hello there") == {}
+    [failed] = [d for event, d in hook_events(claude, temp_home) if event == "failed"]
+    assert failed["error"].startswith("answer not read: > A new section of enola's, with ")
+    assert "sk-ant" not in failed["error"] and "aaaaaaaaaaaaaaaa" not in failed["error"]
 
 
 def test_a_file_is_waited_for_a_limited_time_and_among_a_limited_number(

@@ -1690,6 +1690,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     read_without_lines refused summary unavailable
     coding_start_lessons coding_prompt_lessons coding_file_lessons
     coding_cross_project_lessons coding_lessons_used coding_lessons_unsupported
+    coding_lessons_restated
     coding_lesson_learned coding_learning_signal coding_learning_started
     coding_learning_run coding_learning_skipped
     decided index_waited late_problems_given problem result reviewer_returned

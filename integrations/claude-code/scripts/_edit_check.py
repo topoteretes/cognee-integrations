@@ -26,10 +26,11 @@ definition tells it, and this is the part of it a hook can hold.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import _edit_record
-from _edit_checkout import find_tracked_checkout, name_file_in_checkout
+from _edit_checkout import find_tracked_checkout, is_under, name_file_in_checkout
 from _edit_stop import (
     CHECK_AGENT,
     REPEATED,
@@ -128,6 +129,35 @@ def build_check_request_text(item: str, changed_files, unread_callers, revisions
         )
     lines.append("Wait for its answer, then fix each problem it proved or say why not.")
     return "\n".join(lines)
+
+
+def hash_files_named_in(payload: dict, request: str) -> dict:
+    """``{path: SHA-256 of its content now}`` of the session's changed files that
+    ``request`` names, what Claude gave a check subagent: the code that check tests.
+
+    A file is named by its path in the checkout, as the request for a check lists it
+    (``build_check_request_text``), or by its absolute path, as a whole path and not
+    as the end of a longer one. The review of the whole change takes a file for
+    checked while it still has this content (``_review``).
+    """
+    import _edits
+
+    session_id = str(payload.get("session_id") or "")
+    checkout = find_tracked_checkout(str(payload.get("cwd") or ""), session_id)
+    if checkout is None:
+        return {}
+    named = {}
+    for path in _edit_record.list_session_files(session_id):
+        names = [path]
+        if is_under(checkout.root, path):
+            names.append(name_file_in_checkout(checkout.root, path))
+        if any(_names_path(request, name) for name in names):
+            named[path] = _edits.hash_file(path)
+    return named
+
+
+def _names_path(text: str, path: str) -> bool:
+    return bool(re.search(r"(?<![\w./\\-])" + re.escape(path) + r"(?![\w/\\-]|\.\w)", text))
 
 
 def _read_turn_of_main_conversation(payload: dict):
