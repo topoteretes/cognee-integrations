@@ -483,6 +483,19 @@ def test_coding_memory_set_in_the_settings_file_alone_turns_the_area_on(session,
     assert len(session.edits(temp_home)) == 1
 
 
+def test_the_edit_stop_switched_off_in_the_settings_file_alone_stops_nothing(session, temp_home):
+    old, new = "    if not items:\n", "    if items is None:\n"
+    session.serve("two_symbols")
+    del session.env["COGNEE_CODING_MEMORY"]
+    _write_settings_file(
+        temp_home, {"COGNEE_CODING_MEMORY": "true", "COGNEE_CODING_EDIT_STOP": "false"}
+    )
+    assert session.edit(session.queue, old, new) == {}, "nothing is shown, and nothing is stopped"
+    [edit] = session.edits(temp_home)
+    assert edit["verdict"] == "nontrivial"
+    assert edit["users"] == ["app/cli.py", "app/worker.py", "tests/test_queue.py"]
+
+
 # -- Files a Bash command changed --------------------------------------------------------------
 
 SED = "sed -i s/info/debug/ app/queue.py"
