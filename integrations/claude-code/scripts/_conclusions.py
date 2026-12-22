@@ -19,6 +19,8 @@ import json
 import re
 
 VERDICTS = ("problem", "passed", "unchecked")
+#: How much of a subagent's text a record or the log keeps.
+_TEXT_CAP = 600
 _BLOCK = re.compile(r"```cognee-conclusions[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.DOTALL)
 
 
@@ -56,3 +58,24 @@ def parse(text):
         "conclusions": conclusions,
         "lessons": [str(each) for each in lessons] if isinstance(lessons, list) else [],
     }
+
+
+def shorten_text(text) -> str:
+    """Model text as a record and the log keep it: without secrets, cut."""
+    flat = " ".join(str(text or "").split())[:_TEXT_CAP]
+    try:
+        from _capture_policy import sanitize
+
+        return str(sanitize(flat))
+    except Exception:
+        return ""
+
+
+def list_for_record(parsed) -> list:
+    """The conclusions of a parsed list as a record keeps them: each one's sentence,
+    command, output and verdict, without secrets, cut. Empty for no list."""
+    kept = []
+    for item in (parsed or {}).get("conclusions") or []:
+        fields = {key: shorten_text(item.get(key)) for key in ("conclusion", "command", "output")}
+        kept.append({**fields, "verdict": item["verdict"]})
+    return kept

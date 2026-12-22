@@ -18,8 +18,9 @@ kept for a file git already listed as changed, and the text the commit ``HEAD`` 
 has for a file that was as that commit has it. It is asked about when the index holds
 that text, by hash, as an edit tool's change is (``_edits.classify_diff_on_side``).
 When the index already holds the file as it is now, the file's whole ``git diff`` is
-asked about instead. Otherwise a file the command created is trivial, a file the index
-leaves out is ``not_indexed`` (``_edit_verdict.explain_missing_side``), and any other
+asked about instead. Otherwise a file the command created is trivial, unless a code
+file is gone, which may be the same one, moved (``_is_code_file_gone``); a file the index
+leaves out is ``not_indexed`` (``_edit_verdict.explain_missing_side``); and any other
 is unknown (``index_behind``) until the end of the turn settles it.
 
 ``track_command_changes`` also gives its changes to code other files use: the hook asks
@@ -446,6 +447,35 @@ def _count_lines_of_command(
     return counts
 
 
+def _is_code_file_gone(root: str, files: list, deadline: float) -> bool:
+    """Whether a code file the last commit or the command's start had is gone: a new
+    file may then be that one, moved, and other files may use what it holds. True when
+    git cannot say."""
+    import _index_age
+    import _server_wait
+
+    def is_code(path) -> bool:
+        return _edits.name_kind_of_file(path) != _edits.NOT_CODE
+
+    if any(file.content_hash is None and is_code(file.path) for file in files):
+        return True
+    try:
+        listed = _index_age.run_git_or_raise(
+            root,
+            min(_GIT_SECONDS, _server_wait.seconds_left(deadline)),
+            "--no-optional-locks",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            "-z",
+            "HEAD",
+        )
+    except Exception:  # no commit yet, or git too late: the change is recorded all the same
+        return True
+    return any(is_code(name) for name in listed.split("\0") if name)
+
+
 def _describe_earlier(file: ChangedFile, counted_from: str, before: dict, kept: dict) -> Earlier:
     """What is known of ``file`` from before the command. ``before`` are the files git
     listed as changed then, and ``kept`` what the hook before the command kept:
@@ -486,11 +516,15 @@ def _track_changed_files(
     except Exception as exc:
         _edits.log_edit_failure("index_state", exc)
         state = None
+    new = [path for path, (_, source) in lines.items() if source == _edits.LINES_OF_NEW_FILE]
+    moved = bool(new) and _is_code_file_gone(root, files, deadline)
     changes = []
     for file in files:
         call = _edits.build_edit_call(payload, file.path)
         counted, counted_from = lines.get(file.path, (0, _edits.LINES_NOT_COUNTED))
         earlier = _describe_earlier(file, counted_from, before, kept)
+        if moved:  # what it holds may not be new: other files may use it
+            earlier = earlier._replace(created=False)
         classified = _classify_changed_file(file, call, root, state, deadline, earlier)
         change = _edits.Change(call, classified, None, file.content_hash)
         change = change._replace(lines=counted, lines_from=counted_from)

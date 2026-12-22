@@ -410,6 +410,7 @@ EVENT_NAMES = {
     "hook:coding_lessons_unsupported": "coding.lessons_unsupported",
     "hook:coding_lessons_failed": "coding.lessons_failed",
     "hook:coding_lessons_unchecked": "coding.lessons_unchecked",
+    "hook:coding_lessons_restated": "coding.lessons_restated",
     "hook:coding_start_lessons": "coding.start_lessons",
     "hook:coding_prompt_lessons": "coding.prompt_lessons",
     "hook:coding_cross_project_lessons": "coding.cross_project_lessons",

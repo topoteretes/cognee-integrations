@@ -17,6 +17,10 @@ latest edits added and nothing older. When several edits land in one new index t
 are compared together; a finding of an edit whose index was replaced before any hook
 ran again is not seen. enola finds cycles between modules (packages), not between two
 files of one package.
+
+Two kinds of finding are not the project's and are left out (``_is_of_project``): one
+in a check script, which enola indexes as any other file, and a dead-code candidate
+that a framework calls by name.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from _adhoc import ADHOC
 from _file_lock import file_lock
 from _injection_ledger import atomic_json, session_dir
 from _logfiles import append_event
@@ -42,6 +47,17 @@ WAIT_SECONDS = 600
 MAX_WAITED_FILES = 50
 _TITLE = re.compile(r"^### \d+\. (?P<title>.+)$")
 _COUNT = re.compile(r"^## Regressions introduced \((\d+)\)$", re.MULTILINE)
+#: enola's whole answer, under the title and the dates, when the two indexes do not
+#: differ in structure: an edit inside a function, a file enola does not read.
+_NO_CHANGES = "**No architectural changes detected.**"
+#: The folder of the check scripts, as enola names it: a file in it with a slash after
+#: the folder, the module it makes of the folder without one.
+_CHECK_SCRIPTS = re.compile(rf"(?<![\w.-]){re.escape(ADHOC.as_posix())}(?![\w-])")
+#: A dead-code candidate that is a migration step of Alembic, which calls ``upgrade``
+#: and ``downgrade`` of every file in a ``versions`` folder by name.
+_ALEMBIC_STEP = re.compile(
+    r"^Dead code candidate: function (?:.*/)?versions/[^/]+\.(?:upgrade|downgrade)$"
+)
 #: The modules of a cycle, up to the end of their sentence: a module's name has dots.
 _CYCLE = re.compile(r"form a dependency cycle: (?P<cycle>.+?)\.(?: |$)")
 
@@ -66,9 +82,11 @@ def _log(event: str, **detail) -> None:
 
 def parse_regressions(text: str):
     """The regressions in ``diff_snapshot``'s answer (compact); None when it is not that."""
-    count = _COUNT.search(text or "")
-    if not (text or "").startswith("# Architecture diff") or not count:
+    if not (text or "").startswith("# Architecture diff"):
         return None
+    count = _COUNT.search(text)
+    if not count:
+        return [] if _NO_CHANGES in text.splitlines() else None
     section = text[count.end() :].split("\n## ", 1)[0]
     found, title = [], ""
     for line in section.splitlines():
@@ -149,8 +167,31 @@ def _find_files_index_caught_up_with(root: str, waited: dict, seconds: float) ->
     return [path for path, content in waited.items() if state["hashes"].get(path) == content]
 
 
-def _ask_what_newest_index_added(root: str, payload: dict, seconds: float):
-    """The regressions of the newest index against the one before it; None for no answer."""
+def _is_of_project(regression: Regression) -> bool:
+    """False for a finding about a check script, and for a dead-code candidate that is
+    a migration step of Alembic: neither is a problem the edits added to the project."""
+    if _CHECK_SCRIPTS.search(f"{regression.title}\n{regression.description}"):
+        return False
+    return not _ALEMBIC_STEP.match(regression.title)
+
+
+def _describe_unread_answer(answer) -> str:
+    """Why an answer enola gave was not read, with its first line that says something:
+    its error, or what stands under the title and the dates of a comparison. Masked
+    and cut like the first line of any other answer that could not be read."""
+    import _edits
+    from _edit_verdict import ANSWER_START_CHARS
+
+    lines = (line.strip() for line in answer.text.splitlines())
+    said = (line for line in lines if line and not line.startswith(("# ", "_Baseline ")))
+    start = _edits._mask_answer_start(next(said, ""))[:ANSWER_START_CHARS]
+    why = "enola's error" if answer.is_error else "answer not read"
+    return "{}: {}".format(why, start) if start else why
+
+
+def _ask_what_newest_index_added(root: str, payload: dict, seconds: float) -> tuple:
+    """``(regressions, error)``: the project's regressions of the newest index against
+    the one before it, or None and why there are none to give."""
     import _enola
 
     answer = _enola.ask_enola(
@@ -163,9 +204,12 @@ def _ask_what_newest_index_added(root: str, payload: dict, seconds: float):
         instead="the structure of this change was not compared",
         seconds=seconds,
     )
-    if not answer.available or answer.is_error:
-        return None
-    return parse_regressions(answer.text)
+    if not answer.available:
+        return None, "no answer in time"
+    regressions = None if answer.is_error else parse_regressions(answer.text)
+    if regressions is None:
+        return None, _describe_unread_answer(answer)
+    return [each for each in regressions if _is_of_project(each)], ""
 
 
 def _describe_regression(regression: Regression) -> str:
@@ -234,7 +278,8 @@ def _compare_newest_index_with_one_before(payload: dict, waited, hook_end: float
     Nothing is asked, and nothing forgotten, while no file is waited for, while the
     index does not hold one, or with too little time left. A comparison enola was
     given time for and did not answer is not asked again: with a slow enola, every
-    later hook of the session would wait for it.
+    later hook of the session would wait for it. Nor is one whose answer was an error
+    or could not be read: the same question would get it again.
     """
     import _server_wait
 
@@ -247,11 +292,11 @@ def _compare_newest_index_with_one_before(payload: dict, waited, hook_end: float
     seconds = min(hook_end - time.monotonic(), _server_wait.wait_seconds())
     if not indexed or seconds < MIN_COMPARE_SECONDS:
         return [], []  # still waited for: a later hook compares
-    regressions = _ask_what_newest_index_added(root, payload, seconds)
+    regressions, error = _ask_what_newest_index_added(root, payload, seconds)
     compared = {path: files[path] for path in indexed}
     new = _stop_waiting_and_keep_new_regressions(session_id, compared, regressions or [])
     if regressions is None:
-        _log("failed", step="compare", error="no answer in time: not asked again")
+        _log("failed", step="compare", error=error + ": not asked again")
         return [], []
     if new:
         prompt_id = str(payload.get("prompt_id") or "")

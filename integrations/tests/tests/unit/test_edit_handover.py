@@ -6,6 +6,7 @@ as Claude Code runs it.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import threading
@@ -34,7 +35,7 @@ def root(claude, isolated_modules, repo, closed_port_url):
     """A checkout indexed from this disk, with a changed file and two files that use it."""
     folder = repo.resolve()
     for name in ("queue.py", "cli.py", "worker.py"):
-        (folder / "src" / name).write_text("x = 1\n", encoding="utf-8")
+        (folder / "src" / name).write_bytes(b"x = 1\n")
     git(folder, "add", "-A")
     git(folder, "commit", "-q", "-m", "more")
     graph = isolated_modules(claude, "_code_graph")
@@ -168,6 +169,55 @@ def test_the_check_subagents_list_becomes_the_users_line(agent_call, claude, tem
         ("cognee-check", True, 0),
         ("cognee-check", False, 0),
     ]
+
+
+def test_what_the_two_subagents_concluded_is_kept_with_the_code_it_is_about(
+    agent_call, claude, root, temp_home
+):
+    """For the review of the whole change: the check's conclusions with the hashes of
+    the changed files it was given by name, and the edit subagent's with those of the
+    files it changed. Secrets in a subagent's words are masked."""
+    record = importlib.import_module("_edit_record")
+    queue, cli = str(root / "src" / "queue.py"), str(root / "src" / "cli.py")
+    edits = [{"path": queue, "agent_id": EDITOR, "verdict": "nontrivial", "users": []}]
+    edits.append({"path": cli, "agent_id": "", "verdict": "trivial", "users": []})
+    record.add_edits(SESSION, PROMPT, edits, [False, False])
+    said = _answer(("the key AKIAIOSFODNN7EXAMPLE is not logged", "passed"))
+    digest = hashlib.sha256(b"x = 1\n").hexdigest()
+
+    agent_call("PostToolUse", "cognee-memory:cognee-edit", tool_response=_response(said, EDITOR))
+    request = {"subagent_type": "cognee-memory:cognee-check", "prompt": "Check src/cli.py."}
+    agent_call(
+        "PostToolUse",
+        "cognee-memory:cognee-check",
+        tool_input=request,
+        tool_response=_response(said, CHECKER),
+    )
+
+    edit, check = record.read_turn_edits(SESSION, PROMPT)["agents"]
+    assert (edit["agent"], edit["files"]) == ("cognee-edit", {queue: digest})
+    assert (check["agent"], check["files"]) == ("cognee-check", {cli: digest})
+    [conclusion] = check["conclusions"]
+    assert conclusion["verdict"] == "passed" and conclusion["command"] == "cognee-adhoc check.py"
+    assert "is not logged" in conclusion["conclusion"]
+    assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps([edit, check])
+
+
+def test_a_file_the_edit_subagent_edited_often_is_hashed_once(
+    agent_call, claude, root, isolated_modules, monkeypatch
+):
+    handover = isolated_modules(claude, "_edit_handover")
+    edits, record = importlib.import_module("_edits"), importlib.import_module("_edit_record")
+    queue = str(root / "src" / "queue.py")
+    edit = {"path": queue, "agent_id": EDITOR, "verdict": "trivial", "users": []}
+    record.add_edits(SESSION, PROMPT, [edit] * 3, [False] * 3)
+    hashed = []
+    monkeypatch.setattr(edits, "hash_file", lambda path: hashed.append(path) or "0" * 64)
+
+    said = handover._describe_return({"session_id": SESSION}, "cognee-edit", EDITOR, None)
+
+    assert said["files"] == {queue: "0" * 64}
+    assert hashed == [queue]
 
 
 def test_an_answer_the_subagent_handed_back_is_read(agent_call, claude, temp_home, tmp_path):

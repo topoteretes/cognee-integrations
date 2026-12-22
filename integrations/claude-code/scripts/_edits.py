@@ -190,6 +190,13 @@ def read_file_bytes(path: str):
         return None
 
 
+def hash_file(path: str):
+    """The hash of the file's content now, or None when there is no such file. The one
+    way every record of a file is hashed: the review compares them with each other."""
+    content = read_file_bytes(path)
+    return None if content is None else hash_content(content)
+
+
 # ---------------------------------------------------------------------------
 # Before an edit tool runs: keep the file as it is
 # ---------------------------------------------------------------------------
