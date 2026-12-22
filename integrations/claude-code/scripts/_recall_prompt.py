@@ -11,7 +11,8 @@ from typing import Callable
 
 _CONTEXT_TAG = re.compile(
     r"\A\s*<(system-reminder|task-notification|scheduled-task|cross-session-message|"
-    r"local-command-caveat|local-command-stdout|command-name|command-message|command-args)\b[^>]*>"
+    r"agent-message|local-command-caveat|local-command-stdout|command-name|command-message|"
+    r"command-args)\b[^>]*>"
 )
 _CONTEXT_PREFIXES = {
     "[Request interrupted by user": "interrupted",
@@ -45,7 +46,13 @@ def recall_user_prompt(payload: dict, on_skip: Callable[[str], None] | None = No
     while match := _CONTEXT_TAG.match(prompt):
         tag = match.group(1)
         closing = "</" + tag + ">"
-        end = prompt.find(closing, match.end())
+        if tag == "agent-message":
+            # Claude Code delivers another agent's message, such as a subagent's
+            # hand-back report, as one envelope. Its body is that agent's text and
+            # may quote the tag, so the host's closing tag is the last one.
+            end = prompt.rfind(closing, match.end())
+        else:
+            end = prompt.find(closing, match.end())
         if end < 0:
             # An unmatched opener may be literal user text, not a host envelope.
             break

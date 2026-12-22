@@ -302,6 +302,25 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A subagent's report no longer costs a recall.** Claude Code submits another agent's
+  message, such as the report a background subagent hands back, to the prompt hooks as one
+  `<agent-message from="...">` envelope. Nobody typed it, but the prompt hook, which holds
+  Claude Code while it runs, sent the report to recall as the question: in one session 14
+  of 42 prompts were such reports, three of them among the five slowest lookups (11 to
+  20 s), and in coding memory mode each used up a turn and waited up to 2 s for lessons. The
+  envelope now joins the ones the hook skips (`recall.lookup_machine_prompt_skipped`,
+  `reason: "agent-message"`); text typed after it is still recalled. Prompt capture is
+  unchanged: the report is still kept for the session record. In coding memory the turn's
+  start commit is still recorded, so the review of the change sees what Claude committed in
+  it; a turn that a task notification began now records its start commit too.
+- **The prompt store hook no longer asks the server who the user is on every prompt.**
+  `store-user-prompt.py` looked up the connection (`connections/me`, then `users/me`, with
+  15 s and 10 s timeouts) before it wrote anything. A busy local server took 6 to 25 s to
+  answer, on every prompt (median 8 s over 42 prompts), and the pending prompt was written
+  only afterwards. The hook is asynchronous, so nobody waited for it, but the answer has
+  only two users: a watcher being started (the user id) and the credits of a remote server
+  (the tenant id). It is now asked once, by whichever of them runs, after the pending prompt
+  is written; with a server on this machine and a running watcher it is not asked at all.
 - **The edits area follows `COGNEE_CODING_MEMORY` set in `~/.cognee/.env`.** The hooks of
   the edits area ask `_edit_area` whether the area is on before they load the plugin, and it
   read the process environment only. With the setting in the file alone, which the README

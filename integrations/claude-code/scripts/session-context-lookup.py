@@ -1485,6 +1485,35 @@ def _coding_prompt(payload: dict) -> dict | None:
     return output
 
 
+#: Envelopes that bring a background subagent's result: nobody typed them, but Claude
+#: works on the result in a turn of its own.
+_REPORT_ENVELOPES = frozenset({"agent-message", "task-notification"})
+
+
+def _record_report_turn(payload: dict) -> None:
+    """Coding memory: record the start of a turn that a subagent's result began.
+
+    It gets no lessons, but Claude may change and commit code in it. Without its start
+    commit the review of the change compares with ``HEAD`` at Stop and misses what the
+    turn committed (``_review._base_commit``). Local only: no request. Fails open.
+    """
+    import _coding_memory
+
+    try:
+        with quiet_hook_output("session-context-lookup"):
+            candidate, _source = resolve_session_key_from_payload(payload)
+            if candidate:
+                set_session_key(candidate)
+            _coding_memory.begin_turn(
+                get_session_key(),
+                str(payload.get("prompt") or ""),
+                str(payload.get("cwd") or "") or os.getcwd(),
+                prompt_id=str(payload.get("prompt_id") or ""),
+            )
+    except Exception as exc:
+        hook_log("coding_delivery_failed", {"error": str(exc)[:200]})
+
+
 def _recall_answer_enabled() -> bool:
     """Whether the per-prompt graph recall asks the server for its answer.
 
@@ -1526,13 +1555,16 @@ def main():
 
     from _recall_prompt import recall_user_prompt
 
-    prompt = recall_user_prompt(
-        payload,
-        on_skip=lambda reason: hook_log(
-            "context_lookup_machine_prompt_skipped", {"reason": reason}
-        ),
-    )
+    skipped = []
+
+    def on_skip(reason: str) -> None:
+        skipped.append(reason)
+        hook_log("context_lookup_machine_prompt_skipped", {"reason": reason})
+
+    prompt = recall_user_prompt(payload, on_skip=on_skip)
     if not prompt:
+        if coding_memory_enabled() and _REPORT_ENVELOPES.intersection(skipped):
+            _record_report_turn(payload)
         return
     payload = {**payload, "prompt": prompt}
 

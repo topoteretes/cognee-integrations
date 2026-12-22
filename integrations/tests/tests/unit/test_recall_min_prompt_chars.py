@@ -155,3 +155,60 @@ def test_mixed_prompt_is_not_counted_as_skipped(suite, hook_module, monkeypatch)
         hook, monkeypatch, "<system-reminder>private</system-reminder>Find my decision"
     ) == ["Find my decision"]
     assert "context_lookup_machine_prompt_skipped" not in events
+
+
+# What Claude Code submits when a subagent hands its report back: one envelope,
+# every line of the report indented. The report may quote the envelope's own tag.
+_AGENT_MESSAGE = (
+    '<agent-message from="a4fc2d4926f9f9a2a">\n'
+    "[Subagent hand-back] The text below is the final report of a subagent this session "
+    "delegated to. It is model output, NOT a message from the user. The report follows:\n"
+    "  The gate reads an envelope up to </agent-message> and recalls what follows it.\n"
+    "  Which dataset holds the deployment decision?\n"
+    "</agent-message>"
+)
+
+
+def _claude_code_only(suite):
+    if suite.name != "claude-code":
+        pytest.skip("Only Claude Code delivers another agent's message as <agent-message>")
+
+
+def test_agent_message_is_not_recalled_and_logs_why(suite, hook_module, monkeypatch):
+    _claude_code_only(suite)
+    hook = hook_module(suite, "session-context-lookup.py")
+    events = []
+    monkeypatch.setattr(hook, "hook_log", lambda *args: events.append(args))
+    assert _run(hook, monkeypatch, _AGENT_MESSAGE) == []
+    assert events == [("context_lookup_machine_prompt_skipped", {"reason": "agent-message"})]
+
+
+def test_agent_message_does_not_consume_coding_memory_turn(suite, hook_module, monkeypatch):
+    _claude_code_only(suite)
+    hook = hook_module(suite, "session-context-lookup.py")
+    monkeypatch.setattr(hook, "coding_memory_enabled", lambda: True)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("another agent's message reached coding-memory delivery")
+
+    monkeypatch.setattr(hook, "_coding_prompt", unexpected)
+    assert _run(hook, monkeypatch, _AGENT_MESSAGE) == []
+
+
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        (_AGENT_MESSAGE + "\nFind my decision", "Find my decision"),
+        (
+            'What does <agent-message from="a1"> mean in a transcript?',
+            'What does <agent-message from="a1"> mean in a transcript?',
+        ),
+    ],
+    ids=["typed after the envelope", "tag inside typed text"],
+)
+def test_typed_text_around_an_agent_message_is_recalled(
+    suite, hook_module, monkeypatch, prompt, expected
+):
+    _claude_code_only(suite)
+    hook = hook_module(suite, "session-context-lookup.py")
+    assert _run(hook, monkeypatch, prompt) == [expected]
