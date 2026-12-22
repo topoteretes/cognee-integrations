@@ -46,11 +46,11 @@
     ]
   },
   "devDependencies": {
-    "@n8n/ai-node-sdk": "^0.27.2",
-    "@n8n/node-cli": "^0.46.2",
+    "@n8n/ai-node-sdk": "^1.7.3",
+    "@n8n/node-cli": "^1.7.3",
     "@typescript-eslint/typescript-estree": "^8.57.2",
     "eslint": "^9.39.4",
-    "n8n-workflow": "2.37.2",
+    "n8n-workflow": "3.7.2",
     "prettier": "^3.5.3",
     "typescript": "^5.8.2",
     "vitest": "^4.1.11"
