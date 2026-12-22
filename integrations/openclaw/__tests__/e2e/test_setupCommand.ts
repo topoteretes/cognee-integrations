@@ -76,7 +76,7 @@ describe("openclaw cognee setup", () => {
     logSpy.mockRestore();
   });
 
-  it("writes both hook permissions on the cognee-openclaw entry", async () => {
+  it("grants conversation access and writes no prompt permission key", async () => {
     const { actions, mutateConfigFile, loadedConfig } = createApi({});
 
     const setup = actions.get("setup");
@@ -91,10 +91,9 @@ describe("openclaw cognee setup", () => {
     expect(written.plugins.slots.memory).toBe("cognee-openclaw");
     expect(written.plugins.entries["cognee-openclaw"]).toEqual({
       enabled: true,
-      hooks: {
-        allowPromptInjection: true,
-        allowConversationAccess: true,
-      },
+      // No prompt permission key: it defaults to allowed, and a host rejects
+      // the name it does not know (allowPromptInjection on current OpenClaw).
+      hooks: { allowConversationAccess: true },
     });
     expect(written.plugins.entries["memory-core"]).toEqual({ enabled: false });
     expect(written.plugins.entries["memory-lancedb"]).toEqual({ enabled: false });
@@ -128,4 +127,23 @@ describe("openclaw cognee setup", () => {
     expect(written.plugins.entries["memory-core"].enabled).toBe(true);
     expect(written.plugins.entries["memory-lancedb"]).toBeUndefined();
   });
+
+  it.each(["allowPromptModification", "allowPromptInjection"])(
+    "lifts an existing %s block without adding the other name",
+    async (key) => {
+      const { actions, loadedConfig } = createApi({
+        plugins: { entries: { "cognee-openclaw": { enabled: true, hooks: { [key]: false } } } },
+      });
+
+      await actions.get("setup")!({});
+
+      const written = loadedConfig as never as {
+        plugins: { entries: Record<string, { hooks: Record<string, unknown> }> };
+      };
+      expect(written.plugins.entries["cognee-openclaw"].hooks).toEqual({
+        [key]: true,
+        allowConversationAccess: true,
+      });
+    },
+  );
 });
