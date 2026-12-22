@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -413,22 +414,73 @@ def test_the_hook_does_nothing_inside_the_servers_own_claude_process(session, te
     assert hook.OBSERVER_CHILD_ENV == importlib.import_module("_plugin_common").OBSERVER_CHILD_ENV
 
 
+@pytest.mark.parametrize("where", ["environment", "file"])
 @pytest.mark.parametrize("memory", ["", "true", "1", "ON", " yes ", "false", "0", "maybe"])
 @pytest.mark.parametrize("area", [None, "", "false", "0", "OFF", " no ", "true", "maybe"])
 def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
-    claude, isolated_modules, monkeypatch, memory, area
+    claude, isolated_modules, monkeypatch, temp_home, where, memory, area
 ):
-    # The hooks decide from the environment alone, before they load the plugin: a
-    # session without coding memory pays for the start of the process only.
-    light = isolated_modules(claude, "_edit_area")
-    config = importlib.import_module("config")
-    monkeypatch.setenv("COGNEE_CODING_MEMORY", memory)
-    monkeypatch.delenv("COGNEE_CODING_EDITS", raising=False)
+    # The hooks decide before they load the plugin: a session without coding memory
+    # pays for the start of the process and the settings file only. The settings count
+    # the same in ~/.cognee/.env as in the environment (the README says either).
+    settings = {"COGNEE_CODING_MEMORY": memory}
     if area is not None:
-        monkeypatch.setenv("COGNEE_CODING_EDITS", area)
-    settings = config.coding_memory_enabled() and config.coding_area_enabled("edits")
-    assert light.is_area_on() == settings
-    assert light.is_coding_memory_on() == config.coding_memory_enabled()
+        settings["COGNEE_CODING_EDITS"] = area
+    for name in ("COGNEE_CODING_MEMORY", "COGNEE_CODING_EDITS"):
+        monkeypatch.delenv(name, raising=False)  # also takes back what the file sets
+    if where == "file":
+        _write_settings_file(temp_home, settings)
+    light = isolated_modules(claude, "_edit_area")  # clears COGNEE_* from the environment
+    if where == "environment":
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+    # Asked first, as in the hooks: the plugin's modules read the file when they load.
+    memory_on, area_on = light.is_coding_memory_on(), light.is_area_on()
+    assert "_plugin_common" not in sys.modules and "config" not in sys.modules
+    # As the hooks that load the plugin see the settings (doctor, session start).
+    config = importlib.import_module("config")
+    assert memory_on == config.coding_memory_enabled()
+    assert memory_on == (memory.strip().lower() in ("1", "true", "yes", "on"))
+    assert area_on == (config.coding_memory_enabled() and config.coding_area_enabled("edits"))
+    assert (light.is_coding_memory_on(), light.is_area_on()) == (memory_on, area_on)
+
+
+def _write_settings_file(home: Path, settings: dict) -> None:
+    folder = home / ".cognee"
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = ['export {}="{}"'.format(name, value) for name, value in settings.items()]
+    (folder / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("exported, in_file", [("false", "true"), ("true", "false")])
+def test_an_exported_setting_of_the_area_wins_over_the_settings_file(
+    claude, isolated_modules, monkeypatch, temp_home, exported, in_file
+):
+    _write_settings_file(temp_home, {"COGNEE_CODING_MEMORY": in_file})
+    isolated_modules(claude, "_env_file")  # clears COGNEE_* from the environment
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", exported)
+    light = importlib.import_module("_edit_area")
+    assert light.is_area_on() == (exported == "true")
+    assert importlib.import_module("config").coding_memory_enabled() == (exported == "true")
+
+
+def test_coding_memory_set_in_the_settings_file_alone_turns_the_area_on(session, temp_home):
+    # With the setting only in ~/.cognee/.env the lessons and the review ran, and
+    # edit-track.py returned at once: no edit was stopped or recorded.
+    session.serve("one_symbol")
+    del session.env["COGNEE_CODING_MEMORY"]
+    assert session.edit(session.queue, INFO, DEBUG) == {}
+    assert session.edits(temp_home) == []
+    _write_settings_file(temp_home, {"COGNEE_CODING_MEMORY": "true"})
+    session.edit(session.queue, DEBUG, INFO)
+    [edit] = session.edits(temp_home)
+    assert (edit["path"], edit["tool"]) == (str(session.queue), "Edit")
+    # The area's own switch counts from the file as well.
+    _write_settings_file(
+        temp_home, {"COGNEE_CODING_MEMORY": "true", "COGNEE_CODING_EDITS": "false"}
+    )
+    assert session.edit(session.queue, INFO, DEBUG) == {}
+    assert len(session.edits(temp_home)) == 1
 
 
 # -- Files a Bash command changed --------------------------------------------------------------

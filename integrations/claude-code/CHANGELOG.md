@@ -316,6 +316,34 @@ project adheres to [Semantic Versioning](https://semver.org/).
   or `downgrade` of a file in a `versions/` folder, which Alembic calls by name: one was
   given to Claude as `this change added a problem to the structure of the code`. The
   README says how to keep the check scripts out of your own `enola check`.
+- **A subagent's report no longer costs a recall.** Claude Code submits another agent's
+  message, such as the report a background subagent hands back, to the prompt hooks as one
+  `<agent-message from="...">` envelope. Nobody typed it, but the prompt hook, which holds
+  Claude Code while it runs, sent the report to recall as the question: in one session 14
+  of 42 prompts were such reports, three of them among the five slowest lookups (11 to
+  20 s), and in coding memory mode each used up a turn and waited up to 2 s for lessons. The
+  envelope now joins the ones the hook skips (`recall.lookup_machine_prompt_skipped`,
+  `reason: "agent-message"`); text typed after it is still recalled. Prompt capture is
+  unchanged: the report is still kept for the session record. In coding memory the turn's
+  start commit is still recorded, so the review of the change sees what Claude committed in
+  it; a turn that a task notification began now records its start commit too.
+- **The prompt store hook no longer asks the server who the user is on every prompt.**
+  `store-user-prompt.py` looked up the connection (`connections/me`, then `users/me`, with
+  15 s and 10 s timeouts) before it wrote anything. A busy local server took 6 to 25 s to
+  answer, on every prompt (median 8 s over 42 prompts), and the pending prompt was written
+  only afterwards. The hook is asynchronous, so nobody waited for it, but the answer has
+  only two users: a watcher being started (the user id) and the credits of a remote server
+  (the tenant id). It is now asked once, by whichever of them runs, after the pending prompt
+  is written; with a server on this machine and a running watcher it is not asked at all.
+- **The edits area follows `COGNEE_CODING_MEMORY` set in `~/.cognee/.env`.** The hooks of
+  the edits area ask `_edit_area` whether the area is on before they load the plugin, and it
+  read the process environment only. With the setting in the file alone, which the README
+  says is enough, the lessons and the review ran while `edit-track.py` returned at once: no
+  edit was stopped or recorded, and nothing said so. `_edit_area` now loads the settings
+  file as the rest of the plugin does (`_env_file.load_env_file`: a real export still wins),
+  so `COGNEE_CODING_EDITS` and `COGNEE_CODING_EDIT_STOP` count from the file too. A session
+  without coding memory still loads nothing else of the plugin at an edit or a Bash
+  command; reading the file adds about 2 ms to each of those hooks.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity
