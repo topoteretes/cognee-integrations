@@ -589,7 +589,10 @@ these records. It is in the `turn.line` record of the line that showed it (see
   signal's fields.
 - `coding.learning_started`: a run was started; the signal's fields.
 - `coding.learning_run`: the run asked the server to learn; `ok`, and `reason` for a local
-  run, or `cloud: true` when it was handed to the cloud worker (which may defer it).
+  run, or `cloud: true` when it was handed to the cloud worker (which may defer it). A
+  local run first waits for a drain another process is running and sends what it left
+  (no event of its own: the drain's `warmup.drained`), so `reason` `incomplete_drain`
+  means entries the server did not take, not ones a hook was still sending.
 - `coding.learning_failed`: `step` (`spawn`, `payload`, `run`, `start` or `learned`) and
   `error`.
 - `coding.lesson_learned`: a run's stored lessons were shown; `lessons` (ids).

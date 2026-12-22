@@ -302,6 +302,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A learning run no longer fails because a hook was sending the session's queue.** One
+  drain of the queued capture runs at a time, and a drain that finds the lock taken reports
+  the whole queue as remaining at once. A learning run starts at the end of a turn, at the
+  moment that turn's hooks drain: in a real session it was refused the lock twice within
+  2 s, asked the server to learn without the 54 (then 31) entries a hook sent seconds
+  later, and was logged as failed (`coding.learning_run` `ok: false`, `reason:
+  incomplete_drain`), 2 runs of 3. The run, which is detached, now waits for the drain in
+  progress and sends what it left before it asks the server to learn, within the time a
+  background drain already has (`COGNEE_DRAIN_BUDGET_FINAL`). The hooks' own time limit
+  (`COGNEE_DRAIN_BUDGET`) is unchanged, and entries the server does not take are still
+  reported as `incomplete_drain`.
+- **A drain that works for more than 60 s keeps its lock.** The lock counted as left behind
+  60 s after the drain began, while a background drain may work for 120 s: another drain
+  then took it and sent the same entries again, and the server stored them twice. A drain
+  now renews its lock before each entry it sends.
 - **A subagent's report no longer costs a recall.** Claude Code submits another agent's
   message, such as the report a background subagent hands back, to the prompt hooks as one
   `<agent-message from="...">` envelope. Nobody typed it, but the prompt hook, which holds
