@@ -57,6 +57,39 @@ def test_a_check_script_runs_from_the_root_and_its_folder_stays_out_of_git(claud
     assert exclude.splitlines().count("/.cognee/adhoc/") == 1
 
 
+def test_a_run_keeps_the_folder_out_of_the_code_index(claude, run_hook, isolated_modules, repo):
+    # enola reads no info/exclude; from 0.5.8 it leaves out what a .gitignore names.
+    _script(repo, "probe.py", "import sys\nsys.exit(3)\n")
+    ignore = repo / ".cognee" / "adhoc" / ".gitignore"
+    assert not ignore.exists()
+    assert run_hook(claude, "cognee-adhoc.py", "probe.py", cwd=repo).returncode == 3
+    assert ignore.read_text(encoding="utf-8") == "*\n"
+    assert _git_status(repo) == ""
+    # By the .gitignore alone too: nothing of the folder is listed, the file included.
+    (repo / ".git" / "info" / "exclude").write_text("", encoding="utf-8")
+    assert _git_status(repo) == ""
+    # And it is no edit of a turn, as nothing in the folder is.
+    assert isolated_modules(claude, "_edits").is_adhoc_path(str(ignore))
+    # One that is already there is left as it is.
+    ignore.write_text("*\n!keep.py\n", encoding="utf-8")
+    assert run_hook(claude, "cognee-adhoc.py", "probe.py", cwd=repo).returncode == 3
+    assert ignore.read_text(encoding="utf-8") == "*\n!keep.py\n"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a folder this user cannot write to",
+)
+def test_a_folder_that_cannot_take_the_gitignore_still_runs_its_scripts(claude, run_hook, repo):
+    script = _script(repo, "probe.py", "import sys\nsys.exit(3)\n")
+    os.chmod(script.parent, 0o555)
+    try:
+        assert run_hook(claude, "cognee-adhoc.py", "probe.py", cwd=repo).returncode == 3
+        assert not (script.parent / ".gitignore").exists()
+    finally:
+        os.chmod(script.parent, 0o755)
+
+
 def test_a_script_outside_the_folder_is_not_run(claude, run_hook, repo):
     (repo / "outside.py").write_text("open('ran', 'w').close()\n", encoding="utf-8")
     result = run_hook(claude, "cognee-adhoc.py", "outside.py", cwd=repo)
@@ -180,6 +213,9 @@ def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
     enola = launcher.with_name("cognee-enola")
     assert enola.exists() and "cognee-enola.py" in enola.read_text(encoding="utf-8")
     assert "/.cognee/adhoc/" in (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    # The folder is there before any script, with the .gitignore the code index reads.
+    assert (repo / ".cognee" / "adhoc" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert _git_status(repo) == ""
     assert not (repo / ".claude").exists()
     source = (claude.scripts_dir / "session-start.py").read_text(encoding="utf-8")
     assert "AskUserQuestion" not in source.split("def _prepare_check_scripts")[1].split("\ndef ")[0]

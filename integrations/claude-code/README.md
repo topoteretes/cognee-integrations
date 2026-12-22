@@ -651,7 +651,10 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 `~/.cognee-plugin/claude-code/coding/`.
 
 **Check scripts.** A check script is a short throwaway script that tests a change. It lives in
-`.cognee/adhoc/`, which the plugin adds to `.git/info/exclude` so git never lists it, and runs
+`.cognee/adhoc/`, which the plugin adds to `.git/info/exclude` so git never lists it, and in
+which it writes a `.gitignore` holding `*` (at session start and at each run, when there is
+none) so the code index leaves the scripts out: a Cognee server whose enola is 0.5.8 or later
+reads that file, an older one indexes the scripts as the repository's code. A script runs
 through `~/.cognee-plugin/claude-code/bin/cognee-adhoc <script>`, which stops a script after 100
 seconds (`--timeout`, `COGNEE_ADHOC_TIMEOUT`), and stops it too when the command itself is
 stopped. The limit is below the 120 seconds after which Claude Code's shell tool ends a command.
