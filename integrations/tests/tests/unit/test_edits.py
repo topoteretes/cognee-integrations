@@ -536,8 +536,8 @@ def test_a_module_a_command_moves_is_waited_for_not_taken_for_left_out(
     session.bash("git mv app/queue.py app/billing.py", move)
     assert billing.stat().st_mtime < time.time() - 86400, "the move kept the old time"
     [moved] = session.edits(temp_home)
-    # At its new path the module is a file the command created.
-    assert (Path(moved["path"]).name, moved["reason"]) == ("billing.py", "new_file")
+    # Its path is new and its code is not: other files may use it.
+    assert (Path(moved["path"]).name, moved["reason"]) == ("billing.py", "index_behind")
     # An edit to it right after: the hook before it kept when the file came to be at
     # its path, which is later than the last build. Behind, not left out.
     session.edit(billing, INFO, DEBUG)
@@ -549,6 +549,45 @@ def test_a_module_a_command_moves_is_waited_for_not_taken_for_left_out(
     edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(billing)], seconds=5)
     edit = session.edits(temp_home)[-1]
     assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+
+
+@pytest.mark.parametrize("command", ["git mv", "mv"])
+def test_a_moved_module_another_file_uses_is_reviewed(session, temp_home, monkeypatch, command):
+    session.server.set_enola_answers({})
+    billing = session.root / "app" / "billing.py"
+
+    def move():
+        if command == "mv":
+            session.queue.rename(billing)
+        else:
+            git(session.root, "mv", "app/queue.py", "app/billing.py")
+
+    session.bash(f"{command} app/queue.py app/billing.py", move)
+    # At the end of the turn the index has the module at its new path, with its users.
+    session.serve("one_symbol", side="new")
+    session.index(billing)
+    edits, review = importlib.import_module("_edits"), importlib.import_module("_review")
+    monkeypatch.setenv("COGNEE_BASE_URL", session.server.url)
+    edits.classify_from_diff(SESSION, PROMPT, str(session.root), [str(billing)], seconds=5)
+    found = session.edits(temp_home)
+    assert found[-1]["verdict"] == "nontrivial"
+    assert review.why_review(found) == ["shared"]
+
+
+def test_a_file_a_command_creates_is_new_unless_a_code_file_is_gone(session, temp_home):
+    session.server.set_enola_answers({})
+    (session.root / "NOTES.md").write_text("notes\n", encoding="utf-8")
+    git(session.root, "add", "-A")
+    git(session.root, "commit", "-q", "-m", "notes")
+    # A document that is gone cannot be the new module.
+    (session.root / "NOTES.md").unlink()
+    one, two = session.root / "app" / "one.py", session.root / "app" / "two.py"
+    session.bash("make one", lambda: one.write_bytes(b"ONE = 1\n"))
+    assert session.edits(temp_home)[-1]["reason"] == "new_file"
+    # A module an earlier command removed can.
+    session.queue.unlink()
+    session.bash("make two", lambda: two.write_bytes(b"TWO = 2\n"))
+    assert session.edits(temp_home)[-1]["reason"] == "index_behind"
 
 
 def test_a_command_that_only_reads_or_a_reviewers_command_is_not_compared(

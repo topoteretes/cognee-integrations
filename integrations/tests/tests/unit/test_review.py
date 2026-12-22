@@ -35,7 +35,7 @@ CODING = {"COGNEE_CODING_MEMORY": "true", "COGNEE_LEARNING_SIGNALS": "off"}
 REFRESH, STATUS = "/api/v1/enola/refresh", "/api/v1/enola/refresh/status"
 
 STARTED = "Cognee · reviewing 3 changed files before Claude finishes (behaviour, cross-system)"
-NOT_NEEDED = "Cognee · no review needed: every edit stayed inside its file"
+NOT_NEEDED = "Cognee · no review needed: no edit changed code that other files used"
 COULD_NOT = "Cognee · no review: couldn't check who uses the edits in sender.py"
 NOT_IN_TIME = "Cognee · no review: the code index didn't catch up in time for sender.py"
 

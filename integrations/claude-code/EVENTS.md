@@ -748,7 +748,8 @@ the last commit has it) or `too_many_files` (the command changed more code files
 are asked about). A trivial verdict for a file that is not code has the
 reason `not_code`, and for a code file the edit or the command created `new_file`: the
 index holds no content of its path, so no file can use what it has, and enola is not
-asked. A path that was removed and written again is `index_behind` instead. The content of the edit is never logged. `edit.failed`: recording
+asked. A path that was removed and written again is `index_behind` instead, and so is a file a
+command created while a code file of the last commit is gone: it may be that one, moved. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
 `edit.refused`: an edit to code that other files use was stopped once, before it ran
 (`_edit_stop.py`), with `path`, `tool`, the number of `users`, `prompt_id` and

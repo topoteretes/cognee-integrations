@@ -14,8 +14,9 @@ command:
 A command that only reads (``cat``, ``grep``, ``ls``, as ``_read_intent`` knows them)
 is not compared: git is not started for it. A command gives no diff of its own, so
 its change is classified only when the index already holds the file as it is now, from
-the file's whole ``git diff``. Otherwise a file the command created is trivial, a file
-the index leaves out is ``not_indexed`` (``_edit_verdict.explain_missing_side``), and
+the file's whole ``git diff``. Otherwise a file the command created is trivial, unless a
+code file is gone, which may be the same one, moved (``_is_code_file_gone``); a file
+the index leaves out is ``not_indexed`` (``_edit_verdict.explain_missing_side``); and
 any other is unknown (``index_behind``) until the end of the turn settles it.
 
 Limits. Files that git ignores are not seen. A command started in the background is
@@ -375,6 +376,35 @@ def _count_lines_of_command(
     return counts
 
 
+def _is_code_file_gone(root: str, files: list, deadline: float) -> bool:
+    """Whether a code file the last commit or the command's start had is gone: a new
+    file may then be that one, moved, and other files may use what it holds. True when
+    git cannot say."""
+    import _index_age
+    import _server_wait
+
+    def is_code(path) -> bool:
+        return _edits.name_kind_of_file(path) != _edits.NOT_CODE
+
+    if any(file.content_hash is None and is_code(file.path) for file in files):
+        return True
+    try:
+        listed = _index_age.run_git_or_raise(
+            root,
+            min(_GIT_SECONDS, _server_wait.seconds_left(deadline)),
+            "--no-optional-locks",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            "-z",
+            "HEAD",
+        )
+    except Exception:  # no commit yet, or git too late: the change is recorded all the same
+        return True
+    return any(is_code(name) for name in listed.split("\0") if name)
+
+
 def _track_changed_files(
     payload: dict, root: str, files: list, before: dict, texts: dict, changed_at: dict
 ) -> str:
@@ -398,12 +428,15 @@ def _track_changed_files(
     except Exception as exc:
         _edits.log_edit_failure("index_state", exc)
         state = None
+    new = [path for path, (_, source) in lines.items() if source == _edits.LINES_OF_NEW_FILE]
+    moved = bool(new) and _is_code_file_gone(root, files, deadline)
     changes = []
     for file in files:
         call = _edits.build_edit_call(payload, file.path)
         counted, counted_from = lines.get(file.path, (0, _edits.LINES_NOT_COUNTED))
         # A file the count found in neither the last commit nor git's list from before.
-        earlier = Earlier(counted_from == _edits.LINES_OF_NEW_FILE, changed_at.get(file.path))
+        created = counted_from == _edits.LINES_OF_NEW_FILE and not moved
+        earlier = Earlier(created, changed_at.get(file.path))
         classified = _classify_changed_file(file, call, root, state, deadline, earlier)
         change = _edits.Change(call, classified, None, file.content_hash)
         change = change._replace(lines=counted, lines_from=counted_from)

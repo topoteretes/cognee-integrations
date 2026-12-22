@@ -315,8 +315,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   files git already lists as changed. An edit made while a build runs is still
   `index_behind`: until the server says which index enola answered from, a question about
   the file from before the edit can be answered from the new index without an error
-  (cognee #7141). A module a command moves (`git mv`) is recorded as a new file at its new
-  path.
+  (cognee #7141). A module a command moves (`git mv`, `mv`) is not a new file: other files
+  may use what it holds, so a file a command creates while a code file is gone stays
+  `index_behind`. A turn that ends without a review now says `no edit changed code that
+  other files used`, since other files may use a new module.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity
