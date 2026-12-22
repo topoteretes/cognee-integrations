@@ -44,7 +44,7 @@ capture off; recall and explicit remember keep working.
 Memory is kept until you delete it (the `cognee-forget` skill, or deleting the
 dataset). The plugin never expires server-side memory on its own.
 
-**Other network calls.** Local mode installs `cognee==1.6.13` from PyPI into
+**Other network calls.** Local mode installs `cognee==1.6.17` from PyPI into
 `~/.cognee-plugin/venv` once. The install is `scripts/session-start.py`, which runs
 `uv pip install` with that pinned version (a `uv` already on PATH, or the copy an
 earlier plugin version left under `~/.cognee-plugin/uv`), or `python -m pip install`
@@ -556,12 +556,22 @@ the user sees every lesson Claude gets:
   (`sessions/<id>/contexts/`): a context gets a lesson at most once, and a second read of a file
   asks nothing. A subagent's line is shown when the turn ends. Only the `Read` tool gives a
   file's lessons: a file that Claude reads with `cat`, `head` or `sed -n` gets none.
+- **Not what Claude already has.** A lesson whose statement stands word for word in one of the
+  checkout's instruction files is not given at any of the three moments, because Claude Code
+  gives Claude those files itself: `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` of
+  each folder from the repository's root down to the session's folder, and the files they
+  import (`@AGENTS.md`), up to four imports in a row. The server still counts such a lesson and takes it into its limit, so
+  the start may give fewer than 10 (`coding.lessons_restated` in the log names them).
 - **Stamps.** A lesson stamped on code says what happened to that code since: `(code changed)`,
   `(moved to worker.py)`, `(code removed)` or `(several matches)`. `(code may have changed)`
   means that the code's file changed after the server's last code index, so the server could
   not check the code yet. Only a server on this machine can read the checkout, so only there
   are stamps checked. The first read of a file sends the file's path, relative to the
   repository (`src/queue.py`), to any server, remote ones included.
+  A server that names the files with a stamped lesson in its answers at session start and on
+  each prompt (cognee #7313) is asked only on the first read of those files; a lesson stamped
+  during a session is found by file from the next prompt on. A server that does not name them
+  is asked on the first read of every file.
 - **Other projects.** While the project has no lessons of its own, each prompt asks for lessons
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their
@@ -604,7 +614,11 @@ signals in its tool calls start one in the background, with no model involved:
 
 The user sees `Cognee · learning from this turn (a command failed, then passed)`, and later, on
 the first prompt after the run reported, `Cognee · learned "…"` when it stored a lesson. A run
-that stores nothing is silent. A project runs one learning run at a time and at most one every
+that stores nothing is silent. Before it asks the server to learn, the run waits for the
+session's queued capture to reach the server: for a hook that is sending it at that moment,
+then for what that hook left, for up to `COGNEE_DRAIN_BUDGET_FINAL` (120 s). What is still queued
+after that is tried up to twice more, each try with the same limit, so on a very slow server a run
+can take about 6 minutes before it asks. A project runs one learning run at a time and at most one every
 10 minutes (`COGNEE_LEARNING_GAP`, seconds); a turn that signals inside that time is learned
 from at the end of the session, like every turn without a signal. `COGNEE_LEARNING_SIGNALS=log`
 only logs the signals (`coding.learning_signal` in `hook.log`), and `off` ignores them.
@@ -675,23 +689,40 @@ moved does not count.
 
 Each reviewer gets the user's request and the review's inputs, a file the hook writes once when
 it holds the turn (`sessions/<id>/review-inputs/<hash>.json`): the commit the turn started from,
-every file the turn changed and the check scripts this turn ran, with their arguments and exit
-codes. The reviewers compare the code with that commit (`git diff <base_commit> -- <files>`),
+every file the turn changed, the check scripts this turn ran, with their arguments and exit
+codes, and what the edit and check subagents of the turn concluded. Each run is marked `stale`
+when one of the changed files no longer has the content it had when the script started
+(`cognee-adhoc` keeps the hashes of the session's changed files with every run): such a script
+tested other code, so a reviewer runs it again only as a starting point, and a recorded script
+that fails now is never a problem by itself. Each entry of `checks` has the files it is about
+and `unchanged`, whether they still have the content they had then: a conclusion that passed
+on unchanged code is not tested again. The last 20 returns are given, each with at most 20
+conclusions, the problems first; `checks_dropped` and `conclusions_dropped` count the others. The reviewers compare the code with that commit (`git diff <base_commit> -- <files>`),
 so a commit Claude made in the turn is still part of the change, and so are the files past the
 first 20 that Claude is shown. The commit is the one the prompt hook recorded for this prompt;
 without that record it is `HEAD` at Stop, which misses what the turn committed. The security
 check below reads the same diff. The inputs of the last 8 held turns are kept.
 
 - The **behaviour** reviewer (`agents/cognee-review-behaviour.md`) checks that the change does
-  what was asked. It runs again exactly the check scripts in the inputs, and the project's tests
-  that reach the change.
+  what was asked. It runs again the check scripts in the inputs, as a starting point, and the
+  project's tests that reach the change. It is not asked for when the change is reviewed only
+  because it touches code other files use (not because it is large) and the check subagent has
+  already tested every file with such an edit as it is now: the check was given the file by
+  name, its conclusion list has at least one `passed` and neither a `problem` nor an
+  `unchecked`, and the file still has the content it had for that check. The user then sees
+  `Cognee · reviewing 3 changed files before Claude finishes (cross-system)`.
 - The **cross-system** reviewer reads the whole diff, finds data that other components read or
   write, and runs a check script for each such component.
 - The **security** reviewer is asked for only when the diff touches permissions, which user sees
   which data, file or network access, or deletion. The hook decides that from the changed lines
-  and paths, with no model: words such as `permission`, `role`, `tenant`, `password` or
-  `api_key`, calls such as `open(`, `os.remove`, `subprocess.`, `requests.` or `DELETE FROM`,
-  and paths such as `auth/` or `permissions/`.
+  and paths, with no model: names such as `permission`, `role`, `tenant`, `password` or
+  `api_key`, calls such as `open(`, `os.remove`, `subprocess.run`, `requests.get`,
+  `httpx.AsyncClient(` or `DELETE FROM`, and paths such as `auth/` or `permissions/`. Only code
+  that can decide or reach something counts: not a test or a document (`.md`, `.rst`, `.txt`),
+  and in a code file not a comment, a plain `import`, a sentence of a docstring, the sentence
+  a string holds (for the names; one name in quotes, as in `user["role"]`, counts), or a module
+  used only as a type (`httpx.Request`). A configuration file and a line with an SQL statement in
+  capitals count as they are, and so does any line the hook cannot place.
 
 The reviewers only test: they read, search and run commands, and write check scripts under
 `.cognee/adhoc/` of the git checkout. The Write tool is refused anywhere else, and so is a Bash
@@ -725,7 +756,7 @@ result:
 | `Cognee · review incomplete · cross-system passed, behaviour gave no readable list` | a reviewer did not return (`still working`, or `didn't return` when Claude Code no longer lists it at work in the background), was not started (`didn't run`), or ended without a conclusion list the plugin could read. Each reviewer that was asked for is named with its outcome. A problem a late reviewer proves is given to Claude with the next prompt |
 | `Cognee · review incomplete · no conclusions tested` | every reviewer returned a list, but none of them tested anything: each conclusion is unchecked, or the lists are empty |
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
-| `Cognee · no review needed: every edit stayed inside its file` | the turn made only trivial edits, none of them large |
+| `Cognee · no review needed: no edit changed code that other files used` | the turn made only trivial edits, none of them large |
 | `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit and no large change, and some edits the code index could not classify, a file its index leaves out among them (enola leaves out test files) |
 | `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit and no large change, and the index was behind for some edits. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for, nor named here |
 
@@ -755,6 +786,7 @@ verdicts (trivial, non-trivial or unknown), so it also needs the edits area
 | `PreToolUse` (`Read`, `Grep`, `Glob`, `Bash`, `Write`, `Agent`) | in [coding memory](#coding-memory-opt-in), `review-hook.py` acts on a reviewer's tool calls only: the time limit, the write limit, the time left for a Bash call, and a reviewer started in the foreground. Every other call leaves at once |
 | `SubagentStart`, `SubagentStop` (reviewers) | `review-hook.py` records which reviewer is working and the conclusion list it returned |
 | `PreToolUse`, `PostToolUse` (`Agent`), `SubagentStop` (`cognee-edit`, `cognee-check`) | in [coding memory](#coding-memory-opt-in), `edit-handover.py` asks for the edit and check subagents to run in the foreground, asks for the check when the edit subagent returns and shows the check's result; for a subagent in the background it reads the answer when the subagent ends |
+| `PostToolUse` (`SendMessage`) | in [coding memory](#coding-memory-opt-in), `edit-handover.py` keeps a message Claude sent to an edit subagent working in the background, for the request for the check. In a session that started no such subagent it leaves at once |
 | `PostToolUse` | async trace write; `context-record.py` also records the lines each `Read` returned (Claude Code waits for it) |
 | `PreToolUse` and `PostToolUse` (`Edit`, `Write`, `NotebookEdit`, `MultiEdit`) | [edits](#edits-of-a-turn): `edit-track.py` keeps the file before an edit and records the change with its verdict after it (Claude Code waits for both). For Bash the same is done inside `read-gate.py` and `context-record.py`, so that a command starts no third hook |
 | `Stop` | assistant answer write + credits refresh; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead, and `turn-summary.py` counts the [applied lessons](#lessons-at-the-moments-they-matter) and starts a [learning run](#learning-from-a-turn) when the turn holds a signal; it may first hold the end of the turn once to ask for the check of a change an edit subagent made in the background, or for the review of the whole change |
@@ -1331,6 +1363,8 @@ is what the review at the end of a turn reads.
 | code that no other file uses | trivial | `Cognee · small edit to queue.py: nothing outside it uses _backoff` for the first of a turn; the others are counted in the turn's summary |
 | code that another file uses | non-trivial, with those files | `Cognee · send_batch is used in 3 other files: stopped once, to hand the change to a subagent`, when the edit is stopped |
 | a file that is not code (a README, a configuration file) | trivial | nothing |
+| a code file that the edit or the command creates | trivial (`new_file`): no file can use code that was not there. A file a command creates while a code file is gone may be that one, moved, and waits for the index | nothing |
+| a code file the index leaves out (a test file), when the last build saw the file | unknown (`not_indexed`) | nothing |
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
 | anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
 
@@ -1369,7 +1403,9 @@ whole change takes it.
   after an hour, or after 15 minutes for a command, and the end of the session removes
   all of it. The record itself, `sessions/<id>/edits.json`, holds paths,
   hashes, verdicts and the files that use the changed code, for the last 8 turns. Never
-  the content of an edit, which is not logged either.
+  the content of an edit, which is not logged either. It also holds what the edit and check
+  subagents concluded, in their own words with secrets masked (each conclusion, its command
+  and the lines of output it quoted, 600 characters each), for the review of the whole change.
 
 Two commands come with it, for the subagents the plugin starts. Both are installed at
 session start beside each other in `~/.cognee-plugin/claude-code/bin/`. That folder is not on
@@ -1389,8 +1425,9 @@ coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is l
 `edit.classified` (see `EVENTS.md`).
 
 The verdict depends on a route of the server that says which content its index holds
-(`POST /api/v1/enola/refresh/status`). No cognee release has it yet: until one does,
-every edit to code is unknown, and no edit is stopped.
+(`POST /api/v1/enola/refresh/status`). Cognee 1.6.14 and later have it, the release the
+plugin installs among them. On an older server every edit to code is unknown, and no edit
+is stopped.
 
 #### An edit to shared code is stopped once
 
@@ -1411,7 +1448,12 @@ subagent makes the change with the files that use the code in view, and tests it
   could not hand the change over. Its edits are recorded with their verdict.
 - **A change a Bash command makes cannot be stopped:** nothing names its files before
   it runs. It is recorded after it, and when it changed code other files use, Claude
-  is asked to have it checked.
+  is asked right then to have it checked: the request names the symbols that changed
+  and the files that use them, since no refusal did. It is asked for the command's own
+  change, once per file per turn, and never in a subagent. A command's change is placed
+  in the file as it was before the command: the text kept for a file git already listed
+  as changed, or the text the last commit has for a file that was as that commit has
+  it, when the code index holds that text and no new index is being built.
 - `COGNEE_CODING_EDIT_STOP=false` keeps the record and the verdicts, and stops nothing.
 
 A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,
@@ -1436,7 +1478,12 @@ at once, Claude's turn can end, and the subagent's report reaches Claude later a
 message, in a turn of its own. The plugin reads the subagent's answer when it ends, and
 tells it at the start of that turn, or else at its end, which it then holds once: the
 request for the check, or the check's line. In auto mode a subagent that ends without
-handing its answer back is asked to and ends a second time: its answer is read then. While one of them still works when a turn
+handing its answer back is asked to and ends a second time: its answer is read then.
+The request for the check quotes the item Claude started the edit subagent with (its
+first 600 characters, marked where cut) and, after it, each message Claude sent that
+subagent by its id while it worked, in order: such a message can add to the item or
+replace it. Claude is asked to give the check subagent the item as it last stood, in
+its own full words, not the plugin's copy. While one of them still works when a turn
 ends, the user sees `Cognee · the edit subagent is still working in the background (the
 review of the whole change waits for it)`: the review of the whole change comes at the
 end of the first turn after they have returned, and covers the turns that waited. One
@@ -1456,6 +1503,22 @@ to Claude)`. A subagent's edits are compared while it works, and what is found i
 for the main conversation: a subagent may not be able to edit, and a finding is given
 once. A turn that ends before that leaves the finding for a later one. enola finds cycles between
 packages, not between two files of one package.
+
+Two kinds of finding are left out, because the edits did not add them to the project:
+
+- one about a check script under `.cognee/adhoc/`. enola reads neither `.gitignore` nor
+  `.git/info/exclude`, so it indexes those scripts as any other file;
+- a dead-code candidate that is the `upgrade` or `downgrade` function of a file in a
+  `versions/` folder: Alembic calls a migration's two steps by name. Other functions a
+  framework calls by name (a plugin entry point, a hook looked up with `getattr`) are
+  still reported: enola 0.5.4 has no setting that declares one, so say in your answer
+  why it stays.
+
+Your own `enola check` or `enola --generate` in the checkout counts the check scripts
+too, as new symbols and new coupling. `ignore:` in the checkout's `mcp-arch.yaml`
+leaves a folder out (`".cognee/adhoc/**"`), but in enola 0.5.4 that list replaces the
+built-in one (test files and `.venv/` among them), so list those again with it. The plugin does not write that file, and the Cognee server's own index does not
+read it.
 
 ## Forget (delete) behavior
 

@@ -6,6 +6,7 @@ as Claude Code runs it.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import threading
@@ -34,7 +35,7 @@ def root(claude, isolated_modules, repo, closed_port_url):
     """A checkout indexed from this disk, with a changed file and two files that use it."""
     folder = repo.resolve()
     for name in ("queue.py", "cli.py", "worker.py"):
-        (folder / "src" / name).write_text("x = 1\n", encoding="utf-8")
+        (folder / "src" / name).write_bytes(b"x = 1\n")
     git(folder, "add", "-A")
     git(folder, "commit", "-q", "-m", "more")
     graph = isolated_modules(claude, "_code_graph")
@@ -168,6 +169,55 @@ def test_the_check_subagents_list_becomes_the_users_line(agent_call, claude, tem
         ("cognee-check", True, 0),
         ("cognee-check", False, 0),
     ]
+
+
+def test_what_the_two_subagents_concluded_is_kept_with_the_code_it_is_about(
+    agent_call, claude, root, temp_home
+):
+    """For the review of the whole change: the check's conclusions with the hashes of
+    the changed files it was given by name, and the edit subagent's with those of the
+    files it changed. Secrets in a subagent's words are masked."""
+    record = importlib.import_module("_edit_record")
+    queue, cli = str(root / "src" / "queue.py"), str(root / "src" / "cli.py")
+    edits = [{"path": queue, "agent_id": EDITOR, "verdict": "nontrivial", "users": []}]
+    edits.append({"path": cli, "agent_id": "", "verdict": "trivial", "users": []})
+    record.add_edits(SESSION, PROMPT, edits, [False, False])
+    said = _answer(("the key AKIAIOSFODNN7EXAMPLE is not logged", "passed"))
+    digest = hashlib.sha256(b"x = 1\n").hexdigest()
+
+    agent_call("PostToolUse", "cognee-memory:cognee-edit", tool_response=_response(said, EDITOR))
+    request = {"subagent_type": "cognee-memory:cognee-check", "prompt": "Check src/cli.py."}
+    agent_call(
+        "PostToolUse",
+        "cognee-memory:cognee-check",
+        tool_input=request,
+        tool_response=_response(said, CHECKER),
+    )
+
+    edit, check = record.read_turn_edits(SESSION, PROMPT)["agents"]
+    assert (edit["agent"], edit["files"]) == ("cognee-edit", {queue: digest})
+    assert (check["agent"], check["files"]) == ("cognee-check", {cli: digest})
+    [conclusion] = check["conclusions"]
+    assert conclusion["verdict"] == "passed" and conclusion["command"] == "cognee-adhoc check.py"
+    assert "is not logged" in conclusion["conclusion"]
+    assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps([edit, check])
+
+
+def test_a_file_the_edit_subagent_edited_often_is_hashed_once(
+    agent_call, claude, root, isolated_modules, monkeypatch
+):
+    handover = isolated_modules(claude, "_edit_handover")
+    edits, record = importlib.import_module("_edits"), importlib.import_module("_edit_record")
+    queue = str(root / "src" / "queue.py")
+    edit = {"path": queue, "agent_id": EDITOR, "verdict": "trivial", "users": []}
+    record.add_edits(SESSION, PROMPT, [edit] * 3, [False] * 3)
+    hashed = []
+    monkeypatch.setattr(edits, "hash_file", lambda path: hashed.append(path) or "0" * 64)
+
+    said = handover._describe_return({"session_id": SESSION}, "cognee-edit", EDITOR, None)
+
+    assert said["files"] == {queue: "0" * 64}
+    assert hashed == [queue]
 
 
 def test_an_answer_the_subagent_handed_back_is_read(agent_call, claude, temp_home, tmp_path):
@@ -522,6 +572,72 @@ def test_the_check_of_a_background_edit_names_the_files_it_changed_after_a_new_p
 
     request = output["hookSpecificOutput"]["additionalContext"]
     assert "the files that changed: src/queue.py, src/worker.py." in request
+
+
+def _sends(hook, to: str, message: str, **more) -> dict:
+    """Claude's ``SendMessage`` call, after it ran, as Claude Code reports it."""
+    sent = {"to": to, "summary": "change of design", "message": message}
+    done = {"success": True, "message": "Message queued for delivery to " + to}
+    more.setdefault("tool_response", done)
+    return hook(
+        "edit-handover.py",
+        "PostToolUse",
+        tool_name="SendMessage",
+        tool_input=sent,
+        prompt_id=PROMPT,
+        **more,
+    )
+
+
+def test_the_check_of_a_background_edit_gives_the_messages_claude_sent_it(
+    agent_call, hook, claude, root, temp_home
+):
+    """Claude changed the item while the edit subagent worked, by a message to its id,
+    and the check was asked for with the item as first given (seen in a real session).
+    The request shows the first text, then each message in order, and asks Claude for
+    the item as it last gave it: a message can add to the item or replace it."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _launch(agent_call, "cognee-check", CHECKER)
+    _edited_by(root, EDITOR)
+    assert _sends(hook, EDITOR, "Change of design: drop empty batches in the caller.") == {}
+    assert _sends(hook, EDITOR, "And log each dropped batch.") == {}
+    # Not the edit subagent's: another agent, the check subagent, a message that was
+    # not sent, a subagent's own message, and one Claude Code has not run yet.
+    _sends(hook, "researcher", "unrelated")
+    _sends(hook, CHECKER, "to the check")
+    _sends(hook, EDITOR, "refused", tool_response={"success": False})
+    _sends(hook, EDITOR, "from a subagent", agent_id=CHECKER)
+    hook(
+        "edit-handover.py",
+        "PreToolUse",
+        tool_name="SendMessage",
+        tool_input={"to": EDITOR, "message": "not sent yet"},
+    )
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are dropped", "passed")))
+
+    request = _report(hook, EDITOR)["hookSpecificOutput"]["additionalContext"]
+
+    lines = request.splitlines()
+    first = lines.index("The change for this item touched code other files use: " + ITEM)
+    assert lines[first + 1 : first + 4] == [
+        "You then sent the edit subagent, in this order:",
+        "1. Change of design: drop empty batches in the caller.",
+        "2. And log each dropped batch.",
+    ]
+    for unseen in ("unrelated", "to the check", "refused", "from a subagent", "not sent yet"):
+        assert unseen not in request
+    assert "- the item as you last gave it to the edit subagent, word for word" in request
+    assert "- the item, word for word;" not in request
+    revised = _events(claude, temp_home, "revised")
+    assert [(each["agent_id"], each["revisions"]) for each in revised] == [(EDITOR, 1), (EDITOR, 2)]
+
+
+def test_a_message_in_a_session_without_a_background_subagent_is_left_alone(
+    hook, claude, temp_home
+):
+    assert _sends(hook, EDITOR, "nobody was started") == {}
+    assert not (state_dir(claude, temp_home) / "sessions" / SESSION / "handover.json").exists()
+    assert _events(claude, temp_home, "revised") == []
 
 
 def test_what_a_background_edit_did_to_the_structure_is_told_with_its_return(

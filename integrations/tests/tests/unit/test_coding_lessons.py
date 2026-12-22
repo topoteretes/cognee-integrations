@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import threading
 import time
 import uuid
 
@@ -76,6 +77,10 @@ class Server:
         self.requests: list = []
         self.uses: list = []
         self.delay = 0.0
+        #: A server from cognee #7313 on names the files that have a stamped lesson
+        #: (``stampedFiles``); an older one does not, and neither do these scopes.
+        self.names_stamped_files = False
+        self.scopes_without_stamped_files: list = []
 
     def ask(self, dataset_id, body, timeout):
         self.requests.append((dataset_id, dict(body)))
@@ -106,12 +111,20 @@ class Server:
         total = len(rows)
         if body.get("limit"):
             rows = rows[: body["limit"]]
-        return {
+        answer = {
             "stampsChecked": bool(body.get("checkout")),
             "totalLessons": total,
             "lessons": [{k: v for k, v in row.items() if k != "_files"} for row in rows],
             "todoItems": self.todo if dataset_id == DATASET else [],
         }
+        if (
+            self.names_stamped_files
+            and "file" not in body
+            and body["projectNodeSets"] not in self.scopes_without_stamped_files
+        ):
+            # The request's project, whatever its query, distance or limit.
+            answer["stampedFiles"] = sorted({path for row in own for path in row["_files"]})
+        return answer
 
 
 @pytest.fixture
@@ -135,6 +148,7 @@ def cl(suite, isolated_modules, monkeypatch, server, tmp_path):
         "scopes": [SCOPE],
         "name": "shop",
         "root": str(root),
+        "folder": str(root),
         "checkout": str(root),
         "branch": "main",
     }
@@ -238,6 +252,127 @@ def test_nothing_is_given_at_start_without_the_servers_lessons_request(cl, serve
     assert cl.unsupported_notice() == (
         "Cognee · lessons are off (this Cognee server has no lesson store; update cognee)"
     )
+
+
+# -- Lessons the instruction files already hold ----------------------------------------------
+
+
+def test_a_lesson_that_an_instruction_file_holds_word_for_word_is_never_given(
+    suite, cl, server, temp_home
+):
+    # CLAUDE.md imports AGENTS.md, as this repository's does; Claude Code loads both.
+    (cl.root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    (cl.root / "AGENTS.md").write_text(
+        "# Guidance\n\n**Methodology**: surgical changes only;\nfix root causes, not symptoms.\n\n"
+        "- [`workers/`](workers/) contains the subprocess workers.\n",
+        encoding="utf-8",
+    )
+    (cl.root / "README.md").write_text("Read the README first.\n", encoding="utf-8")
+    (cl.root / "queue.py").write_text("pass\n", encoding="utf-8")
+    server.rows[DATASET] = [
+        # A paragraph of AGENTS.md, wrapped there over two lines.
+        lesson(1, "**Methodology**: surgical changes only; fix root causes, not symptoms.", uses=9),
+        lesson(
+            2,
+            "[`workers/`](workers/) contains the subprocess workers.",
+            uses=8,
+            distance=0.1,
+            files=["queue.py"],
+        ),
+        lesson(
+            3, "Run the tests with `ENV=test pytest`.", uses=1, distance=0.2, files=["queue.py"]
+        ),
+        # README.md is not an instruction file: Claude Code does not load it.
+        lesson(4, "Read the README first.", uses=0, origin="markdown"),
+    ]
+
+    context, message = cl.at_start(SESSION, str(cl.root), "resume")
+
+    assert message.splitlines() == [
+        "Cognee · shop · 4 lessons",
+        '- "Run the tests with `ENV=test pytest`." · learned 3 Dec from a session on main',
+        '- "Read the README first." · from README.md',
+    ]
+    assert "Methodology" not in context and "workers/" not in context
+    assert _events(suite, temp_home, "coding_lessons_restated") == [
+        {"lessons": [str(uuid.UUID(int=1 << 104)), str(uuid.UUID(int=2 << 104))]}
+    ]
+    assert sorted(_state(suite, temp_home)["known"]) == [
+        str(uuid.UUID(int=3 << 104)),
+        str(uuid.UUID(int=4 << 104)),
+    ]
+    # Neither a prompt near it nor the first read of its file gives it.
+    assert cl.for_prompt(SESSION, PROMPT, "where are the workers?", str(cl.root)) == ("", "")
+    block, _line = cl.for_file(SESSION, PROMPT, AGENT, str(cl.root / "queue.py"), str(cl.root))
+    assert "[L-000003]" in block and "[L-000002]" not in block
+
+
+def test_the_instruction_files_are_those_of_the_sessions_folders_and_their_imports(cl):
+    package = cl.root / "packages" / "api"
+    (package / ".claude").mkdir(parents=True)
+    (cl.root / "docs").mkdir()
+    (cl.root / "CLAUDE.md").write_text(
+        "Root rules.\nSee @docs/style.md.\nNot `@docs/quoted.md`.\n```\n@docs/fenced.md\n```\n",
+        encoding="utf-8",
+    )
+    # A relative import counts from the importing file; a file may import its importer.
+    (cl.root / "docs" / "style.md").write_text("Style rules. @more.md @../CLAUDE.md\n", "utf-8")
+    (cl.root / "docs" / "more.md").write_text("More   rules.\n", encoding="utf-8")
+    (cl.root / "docs" / "quoted.md").write_text("Quoted.\n", encoding="utf-8")
+    (cl.root / "docs" / "fenced.md").write_text("Fenced.\n", encoding="utf-8")
+    (cl.root / "CLAUDE.local.md").write_text("Local rules.\n", encoding="utf-8")
+    (package / ".claude" / "CLAUDE.md").write_text("Package rules.\n", encoding="utf-8")
+    (cl.root / "packages" / "web").mkdir()
+    (cl.root / "packages" / "web" / "CLAUDE.md").write_text("Web rules.\n", encoding="utf-8")
+    (cl.root / "AGENTS.md").write_text("Nothing imports this.\n", encoding="utf-8")
+
+    texts = " | ".join(cl.instruction_texts({"root": str(cl.root), "folder": str(package)}))
+
+    for held in ("Root rules.", "Style rules.", "More rules.", "Local rules.", "Package rules."):
+        assert held in texts
+    for absent in ("Quoted.", "Fenced.", "Web rules.", "Nothing imports this."):
+        assert absent not in texts
+    assert texts.count("Root rules.") == 1
+
+
+def _instructions(cl) -> list:
+    return cl.instruction_texts({"root": str(cl.root), "folder": str(cl.root)})
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs pipes and links")
+def test_an_import_that_never_ends_is_not_followed(cl):
+    """Two links to their own folder doubled the paths at every import, and a pipe or a
+    device blocks its reader: a resumed session waited for the hook's own limit."""
+    for name in ("a", "b"):
+        os.symlink(".", cl.root / name)
+    os.mkfifo(cl.root / "pipe.md")
+    (cl.root / "CLAUDE.md").write_text(
+        "Rules. @a/CLAUDE.md @b/CLAUDE.md @pipe.md @/dev/null @more.md\n", encoding="utf-8"
+    )
+    (cl.root / "more.md").write_text("More rules.\n", encoding="utf-8")
+    texts: list = []
+    # On a thread, so that a walk without an end fails here and does not stop the suite.
+    walk = threading.Thread(target=lambda: texts.extend(_instructions(cl)), daemon=True)
+    walk.start()
+    walk.join(10)
+    assert not walk.is_alive()
+    assert [text.split(" @")[0] for text in texts] == ["Rules.", "More rules."]
+
+
+def test_imports_are_followed_as_far_as_claude_code_follows_them(cl, monkeypatch):
+    names = ["CLAUDE.md", *(f"{hop}.md" for hop in range(1, 7))]
+    for hop, name in enumerate(names):
+        following = f"@{hop + 1}.md" if hop < 6 else ""
+        (cl.root / name).write_text(f"Rule {hop}. {following}\n", encoding="utf-8")
+    assert [text[:7] for text in _instructions(cl)] == [f"Rule {hop}." for hop in range(5)]
+    # The shortest way to a file counts: 3.md is one import away now, so 6.md is four away.
+    (cl.root / "CLAUDE.md").write_text("Rule 0. @1.md @3.md\n", encoding="utf-8")
+    assert len(_instructions(cl)) == 7
+
+    monkeypatch.setattr(cl, "MAX_INSTRUCTION_FILES", 3)
+    assert [text[:7] for text in _instructions(cl)] == ["Rule 0.", "Rule 1.", "Rule 3."]
+    monkeypatch.setattr(cl, "MAX_INSTRUCTION_BYTES", 6)
+    assert _instructions(cl) == ["Rule 0"]
 
 
 # -- Each prompt ---------------------------------------------------------------------------
@@ -610,6 +745,116 @@ def test_a_file_outside_the_repository_and_a_project_without_lessons_cost_no_req
     server.requests.clear()
     assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
     assert server.requests == []
+
+
+# -- The files that have a stamped lesson (cognee #7313) ---------------------------------------
+
+
+def test_a_file_the_server_names_no_stamped_lesson_for_costs_no_request(
+    suite, cl, server, temp_home
+):
+    server.names_stamped_files = True
+    queue, worker = str(cl.root / "src" / "queue.py"), str(cl.root / "src" / "worker.py")
+    server.rows[DATASET] = [
+        lesson(1, "Retry a queue job at most three times.", files=["src/queue.py"]),
+        lesson(3, "Most used.", uses=5),
+    ]
+    cl.START_LIMIT = 1
+    cl.at_start(SESSION, str(cl.root))
+    assert _state(suite, temp_home)["stamped"] == {"root": str(cl.root), "files": ["src/queue.py"]}
+    server.requests.clear()
+
+    # Not in the list: no request, in the main conversation and in a subagent.
+    assert cl.for_file(SESSION, PROMPT, "", worker, str(cl.root)) == ("", "")
+    assert cl.for_file(SESSION, PROMPT, AGENT, worker, str(cl.root)) == ("", "")
+    assert server.requests == []
+
+    # In the list: asked as before.
+    context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert "Retry a queue job at most three times." in context
+    assert [body["file"] for _dataset, body in server.requests] == ["src/queue.py"]
+
+
+def test_a_project_whose_lessons_are_stamped_on_no_file_asks_for_no_file(
+    suite, cl, server, temp_home
+):
+    server.names_stamped_files = True
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == []
+    server.requests.clear()
+    assert cl.for_file(SESSION, PROMPT, AGENT, str(cl.root / "queue.py"), str(cl.root)) == ("", "")
+    assert server.requests == []
+
+
+def test_a_server_that_names_no_stamped_files_is_asked_for_every_file(suite, cl, server, temp_home):
+    # An older server: the answer has no ``stampedFiles``.
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    cl.for_prompt(SESSION, PROMPT, "how do we retry a job?", str(cl.root))
+    assert "stamped" not in _state(suite, temp_home)
+    server.requests.clear()
+    assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
+    assert [body["file"] for _dataset, body in server.requests] == ["queue.py"]
+
+
+def test_one_scope_that_names_no_stamped_files_makes_them_not_known(suite, cl, server, temp_home):
+    server.names_stamped_files = True
+    server.scopes_without_stamped_files = [OLD_SCOPE]
+    cl.project["scopes"] = [SCOPE, OLD_SCOPE]
+    server.rows[DATASET] = [
+        lesson(3, "Most used.", uses=5, files=["src/worker.py"]),
+        lesson(1, "Retry a queue job three times.", sets=OLD_SCOPE, files=["queue.py"]),
+    ]
+    cl.START_LIMIT = 1
+    cl.at_start(SESSION, str(cl.root))
+    assert "stamped" not in _state(suite, temp_home)
+    context, _line = cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root))
+    assert "Retry a queue job three times." in context
+
+    # Once every scope names them, the list is their union.
+    server.scopes_without_stamped_files = []
+    cl.for_prompt(SESSION, PROMPT, "how do we retry a job?", str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == ["queue.py", "src/worker.py"]
+
+
+def test_each_later_answer_replaces_the_stamped_files(suite, cl, server, temp_home):
+    server.names_stamped_files = True
+    queue = str(cl.root / "queue.py")
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5, distance=0.9)]
+    cl.at_start(SESSION, str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == []
+    assert cl.for_file(SESSION, PROMPT, "", queue, str(cl.root)) == ("", "")
+
+    # A learning run stamps a lesson on the file; the next prompt's answer names it.
+    server.rows[DATASET].append(
+        lesson(1, "Retry a queue job three times.", distance=0.9, files=["queue.py"])
+    )
+    assert cl.for_prompt(SESSION, PROMPT, "an unrelated prompt", str(cl.root)) == ("", "")
+    assert _state(suite, temp_home)["stamped"]["files"] == ["queue.py"]
+    server.requests.clear()
+    context, _line = cl.for_file(SESSION, PROMPT, "", queue, str(cl.root))
+    assert "Retry a queue job three times." in context
+    assert [body["file"] for _dataset, body in server.requests] == ["queue.py"]
+
+    # A later answer that names none (one scope did not say) leaves the list as it is.
+    server.scopes_without_stamped_files = [SCOPE]
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5, distance=0.9)]
+    cl.for_prompt(SESSION, PROMPT, "another prompt", str(cl.root))
+    assert _state(suite, temp_home)["stamped"]["files"] == ["queue.py"]
+
+
+def test_a_read_from_another_checkout_does_not_go_by_the_sessions_stamped_files(cl, server):
+    server.names_stamped_files = True
+    server.rows[DATASET] = [lesson(3, "Most used.", uses=5)]
+    cl.at_start(SESSION, str(cl.root))
+    server.requests.clear()
+    # A subagent in a worktree: the same project, its paths from another root.
+    worktree = cl.root / ".claude" / "worktrees" / "fix"
+    worktree.mkdir(parents=True)
+    cl.project["root"] = str(worktree)
+    cl.for_file(SESSION, PROMPT, AGENT, str(worktree / "queue.py"), str(worktree))
+    assert [body["file"] for _dataset, body in server.requests] == ["queue.py"]
 
 
 # -- The end of a turn -----------------------------------------------------------------------------

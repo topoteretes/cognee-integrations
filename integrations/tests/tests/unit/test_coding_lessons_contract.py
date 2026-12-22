@@ -164,3 +164,148 @@ def test_a_local_run_improves_the_session_once(
     )
     runner.run({"session_id": "s1", "cwd": str(tmp_path)})
     assert improves == [("agent_sessions", "claude_s1", "signal")]
+
+
+@pytest.fixture
+def learning_run(claude, hook_module, isolated_modules, monkeypatch, tmp_path):
+    """The runner of a local session, with the drain and the improve recorded as
+    ``steps``; ``drains`` are the answers the drain gives, in order (then ``(0, 0)``)."""
+    runner = hook_module(claude, "learning-run.py")
+    _coding_memory = isolated_modules(claude, "_coding_memory")
+    import _plugin_common
+
+    monkeypatch.setattr(runner, "get_session_key", lambda: "key")
+    monkeypatch.setattr(runner, "_DRAIN_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(_coding_memory, "capture", lambda payload: {})
+    monkeypatch.setattr(_coding_memory, "_session", lambda: ("claude_s1", "agent_sessions"))
+    monkeypatch.setattr(_coding_memory, "_cloud_spool", lambda: False)
+    monkeypatch.setattr(_plugin_common, "_DRAIN_LOCK", tmp_path / "drain.lock")
+    runner.steps, runner.drains, runner.lock = [], [], _plugin_common._DRAIN_LOCK
+
+    def drain(dataset, session, budget_seconds=None):
+        runner.steps.append(("drain", runner.lock.exists()))
+        return runner.drains.pop(0) if runner.drains else (0, 0)
+
+    def improve(dataset, session, trigger):
+        runner.steps.append(("improve", runner.lock.exists()))
+        return {"ok": True}
+
+    monkeypatch.setattr(_plugin_common, "drain_warmup_entries", drain)
+    monkeypatch.setattr(_plugin_common, "run_session_improve_detailed", improve)
+    runner.go = lambda: runner.run({"session_id": "s1", "cwd": str(tmp_path)})
+    return runner
+
+
+def test_a_run_waits_for_the_drain_a_hook_is_running(learning_run):
+    """Seen in a real session: the run started while a hook of the same turn drained
+    the queue, was refused the drain lock, learned without the 54 entries the hook
+    sent 8 s later and was logged as failed (``incomplete_drain``)."""
+    import threading
+
+    learning_run.lock.write_text("held by a hook")
+    threading.Timer(0.3, learning_run.lock.unlink).start()
+    learning_run.go()
+    # Nothing was drained or learned while the hook held the lock.
+    assert learning_run.steps == [("drain", False), ("improve", False)]
+
+
+def test_a_run_refused_the_lock_by_a_later_hook_drains_again(learning_run):
+    def lost_the_race(dataset, session, budget_seconds=None):
+        # Another hook took the lock first: the whole queue is reported as remaining.
+        learning_run.lock.write_text("held by a hook")
+        import threading
+
+        threading.Timer(0.2, learning_run.lock.unlink).start()
+        return (0, 5)
+
+    import _plugin_common
+
+    rest = _plugin_common.drain_warmup_entries
+    calls: list = []
+
+    def drain(dataset, session, budget_seconds=None):
+        calls.append(budget_seconds)
+        return (lost_the_race if len(calls) == 1 else rest)(dataset, session, budget_seconds)
+
+    _plugin_common.drain_warmup_entries = drain
+    learning_run.go()
+    assert len(calls) == 2 and all(0 < left <= 120.0 for left in calls)
+    assert learning_run.steps == [("drain", False), ("improve", False)]
+
+
+def test_a_queue_that_stays_for_another_reason_is_left_to_the_improve(learning_run):
+    """A failed send or a backed-off session: no drain is running, so there is nothing
+    to wait for. The improve drains again and reports what remains, as before."""
+    learning_run.drains[:] = [(0, 5)]
+    learning_run.go()
+    assert learning_run.steps == [("drain", False), ("improve", False)]
+
+
+def test_a_lock_nobody_holds_any_more_is_not_waited_for(learning_run):
+    import os
+    import time
+
+    import _plugin_common
+
+    learning_run.lock.write_text("left behind")
+    old = time.time() - _plugin_common._DRAIN_LOCK_STALE_SECONDS - 5
+    os.utime(learning_run.lock, (old, old))
+    start = time.monotonic()
+    learning_run.go()
+    assert time.monotonic() - start < 5
+    assert learning_run.steps == [("drain", True), ("improve", True)]
+
+
+def test_a_run_stops_waiting_when_the_detached_drain_time_is_spent(learning_run, monkeypatch):
+    monkeypatch.setenv("COGNEE_DRAIN_BUDGET_FINAL", "0.2")
+    learning_run.lock.write_text("held throughout")
+    learning_run.go()
+    # The improve still runs, and reports what it could not drain.
+    assert learning_run.steps == [("improve", True)]
+
+
+@pytest.fixture
+def two_queued(claude, isolated_modules, monkeypatch, tmp_path):
+    """The plugin's own drain, with two entries queued for the session ``s1``."""
+    isolated_modules(claude, "_plugin_common")
+    import _plugin_common as common
+
+    monkeypatch.setattr(common, "_bridge_file", lambda sid="": tmp_path / "bridge.json")
+    monkeypatch.setattr(common, "_DRAIN_LOCK", tmp_path / "drain.lock")
+    monkeypatch.setattr(common, "_BUFFER_LOCK", tmp_path / "buffer.lock")
+    for question in ("one", "two"):
+        common.append_warmup_entry("ds", "s1", {"type": "qa", "question": question, "answer": "a"})
+    return common
+
+
+def test_a_drain_longer_than_the_stale_limit_keeps_its_lock(two_queued, monkeypatch):
+    """A detached drain has 120 s and the lock counts as nobody's after 60 s: another
+    drain then took it and sent the same entries again."""
+    import os
+    import time
+
+    taken_over = []
+
+    def send(dataset, session, entry, **options):
+        taken_over.append(two_queued._try_acquire_drain_lock())
+        # Sending this entry took longer than the lock's limit.
+        old = time.time() - two_queued._DRAIN_LOCK_STALE_SECONDS - 5
+        os.utime(two_queued._DRAIN_LOCK, (old, old))
+        return {}
+
+    monkeypatch.setattr(two_queued, "remember_entry_via_http", send)
+    assert two_queued.drain_warmup_entries("ds", "s1", budget_seconds=120) == (2, 0)
+    assert taken_over == [False, False]
+
+
+def test_a_drain_whose_lock_is_gone_still_sends_the_rest(two_queued, monkeypatch):
+    sent = []
+
+    def send(dataset, session, entry, **options):
+        sent.append(entry["question"])
+        two_queued._DRAIN_LOCK.unlink(missing_ok=True)
+        return {}
+
+    monkeypatch.setattr(two_queued, "remember_entry_via_http", send)
+    assert two_queued.drain_warmup_entries("ds", "s1", budget_seconds=120) == (2, 0)
+    assert sent == ["one", "two"]

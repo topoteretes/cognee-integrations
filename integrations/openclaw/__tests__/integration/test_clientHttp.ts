@@ -487,7 +487,7 @@ describe("memory verbs send what the server expects", () => {
   });
 
   it("remember sends chunk_size only when chunkSize is set (#428)", async () => {
-    // The server's form default is 4096 tokens, which can exceed the embedding
+    // The server's default is 2048 tokens, which can exceed the embedding
     // model's input limit; unset must still leave that default alone.
     const files = [{ filePath: "MEMORY.md", data: "hello" }];
     await localClient().remember({ files, datasetName: "ds", chunkSize: 1200 });

@@ -226,6 +226,25 @@ def manifest_path(session_id: str) -> Path:
     return session_dir(session_id) / "adhoc-runs.jsonl"
 
 
+def hash_changed_files(whose: dict):
+    """``{path: hash}`` of every file the session's kept turns changed, as they are now:
+    the code a check script started now runs against. The review of the whole change
+    compares them with the files as they are then, and calls the run stale when one
+    differs (``_review``). None for a run of no session, or when the record of the
+    session's edits cannot be read: the run is then kept without them.
+    """
+    if not whose:
+        return None
+    try:
+        import _edit_record
+        import _edits
+
+        files = _edit_record.list_session_files(str(whose["session_id"]))
+        return {path: _edits.hash_file(path) for path in files}
+    except Exception:
+        return None
+
+
 def record_run(whose: dict, run: dict) -> None:
     """Append one run to its session's manifest. The script's output is never kept."""
     from _file_lock import file_lock

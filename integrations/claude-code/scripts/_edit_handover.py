@@ -17,6 +17,9 @@ subagent: it sees Claude's ``Agent`` call, before and after, and the subagent's 
   it: the prompt that brings the subagent's report (``deliver_at_prompt``), or else
   the turn's Stop (``at_stop``), which holds the turn once to ask for the check. A
   Stop while one of them still works says so, and the review waits for it.
+- ``record_message_to_edit_agent``, after a ``SendMessage``: a message Claude sent the
+  edit subagent while it worked is kept, and the request for the check shows it after
+  the item as first given.
 - ``log_turn_numbers``, at the end of a turn: what its stopped edits cost.
 
 The subagents are told apart by name (``_edit_stop.find_handover_agent_name``). The
@@ -50,7 +53,6 @@ _VERDICTS = ("problem", "passed", "unchecked")
 #: The subagents started in the background, and what their returns still have to say.
 _STATE_FILE = "handover.json"
 _AGENTS_KEPT = 32
-_ITEM_CHARS = 600
 #: A subagent launched this long ago no longer counts as working, whether Claude Code
 #: still lists it in the Stop payload's ``background_tasks`` (one that hangs) or the
 #: payload has no such list (and it was never heard of again).
@@ -150,6 +152,35 @@ def _count_conclusions_by_verdict(parsed) -> dict:
     return {v: sum(1 for c in conclusions if c["verdict"] == v) for v in _VERDICTS}
 
 
+def _describe_return(payload: dict, name: str, agent_id: str, parsed, files=None) -> dict:
+    """What a return adds to the turn's record for the review of the whole change: the
+    subagent's ``conclusions``, and ``files``, the hashes of the code they are about.
+
+    For the check subagent, the changed files its request names, as they are now, or
+    as they were when it was started in the background (``files``, from
+    ``_record_launch``): a file edited while it worked is then not taken for checked.
+    For the edit subagent, the files it changed, as they are now.
+    """
+    import _conclusions
+
+    try:
+        if files is None and name == CHECK_AGENT:
+            request = str(_read_tool_input(payload).get("prompt") or "")
+            files = _edit_check.hash_files_named_in(payload, request)
+        elif files is None:
+            import _edits
+
+            session_id = str(payload.get("session_id") or "")
+            edits = _edit_record.list_agent_edits(session_id, agent_id)
+            paths = dict.fromkeys(str(edit["path"]) for edit in edits)
+            files = {path: _edits.hash_file(path) for path in paths}
+        return {"conclusions": _conclusions.list_for_record(parsed), "files": files}
+    except Exception as exc:
+        # The return is told all the same: the review then takes nothing for checked.
+        _log("failed", step="describe_return", agent=name, error=str(exc)[:200])
+        return {}
+
+
 def _count_check_scripts(session_id: str, agent_id: str) -> int:
     """How many check scripts the subagent ran, from the session's manifest."""
     import _adhoc
@@ -224,7 +255,9 @@ def act_on_subagent_return(payload: dict):
             prompt_id=prompt_id,
             agent_id=answer["agent_id"],
         )
-        _edit_record.add_agent_return(session_id, prompt_id, {"agent": name, **counts, **cost})
+        said = _describe_return(payload, name, answer["agent_id"], parsed)
+        entry = {"agent": name, **counts, **cost, **said}
+        _edit_record.add_agent_return(session_id, prompt_id, entry)
         # What the subagent's edits did to the structure is told here at the latest:
         # its own hooks compared, and kept what they found for the main conversation.
         finding = _edit_after.collect_structure_finding_now(payload)
@@ -321,7 +354,10 @@ def _record_launch(payload: dict, name: str) -> None:
         str(payload.get("session_id") or ""),
         str(payload.get("prompt_id") or ""),
     )
-    item = str(_read_tool_input(payload).get("prompt") or "")[:_ITEM_CHARS]
+    request = str(_read_tool_input(payload).get("prompt") or "")
+    item = _edit_check.keep_item_text(request)
+    # The code a check tests is the code as it is when the check starts.
+    files = _edit_check.hash_files_named_in(payload, request) if name == CHECK_AGENT else None
 
     def launch(record: dict) -> None:
         agents = record["agents"]
@@ -330,6 +366,7 @@ def _record_launch(payload: dict, name: str) -> None:
             "prompt_id": prompt_id,
             "item": item,
             "launched": time.time(),
+            **({"files": files} if files is not None else {}),
         }
         for old in list(agents)[:-_AGENTS_KEPT]:
             agents.pop(old, None)
@@ -337,6 +374,61 @@ def _record_launch(payload: dict, name: str) -> None:
     if session_id and agent_id:
         _change_state(session_id, launch)
     _log("launched", agent=name, agent_id=agent_id, prompt_id=prompt_id)
+
+
+def record_message_to_edit_agent(payload: dict) -> None:
+    """PostToolUse ``SendMessage`` of the main conversation: keep a message Claude sent
+    to an edit subagent started in the background. Never raises.
+
+    Claude can change the item while the subagent works, by a message to its id (seen
+    in a real session: the check was then asked for with the item as first given). The
+    message is kept with the launch, in order, and the request for the check shows it
+    after the first text. One sent after the subagent ended resumes it, and is kept
+    too: the request reads the messages when it is told. A message to anything else,
+    or to the subagent by a name, is not this hook's: the launch is known by id only.
+    """
+    try:
+        tool_input = _read_tool_input(payload)
+        session_id = str(payload.get("session_id") or "")
+        agent_id = str(tool_input.get("to") or "").strip()
+        message = _edit_check.keep_item_text(tool_input.get("message"))
+        response = payload.get("tool_response")
+        refused = isinstance(response, dict) and response.get("success") is False
+        if payload.get("agent_id") or refused or not (session_id and agent_id and message.strip()):
+            return
+        path = _state_path(session_id)
+        if not path.is_file() or not _is_edit_launch(_load_state(path)["agents"].get(agent_id)):
+            return
+
+        def revise(record: dict) -> int:
+            agent = record["agents"].get(agent_id)
+            if not _is_edit_launch(agent):
+                return 0
+            agent.setdefault("revisions", []).append(message)
+            return len(agent["revisions"])
+
+        count = _change_state(session_id, revise)
+        if count:
+            _log(
+                "revised",
+                agent=EDIT_AGENT,
+                agent_id=agent_id,
+                revisions=count,
+                prompt_id=str(payload.get("prompt_id") or ""),
+            )
+    except Exception as exc:
+        _log("failed", step="revision", error=str(exc)[:200])
+
+
+def _is_edit_launch(agent) -> bool:
+    return isinstance(agent, dict) and agent.get("agent") == EDIT_AGENT
+
+
+def _read_revisions(session_id: str, agent_id: str) -> list:
+    """The messages Claude sent edit subagent ``agent_id`` after it started, in order."""
+    agent = _load_state(_state_path(session_id))["agents"].get(agent_id)
+    kept = agent.get("revisions") if isinstance(agent, dict) else None
+    return [str(text) for text in kept] if isinstance(kept, list) else []
 
 
 def act_on_background_return(payload: dict) -> None:
@@ -384,6 +476,8 @@ def act_on_background_return(payload: dict) -> None:
         # The last stop: it holds a list, or the subagent handed its answer back.
         final = parsed is not None or found_in != "last_message"
         entry = {"agent": name, **counts, "tokens": None, "duration_ms": None}
+        launch_files = launched.get("files") if isinstance(launched.get("files"), dict) else None
+        entry.update(_describe_return(payload, name, agent_id, parsed, launch_files))
 
         def returned(record: dict) -> bool:
             agent = record["agents"].get(agent_id)
@@ -574,7 +668,11 @@ def _deliver(payload: dict, items: list, hook: str) -> tuple:
                 lines.append(_admit_chat_line_from_payload(payload, kind, str(item["line"])))
             elif agent == EDIT_AGENT:
                 request = _edit_check.build_check_request_after_background_edit(
-                    payload, agent_id, str(item.get("prompt_id") or ""), str(item.get("item") or "")
+                    payload,
+                    agent_id,
+                    str(item.get("prompt_id") or ""),
+                    str(item.get("item") or ""),
+                    _read_revisions(str(payload.get("session_id") or ""), agent_id),
                 )
                 if request:
                     contexts.append(request)

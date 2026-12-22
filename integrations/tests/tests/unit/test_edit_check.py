@@ -68,6 +68,23 @@ def test_the_request_names_the_item_the_files_and_the_unread_callers(check):
     assert "nobody has opened" not in check.build_check_request_text("item", ["app/queue.py"], [])
 
 
+def test_an_item_claude_gave_the_edit_subagent_is_asked_for_in_claudes_own_words(check):
+    """The plugin keeps the first 600 characters of the item, and showed them as "the
+    item, word for word" (seen in a real session: cut in the middle of a sentence, and
+    superseded by a message). The copy says where it was cut, and Claude is asked for
+    the item as it last gave it."""
+    long = "make send_batch skip empty batches. " * 30
+    kept = check.keep_item_text(long)
+    assert kept == long[:600] + " [… cut here]"
+    assert check.keep_item_text("short") == "short" and check.keep_item_text(None) == ""
+    request = check.build_check_request_text(kept, ["app/queue.py"], [], revisions=[])
+    assert "- the item as you last gave it to the edit subagent, word for word" in request
+    assert "not from the copy above" in request and "You then sent" not in request
+    # An item in the plugin's own words is the item.
+    own = check.build_check_request_text("the change you just made to app/queue.py", ["a"], [])
+    assert "- the item, word for word;" in own and "as you last gave it" not in own
+
+
 def test_the_two_subagents_are_defined_as_the_code_names_them(check, suite):
     stop = importlib.import_module("_edit_stop")
     agents = suite.scripts_dir.parent / "agents"
