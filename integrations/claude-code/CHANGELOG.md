@@ -269,8 +269,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - *The security reviewer.* It was asked for when a changed line held a word such as
     `permission` or a module such as `httpx.` anywhere: in a test's mocked answer, a comment,
     a docstring. Now tests and documents do not count, and in code neither do comments, plain
-    imports, docstring sentences, the words inside a string, or a module used as a type; a
-    line the hook cannot place still counts. The reason now names the file
+    imports, docstring sentences, the sentence a string holds, or a module used as a type; one
+    name in quotes (`user["role"]`), an SQL statement and a line the hook cannot place still
+    count. The reason now names the file
     (`word permission in src/access.py`).
 - **A new conversation gets the lessons of its first prompt.** At a fresh start and after
   `/clear`, session start no longer gives the project's 10 most used lessons, which were

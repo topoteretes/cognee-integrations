@@ -462,6 +462,10 @@ _HASH_COMMENTS = frozenset({".py", ".pyi", ".pyx", ".rb", ".sh", ".bash", ".pl",
 _STRINGS = re.compile(
     r'"""[^\n]*?"""|\'\'\'[^\n]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|``[^`\n]*``|`[^`\n]*`'
 )
+#: What a string holds when it is one name, such as a key: ``user["role"]``.
+_NAME_IN_STRING = re.compile(r"[\w.:-]+")
+#: An SQL statement, by its first word in capitals.
+_QUERY = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|DROP|TRUNCATE|GRANT|REVOKE|ALTER)\s+[\w*]")
 #: A line that only imports modules by their names: what it brings is used under those
 #: names, on lines of their own.
 _PLAIN_IMPORT = re.compile(r"^\s*import\s+[\w.]+(\s*,\s*[\w.]+)*\s*;?\s*$")
@@ -539,24 +543,36 @@ def _changed_lines(root: str, files: list, seconds: float = 5.0, base="HEAD") ->
     return lines
 
 
+def _keep_name(found) -> str:
+    """What stays of a string for the words: the one name it holds, or nothing."""
+    text = found.group(0)
+    inner = text.strip("\"'")
+    return inner if text[0] != "`" and _NAME_IN_STRING.fullmatch(inner) else '""'
+
+
 def _security_texts(name: str, line: str) -> tuple:
     """``(text the words are looked for in, text the calls are looked for in)`` for one
     changed line of file ``name``; "" for a text in which nothing counts.
 
     A file that is not code (a configuration file) counts as it is. In code, a comment
-    counts for neither, and what a string holds does not count for the words: a
-    message that says "permission" decides none, while ``open("x")`` and a query that
-    deletes are calls with their strings. A line of sentences, as in a docstring, and
-    a plain ``import`` count for neither.
+    counts for neither, and the sentence a string holds does not count for the words: a
+    message that says "no permission" decides none, while one name in quotes does, as in
+    ``user["role"]``, and ``open("x")`` is a call with its string. A line with an SQL
+    statement counts as it is, in a ``.sql`` file and in a query over several lines. A line
+    of sentences, as in a docstring, and a plain ``import`` count for neither.
     """
     import _edits
 
     if _edits.name_kind_of_file(name) == _edits.NOT_CODE:
         return line, line
     mark = "#" if Path(name).suffix.lower() in _HASH_COMMENTS else "//"
-    if line.lstrip().startswith((mark, "/*", "*", "<!--")) or _PLAIN_IMPORT.match(line):
+    # In Python a line may start with ``*`` and be code: ``**auth_headers(),``.
+    marks = (mark,) if mark == "#" else (mark, "/*", "*", "<!--")
+    if line.lstrip().startswith(marks) or _PLAIN_IMPORT.match(line):
         return "", ""
-    words = _STRINGS.sub('""', line).split(mark, 1)[0]
+    if _QUERY.search(line):
+        return line, line
+    words = _STRINGS.sub(_keep_name, line).split(mark, 1)[0]
     if not _CODE_SHAPE.search(words):
         return "", ""
     return words, line

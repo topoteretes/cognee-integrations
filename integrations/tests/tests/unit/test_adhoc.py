@@ -337,7 +337,7 @@ def test_a_run_keeps_the_hashes_of_the_files_the_session_had_changed_when_it_sta
 ):
     """What the review of the whole change tells a stale run by (``_review``)."""
     changed, gone = repo / "queue.py", repo / "gone.py"
-    changed.write_text("LIMIT = 1\n", encoding="utf-8")
+    changed.write_bytes(b"LIMIT = 1\n")
     edits = [{"path": str(changed)}, {"path": str(gone)}]
     isolated_modules(claude, "_edit_record").add_edits(SESSION, PROMPT, edits, [False, False])
     # The script changes the file: the hash kept is of the code it started from.

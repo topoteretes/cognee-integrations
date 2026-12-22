@@ -35,7 +35,7 @@ def root(claude, isolated_modules, repo, closed_port_url):
     """A checkout indexed from this disk, with a changed file and two files that use it."""
     folder = repo.resolve()
     for name in ("queue.py", "cli.py", "worker.py"):
-        (folder / "src" / name).write_text("x = 1\n", encoding="utf-8")
+        (folder / "src" / name).write_bytes(b"x = 1\n")
     git(folder, "add", "-A")
     git(folder, "commit", "-q", "-m", "more")
     graph = isolated_modules(claude, "_code_graph")

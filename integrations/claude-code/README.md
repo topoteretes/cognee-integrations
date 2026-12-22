@@ -701,9 +701,10 @@ check below reads the same diff. The inputs of the last 8 held turns are kept.
   `api_key`, calls such as `open(`, `os.remove`, `subprocess.run`, `requests.get`,
   `httpx.AsyncClient(` or `DELETE FROM`, and paths such as `auth/` or `permissions/`. Only code
   that can decide or reach something counts: not a test or a document (`.md`, `.rst`, `.txt`),
-  and in a code file not a comment, a plain `import`, a sentence of a docstring, the words inside
-  a string (for the names), or a module used only as a type (`httpx.Request`). A configuration
-  file counts as it is, and so does any line the hook cannot place.
+  and in a code file not a comment, a plain `import`, a sentence of a docstring, the sentence
+  a string holds (for the names; one name in quotes, as in `user["role"]`, counts), or a module
+  used only as a type (`httpx.Request`). A configuration file and a line with an SQL statement in
+  capitals count as they are, and so does any line the hook cannot place.
 
 The reviewers only test: they read, search and run commands, and write check scripts under
 `.cognee/adhoc/` of the git checkout. The Write tool is refused anywhere else, and so is a Bash

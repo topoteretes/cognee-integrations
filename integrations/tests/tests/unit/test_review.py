@@ -670,6 +670,13 @@ def test_the_security_reviewer_is_not_asked_for_a_renamed_function(turn):
         ("    return role", "word role"),
         ("    raise Unauthorized", "word authoriz"),
         ("        tenant,", "word tenant"),
+        ('    if user["role"] != "admin":', "word role"),
+        ('    key = os.environ["API_KEY"]', "word api_key"),
+        ('    token = request.headers.get("X-Api-Key")', "word api-key"),
+        ('    post("https://example.com/a", key=secret)', "word secret"),
+        ("    **auth_headers(tenant),", "word tenant"),
+        ("    DELETE FROM sessions", "api delete from"),
+        ('    db.one("SELECT * FROM docs WHERE tenant_id = %s", key)', "word tenant"),
     ],
 )
 def test_file_network_deletion_and_credentials_call_for_the_security_reviewer(
@@ -705,6 +712,25 @@ def test_a_word_or_a_module_that_decides_nothing_does_not_call_for_the_security_
     (turn.root / "src" / "sender.py").write_text("def sender():\n" + line + "\n", encoding="utf-8")
 
     assert review.security_reasons(str(turn.root), ["src/sender.py"]) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "line", "reason"),
+    [
+        ("db/drop.sql", "DROP TABLE users;", "api drop table"),
+        ("db/drop.sql", "DELETE FROM sessions;", "api delete from"),
+        ("db/drop.sql", "TRUNCATE accounts;", "api truncate"),
+        ("web/a.ts", "if (session['permissions'].includes('write')) {", "word permission"),
+        ("web/a.ts", 'post("https://example.com/a", secret)', "word secret"),
+    ],
+)
+def test_a_migration_and_a_name_in_quotes_call_for_the_security_reviewer(
+    turn, review, name, line, reason
+):
+    (turn.root / name).parent.mkdir(parents=True, exist_ok=True)
+    (turn.root / name).write_text(line + "\n", encoding="utf-8")
+
+    assert review.security_reasons(str(turn.root), [name]) == [reason + " in " + name]
 
 
 def test_tests_and_documents_never_call_for_the_security_reviewer(turn, review):
