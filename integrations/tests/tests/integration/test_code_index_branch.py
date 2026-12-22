@@ -265,14 +265,14 @@ def test_a_first_index_that_fails_has_nothing_to_go_back_to(cg, server, checkout
     assert cg.load_repo_states() == []
 
 
-def test_the_status_line_stays_on_when_a_switch_never_reports(cg, server, checkout, run_ends):
+def test_the_status_line_stays_on_when_a_switch_never_reports(
+    cg, server, checkout, run_ends, monkeypatch
+):
+    monkeypatch.setattr(cg, "service_is_local", lambda url: False)  # the mock is on localhost
     _index(cg, server, checkout, wait_seconds=1)
     _index(cg, server, checkout, branch="dev")
+    since = cg.load_repo_states()[0]["pending"]["since"]
     base = {"root": str(checkout.resolve()), "server": server.url, "status": "not_indexed"}
-    (state,) = cg.load_repo_states()
-    state["spec_kind"], since = "path", state["pending"]["since"]
-    cg._delete_repo_state({**state, "spec_kind": "url"})
-    cg.save_repo_state(state)  # the mock is a local address: read by its path there
     assert cg.read_code_index_status(base, now=since + 1) == "indexing"
     assert cg.read_code_index_status(base, now=since + 3600) == "on"
 
@@ -288,7 +288,9 @@ def test_a_failed_branch_leaves_the_earlier_graph_in_use(cg, server, checkout, m
 
 def test_a_branch_never_fetched_is_said_and_not_refreshed(cg, server, checkout):
     result = _index(cg, server, checkout, branch="elsewhere")
-    assert "never fetched the branch elsewhere from origin" in result["note"]
+    assert "has no copy of the branch elsewhere: it was never fetched" in result["note"]
+    # This checkout got its remote by hand, so it fetches every branch.
+    assert "run `git fetch origin` in the checkout" in result["note"]
     assert _refresh(cg, server, checkout) == {
         "skipped": "branch_not_fetched",
         "repo_root": str(checkout.resolve()),
@@ -298,6 +300,65 @@ def test_a_branch_never_fetched_is_said_and_not_refreshed(cg, server, checkout):
 
     _pushed(checkout, "elsewhere")  # fetched
     assert _refresh(cg, server, checkout)["submitted"] is True
+
+
+def test_a_single_branch_clone_is_told_how_to_fetch_the_branch(cg, server, checkout):
+    """``git fetch origin dev`` alone writes no ref there, so it would not help."""
+    _git(checkout, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+    note = _index(cg, server, checkout, branch="elsewhere")["note"]
+    assert "`git remote set-branches --add origin elsewhere && git fetch origin`" in note
+
+
+def test_a_branch_deleted_after_it_was_indexed_is_explained(cg, server, checkout):
+    _index(cg, server, checkout, branch="dev")
+    _git(checkout, "update-ref", "-d", "refs/remotes/origin/dev")  # merged and pruned
+    note = _index(cg, server, checkout)["note"]
+    assert "(the branch this checkout was last indexed at)" in note
+    assert "no longer exists there" in note and "--branch <name>" in note
+
+
+def _stored(cg):
+    return {p.name: json.loads(p.read_text("utf-8")) for p in cg._STATE_DIR.glob("*.json")}
+
+
+def test_an_older_plugin_does_not_refresh_a_branch(cg, server, checkout):
+    """Up to 1.8.17 the plugin refreshes the kinds "path" and "url", and would send a
+    named branch's graph the default branch. It shares these files while a session
+    from before the upgrade is open."""
+    _index(cg, server, checkout, branch="dev")
+    (stored,) = _stored(cg).values()
+    assert stored["spec_kind"] not in ("path", "url")
+    assert cg.load_repo_states()[0]["spec_kind"] == "url"
+
+    _index(cg, server, URL)  # no branch: as it always was
+    assert "url" in {state["spec_kind"] for state in _stored(cg).values()}
+
+
+def test_a_copy_written_by_an_older_plugin_is_dropped(cg, server, checkout):
+    """Confirming a run, it saves the unknown kind under the name of a path's graph."""
+    _index(cg, server, checkout, branch="dev")
+    ((name, stored),) = _stored(cg).items()
+    copy = cg._STATE_DIR / name.replace(".remote.json", ".json")
+    copy.write_text(json.dumps(stored), encoding="utf-8")
+    _index(cg, server, checkout, branch="main")
+    assert [state["branch"] for state in _stored(cg).values()] == ["main"]
+
+
+@pytest.mark.parametrize("wait", [0, 1], ids=["found-out-later", "while-waiting"])
+def test_always_retries_the_branch_that_was_asked_for(
+    cg, server, checkout, run_ends, monkeypatch, wait
+):
+    monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", "always")
+    run_ends("errored")
+    _index(cg, server, checkout, branch="dev", wait_seconds=wait)
+    if not wait:
+        assert _session_start(cg, server, checkout)["index_failed"] is True
+    assert _session_start(cg, server, checkout)["skipped"] == "index_failed"  # backs off
+
+    monkeypatch.setattr(cg, "_retry_suppressed", lambda *a: False)
+    server.calls.clear()
+    assert _session_start(cg, server, checkout)["indexed"] is True
+    assert _sent(server) == (URL, {"branch": "dev"})
 
 
 def test_each_branch_has_its_own_dataset(cg):

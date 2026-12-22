@@ -1108,8 +1108,9 @@ cognee-index-repo.sh https://github.com/org/repo --branch dev
   `--code` searches from a checkout use the branch it was last indexed at. While a new
   branch is being indexed they keep using the earlier one, and if that index fails (a
   mistyped branch, say) the checkout stays on the earlier branch.
-- A checkout that never fetched the branch says so in the index result, and is not
-  re-indexed (`code.reingest_skipped`, `branch_not_fetched`) until it is fetched.
+- A checkout with no copy of the branch (never fetched, or deleted on the remote) says so
+  in the index result, with the command that fetches it, and is not re-indexed
+  (`code.reingest_skipped`, `branch_not_fetched`) until it has one.
 - A folder the server reads in place takes no branch, since it is indexed as it is
   checked out: the command stops with an error.
 - It needs a server newer than cognee 1.6.17. On an older one the command stops with an

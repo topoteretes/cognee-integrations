@@ -91,6 +91,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -640,6 +641,13 @@ def is_remote_repo(spec: str) -> bool:
     return isinstance(spec, str) and spec.startswith(("https://", "http://", "git@", "ssh://"))
 
 
+#: ``spec_kind`` as written to disk for a clone of a named branch; "url" once loaded.
+#: Plugins up to 1.8.17 share these files and know no ``branch``: they would refresh
+#: such a graph from the default branch. They refresh only "path" and "url", so under
+#: this name they still search the graph and otherwise leave it alone.
+_BRANCH_SPEC_KIND = "url_branch"
+
+
 def _state_path(key: str, server: str = "", spec_kind: str = "") -> Path:
     """The state file of one indexed repo on one server, for one way of reading it.
 
@@ -671,8 +679,9 @@ def save_repo_state(state: dict) -> None:
     server = str(state.get("server") or "")
     spec_kind = str(state.get("spec_kind") or "")
     _STATE_DIR.mkdir(parents=True, exist_ok=True)
+    stored = {**state, "spec_kind": _BRANCH_SPEC_KIND} if state.get("branch") else state
     _state_path(key, server, spec_kind).write_text(
-        json.dumps(state, ensure_ascii=False), encoding="utf-8"
+        json.dumps(stored, ensure_ascii=False), encoding="utf-8"
     )
     if server:
         _drop_superseded_states(key, spec_kind, server)
@@ -685,7 +694,9 @@ def _drop_superseded_states(key: str, spec_kind: str, server: str) -> None:
     what development builds of server binding wrote for a cloned checkout. One
     of the same kind either names no server, or names this one: a released
     version still running elsewhere loads a bound state and saves it back
-    under its own name, and that copy must not outlive the state it copies.
+    under its own name, and that copy must not outlive the state it copies. For a
+    graph of a named branch, whose kind it does not know, that name is the one of a
+    graph read from the path.
     """
     slug = _repo_slug(key)
     for legacy in (_STATE_DIR / f"{slug}.json", _STATE_DIR / f"{slug}.remote.json"):
@@ -702,6 +713,12 @@ def _drop_superseded_states(key: str, spec_kind: str, server: str) -> None:
                 legacy.unlink()
             except OSError:
                 pass
+    copy = _state_path(key, server, "path")
+    try:
+        if json.loads(copy.read_text(encoding="utf-8")).get("spec_kind") == _BRANCH_SPEC_KIND:
+            copy.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def load_repo_states() -> list:
@@ -717,6 +734,8 @@ def load_repo_states() -> list:
         except (OSError, ValueError):
             continue
         if isinstance(state, dict):
+            if state.get("spec_kind") == _BRANCH_SPEC_KIND:
+                state["spec_kind"] = "url"
             states.append(state)
     return states
 
@@ -1236,8 +1255,10 @@ def index_repo(
             "repository's git URL with --branch. Nothing was submitted",
         )
     prior = find_indexed_repo(repo_root, service_url, is_local_server) if repo_root else {}
-    if str(prior.get("repo_root") or "") == repo_root and remote:
-        branch = branch or str(prior.get("branch") or "")
+    kept_branch = False
+    if str(prior.get("repo_root") or "") == repo_root and remote and not branch:
+        branch = str(prior.get("branch") or "")
+        kept_branch = bool(branch)
     dataset = dataset or default_code_dataset(spec, branch)
 
     result = do_index_repo(
@@ -1312,8 +1333,8 @@ def index_repo(
             _delete_repo_state(build_repo_state(pending=False))
             if prior:
                 save_repo_state(prior)
-        if repo_root:
-            _record_index_failure(repo_root, server, spec_kind, "the server's run errored")
+        if repo_root and not current:
+            _record_index_failure(repo_root, server, spec_kind, "the server's run errored", branch)
         result["dataset"] = dataset
         return result
 
@@ -1326,11 +1347,7 @@ def index_repo(
     if remote and repo_root and not fingerprint:
         name = _remote_name(repo_root) or "origin"
         if branch:
-            result["note"] = (
-                f"this checkout has never fetched the branch {branch} from {name}: check that "
-                "the branch exists there. The graph will not follow later pushes to it until "
-                "it is fetched in the checkout"
-            )
+            result["note"] = _missing_branch_note(repo_root, name, branch, kept_branch)
         else:
             result["note"] = (
                 "this checkout does not know which branch is its remote's default, so the graph "
@@ -1339,6 +1356,22 @@ def index_repo(
             )
     result["dataset"] = dataset
     return result
+
+
+def _missing_branch_note(root: str, remote: str, branch: str, kept: bool) -> str:
+    """What to tell the user when the checkout has no copy of the indexed branch."""
+    fetch = f"git fetch {shlex.quote(remote)}"
+    if not _fetches_every_branch(root, remote):
+        # A single-branch clone: a plain fetch of the branch writes no ref to compare with.
+        add = f"git remote set-branches --add {shlex.quote(remote)} {shlex.quote(branch)}"
+        fetch = f"{add} && {fetch}"
+    origin = " (the branch this checkout was last indexed at)" if kept else ""
+    return (
+        f"this checkout has no copy of the branch {branch}{origin}: it was never fetched from "
+        f"{remote}, or it no longer exists there. If it exists, run `{fetch}` in the checkout, "
+        "or the graph will not follow later pushes to it. To index another branch, run the "
+        "command again with `--branch <name>`"
+    )
 
 
 def _state_fingerprint(repo_root: str, remote: bool, branch: str = "") -> str:
@@ -1472,12 +1505,15 @@ def _read_index_failure(root: str, server: str, spec_kind: str) -> dict:
     return record if isinstance(record, dict) else {}
 
 
-def _record_index_failure(root: str, server: str, spec_kind: str, error: str) -> None:
+def _record_index_failure(
+    root: str, server: str, spec_kind: str, error: str, branch: str = ""
+) -> None:
     """Remember that indexing ``root`` on this server built no graph.
 
     Only ``always`` reads it: the standing yes backs off a repository whose
     index keeps failing (``retry_backoff_seconds``) instead of submitting it
     at every session start. A question is still put; a person can answer it.
+    ``branch`` is the one that was asked for, so the retry asks for it too.
     """
     record = _read_index_failure(root, server, spec_kind)
     try:
@@ -1494,6 +1530,7 @@ def _record_index_failure(root: str, server: str, spec_kind: str, error: str) ->
                     "error_count": error_count,
                     "last_error_at": time.time(),
                     "last_error": str(error)[:200],
+                    **({"branch": branch} if branch else {}),
                 }
             ),
             encoding="utf-8",
@@ -2019,7 +2056,9 @@ def confirm_pending_index(state: dict, service_url, api_key, *, opener=guarded_u
         if previous:
             save_repo_state(previous)
             return {**failed, "restored": previous.get("dataset")}
-        _record_index_failure(root, server, spec_kind, "the server's run errored")
+        _record_index_failure(
+            root, server, spec_kind, "the server's run errored", str(state.get("branch") or "")
+        )
         return failed
     state.pop("pending", None)
     state["fingerprint"] = ""
@@ -2125,8 +2164,16 @@ def autoindex_on_session_start(
         if count == 0:
             return {"skipped": "no_code_files", "repo_root": root}
 
+        # After a failed index of a named branch, that branch again: the default
+        # one is not what the user asked for.
+        branch = "" if is_local_server else str(failure.get("branch") or "")
         result = index_repo(
-            service_url, api_key, root, opener=opener, is_local_server=is_local_server
+            service_url,
+            api_key,
+            root,
+            branch=branch,
+            opener=opener,
+            is_local_server=is_local_server,
         )
         if result == UNREACHABLE or (isinstance(result, dict) and result.get("error")):
             return {
