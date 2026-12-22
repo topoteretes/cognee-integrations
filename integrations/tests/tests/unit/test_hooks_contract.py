@@ -193,12 +193,14 @@ def test_the_review_hooks_are_wired_to_the_reviewers(suite, manifest):
 def test_the_handover_hook_runs_around_every_agent_call(suite, manifest):
     """Claude Code only (SDK-2026b): ``edit-handover.py`` keeps the edit and the check
     subagent in the foreground and acts on their return. Synchronous: only such a
-    hook can rewrite a call or hand Claude context after it."""
+    hook can rewrite a call or hand Claude context after it. After a ``SendMessage``
+    too: a message to the edit subagent can change the item it was given."""
     if suite.name != "claude-code":
         pytest.skip(f"{suite.name}: the handover is a Claude Code feature")
-    for event in ("PreToolUse", "PostToolUse"):
+    matchers = {"PreToolUse": "Agent|Task", "PostToolUse": "Agent|Task|SendMessage"}
+    for event, matcher in matchers.items():
         [group] = _groups_running(manifest, event, "edit-handover.py")
-        assert group["matcher"] == "Agent|Task"
+        assert group["matcher"] == matcher
         [hook] = group["hooks"]
         assert not hook.get("async") and 0 < int(hook["timeout"]) <= 5
 

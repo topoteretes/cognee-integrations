@@ -23,8 +23,8 @@ describe("ensure_and_boot.py", () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { ENSURE_SCRIPT_CONTENT: script } = require("../../src/server") as { ENSURE_SCRIPT_CONTENT: string };
 
-  it("pins cognee 1.6.13", () => {
-    expect(script).toContain("COGNEE_VERSION = '1.6.13'");
+  it("pins cognee 1.6.17", () => {
+    expect(script).toContain("COGNEE_VERSION = '1.6.17'");
   });
 
   itPy("never downgrades a shared venv that already holds a newer cognee", () => {
@@ -53,7 +53,7 @@ describe("ensure_and_boot.py", () => {
       const result = JSON.parse(
         execFileSync(PYTHON!, ["-I", "-c", probe, scriptPath, venvPython], { encoding: "utf-8", env: { ...process.env, HOME: dir } }),
       );
-      expect(result).toEqual({ "1.99.0": false, "1.6.13": true, "1.6.13.dev1": true, "1.6.6": true, "": true });
+      expect(result).toEqual({ "1.99.0": false, "1.6.17": true, "1.6.17.dev1": true, "1.6.6": true, "": true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -156,7 +156,7 @@ describe("ensure_and_boot.py", () => {
       expect(out.has_pip).toBe(true); // ensurepip ran on the uv-built venv
       expect(out.error).not.toMatch(/No module named pip/);
       expect(out.error).toMatch(/^uv failed first: .*Failed to fetch/);
-      expect(out.error).toMatch(/installing cognee with pip failed \(exit 1\): .*cognee==1\.6\.13/);
+      expect(out.error).toMatch(/installing cognee with pip failed \(exit 1\): .*cognee==1\.6\.17/);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

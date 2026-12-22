@@ -17,6 +17,9 @@ the turn reads.
 An edit is classified only against the content the index holds, by hash
 (``_enola.index_state``): the file as it was before the edit, or as it is after it.
 Against any other content enola would place the changed lines in the wrong symbols.
+When the index holds neither, two edits still get their verdict at once
+(``_edit_verdict.explain_missing_side``): one that creates a file is trivial, and one
+to a file the index leaves out is ``not_indexed``.
 
 An edit that happened is always recorded: as ``unknown`` when anything about its
 verdict fails. A missing record would read as "no edit", which says less. The area
@@ -38,7 +41,7 @@ from typing import NamedTuple
 import _edit_area
 import _edit_record
 from _edit_checkout import find_tracked_checkout, is_under, name_file_in_checkout
-from _edit_verdict import ANSWER_START_CHARS, TRIVIAL, UNKNOWN, Verdict
+from _edit_verdict import ANSWER_START_CHARS, TRIVIAL, UNKNOWN, Verdict, read_changed_at
 from _injection_ledger import atomic_json, session_dir
 from _logfiles import append_event
 
@@ -187,6 +190,13 @@ def read_file_bytes(path: str):
         return None
 
 
+def hash_file(path: str):
+    """The hash of the file's content now, or None when there is no such file. The one
+    way every record of a file is hashed: the review compares them with each other."""
+    content = read_file_bytes(path)
+    return None if content is None else hash_content(content)
+
+
 # ---------------------------------------------------------------------------
 # Before an edit tool runs: keep the file as it is
 # ---------------------------------------------------------------------------
@@ -246,7 +256,8 @@ def read_text_to_keep(path: str, content: bytes):
 
 
 def save_file_before_edit(payload: dict):
-    """PreToolUse of an edit tool: keep the file's hash and text as they are now.
+    """PreToolUse of an edit tool: keep the file's hash and text as they are now, and
+    when it last changed.
 
     Returns what was kept, or None when the call is not one that is tracked.
     """
@@ -260,6 +271,8 @@ def save_file_before_edit(payload: dict):
         if content is not None:
             kept["before_hash"] = hash_content(content)
             kept["before"] = read_text_to_keep(path, content)
+            # Whether the last build saw the file: after the edit its times say nothing.
+            kept["changed_at"] = read_changed_at(path)
         kept_path = build_kept_path(session_id, str(payload.get("tool_use_id") or ""))
         delete_stale_kept_files(kept_path.parent)
         atomic_json(kept_path, kept)
@@ -387,7 +400,20 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
     state = _enola.index_state(root, [call.path], _server_wait.seconds_left(deadline))
     side = verdicts.find_side_index_holds(state, call.path, kept["before_hash"], after_hash)
     if not side:
-        return Classified(verdicts.explain_missing_side(state), diff)
+        created, changed_at = not kept["existed"], kept.get("changed_at")
+        verdict = verdicts.explain_missing_side(state, call.path, created, changed_at)
+        return Classified(verdict, diff)
+    return classify_diff_on_side(call, root, state, diff, side, deadline)
+
+
+def classify_diff_on_side(
+    call: EditCall, root: str, state: dict, diff: str, side: str, deadline: float
+) -> Classified:
+    """The verdict of the change ``diff`` to the file of ``call``, asked on the ``side``
+    of it that the index described by ``state`` holds, until ``deadline``."""
+    import _edit_verdict as verdicts
+    import _enola
+
     questions = _enola.EnolaCheckoutClient(
         root,
         session_id=call.session_id,
@@ -396,8 +422,8 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
         instead="this edit was not checked",
         deadline=deadline,
         # Each answer says which content of the file its index holds (cognee #7314),
-        # and only one from this side's content is taken.
-        content={call.path: kept["before_hash"] if side == "old" else after_hash},
+        # and only one from this side's content, which ``state`` named, is taken.
+        content={call.path: state["hashes"][call.path]},
         # A build is under way, and it reads the file as it is now. enola answers from
         # the new index a moment before the server changes its hashes (cognee #7141):
         # asked about the old side then, it names other symbols and reports no error.
