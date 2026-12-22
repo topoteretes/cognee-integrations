@@ -4,8 +4,9 @@
 The Stop hook (``turn-summary.py``) parks its payload in a private file and
 starts this script detached with ``--run <file>``, so the hook never waits. The
 run holds the project's lock while it works: it sends what the turn has not
-sent yet (the capture does the same in parallel and skips what is sent), then
-asks the server to learn from the session, on Cognee Cloud through the worker.
+sent yet (the capture does the same in parallel and skips what is sent), waits
+for the session's queue to reach the server (``_drain_queue``), then asks the
+server to learn from the session, on Cognee Cloud through the worker.
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ _RUN_ARG = "--run"
 #: Tries to send the turn while the capture holds the session's state.
 _CAPTURE_TRIES = 3
 _CAPTURE_PAUSE_SECONDS = 3.0
+#: How often the run looks whether the drain another process runs has ended.
+_DRAIN_POLL_SECONDS = 0.5
 
 
 def spawn(payload: dict) -> bool:
@@ -55,6 +58,43 @@ def spawn(payload: dict) -> bool:
     except Exception as exc:
         hook_log("coding_learning_failed", {"step": "spawn", "error": str(exc)[:200]})
         return False
+
+
+def _is_drain_running(common) -> bool:
+    """Whether another process holds the drain lock, by the rule the lock itself
+    uses: one older than ``_DRAIN_LOCK_STALE_SECONDS`` is nobody's."""
+    try:
+        age = time.time() - common._DRAIN_LOCK.stat().st_mtime
+    except OSError:
+        return False
+    return age <= common._DRAIN_LOCK_STALE_SECONDS
+
+
+def _drain_queue(dataset: str, session_id: str) -> None:
+    """Send what the session still has queued before the server is asked to learn.
+
+    One drain runs at a time, and a drain that finds the lock taken reports the whole
+    queue as remaining at once. The hooks of the turn that signalled are draining at
+    the moment this run starts (seen in a real session: the run was refused the lock
+    twice in 2 s, learned without the 54 entries a hook sent 8 s later, and was
+    logged as failed, ``incomplete_drain``). A hook stops at its time limit; this run
+    is detached, so it waits for the drain in progress and sends what that one left,
+    within the time a detached drain has (``COGNEE_DRAIN_BUDGET_FINAL``). Entries
+    that remain for another reason are left to ``run_session_improve_detailed``,
+    which tries again and reports them.
+    """
+    import _plugin_common as common
+
+    budget = common._float_env("COGNEE_DRAIN_BUDGET_FINAL", 120.0)
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        if _is_drain_running(common):
+            time.sleep(_DRAIN_POLL_SECONDS)
+            continue
+        left = deadline - time.monotonic()
+        _drained, remaining = common.drain_warmup_entries(dataset, session_id, budget_seconds=left)
+        if not remaining or not _is_drain_running(common):
+            return
 
 
 def run(payload: dict) -> None:
@@ -90,6 +130,7 @@ def run(payload: dict) -> None:
             return
         from _plugin_common import run_session_improve_detailed
 
+        _drain_queue(dataset, session_id)
         outcome = run_session_improve_detailed(dataset, session_id, trigger="signal")
         hook_log(
             "coding_learning_run",
