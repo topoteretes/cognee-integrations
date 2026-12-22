@@ -92,7 +92,7 @@ def _is_bash_without_edits_area(stdin: str) -> bool:
     """Whether this run is for a Bash command while the edits area is off.
 
     Claude Code runs this hook after every Bash command, for every session, and waits
-    for it. Only the edits area needs that, so the answer comes from the environment
+    for it. Only the edits area needs that, so the answer comes from the settings
     alone (``_edit_area``), before the plugin's ``config`` is loaded.
     """
     import _edit_area
