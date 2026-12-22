@@ -310,7 +310,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   20 s), and in coding memory mode each used up a turn and waited up to 2 s for lessons. The
   envelope now joins the ones the hook skips (`recall.lookup_machine_prompt_skipped`,
   `reason: "agent-message"`); text typed after it is still recalled. Prompt capture is
-  unchanged: the report is still kept for the session record.
+  unchanged: the report is still kept for the session record. In coding memory the turn's
+  start commit is still recorded, so the review of the change sees what Claude committed in
+  it; a turn that a task notification began now records its start commit too.
 - **The prompt store hook no longer asks the server who the user is on every prompt.**
   `store-user-prompt.py` looked up the connection (`connections/me`, then `users/me`, with
   15 s and 10 s timeouts) before it wrote anything. A busy local server took 6 to 25 s to
