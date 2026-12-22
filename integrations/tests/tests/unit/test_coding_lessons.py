@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import threading
 import time
 import uuid
 
@@ -320,6 +321,46 @@ def test_the_instruction_files_are_those_of_the_sessions_folders_and_their_impor
     for absent in ("Quoted.", "Fenced.", "Web rules.", "Nothing imports this."):
         assert absent not in texts
     assert texts.count("Root rules.") == 1
+
+
+def _instructions(cl) -> list:
+    return cl.instruction_texts({"root": str(cl.root), "folder": str(cl.root)})
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs pipes and links")
+def test_an_import_that_never_ends_is_not_followed(cl):
+    """Two links to their own folder doubled the paths at every import, and a pipe or a
+    device blocks its reader: a resumed session waited for the hook's own limit."""
+    for name in ("a", "b"):
+        os.symlink(".", cl.root / name)
+    os.mkfifo(cl.root / "pipe.md")
+    (cl.root / "CLAUDE.md").write_text(
+        "Rules. @a/CLAUDE.md @b/CLAUDE.md @pipe.md @/dev/null @more.md\n", encoding="utf-8"
+    )
+    (cl.root / "more.md").write_text("More rules.\n", encoding="utf-8")
+    texts: list = []
+    # On a thread, so that a walk without an end fails here and does not stop the suite.
+    walk = threading.Thread(target=lambda: texts.extend(_instructions(cl)), daemon=True)
+    walk.start()
+    walk.join(10)
+    assert not walk.is_alive()
+    assert [text.split(" @")[0] for text in texts] == ["Rules.", "More rules."]
+
+
+def test_imports_are_followed_as_far_as_claude_code_follows_them(cl, monkeypatch):
+    names = ["CLAUDE.md", *(f"{hop}.md" for hop in range(1, 7))]
+    for hop, name in enumerate(names):
+        following = f"@{hop + 1}.md" if hop < 6 else ""
+        (cl.root / name).write_text(f"Rule {hop}. {following}\n", encoding="utf-8")
+    assert [text[:7] for text in _instructions(cl)] == [f"Rule {hop}." for hop in range(5)]
+    # The shortest way to a file counts: 3.md is one import away now, so 6.md is four away.
+    (cl.root / "CLAUDE.md").write_text("Rule 0. @1.md @3.md\n", encoding="utf-8")
+    assert len(_instructions(cl)) == 7
+
+    monkeypatch.setattr(cl, "MAX_INSTRUCTION_FILES", 3)
+    assert [text[:7] for text in _instructions(cl)] == ["Rule 0.", "Rule 1.", "Rule 3."]
+    monkeypatch.setattr(cl, "MAX_INSTRUCTION_BYTES", 6)
+    assert _instructions(cl) == ["Rule 0"]
 
 
 # -- Each prompt ---------------------------------------------------------------------------

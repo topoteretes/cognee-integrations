@@ -40,6 +40,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from datetime import date
 from pathlib import Path
 
@@ -116,6 +117,11 @@ INSTRUCTION_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
 #: An import in an instruction file: ``@AGENTS.md``. Code blocks and code spans hold none.
 _IMPORT_RE = re.compile(r"(?:^|\s)@([^\s`]+)")
 _CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
+#: How far imports are followed: as many in a row as Claude Code follows, and bounds on
+#: what one request for lessons reads, since a checkout's files can name any path.
+IMPORT_HOPS = 4
+MAX_INSTRUCTION_FILES = 50
+MAX_INSTRUCTION_BYTES = 256 * 1024
 
 
 # -- Settings and server support ----------------------------------------------------
@@ -330,7 +336,10 @@ def instruction_texts(project: dict) -> list:
     ``INSTRUCTION_FILES`` of every folder from the checkout's root down to the
     session's folder, and the files they import (``@AGENTS.md``; a relative path
     counts from the importing file), each with its whitespace collapsed as a
-    lesson's statement is. A file that cannot be read holds nothing.
+    lesson's statement is. A file that cannot be read holds nothing, and neither
+    does one that is not a regular file (a pipe or a device would never end).
+    Imports are followed ``IMPORT_HOPS`` deep, nearest first, up to
+    ``MAX_INSTRUCTION_FILES`` files and ``MAX_INSTRUCTION_BYTES`` of each.
     """
     root = Path(project["root"])
     folders = [root]
@@ -340,23 +349,30 @@ def instruction_texts(project: dict) -> list:
         below = Path()
     for part in below.parts:
         folders.append(folders[-1] / part)
-    waiting = [folder / name for folder in folders for name in INSTRUCTION_FILES]
+    waiting = deque((folder / name, 0) for folder in folders for name in INSTRUCTION_FILES)
     seen: set = set()
     texts = []
-    while waiting:
-        path = waiting.pop()
-        key = os.path.normpath(str(path))
-        if key in seen:
-            continue
-        seen.add(key)
+    while waiting and len(texts) < MAX_INSTRUCTION_FILES:
+        path, hops = waiting.popleft()
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            # The file itself, whatever links lead to it: links can form a loop.
+            key = os.path.realpath(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not os.path.isfile(key):
+                continue
+            with open(key, "rb") as file:
+                text = file.read(MAX_INSTRUCTION_BYTES).decode("utf-8", "replace")
         except (OSError, ValueError):
             continue
         texts.append(" ".join(text.split()))
+        if hops == IMPORT_HOPS:
+            continue
         for target in _IMPORT_RE.findall(_CODE_RE.sub(" ", text)):
             target = os.path.expanduser(target.rstrip(".,;:!?)"))
-            waiting.append(path.parent / target)  # an absolute target replaces the parent
+            # An absolute target replaces the parent.
+            waiting.append((path.parent / target, hops + 1))
     return texts
 
 

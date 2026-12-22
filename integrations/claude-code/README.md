@@ -560,7 +560,7 @@ the user sees every lesson Claude gets:
   checkout's instruction files is not given at any of the three moments, because Claude Code
   gives Claude those files itself: `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` of
   each folder from the repository's root down to the session's folder, and the files they
-  import (`@AGENTS.md`). The server still counts such a lesson and takes it into its limit, so
+  import (`@AGENTS.md`), up to four imports in a row. The server still counts such a lesson and takes it into its limit, so
   the start may give fewer than 10 (`coding.lessons_restated` in the log names them).
 - **Stamps.** A lesson stamped on code says what happened to that code since: `(code changed)`,
   `(moved to worker.py)`, `(code removed)` or `(several matches)`. `(code may have changed)`
