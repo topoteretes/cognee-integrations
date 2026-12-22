@@ -313,6 +313,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   background drain already has (`COGNEE_DRAIN_BUDGET_FINAL`). The hooks' own time limit
   (`COGNEE_DRAIN_BUDGET`) is unchanged, and entries the server does not take are still
   reported as `incomplete_drain`.
+- **A drain that works for more than 60 s keeps its lock.** The lock counted as left behind
+  60 s after the drain began, while a background drain may work for 120 s: another drain
+  then took it and sent the same entries again, and the server stored them twice. A drain
+  now renews its lock before each entry it sends.
 - **The edits area follows `COGNEE_CODING_MEMORY` set in `~/.cognee/.env`.** The hooks of
   the edits area ask `_edit_area` whether the area is on before they load the plugin, and it
   read the process environment only. With the setting in the file alone, which the README
