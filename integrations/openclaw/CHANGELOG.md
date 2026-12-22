@@ -20,7 +20,8 @@ date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store). No route
   was removed from the server's API. The Claude Code, Codex, Cursor and Antigravity
   plugins, which share the venv, and Hermes, which shares the database, move to 1.6.17
-  at the same time.
+  at the same time. With `chunkSize` unset, 1.6.17 splits a memory file at 2048 tokens (4096
+  before), so a longer file can take more LLM calls; `chunkSize: 4096` keeps the earlier size.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `COGNEE_VERSION` in `src/server.ts`), and
   `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.13`. The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four

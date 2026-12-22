@@ -74,7 +74,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   counted in the turn's summary. Nothing is
   stopped: the record is for the review at the end of a turn. An edit is classified only
   against the content the code index really holds, by hash, and is unknown otherwise;
-  that needs a route no cognee release has yet, so until one does every edit to code is
+  that needs a route of cognee 1.6.14 or later, and on an older server every edit to code is
   unknown. `COGNEE_CODING_EDITS=false` turns the area off.
 - **`cognee-enola`, the code index from a command line (SDK-2026a).** For the subagents
   the plugin starts: `cognee-enola <tool> [json-arguments]` prints enola's answer for
@@ -259,11 +259,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
   1.6.14 added the route that says which content the server's code index holds
   (`POST /api/v1/enola/refresh/status`), which the 1.6.13 this plugin installed answers
-  with 404: there, every edit to code had the verdict `unknown` and none was stopped.
+  with 404: there, every edit to code had the verdict `unknown` and none was stopped. Lessons
+  need 1.6.14 too: 1.6.13 has no request for them.
   No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
   `fastembed` and `ollama` extras the plugin probes for are unchanged. The Codex, Cursor, Antigravity,
   OpenClaw and Hermes plugins, which share the venv or the database, move to 1.6.17 at
   the same time. **Update every Cognee plugin on the machine together.**
+  With 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
+  server's environment sets another size.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

@@ -42,6 +42,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Cursor, Antigravity,
   OpenClaw and Hermes plugins, which share the venv or the database, move to 1.6.17 at
   the same time. **Update every Cognee plugin on the machine together.**
+  With 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
+  server's environment sets another size.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
