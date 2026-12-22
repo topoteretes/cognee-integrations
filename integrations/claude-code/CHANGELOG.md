@@ -367,6 +367,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   sent where none was. Not covered: the verdict asked before an edit, and those
   made from a file's whole `git diff` (at the end of a turn, or for a command whose change
   the index already holds) still rely on the status request alone.
+- **Check scripts stay out of the code index.** The scripts Cognee's subagents write under
+  `.cognee/adhoc/` were indexed as the repository's code, because enola does not read
+  `.git/info/exclude`: an impact question about `note_recall_entries` was answered for a
+  reviewer's leftover copy of the module (`.cognee/adhoc/_old_recall_outcome.note_recall_entries`,
+  "No dependents found"), and one `enola check` counted the scripts as 255 new coupling
+  edges. The plugin now writes a `.gitignore` holding `*` into the folder, which it creates
+  at session start, and at each `cognee-adhoc` run when the folder has none. It takes effect
+  with a Cognee server whose enola is 0.5.8 or later, the first that leaves out what a
+  `.gitignore` names (cognee #7312); with an older one nothing changes. Scripts already in
+  the index leave it with the next index build.
 - **A command that changed code other files use asks for a check right away.** In one
   measured session 83 of 112 recorded edits were made by Bash commands (`python`, `perl`,
   `sed -i`), 61 of them stayed `unknown` (`index_behind`), and none led to a message. A
