@@ -12,26 +12,6 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
-- **`COGNEE_CODING_MEMORY=true` starts the shared local server in coding mode.** The local
-  server this plugin starts then gets `DISTILLATION_MODE=coding`, `AUTO_FEEDBACK=false` and
-  `ACCEPT_LOCAL_FILE_PATH=true`, the settings the Claude Code and Codex plugins use for their
-  coding memory. An explicit setting of any of these still wins. Unset, or any value other
-  than `1`, `true`, `yes` or `on`, starts the server in normal mode, as before. The server's
-  pidfile now records `coding_memory` (`true` or `false`), and a server Hermes starts is also
-  recorded in `~/.cognee-plugin/server-<port>.pid`, the record the Claude Code, Codex, Cursor
-  and Antigravity plugins read. They now see a Hermes server's mode, instead of taking it for a
-  server no plugin started.
-- **A warning when Hermes joins a server in coding mode.** When a session starts against the
-  local server, the server runs in coding mode, and Hermes did not ask for it, Hermes logs a
-  warning once: coding mode makes Hermes's memory learn less (no learning from feedback on
-  answers when `AUTO_FEEDBACK` is off, and new lessons only when a session ends), and the
-  warning says how to go back to normal mode: `COGNEE_CODING_MEMORY=false` in
-  `~/.cognee/.env`, which the other plugins read and Hermes does not (Hermes reads the setting
-  only from its own environment). The plugin reads the mode from the `modes`
-  field of `/health`, or from the pidfile stamp on a server that does not report it. It never
-  restarts or stops the server.
-
 ### Changed
 - **Local mode installs cognee 1.6.17** (was 1.6.13; `LOCAL_COGNEE_REQUIREMENT` and
   `local-mode-requirements.txt`), with the Claude Code, Codex, Cursor, Antigravity and
