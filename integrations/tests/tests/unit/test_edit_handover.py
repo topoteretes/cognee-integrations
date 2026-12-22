@@ -574,6 +574,72 @@ def test_the_check_of_a_background_edit_names_the_files_it_changed_after_a_new_p
     assert "the files that changed: src/queue.py, src/worker.py." in request
 
 
+def _sends(hook, to: str, message: str, **more) -> dict:
+    """Claude's ``SendMessage`` call, after it ran, as Claude Code reports it."""
+    sent = {"to": to, "summary": "change of design", "message": message}
+    done = {"success": True, "message": "Message queued for delivery to " + to}
+    more.setdefault("tool_response", done)
+    return hook(
+        "edit-handover.py",
+        "PostToolUse",
+        tool_name="SendMessage",
+        tool_input=sent,
+        prompt_id=PROMPT,
+        **more,
+    )
+
+
+def test_the_check_of_a_background_edit_gives_the_messages_claude_sent_it(
+    agent_call, hook, claude, root, temp_home
+):
+    """Claude changed the item while the edit subagent worked, by a message to its id,
+    and the check was asked for with the item as first given (seen in a real session).
+    The request shows the first text, then each message in order, and asks Claude for
+    the item as it last gave it: a message can add to the item or replace it."""
+    _launch(agent_call, "cognee-edit", EDITOR)
+    _launch(agent_call, "cognee-check", CHECKER)
+    _edited_by(root, EDITOR)
+    assert _sends(hook, EDITOR, "Change of design: drop empty batches in the caller.") == {}
+    assert _sends(hook, EDITOR, "And log each dropped batch.") == {}
+    # Not the edit subagent's: another agent, the check subagent, a message that was
+    # not sent, a subagent's own message, and one Claude Code has not run yet.
+    _sends(hook, "researcher", "unrelated")
+    _sends(hook, CHECKER, "to the check")
+    _sends(hook, EDITOR, "refused", tool_response={"success": False})
+    _sends(hook, EDITOR, "from a subagent", agent_id=CHECKER)
+    hook(
+        "edit-handover.py",
+        "PreToolUse",
+        tool_name="SendMessage",
+        tool_input={"to": EDITOR, "message": "not sent yet"},
+    )
+    _ends(hook, "cognee-edit", EDITOR, _answer(("empty batches are dropped", "passed")))
+
+    request = _report(hook, EDITOR)["hookSpecificOutput"]["additionalContext"]
+
+    lines = request.splitlines()
+    first = lines.index("The change for this item touched code other files use: " + ITEM)
+    assert lines[first + 1 : first + 4] == [
+        "You then sent the edit subagent, in this order:",
+        "1. Change of design: drop empty batches in the caller.",
+        "2. And log each dropped batch.",
+    ]
+    for unseen in ("unrelated", "to the check", "refused", "from a subagent", "not sent yet"):
+        assert unseen not in request
+    assert "- the item as you last gave it to the edit subagent, word for word" in request
+    assert "- the item, word for word;" not in request
+    revised = _events(claude, temp_home, "revised")
+    assert [(each["agent_id"], each["revisions"]) for each in revised] == [(EDITOR, 1), (EDITOR, 2)]
+
+
+def test_a_message_in_a_session_without_a_background_subagent_is_left_alone(
+    hook, claude, temp_home
+):
+    assert _sends(hook, EDITOR, "nobody was started") == {}
+    assert not (state_dir(claude, temp_home) / "sessions" / SESSION / "handover.json").exists()
+    assert _events(claude, temp_home, "revised") == []
+
+
 def test_what_a_background_edit_did_to_the_structure_is_told_with_its_return(
     agent_call, hook, claude, root, temp_home
 ):

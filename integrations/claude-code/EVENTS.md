@@ -58,6 +58,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edit_handover:rewritten` | `handover.rewritten` |
 | `_edit_handover:returned` | `handover.returned` |
 | `_edit_handover:launched` | `handover.launched` |
+| `_edit_handover:revised` | `handover.revised` |
 | `_edit_handover:delivered` | `handover.delivered` |
 | `_edit_handover:waiting` | `handover.waiting` |
 | `_edit_handover:gone` | `handover.gone` |
@@ -797,6 +798,11 @@ started it (their `edit.classified` has its `prompt_id`), whatever prompt its ho
 carry: a prompt the user sent meanwhile, or one that brought a report or a task
 notification and may never have a Stop. That turn stays deferred while the subagent
 works, so the review that covers it reviews them.
+`handover.revised`: Claude sent a message to an edit subagent started in the background
+(a `SendMessage` to its id), which can change the item it was given: `agent_id`, the
+number of `revisions` kept for it so far, and the `prompt_id` of the turn that sent it.
+The text is never logged. The request for the check shows the item as first given and
+then each message, in order.
 `handover.waiting`: at Stop, the `agents` still at work in the background (`agent_ids`):
 those the payload's `background_tasks` lists by agent id, for at most 30 min after
 their launch (without that list, those launched less than 30 min ago that have not
