@@ -351,6 +351,23 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A command that changed code other files use asks for a check right away.** In one
+  measured session 83 of 112 recorded edits were made by Bash commands (`python`, `perl`,
+  `sed -i`), 61 of them stayed `unknown` (`index_behind`), and none led to a message. A
+  command's change was asked about only when the code index already held the file as the
+  command left it, which it never does right after the command. The diff of the command's
+  own change is now made from the file's text before the command (the text kept before it
+  for a file git already listed as changed, or the text of the commit `HEAD` named for a
+  file that was as that commit has it) and asked about when the index holds that text, by
+  hash, and no new index is being built: the rule an edit tool's change follows. When the
+  change is non-trivial, the hook after the command asks Claude to start `cognee-check`,
+  and the request now names the symbols that changed and the files that use them, as the
+  refusal of a stopped edit does (`` `send_batch` in `app/queue.py` is used in 3 other
+  files: … ``). It is asked for the changes of that command only, once per file per turn:
+  a change that gets its verdict later, at the end of the turn, was asked about at the
+  next command, as "the change your last command made", after the review of the whole
+  change had it. Nothing is asked in a subagent, `cognee-edit` and `cognee-check` among
+  them. New `handover.check_asked` event. A trivial or unknown change stays silent.
 - **The request for the check no longer passes off a stale, cut copy as the item.** After
   the edit subagent returned, Claude was told to give the check subagent "the item, word
   for word", next to the plugin's copy of it: the text the edit subagent was started

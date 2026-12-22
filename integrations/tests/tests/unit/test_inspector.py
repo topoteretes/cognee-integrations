@@ -1629,7 +1629,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     base_url_changed_mid_session bash_capture_decision boot_refused_server_present
     bootstrap_complete bootstrap_owns_ready bootstrap_registered bootstrap_spawned
     bootstrap_waiting_for_peer bridge_done bridge_skipped_no_auth bridge_target_switched
-    capture_spooled claude_context_cleared clear_context_skipped_stop_hook_active
+    capture_spooled check_asked claude_context_cleared clear_context_skipped_stop_hook_active
     cloud_capture_delivered cloud_work_expired cloud_work_retry cloud_worker_idle_exit
     code_autoindex code_index_offer_skipped code_index_offered code_lane_armed
     code_reingest_skipped code_reingest_skipped_server code_reingest_submitted

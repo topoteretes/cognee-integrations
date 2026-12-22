@@ -1445,7 +1445,12 @@ subagent makes the change with the files that use the code in view, and tests it
   could not hand the change over. Its edits are recorded with their verdict.
 - **A change a Bash command makes cannot be stopped:** nothing names its files before
   it runs. It is recorded after it, and when it changed code other files use, Claude
-  is asked to have it checked.
+  is asked right then to have it checked: the request names the symbols that changed
+  and the files that use them, since no refusal did. It is asked for the command's own
+  change, once per file per turn, and never in a subagent. A command's change is placed
+  in the file as it was before the command: the text kept for a file git already listed
+  as changed, or the text the last commit has for a file that was as that commit has
+  it, when the code index holds that text and no new index is being built.
 - `COGNEE_CODING_EDIT_STOP=false` keeps the record and the verdicts, and stops nothing.
 
 A second subagent, `cognee-check`, tests a finished change. When `cognee-edit` returns,

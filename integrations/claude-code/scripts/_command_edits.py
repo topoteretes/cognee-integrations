@@ -13,11 +13,18 @@ command:
 
 A command that only reads (``cat``, ``grep``, ``ls``, as ``_read_intent`` knows them)
 is not compared: git is not started for it. A command gives no diff of its own, so
-its change is classified only when the index already holds the file as it is now, from
-the file's whole ``git diff``. Otherwise a file the command created is trivial, unless a
-code file is gone, which may be the same one, moved (``_is_code_file_gone``); a file
-the index leaves out is ``not_indexed`` (``_edit_verdict.explain_missing_side``); and
-any other is unknown (``index_behind``) until the end of the turn settles it.
+the diff of its change is made here, from the file's text before the command: the text
+kept for a file git already listed as changed, and the text the commit ``HEAD`` named
+has for a file that was as that commit has it. It is asked about when the index holds
+that text, by hash, as an edit tool's change is (``_edits.classify_diff_on_side``).
+When the index already holds the file as it is now, the file's whole ``git diff`` is
+asked about instead. Otherwise a file the command created is trivial, unless a code
+file is gone, which may be the same one, moved (``_is_code_file_gone``); a file the index
+leaves out is ``not_indexed`` (``_edit_verdict.explain_missing_side``); and any other
+is unknown (``index_behind``) until the end of the turn settles it.
+
+``track_command_changes`` also gives its changes to code other files use: the hook asks
+Claude for a check of them (``_edit_check.build_check_request_after_command``).
 
 Limits. Files that git ignores are not seen. A command started in the background is
 compared when it starts, so what it writes later is not seen. Whatever else writes in
@@ -37,6 +44,7 @@ import _edit_area
 import _edit_record
 import _edits
 from _edit_checkout import TrackedCheckout, find_tracked_checkout, name_file_in_checkout
+from _edit_verdict import NONTRIVIAL
 from _injection_ledger import atomic_json
 
 #: git has this long to list the changed files, before and after a command.
@@ -57,10 +65,22 @@ MAX_FILES_ASKED = 50
 class Earlier(NamedTuple):
     """What is known of a changed file from before the command: whether the command
     created it, and when it last changed before the command. That time is None for a
-    file that was as the last commit has it: git did not list it, so nothing was kept."""
+    file that was as the last commit has it: git did not list it, so nothing was kept.
+    ``text`` is its text from before the command when that was kept, and ``commit`` the
+    commit that has its text when it was as that commit has it ("" otherwise)."""
 
     created: bool = False
     changed_at: object = None
+    text: object = None
+    commit: str = ""
+
+
+class Tracked(NamedTuple):
+    """What the hook after a command gives: the ``line`` to show, and ``shared``, the
+    changes (``_edits.Change``) this command made to code other files use."""
+
+    line: str = ""
+    shared: tuple = ()
 
 
 class ChangedFile(NamedTuple):
@@ -205,8 +225,8 @@ def save_changed_files_before_command(payload: dict) -> None:
 
 
 def _take_files_saved_before_command(payload: dict):
-    """``(checkout, files, texts, head, changed_at)`` that the hook before this command
-    kept, removed; None for nothing."""
+    """``(checkout, files, kept)`` that the hook before this command kept, removed;
+    None for nothing. ``kept`` has the ``texts``, the ``head`` commit and ``changed_at``."""
     call_id = str(payload.get("tool_use_id") or "")
     session_id = str(payload.get("session_id") or "")
     kept_path = _edits.build_kept_path(session_id, "bash-" + call_id)
@@ -214,8 +234,12 @@ def _take_files_saved_before_command(payload: dict):
         kept = json.loads(kept_path.read_text(encoding="utf-8"))
         kept_path.unlink()
         checkout = TrackedCheckout(str(kept["scope"]), str(kept["root"]))
-        texts, head = dict(kept.get("texts") or {}), str(kept.get("head") or "")
-        return checkout, dict(kept["files"]), texts, head, dict(kept.get("changed_at") or {})
+        more = {
+            "texts": dict(kept.get("texts") or {}),
+            "head": str(kept.get("head") or ""),
+            "changed_at": dict(kept.get("changed_at") or {}),
+        }
+        return checkout, dict(kept["files"]), more
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -255,9 +279,48 @@ def _describe_changed_files(
     return files
 
 
+def _read_text_before_command(path: str, root: str, earlier: Earlier, deadline: float):
+    """The file's text before the command, or None when it is not known: the text
+    kept before it, or what the commit the command started from has for a file that
+    was as that commit has it. Never a text ``_edits`` would not keep before an edit.
+
+    git gives the text with every line ending as ``\n``: of a file with other line
+    endings this is not the text, its hash is not the one the index holds, and the
+    change is not asked about.
+    """
+    import _index_age
+    import _server_wait
+
+    if earlier.text is not None or not earlier.commit:
+        return earlier.text
+    named = earlier.commit + ":" + name_file_in_checkout(root, path)
+    seconds = min(_GIT_SECONDS, _server_wait.seconds_left(deadline))
+    try:
+        text = _index_age.run_git_or_raise(root, seconds, "--no-optional-locks", "show", named)
+        return _edits.read_text_to_keep(path, text.encode("utf-8"))
+    except (OSError, UnicodeError):  # not in that commit, not text, or git too late
+        return None
+
+
+def _classify_command_diff(file: ChangedFile, call, root: str, state, deadline, before: str):
+    """The verdict of a command's change to a file the index holds as it was before
+    the command, from the diff of that text and the file as it is now."""
+    content = _edits.read_file_bytes(file.path)
+    try:
+        after = None if content is None else content.decode("utf-8")
+    except UnicodeDecodeError:
+        after = None
+    if after is None or _edits.hash_content(content) != file.content_hash:
+        return _edits.build_unknown("no_diff")  # not text, or changed again since
+    diff = _edits.build_diff(name_file_in_checkout(root, file.path), before, after)
+    return _edits.classify_diff_on_side(call, root, state, diff, "old", deadline)
+
+
 def _classify_changed_code(file: ChangedFile, call, root: str, state, deadline, earlier: Earlier):
-    """The verdict for a code file a command changed: asked only of an index that has it."""
+    """The verdict for a code file a command changed: asked only of an index that
+    holds the file as it is now, or as it was before the command."""
     import _edit_verdict as verdicts
+    import _server_wait
 
     if file.content_hash is None:  # removed: who used it cannot be asked any more
         return _edits.build_unknown("deleted")
@@ -265,11 +328,19 @@ def _classify_changed_code(file: ChangedFile, call, root: str, state, deadline, 
         return _edits.build_unknown("restored")
     if state is None:
         return _edits.build_unknown("too_many_files")
-    if verdicts.find_side_index_holds(state, file.path, None, file.content_hash) != "new":
-        return _edits.Classified(
-            verdicts.explain_missing_side(state, file.path, earlier.created, earlier.changed_at)
-        )
-    return _edits.Classified(_edits.classify_file_against_git_diff(call, root, deadline))
+    if verdicts.find_side_index_holds(state, file.path, None, file.content_hash) == "new":
+        return _edits.Classified(_edits.classify_file_against_git_diff(call, root, deadline))
+    # The text is read only for a file the index holds some content of, and with time
+    # left to ask: a formatter changes many files at once, and one late answer stops
+    # the questions about the checkout for a while. The end of the turn settles the rest.
+    held = (state.get("hashes") or {}).get(file.path)
+    asked = held and _server_wait.seconds_left(deadline) > 0
+    before = _read_text_before_command(file.path, root, earlier, deadline) if asked else None
+    if before is not None and _edits.hash_content(before.encode("utf-8")) == held:
+        return _classify_command_diff(file, call, root, state, deadline, before)
+    return _edits.Classified(
+        verdicts.explain_missing_side(state, file.path, earlier.created, earlier.changed_at)
+    )
 
 
 def _ask_what_index_holds(root: str, files: list, deadline: float):
@@ -405,10 +476,26 @@ def _is_code_file_gone(root: str, files: list, deadline: float) -> bool:
     return any(is_code(name) for name in listed.split("\0") if name)
 
 
+def _describe_earlier(file: ChangedFile, counted_from: str, before: dict, kept: dict) -> Earlier:
+    """What is known of ``file`` from before the command. ``before`` are the files git
+    listed as changed then, and ``kept`` what the hook before the command kept:
+    ``texts``, ``changed_at`` and ``head``."""
+    # Created: the count found it in neither the last commit nor git's list from before.
+    created = counted_from == _edits.LINES_OF_NEW_FILE
+    listed = file.path in before
+    return Earlier(
+        created,
+        kept["changed_at"].get(file.path),
+        kept["texts"].get(file.path) if listed else None,
+        "" if listed or created else kept["head"],
+    )
+
+
 def _track_changed_files(
-    payload: dict, root: str, files: list, before: dict, texts: dict, changed_at: dict
-) -> str:
-    """Record the files a command changed, each with its verdict; the line to show, or "".
+    payload: dict, root: str, files: list, before: dict, kept: dict
+) -> Tracked:
+    """Record the files a command changed, each with its verdict; the line to show, and
+    the changes to code other files use.
 
     The server is asked once for all of them which content its index holds, and for a
     new index once, after the record: a formatter can change a hundred files at once.
@@ -419,7 +506,8 @@ def _track_changed_files(
     # Counted first, in a time of its own: a slow server must not leave the count none.
     # The server has what is left of its time.
     try:
-        lines = _count_lines_of_command(root, files, before, texts, started + _COUNT_SECONDS)
+        count_end = started + _COUNT_SECONDS
+        lines = _count_lines_of_command(root, files, before, kept["texts"], count_end)
     except Exception as exc:
         _edits.log_edit_failure("count_lines", exc)
         lines = {}
@@ -434,9 +522,9 @@ def _track_changed_files(
     for file in files:
         call = _edits.build_edit_call(payload, file.path)
         counted, counted_from = lines.get(file.path, (0, _edits.LINES_NOT_COUNTED))
-        # A file the count found in neither the last commit nor git's list from before.
-        created = counted_from == _edits.LINES_OF_NEW_FILE and not moved
-        earlier = Earlier(created, changed_at.get(file.path))
+        earlier = _describe_earlier(file, counted_from, before, kept)
+        if moved:  # what it holds may not be new: other files may use it
+            earlier = earlier._replace(created=False)
         classified = _classify_changed_file(file, call, root, state, deadline, earlier)
         change = _edits.Change(call, classified, None, file.content_hash)
         change = change._replace(lines=counted, lines_from=counted_from)
@@ -444,19 +532,21 @@ def _track_changed_files(
     line = _edits.record_changes(changes, root, started)
     if any(_edits.name_kind_of_file(file.path) == _edits.READ_CODE for file in files):
         _edits.request_new_index(root)
-    return line
+    shared = [c for c in changes if c.classified.verdict.verdict == NONTRIVIAL]
+    return Tracked(line, tuple(shared))
 
 
-def track_command_changes(payload: dict) -> str:
-    """PostToolUse ``Bash``: record the files the command changed; the line to show, or ""."""
+def track_command_changes(payload: dict) -> Tracked:
+    """PostToolUse ``Bash``: record the files the command changed; the line to show,
+    and its changes to code other files use."""
     try:
         saved = _take_files_saved_before_command(payload)
         if saved is None or not payload.get("prompt_id") or not _edit_area.is_area_on():
-            return ""
-        checkout, before, texts, head, changed_at = saved
-        moved = _read_head(checkout.root) != head
+            return Tracked()
+        checkout, before, kept = saved
+        moved = _read_head(checkout.root) != kept["head"]
         files = _describe_changed_files(str(payload["session_id"]), checkout, before, moved)
-        return _track_changed_files(payload, checkout.root, files, before, texts, changed_at)
+        return _track_changed_files(payload, checkout.root, files, before, kept)
     except Exception as exc:
         _edits.log_edit_failure("after_command", exc)
-        return ""
+        return Tracked()
