@@ -106,6 +106,9 @@ _TURNS_KEPT = 8
 _FILES_SHOWN = 20
 #: The check-script runs the review's inputs keep, the last ones of the turn.
 _RUNS_KEPT = 200
+#: What the subagents concluded that the inputs keep: every reviewer reads all of it.
+_CHECKS_KEPT = 20
+_CONCLUSIONS_KEPT = 20
 #: ``cognee-adhoc`` stops a script after this long by itself (below the Bash tool's 120 s).
 _ADHOC_DEFAULT_SECONDS = 100
 #: The Bash tool's own limit for a command that asks for none, in milliseconds.
@@ -331,11 +334,9 @@ def _relative(root: str, path: str) -> str:
 
 def _file_hash(root: str, path: str):
     """The SHA-256 of the file's content, as the index keeps it; None for no file."""
-    try:
-        with open(path if os.path.isabs(path) else os.path.join(root, path), "rb") as stream:
-            return hashlib.sha256(stream.read()).hexdigest()
-    except OSError:
-        return None
+    import _edits
+
+    return _edits.hash_file(path if os.path.isabs(path) else os.path.join(root, path))
 
 
 def _git_seconds(end: float) -> float:
@@ -767,25 +768,33 @@ def _has_contents(then, hashes: dict, paths=None) -> bool:
 _CHECK_AGENT = "cognee-check"
 
 
-def _turn_checks(root: str, agents: list) -> list:
-    """What the edit and check subagents of the reviewed turns concluded, for the
-    reviewers: ``agent``, the ``files`` it changed or checked, its ``conclusions``, and
-    ``unchanged``, whether each of those files still has the content it had then."""
+def _turn_checks(root: str, agents: list) -> tuple:
+    """``(checks, dropped)``: what the edit and check subagents of the reviewed turns
+    concluded, for the reviewers: ``agent``, the ``files`` it changed or checked, its
+    ``conclusions``, and ``unchanged``, whether each of those files still has the
+    content it had then.
+
+    The last ``_CHECKS_KEPT`` returns are kept, and ``dropped`` counts the others. Of
+    each, ``_CONCLUSIONS_KEPT`` conclusions are kept: the problems first, then what was
+    left unchecked, and what passed last, since a reviewer can test that again.
+    """
+    order = {"problem": 0, "unchecked": 1}
+    concluded = [a for a in agents if a.get("conclusions") and isinstance(a.get("files"), dict)]
     checks = []
-    for agent in agents:
-        files = agent.get("files")
-        if not agent.get("conclusions") or not isinstance(files, dict):
-            continue
+    for agent in concluded[-_CHECKS_KEPT:]:
+        files = agent["files"]
+        conclusions = sorted(agent["conclusions"], key=lambda c: order.get(c.get("verdict"), 2))
         checks.append(
             {
                 "agent": str(agent.get("agent") or ""),
                 "files": [_relative(root, path) for path in files],
                 "unchanged": bool(files)
                 and all(_file_hash(root, path) == then for path, then in files.items()),
-                "conclusions": agent["conclusions"],
+                "conclusions": conclusions[:_CONCLUSIONS_KEPT],
+                "conclusions_dropped": max(0, len(conclusions) - _CONCLUSIONS_KEPT),
             }
         )
-    return checks
+    return checks, max(0, len(concluded) - _CHECKS_KEPT)
 
 
 def _is_shared_code_checked(edits: list, agents: list, hashes: dict) -> bool:
@@ -823,7 +832,9 @@ _INPUT_NOTES = (
     "never a problem by itself.",
     "checks: what the edit and check subagents already concluded in these turns. A "
     "conclusion with the verdict passed, in an entry with unchanged true, was tested on "
-    "the code as it is now: do not test it again.",
+    "the code as it is now: do not test it again. checks_dropped counts the older entries "
+    "left out here, and conclusions_dropped the conclusions left out of an entry, starting "
+    "with those that passed: test what they may have been about like anything else.",
 )
 
 
@@ -890,7 +901,7 @@ def _start_review(
         _log("decided", prompt_id=prompt_id, decision=decision)
         return Stop()
     runs, dropped = _turn_runs(session_id, covered, hashes)
-    checks = _turn_checks(root, agents)
+    checks, checks_dropped = _turn_checks(root, agents)
     inputs = {
         "prompt_id": prompt_id,
         "prompts": list(covered),
@@ -901,6 +912,7 @@ def _start_review(
         "runs": runs,
         "runs_dropped": dropped,
         "checks": checks,
+        "checks_dropped": checks_dropped,
         "notes": list(_INPUT_NOTES),
         "written_at": now,
     }

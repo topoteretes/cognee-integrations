@@ -203,6 +203,23 @@ def test_what_the_two_subagents_concluded_is_kept_with_the_code_it_is_about(
     assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps([edit, check])
 
 
+def test_a_file_the_edit_subagent_edited_often_is_hashed_once(
+    agent_call, claude, root, isolated_modules, monkeypatch
+):
+    handover = isolated_modules(claude, "_edit_handover")
+    edits, record = importlib.import_module("_edits"), importlib.import_module("_edit_record")
+    queue = str(root / "src" / "queue.py")
+    edit = {"path": queue, "agent_id": EDITOR, "verdict": "trivial", "users": []}
+    record.add_edits(SESSION, PROMPT, [edit] * 3, [False] * 3)
+    hashed = []
+    monkeypatch.setattr(edits, "hash_file", lambda path: hashed.append(path) or "0" * 64)
+
+    said = handover._describe_return({"session_id": SESSION}, "cognee-edit", EDITOR, None)
+
+    assert said["files"] == {queue: "0" * 64}
+    assert hashed == [queue]
+
+
 def test_an_answer_the_subagent_handed_back_is_read(agent_call, claude, temp_home, tmp_path):
     """Newer Claude Code versions have a subagent hand its answer back with the
     ``SubagentHandback`` tool: the call's ``content`` then only says the answer was

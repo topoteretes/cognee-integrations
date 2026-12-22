@@ -679,7 +679,8 @@ when one of the changed files no longer has the content it had when the script s
 tested other code, so a reviewer runs it again only as a starting point, and a recorded script
 that fails now is never a problem by itself. Each entry of `checks` has the files it is about
 and `unchanged`, whether they still have the content they had then: a conclusion that passed
-on unchanged code is not tested again. The reviewers compare the code with that commit (`git diff <base_commit> -- <files>`),
+on unchanged code is not tested again. The last 20 returns are given, each with at most 20
+conclusions, the problems first; `checks_dropped` and `conclusions_dropped` count the others. The reviewers compare the code with that commit (`git diff <base_commit> -- <files>`),
 so a commit Claude made in the turn is still part of the change, and so are the files past the
 first 20 that Claude is shown. The commit is the one the prompt hook recorded for this prompt;
 without that record it is `HEAD` at Stop, which misses what the turn committed. The security

@@ -262,7 +262,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - *What the check already tested.* The conclusions the edit and check subagents return are
     now kept with their turn (secrets masked, as a reviewer's), with the hashes of the files
     they are about, and given to the reviewers as `checks` in the inputs: a conclusion that
-    passed on code that has not changed since is not tested again. The behaviour reviewer is
+    passed on code that has not changed since is not tested again. At most 20 returns with 20
+    conclusions each are given, the problems first. The behaviour reviewer is
     not started when the change is reviewed only as one of shared code (not as a large one)
     and every file with a non-trivial edit was given by name to a check subagent whose list
     has at least one `passed` and no `problem` or `unchecked`, and has had no edit since.

@@ -107,7 +107,7 @@ def hash_files_named_in(payload: dict, request: str) -> dict:
     as the end of a longer one. The review of the whole change takes a file for
     checked while it still has this content (``_review``).
     """
-    import _adhoc
+    import _edits
 
     session_id = str(payload.get("session_id") or "")
     checkout = find_tracked_checkout(str(payload.get("cwd") or ""), session_id)
@@ -119,7 +119,7 @@ def hash_files_named_in(payload: dict, request: str) -> dict:
         if is_under(checkout.root, path):
             names.append(name_file_in_checkout(checkout.root, path))
         if any(_names_path(request, name) for name in names):
-            named[path] = _adhoc.hash_file(path)
+            named[path] = _edits.hash_file(path)
     return named
 
 

@@ -207,15 +207,6 @@ def manifest_path(session_id: str) -> Path:
     return session_dir(session_id) / "adhoc-runs.jsonl"
 
 
-def hash_file(path: str):
-    """The SHA-256 of the file's content; None for no file."""
-    try:
-        with open(path, "rb") as stream:
-            return hashlib.sha256(stream.read()).hexdigest()
-    except OSError:
-        return None
-
-
 def hash_changed_files(whose: dict):
     """``{path: hash}`` of every file the session's kept turns changed, as they are now:
     the code a check script started now runs against. The review of the whole change
@@ -227,9 +218,10 @@ def hash_changed_files(whose: dict):
         return None
     try:
         import _edit_record
+        import _edits
 
         files = _edit_record.list_session_files(str(whose["session_id"]))
-        return {path: hash_file(path) for path in files}
+        return {path: _edits.hash_file(path) for path in files}
     except Exception:
         return None
 

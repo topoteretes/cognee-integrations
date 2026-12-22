@@ -166,11 +166,12 @@ def _describe_return(payload: dict, name: str, agent_id: str, parsed, files=None
             request = str(_read_tool_input(payload).get("prompt") or "")
             files = _edit_check.hash_files_named_in(payload, request)
         elif files is None:
-            import _adhoc
+            import _edits
 
             session_id = str(payload.get("session_id") or "")
             edits = _edit_record.list_agent_edits(session_id, agent_id)
-            files = {str(edit["path"]): _adhoc.hash_file(str(edit["path"])) for edit in edits}
+            paths = dict.fromkeys(str(edit["path"]) for edit in edits)
+            files = {path: _edits.hash_file(path) for path in paths}
         return {"conclusions": _conclusions.list_for_record(parsed), "files": files}
     except Exception as exc:
         # The return is told all the same: the review then takes nothing for checked.

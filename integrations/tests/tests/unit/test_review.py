@@ -1062,6 +1062,7 @@ def test_shared_code_a_check_passed_on_is_not_given_to_the_behaviour_reviewer(tu
                 "verdict": "passed",
             }
         ],
+        "conclusions_dropped": 0,
     }
     [about_checks] = [note for note in _inputs(turn)["notes"] if note.startswith("checks:")]
     assert "unchanged true" in about_checks and "do not test it again" in about_checks
@@ -1102,6 +1103,26 @@ def test_the_behaviour_reviewer_is_asked_for_unless_all_shared_code_was_checked_
     assert state["shared_checked"] is False
     if after:
         assert [check["unchanged"] for check in _inputs(turn)["checks"]] == [False]
+
+
+def test_the_inputs_keep_a_limited_number_of_conclusions_the_problems_first(turn):
+    """Every reviewer reads all of them."""
+    turn.edits(("sender.py", "nontrivial"))
+    for n in range(21):
+        _checked(turn, "Changed: src/sender.py", (f"return {n}", "passed"))
+    passed = [(f"passed {n}", "passed") for n in range(20)]
+    late = [("left open", "unchecked"), ("it breaks", "problem")]
+    _checked(turn, "Changed: src/sender.py", *passed, *late)
+
+    turn.stop()
+
+    inputs = _inputs(turn)
+    assert (len(inputs["checks"]), inputs["checks_dropped"]) == (20, 2)
+    assert inputs["checks"][0]["conclusions"][0]["conclusion"] == "return 2"
+    last = inputs["checks"][-1]
+    names = [each["conclusion"] for each in last["conclusions"]]
+    assert names == ["it breaks", "left open", *(f"passed {n}" for n in range(18))]
+    assert last["conclusions_dropped"] == 2
 
 
 def test_a_large_change_keeps_its_behaviour_reviewer_whatever_the_check_said(turn):
