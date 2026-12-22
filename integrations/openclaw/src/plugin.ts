@@ -41,6 +41,7 @@ import {
   createMemoryCodeSearchTool,
   defaultCodeDataset,
   extractIdentifiers,
+  indexRefusalHint,
   isRemoteRepo,
   renderCodeGraphSection,
 } from "./code-graph.js";
@@ -474,7 +475,7 @@ const memoryCogneePlugin = {
               ? createMemoryCodeSearchTool(
                   {
                     cfg,
-                    codeDatasets: async () => { await codeRegistry.ready(); return codeDatasetNames(); },
+                    codeDatasets: async () => { await codeRegistry.refresh(); return codeDatasetNames(); },
                     resolveDatasetId: async (name) => {
                       const state = await loadDatasetState();
                       return state[name] ?? codeRegistry.get(name)?.datasetId ?? await resolveDatasetIdFromServer(name);
@@ -943,9 +944,10 @@ const memoryCogneePlugin = {
             // age (what the old /\(400\)/ test did) relabels the current
             // server's own code-branch errors, which name the offending field
             // and are the actionable message; those print verbatim.
+            const hint = indexRefusalHint(msg, isLocalUrl(cfg.baseUrl));
             console.log(/unsupported content_type/i.test(msg)
               ? `Index failed: ${msg}\nThe server rejected content_type=code — code indexing requires Cognee >= 1.5.4.`
-              : `Index failed: ${msg}`);
+              : `Index failed: ${msg}${hint ? `\n${hint}` : ""}`);
             process.exit(1);
             return;
           }
@@ -1549,6 +1551,8 @@ const memoryCogneePlugin = {
     const FINAL_DRAIN_BUDGET_MS = 120_000;
     const MAX_PARAM_CHARS = 4_000;
     const MAX_RETURN_CHARS = 8_000;
+    // Tool calls remembered for the one-trace-per-call guard (oldest dropped first).
+    const MAX_REPORTED_TOOL_CALLS = 2_000;
     const MAX_QA_CHARS = 8_000;
 
     // Pending user prompts awaiting their assistant answer, keyed by host
@@ -1687,8 +1691,28 @@ const memoryCogneePlugin = {
     }
 
     if (captureEnabled) {
+      // One trace per tool call. OpenClaw's Codex harness (OpenAI models)
+      // reports a plugin tool twice with one toolCallId: as `memory_search`
+      // from the tool's execution, then as `openclawmemory_search` from the
+      // model's own post-tool report. The first report wins, and it is claimed
+      // before the capture policy runs, so a tool the policy denies is not
+      // captured under the second name either.
+      const reportedToolCalls = new Set<string>();
+      const firstReportOf = (sessionId: string, toolCallId: unknown): boolean => {
+        if (typeof toolCallId !== "string" || !toolCallId) return true;
+        const key = `${sessionId}::${toolCallId}`;
+        if (reportedToolCalls.has(key)) return false;
+        reportedToolCalls.add(key);
+        if (reportedToolCalls.size > MAX_REPORTED_TOOL_CALLS) {
+          reportedToolCalls.delete(reportedToolCalls.values().next().value as string);
+        }
+        return true;
+      };
+
       api.on("after_tool_call", async (event, ctx) => {
         if (!ctx.sessionId) return;
+        const toolCallId = (event as { toolCallId?: unknown }).toolCallId ?? (ctx as { toolCallId?: unknown }).toolCallId;
+        if (!firstReportOf(ctx.sessionId, toolCallId)) return;
 
         // Capture policy first: tool allow/deny lists and secret-bearing paths.
         if (!capturePolicy.allowTool(event.toolName, event.params ?? {})) return;
@@ -1911,9 +1935,12 @@ const memoryCogneePlugin = {
         const codeLane: Promise<string[]> = (() => {
           if (!cfg.codeGraphRecall) return Promise.resolve([] as string[]);
           const identifier = extractIdentifiers(event.prompt, 1)[0];
-          const codeDataset = codeDatasetNames()[0];
-          if (!identifier || !codeDataset) return Promise.resolve([] as string[]);
+          if (!identifier) return Promise.resolve([] as string[]);
           return (async () => {
+            // A repository indexed by the CLI since the gateway started.
+            await codeRegistry.refresh();
+            const codeDataset = codeDatasetNames()[0];
+            if (!codeDataset) return [] as string[];
             const state = await loadDatasetState();
             const dsId = state[codeDataset] ?? codeRegistry.get(codeDataset)?.datasetId ?? await resolveDatasetIdFromServer(codeDataset);
             if (!dsId) return [] as string[];

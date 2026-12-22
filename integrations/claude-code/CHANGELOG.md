@@ -12,6 +12,45 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.8.18]
+
+Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
+
+### Changed
+- **Claude's auto memory is changed only when you ask.** In cloud mode the plugin no longer
+  sets `autoMemoryEnabled: false` in `~/.claude/settings.json` on its own. The new plugin
+  option "Turn off Claude's auto memory" (asked when the plugin is enabled, off by default)
+  or `COGNEE_DISABLE_AUTO_MEMORY=true` asks for it; `COGNEE_DISABLE_AUTO_MEMORY=false` is now
+  the default and no longer needed. A setting an earlier version turned off without asking
+  is given back at the next session start, with a notice. Every notice about the change,
+  and the README, say how to turn auto memory back on after the plugin is removed (`/memory`,
+  or delete the line from the settings file).
+- **Cloud mode asks once which memory to use.** While Claude's auto memory is on beside
+  Cognee, a line under the status row offers "keep both" and "only Cognee". Nothing changes
+  until a button is pressed. Where the row is not drawn, session start says once that both
+  memories are on.
+- **The read gate is off by default.** The reads area (refusing a repeated `Read`, `cat`,
+  `head` or `sed -n`; answering a search, a listing or a large read from the code index;
+  memory on a search) runs only with `COGNEE_CODING_READS=true`. Unset, every call goes
+  through untouched. The plugin description now mentions it. In coding memory, session
+  start still asks the server for the code index, which the checks of edits need.
+- **`COGNEE_CREDIT_LINE=off` covers the `cognee-code` and `cognee-architecture` skills.**
+  The skills no longer hold the credit request; the search script prints it after the
+  result of a `--code` query while the credit line is on. Off also drops "credit recalled
+  memory" from the session-start steer. The plugin description now says that Claude is asked
+  for the credit line in context the user does not see.
+
+### Fixed
+- README: "Settings it writes" named one entry while cloud mode could write a second
+  (`autoMemoryEnabled`); "Claude's own files" said the transcript is not read, while the
+  `Stop` hook reads it to count credit lines, also without coding memory.
+- Telemetry: the README, the one-time notice and the `cognee-how-it-works` skill name the
+  address the events go to, `https://test.prometh.ai`.
+
+### Note
+- The 1.8.2 entry below says auto memory is "advised about, not changed". That change was
+  reverted with 1.8.5; from 1.8.5 to 1.8.17 the plugin did change the setting in cloud mode.
+
 ### Added
 - **The credit line comes back, at most four a turn.** Claude is asked to close a message
   that used something Cognee gave it in the conversation with a block whose language is

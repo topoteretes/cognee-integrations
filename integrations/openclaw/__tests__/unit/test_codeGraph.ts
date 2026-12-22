@@ -17,6 +17,7 @@ import {
   createMemoryCodeSearchTool,
   defaultCodeDataset,
   extractIdentifiers,
+  indexRefusalHint,
   isRemoteRepo,
   renderCodeGraphSection,
   type CodeSearchDeps,
@@ -98,6 +99,78 @@ describe("CodeGraphRegistry", () => {
     expect(again.get("codebase-b-2")?.indexVectors).toBe(true);
     expect(again.remove("codebase-a-1")).toBe(true);
     expect(again.remove("codebase-a-1")).toBe(false);
+  });
+
+  it("refresh picks up what another process wrote", async () => {
+    // The gateway's registry and the `index-repo` CLI's are two processes on one file.
+    const path = join(dir, "code-graphs.json");
+    const gateway = new CodeGraphRegistry({ path });
+    await gateway.ready();
+    expect(gateway.list()).toEqual([]);
+
+    const cli = new CodeGraphRegistry({ path });
+    await cli.ready();
+    cli.upsert({ dataset: "codebase-a-1", datasetId: "id-a", spec: "/a", canonical: "/a", kind: "path", indexVectors: false });
+    await cli.flush();
+
+    expect(gateway.list()).toEqual([]);
+    await gateway.refresh();
+    expect(gateway.list().map((r) => r.dataset)).toEqual(["codebase-a-1"]);
+    expect(gateway.get("codebase-a-1")?.datasetId).toBe("id-a");
+
+    // The file going away (a wipe) empties the registry too.
+    await rm(path);
+    await gateway.refresh();
+    expect(gateway.list()).toEqual([]);
+  });
+
+  it("refresh keeps this process's own writes", async () => {
+    const path = join(dir, "code-graphs.json");
+    const reg = new CodeGraphRegistry({ path });
+    await reg.ready();
+    reg.upsert({ dataset: "codebase-a-1", spec: "/a", canonical: "/a", kind: "path", indexVectors: false });
+    await reg.refresh();
+    expect(reg.list().map((r) => r.dataset)).toEqual(["codebase-a-1"]);
+    expect(Object.keys(await loadCodeGraphs(path))).toEqual(["codebase-a-1"]);
+  });
+});
+
+describe("indexRefusalHint", () => {
+  const LOCAL_PATH = 'Cognee request failed (400): {"detail":"Local repository paths are not accepted over HTTP on this server (set ACCEPT_LOCAL_FILE_PATH=true to allow them) — pass a git URL instead."}';
+
+  it("says where to allow local paths on the server the plugin starts", () => {
+    const hint = indexRefusalHint(LOCAL_PATH, true);
+    expect(hint).toContain("ACCEPT_LOCAL_FILE_PATH=true");
+    expect(hint).toContain("~/.cognee/.env");
+    expect(hint).toContain("COGNEE_ALLOWED_LOCAL_FILE_ROOTS");
+  });
+
+  it("gives a restart step the user can run", () => {
+    // The plugin boots a server only when none answers, so restarting the
+    // gateway alone leaves the running server on its old settings.
+    const hint = indexRefusalHint(LOCAL_PATH, true);
+    expect(hint).toContain('pkill -f "uvicorn cognee.api.client:app"');
+    expect(hint).toContain("restart the OpenClaw gateway");
+    expect(hint).toContain("Every Cognee plugin on this machine shares that server");
+    expect(hint).not.toContain("restart the Cognee server");
+  });
+
+  it("names ALLOW_HTTP_REQUESTS for a refused git URL", () => {
+    const hint = indexRefusalHint("Cognee request failed (403): fetching a repository needs ALLOW_HTTP_REQUESTS=true on the server", true);
+    expect(hint).toContain("ALLOW_HTTP_REQUESTS=true");
+    expect(hint).not.toContain("ACCEPT_LOCAL_FILE_PATH");
+    expect(hint).not.toContain("COGNEE_ALLOWED_LOCAL_FILE_ROOTS");
+  });
+
+  it("does not point at ~/.cognee/.env for a server the plugin did not start", () => {
+    const hint = indexRefusalHint(LOCAL_PATH, false);
+    expect(hint).toContain("ACCEPT_LOCAL_FILE_PATH=true");
+    expect(hint).not.toContain("~/.cognee/.env");
+  });
+
+  it("is empty for any other failure", () => {
+    expect(indexRefusalHint("Cognee request failed (400): Unsupported content_type 'code'.", true)).toBe("");
+    expect(indexRefusalHint("fetch failed", true)).toBe("");
   });
 });
 

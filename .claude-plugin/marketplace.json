@@ -12,8 +12,8 @@
     {
       "name": "cognee-memory",
       "source": "./integrations/claude-code",
-      "description": "Persistent memory for Claude Code, built on Cognee's knowledge graph. Captures your prompts, tool calls and answers, recalls what's relevant on every prompt, and carries decisions and lessons into later sessions. Runs locally or on Cognee Cloud.",
-      "version": "1.8.17",
+      "description": "Persistent memory for Claude Code, built on Cognee's knowledge graph. Captures your prompts, tool calls and answers, recalls what's relevant on every prompt, and carries decisions and lessons into later sessions. Runs locally or on Cognee Cloud. Two things to know: Claude is asked, in context you do not see, to prefer Cognee memory and to close an answer that used it with a one-line Cognee credit (COGNEE_CREDIT_LINE=off stops the credit); and an optional read gate, off by default (COGNEE_CODING_READS=true), can refuse a repeated Read, Bash, Grep or Glob call or answer it from the code index.",
+      "version": "1.8.18",
       "author": {
         "name": "Cognee"
       },

@@ -369,11 +369,24 @@ def test_each_coding_area_has_its_own_off_switch(suite, isolated_modules, monkey
     config = isolated_modules(suite, "config")
     for area in config.CODING_AREAS:
         monkeypatch.delenv("COGNEE_CODING_" + area.upper(), raising=False)
-    assert all(config.coding_area_enabled(area) for area in config.CODING_AREAS)
-    for value in ("false", "0", "no", "OFF"):
+    # Unset means on, except for the reads area: it can refuse a tool call, so it
+    # stays off until it is asked for (SDK-2227).
+    # Only the Claude Code plugin has that area's gate; the other hosts keep "unset is on".
+    opt_in = list(getattr(config, "OPT_IN_CODING_AREAS", ()))
+    assert opt_in == (["reads"] if suite.name == "claude-code" else [])
+    assert [a for a in config.CODING_AREAS if not config.coding_area_enabled(a)] == opt_in
+    for value in ("true", "1", "yes", "ON"):
+        monkeypatch.setenv("COGNEE_CODING_READS", value)
+        assert config.coding_area_enabled("reads")
+    for value in ("false", "0", "no", "OFF") + (("maybe",) if opt_in else ()):
         monkeypatch.setenv("COGNEE_CODING_READS", value)
         assert not config.coding_area_enabled("reads")
         assert config.coding_area_enabled("lessons")
+    for value in ("false", "0", "no", "OFF"):
+        monkeypatch.setenv("COGNEE_CODING_EDITS", value)
+        assert not config.coding_area_enabled("edits")
+    monkeypatch.setenv("COGNEE_CODING_EDITS", "maybe")
+    assert config.coding_area_enabled("edits")
     with pytest.raises(ValueError):
         config.coding_area_enabled("writes")
 

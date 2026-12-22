@@ -82,7 +82,7 @@ _ENTRYPOINT_SHAPE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _DESKTOP_ENTRYPOINTS = frozenset({"claude-desktop"})
 #: Shown once, at session start, before the first event is queued.
 NOTICE = (
-    "Cognee · this plugin now sends usage telemetry to Cognee. "
+    "Cognee · this plugin now sends usage telemetry to Cognee, at " + PROXY_URL + ". "
     "Sent: an event when a session starts, resumes, is cleared or compacted, and when "
     "it ends, with the plugin version, the app running it, the operating system and "
     "Python version, local or cloud mode, which features are on, usage counts where the "

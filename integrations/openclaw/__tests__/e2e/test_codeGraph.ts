@@ -5,10 +5,12 @@
  * once a repo is registered; memory_code_search defaults to that dataset.
  */
 
+import { rmSync } from "node:fs";
 import plugin from "../../src/plugin";
 import { CogneeHttpClient } from "../../src/client";
 import { CodeGraphRegistry } from "../../src/code-graph";
 import { DatasetSwitchStore } from "../../src/dataset-switch";
+import { CODE_GRAPHS_PATH } from "../../src/persistence";
 import { createPluginApi } from "../../test-utils/fakeApi";
 
 jest.mock("../../src/client");
@@ -24,7 +26,14 @@ jest.mock("../../src/breaker", () => ({
 
 let datasetState: Record<string, string> = {};
 let codeGraphsOnDisk: Record<string, unknown> = {};
-jest.mock("../../src/persistence", () => ({
+jest.mock("../../src/persistence", () => {
+  // The registry stats the real file to see that another process wrote it, so
+  // the mocked save also writes one: its content is not read, only its stamp.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { writeFileSync } = require("node:fs");
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const path = require("node:path").join(require("node:os").tmpdir(), `cognee-openclaw-code-graphs-${process.pid}.json`);
+  return {
   loadDatasetState: jest.fn(async () => ({ ...datasetState })),
   saveDatasetState: jest.fn(async (s: Record<string, string>) => { datasetState = { ...s }; }),
   loadSyncIndex: jest.fn(async () => ({ entries: {} })),
@@ -38,10 +47,15 @@ jest.mock("../../src/persistence", () => ({
   loadDatasetOverrides: jest.fn(async () => ({})),
   saveDatasetOverrides: jest.fn(async () => {}),
   loadCodeGraphs: jest.fn(async () => ({ ...codeGraphsOnDisk })),
-  saveCodeGraphs: jest.fn(async (d: Record<string, unknown>) => { codeGraphsOnDisk = { ...d }; }),
+  saveCodeGraphs: jest.fn(async (d: Record<string, unknown>) => {
+    codeGraphsOnDisk = { ...d };
+    writeFileSync(path, JSON.stringify(d));
+  }),
+  CODE_GRAPHS_PATH: path,
   UPDATE_CHECK_PATH: "/tmp/update-check.json",
   SYNC_INDEX_PATH: "/tmp/sync-index.json",
-}));
+  };
+});
 
 type RecallParams = { datasetIds: string[]; scope?: string[]; codeQuery?: Record<string, unknown>; queryText: string };
 const mockRecall = jest.fn(async (_p: RecallParams): Promise<unknown[]> => []);
@@ -59,6 +73,7 @@ beforeEach(() => {
   CodeGraphRegistry.resetShared();
   datasetState = { testds: "ds-1" };
   codeGraphsOnDisk = {};
+  rmSync(CODE_GRAPHS_PATH, { force: true });
   mockRecall.mockImplementation(async (p) => (p.scope?.includes("code") ? [CODE_FACT] : [GRAPH_HIT]));
   mockIndexRepository.mockImplementation(async () => ({ dataset_id: "id-code", pipeline_run_id: "run-1" }));
   mockPipelineStatus.mockImplementation(async () => "completed");
@@ -77,6 +92,7 @@ beforeEach(() => {
   exitSpy = jest.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Error(`process.exit(${code})`); }) as never);
 });
 afterEach(() => { logSpy.mockRestore(); exitSpy.mockRestore(); });
+afterAll(() => rmSync(CODE_GRAPHS_PATH, { force: true }));
 
 function lines(): string[] { return logSpy.mock.calls.map((c) => String(c[0])); }
 
@@ -133,6 +149,53 @@ describe("openclaw cognee index-repo", () => {
     await expect(h.runCli("index-repo", {}, "https://x/w")).rejects.toThrow(/process\.exit\(1\)/);
     expect(lines().some((l) => l.includes(detail))).toBe(true);
     expect(lines().some((l) => /requires Cognee >=/.test(l))).toBe(false);
+  });
+
+  it("says how to allow a local path the server refused", async () => {
+    // cognee 1.6.13 refuses local repository paths unless the server opts in.
+    const detail = "Local repository paths are not accepted over HTTP on this server (set ACCEPT_LOCAL_FILE_PATH=true to allow them) — pass a git URL instead.";
+    mockIndexRepository.mockImplementation(async () => { throw new Error(`Cognee request failed (400): {"detail":"${detail}"}`); });
+    const h = createPluginApi(plugin);
+    await expect(h.runCli("index-repo", {}, "/tmp/some-repo")).rejects.toThrow(/process\.exit\(1\)/);
+    const out = lines().join("\n");
+    expect(out).toContain(detail);
+    expect(out).toMatch(/add ACCEPT_LOCAL_FILE_PATH=true to ~\/\.cognee\/\.env/);
+  });
+});
+
+describe("a repository indexed while the gateway runs", () => {
+  // `openclaw cognee index-repo` is its own process: it writes code-graphs.json
+  // through a registry the gateway does not share.
+  async function indexFromAnotherProcess() {
+    const cli = new CodeGraphRegistry();
+    await cli.ready();
+    cli.upsert({ dataset: "codebase-repo-1", datasetId: "id-code", spec: "/r", canonical: "/r", kind: "path", indexVectors: false });
+    await cli.flush();
+  }
+  const codeCalls = () => mockRecall.mock.calls.map((c) => c[0]).filter((c) => c.scope?.includes("code"));
+
+  it("is queried by memory_code_search without a restart", async () => {
+    const h = createPluginApi(plugin);
+    const tool = h.tools({ agentId: "will" }).find((t) => t.name === "memory_code_search")!;
+    // The gateway has loaded its (empty) registry before the CLI runs.
+    await tool.execute("c", { query: "process_payment" });
+    expect(codeCalls()).toEqual([]);
+
+    await indexFromAnotherProcess();
+    const out = (await tool.execute("c", { query: "process_payment" })) as { details: { dataset: string } };
+    expect(codeCalls()).toEqual([expect.objectContaining({ datasetIds: ["id-code"] })]);
+    expect(out.details.dataset).toBe("codebase-repo-1");
+  });
+
+  it("turns the code recall lane on without a restart", async () => {
+    const h = createPluginApi(plugin, { autoRecall: true, enableSessions: false });
+    expect(await recallInjection(h, "what calls `UserService`?")).not.toContain("<code_graph>");
+    expect(codeCalls()).toEqual([]);
+
+    await indexFromAnotherProcess();
+    const text = await recallInjection(h, "what calls `UserService`?");
+    expect(codeCalls()).toEqual([expect.objectContaining({ datasetIds: ["id-code"], queryText: "UserService" })]);
+    expect(text).toContain("<code_graph>");
   });
 });
 

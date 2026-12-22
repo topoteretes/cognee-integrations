@@ -30,7 +30,7 @@ Explain the paths relevant to the question:
   still sees the span in the live turn; a `--file` upload is sent unchanged.
 - Cloud calls go to `COGNEE_BASE_URL` using `COGNEE_API_KEY`; local mode uses a local
   server. Cloud credit status comes from the Cognee platform API.
-- Usage telemetry goes to Cognee's telemetry endpoint, not to
+- Usage telemetry goes to Cognee's telemetry endpoint, `https://test.prometh.ai`, not to
   `COGNEE_BASE_URL`: an event when a session starts, resumes, is cleared or
   compacted, and when it ends, with the plugin version, the app, the operating
   system and Python version, local or cloud mode, feature switches, usage counts,
@@ -55,8 +55,15 @@ Explain the paths relevant to the question:
   body-free receipt (hashes, references, decisions; no prompt or memory text) to
   `sessions/<host id>/recall-receipts.jsonl`, removed with the session folder after a
   week idle. Server memory stays until explicitly deleted. `cognee-report` measures observed outcomes.
-- Cloud setup manages native auto-memory only when there is no explicit user choice;
-  `COGNEE_DISABLE_AUTO_MEMORY=false` restores the plugin-owned setting.
+- Claude's native auto-memory is left alone unless the user asked: in cloud mode the
+  button "only Cognee" under the status row, the plugin option "Turn off Claude's auto memory" or `COGNEE_DISABLE_AUTO_MEMORY=true` sets
+  `autoMemoryEnabled: false` in `~/.claude/settings.json`. Turning the option off gives the
+  setting back at the next session start. After removing the plugin, `/memory` (or deleting
+  that line from the settings file) turns auto memory back on.
+- The read gate (refusing a repeated read, answering a search from the code index) is off
+  unless `COGNEE_CODING_READS=true`.
+- The Stop hook reads the session transcript: the turn's messages to count credit lines
+  (`COGNEE_CREDIT_LINE=off` stops that), and in coding memory the turn's tool calls.
 
 Distinguish an accepted capture, a landed graph improve, and recalled context.
 Consult the installed README for background retries/cache behavior before claiming
