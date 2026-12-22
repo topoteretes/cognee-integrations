@@ -1555,8 +1555,13 @@ def test_only_an_alembic_migration_step_is_taken_for_called_by_name(claude, isol
     assert is_of_project(dead + "alembic/versions/helpers/rows.upgrade")
     assert is_of_project("Cyclic dependency detected (2 modules)")
     assert not is_of_project(dead + ".cognee/adhoc/check_queue.build_items")
-    in_script = structure.Regression("Cyclic dependency detected", "app -> .cognee/adhoc/x -> app")
-    assert not structure._is_of_project(in_script)
+    # The module enola makes of the folder has no slash after it.
+    for modules in ("app -> .cognee/adhoc -> app", ".cognee/adhoc -> app -> .cognee/adhoc"):
+        cycle = f"2 modules form a dependency cycle: {modules}. Break it."
+        in_script = structure.Regression("Cyclic dependency detected (2 modules)", cycle)
+        assert not structure._is_of_project(in_script)
+    assert is_of_project(dead + ".cognee/adhoc-tools/check_queue.build_items")
+    assert is_of_project(dead + "docs/x.cognee/adhoc/check_queue.build_items")
 
 
 def test_a_command_that_changed_shared_code_is_followed_by_the_request_for_a_check(

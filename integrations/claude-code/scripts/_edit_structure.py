@@ -50,8 +50,9 @@ _COUNT = re.compile(r"^## Regressions introduced \((\d+)\)$", re.MULTILINE)
 #: enola's whole answer, under the title and the dates, when the two indexes do not
 #: differ in structure: an edit inside a function, a file enola does not read.
 _NO_CHANGES = "**No architectural changes detected.**"
-#: The folder of the check scripts, as enola names a file in it.
-_CHECK_SCRIPTS = ADHOC.as_posix() + "/"
+#: The folder of the check scripts, as enola names it: a file in it with a slash after
+#: the folder, the module it makes of the folder without one.
+_CHECK_SCRIPTS = re.compile(rf"(?<![\w.-]){re.escape(ADHOC.as_posix())}(?![\w-])")
 #: A dead-code candidate that is a migration step of Alembic, which calls ``upgrade``
 #: and ``downgrade`` of every file in a ``versions`` folder by name.
 _ALEMBIC_STEP = re.compile(
@@ -169,7 +170,7 @@ def _find_files_index_caught_up_with(root: str, waited: dict, seconds: float) ->
 def _is_of_project(regression: Regression) -> bool:
     """False for a finding about a check script, and for a dead-code candidate that is
     a migration step of Alembic: neither is a problem the edits added to the project."""
-    if _CHECK_SCRIPTS in regression.title or _CHECK_SCRIPTS in regression.description:
+    if _CHECK_SCRIPTS.search(f"{regression.title}\n{regression.description}"):
         return False
     return not _ALEMBIC_STEP.match(regression.title)
 
