@@ -74,6 +74,8 @@ def _capture(payload: dict) -> None:
     if not get_session_key():
         hook_log("coding_capture_no_session_key")
         return
+    if not _coding_memory.enabled():
+        return  # Claude Code: this session's choice (``_env_file.session_choice``)
     with quiet_hook_output("send-unit"):
         _coding_memory.capture(payload)
 

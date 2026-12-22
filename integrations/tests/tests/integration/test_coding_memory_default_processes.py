@@ -72,14 +72,14 @@ def probe(suite, temp_home):
 def test_unset_is_on_in_a_hook_and_its_children_after_the_url_is_written(probe):
     seen = probe()
     assert seen["url"].startswith("http://localhost:")  # the resolver wrote it
-    assert seen["here"] == [True, True]
-    assert seen["child"] == [True, True]
+    assert seen["here"] == [True, False]  # lessons, and no edits area
+    assert seen["child"] == [True, False]  # lessons, and no edits area
 
 
 def test_a_localhost_url_the_user_set_is_local_mode(probe):
     seen = probe(COGNEE_BASE_URL="http://localhost:8011")
-    assert seen["here"] == [True, True]
-    assert seen["child"] == [True, True]
+    assert seen["here"] == [True, False]  # lessons, and no edits area
+    assert seen["child"] == [True, False]  # lessons, and no edits area
 
 
 def test_the_opt_out_in_the_env_file_holds_in_every_process(probe):

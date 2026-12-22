@@ -13,35 +13,31 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
-- **Coding memory is on by default in local mode.** With `COGNEE_CODING_MEMORY` unset, a
-  local-mode session (no `COGNEE_BASE_URL`, one on this machine such as `http://localhost:8011`,
-  or `COGNEE_BACKEND=local`) now runs coding memory,
-  and a cloud-mode session does not, as before. `COGNEE_CODING_MEMORY=false` keeps the old
-  behaviour in local mode, and `true` still turns it on in cloud mode. A local server that is
-  already running keeps the mode it started with, and session start says how to restart it.
-  The first session on a machine where coding memory is on only by default says so once, with
-  the opt-out. Session start, the URL resolvers and the session sync record the decision in
-  `COGNEE_PLUGIN_CODING_MEMORY` before they write `COGNEE_BASE_URL`, and the processes they
-  start inherit it, so a session and its workers keep one answer.
-- **Next to Codex, Cursor, Antigravity or Hermes, the plugins no longer agree on the
-  server's mode by default.** They start the shared local server in normal mode, and this
-  plugin now starts it in coding mode, so whichever session starts it first sets the mode for
-  all of them, and the others say so at session start. `COGNEE_CODING_MEMORY=false` in
-  `~/.cognee/.env` puts every plugin back in normal mode (the previous behaviour), and
-  `COGNEE_CODING_MEMORY=true` puts every plugin in coding mode; see the README's coding memory
-  section.
-- **A server started in coding mode accepts local file paths.** The plugin starts it with
-  `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so lessons are judged against
-  the code and found by file. Any client of that server can then name a path on this disk.
+- **In local mode, Claude gets lessons by default.** With `COGNEE_CODING_MEMORY` unset, a
+  local session (no server address, one on this machine such as `http://localhost:8011`, or
+  `COGNEE_BACKEND=local`) now gets the lessons of coding memory in place of the recall on every
+  prompt. Cloud mode is unchanged. The first such session says so once.
+  `COGNEE_CODING_MEMORY=false` brings back the recall on every prompt, and **turns the lessons
+  off too**; `true` turns on all of coding memory, in either mode.
+- **The default does not refuse edits or ask for reviewers.** The edits area and the review
+  need `COGNEE_CODING_MEMORY=true`, or in local mode `COGNEE_CODING_EDITS=true` or
+  `COGNEE_CODING_REVIEW=true` (which turns on the edits area too).
+- **With nothing set, a session follows the local server that is running.** Coding lessons are
+  made only by a server in coding mode, and every plugin on the machine shares one server. A
+  session that joins one in normal mode (Codex or Cursor started it), or one whose mode is
+  unknown (your own, for example in Docker), keeps the recall on every prompt. The choice is made
+  once per session. Set `COGNEE_CODING_MEMORY` to have the same whichever plugin starts first.
+- **A server started because you asked for coding memory accepts local file paths.** The plugin
+  starts it with `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so lessons are
+  judged against the code and found by file. Every client that can log in to that server can
+  then have it read any file you can read. By default the variable is not set.
 - **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
   cognee PR #7204) before the pidfile record.
-- **The note about a server in the other mode says how to fix it for good.** It names the mode
-  this session expects and the mode the server was started in, explains that the server keeps
-  the mode of the session that started it (Claude Code starts it in coding mode by default,
-  the other plugins in normal mode), and tells you to set the same `COGNEE_CODING_MEMORY`
-  (`true` or `false`) in `~/.cognee/.env` for every plugin before closing the sessions. It no
-  longer says that the next session starts the server in this session's mode, which was wrong
-  whenever another plugin started it next.
+- **The note about a server in the other mode says how to fix it for good.** It is shown only
+  with an explicit `COGNEE_CODING_MEMORY`. It names the mode this session expects and the mode
+  the server was started in, and tells you to set one value in `~/.cognee/.env` before closing
+  the sessions. It no longer says that the next session starts the server in this session's
+  mode, which was wrong whenever another plugin started it next.
 
 ## [1.8.18]
 

@@ -1,7 +1,8 @@
-"""Coding memory mode (``COGNEE_CODING_MEMORY=true``, SDK-1336).
+"""Coding memory mode (``COGNEE_CODING_MEMORY``, SDK-1336).
 
-An opt-in mode for the server's coding distillation (``DISTILLATION_MODE=coding``,
-SDK-1335). With it on, the plugin does nothing while the agent works:
+A mode for the server's coding distillation (``DISTILLATION_MODE=coding``, SDK-1335).
+Codex runs it only when asked; Claude Code also by default in local mode, on a server
+that runs this distillation. With it on, the plugin does nothing while the agent works:
 
 * **Capture at the end of each request.** The ``Stop`` hook reads the host's
   transcript and sends every tool call not sent yet (failed calls included) as a

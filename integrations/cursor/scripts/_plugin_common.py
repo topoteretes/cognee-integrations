@@ -3254,8 +3254,8 @@ def coding_server_note(port: int, host: str = "Cursor") -> str:
     if mode.get("auto_feedback") is not True:
         feedback = "it doesn't learn from feedback on its answers, and "
     return (
-        "Cognee · the shared Cognee server runs in coding mode, started by a Claude Code "
-        f"or Codex session, so {host}'s memory learns less while it runs: {feedback}it "
+        "Cognee · the shared Cognee server runs in coding mode, started by another "
+        f"session, so {host}'s memory learns less while it runs: {feedback}it "
         "adds new lessons only when a session ends. To change that, set "
         "COGNEE_CODING_MEMORY=false in ~/.cognee/.env and close every session that uses "
         "Cognee; the next session starts the server in normal mode."

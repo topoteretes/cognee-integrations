@@ -214,8 +214,8 @@ def test_note_on_a_coding_server_names_the_cost(
     result = session_start._apply_coding_server_notice({"keep": 1})
     host = HOSTS[suite.name]
     expected = (
-        "Cognee · the shared Cognee server runs in coding mode, started by a Claude Code "
-        f"or Codex session, so {host}'s memory learns less while it runs: {FEEDBACK_CLAUSE}it "
+        "Cognee · the shared Cognee server runs in coding mode, started by another "
+        f"session, so {host}'s memory learns less while it runs: {FEEDBACK_CLAUSE}it "
         "adds new lessons only when a session ends. To change that, set "
         "COGNEE_CODING_MEMORY=false in ~/.cognee/.env and close every session that uses "
         "Cognee; the next session starts the server in normal mode."

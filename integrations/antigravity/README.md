@@ -71,11 +71,14 @@ this plugin, Claude Code and Codex all read:
 | Goal | Setting |
 |---|---|
 | Every plugin in normal mode: the behaviour before Claude Code made coding mode its default | `COGNEE_CODING_MEMORY=false` |
-| Every plugin in coding mode | `COGNEE_CODING_MEMORY=true` |
+| Every plugin except Hermes in coding mode | `COGNEE_CODING_MEMORY=true` |
 
-Hermes is the exception: it never reads `~/.cognee/.env`, and starts the server in coding mode
-only with `COGNEE_CODING_MEMORY=true` in its own environment. For every plugin in coding mode,
-set it there too.
+Hermes is the exception: it does not read this setting and always starts the server in normal
+mode.
+
+A server started with `COGNEE_CODING_MEMORY=true` accepts local file paths
+(`ACCEPT_LOCAL_FILE_PATH=true`, unless you set it): every client that can log in to it can have it
+read any file you can read. The server Claude Code starts by default does not.
 
 The running server keeps its mode until it restarts: close every session that uses Cognee (the
 server stops on its own when the last one closes) and start a new one.

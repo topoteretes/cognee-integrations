@@ -109,6 +109,19 @@ def _transcript(cm, tmp_path: Path, calls=None) -> Path:
         ({"COGNEE_CODING_MEMORY": "false"}, False),
         ({"COGNEE_CODING_MEMORY": "true", "COGNEE_BASE_URL": "https://example.invalid"}, True),
         ({"COGNEE_CODING_MEMORY": "maybe"}, True),  # an unknown value is as unset
+        # The address the hooks use when no base URL is set.
+        ({"COGNEE_LOCAL_API_URL": "https://team.example.com"}, False),
+        ({"COGNEE_LOCAL_API_URL": "http://localhost:8011"}, True),
+        (
+            {
+                "COGNEE_BASE_URL": "http://localhost:8011",
+                "COGNEE_LOCAL_API_URL": "https://team.example.com",
+            },
+            True,
+        ),
+        # Asking for an area does not turn coding memory on in cloud mode.
+        ({"COGNEE_BASE_URL": "https://example.invalid", "COGNEE_CODING_EDITS": "true"}, False),
+        ({"COGNEE_CODING_MEMORY": "false", "COGNEE_CODING_REVIEW": "true"}, False),
     ],
 )
 def test_coding_memory_is_on_by_default_in_local_mode_only(
@@ -406,8 +419,9 @@ def test_each_coding_area_has_its_own_off_switch(suite, isolated_modules, monkey
     config = isolated_modules(suite, "config")
     for area in config.CODING_AREAS:
         monkeypatch.delenv("COGNEE_CODING_" + area.upper(), raising=False)
-    # Unset means on, except for the reads area: it can refuse a tool call, so it
-    # stays off until it is asked for (SDK-2227).
+    # Coding memory asked for: unset means on, except for the reads area. It can refuse a
+    # tool call, so it stays off until it is asked for itself (SDK-2227).
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
     # Only the Claude Code plugin has that area's gate; the other hosts keep "unset is on".
     opt_in = list(getattr(config, "OPT_IN_CODING_AREAS", ()))
     assert opt_in == (["reads"] if suite.name == "claude-code" else [])
@@ -426,6 +440,37 @@ def test_each_coding_area_has_its_own_off_switch(suite, isolated_modules, monkey
     assert config.coding_area_enabled("edits")
     with pytest.raises(ValueError):
         config.coding_area_enabled("writes")
+
+
+@pytest.mark.parametrize(
+    "env, on",
+    [
+        ({}, ["lessons"]),
+        ({"COGNEE_CODING_EDITS": "true"}, ["lessons", "edits"]),
+        ({"COGNEE_CODING_REVIEW": "true"}, ["lessons", "edits", "review"]),
+        ({"COGNEE_CODING_REVIEW": "true", "COGNEE_CODING_EDITS": "false"}, ["lessons", "review"]),
+        ({"COGNEE_CODING_MEMORY": "true"}, ["lessons", "edits", "review"]),
+        (
+            {
+                "COGNEE_CODING_MEMORY": "true",
+                "COGNEE_CODING_EDITS": "false",
+                "COGNEE_CODING_REVIEW": "false",
+            },
+            ["lessons"],
+        ),
+    ],
+)
+def test_the_default_gives_lessons_and_no_area_that_holds_up_work(
+    suite, isolated_modules, monkeypatch, env, on
+):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: coding memory is not on by default here")
+    config = isolated_modules(suite, "config")
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)  # the harness pins it off
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert config.coding_memory_enabled()
+    assert [a for a in config.CODING_AREAS if config.coding_area_enabled(a)] == on
 
 
 def test_build_block_lists_lessons_of_this_project_and_renders(
@@ -585,6 +630,9 @@ def test_outside_git_there_are_no_tags_and_no_commits(cm, tmp_path):
         ({"COGNEE_CODING_MEMORY": "maybe"}, True),
         ({"COGNEE_CODING_MEMORY": "true"}, False),
         ({"COGNEE_CODING_MEMORY": "false"}, False),
+        ({"COGNEE_CODING_EDITS": "true"}, False),
+        ({"COGNEE_CODING_REVIEW": "true"}, False),
+        ({"COGNEE_CODING_LESSONS": "true"}, True),
         ({"COGNEE_BASE_URL": "https://example.invalid"}, False),
     ],
 )
@@ -609,8 +657,8 @@ _SERVER_VARS = ("DISTILLATION_MODE", "AUTO_FEEDBACK", "ACCEPT_LOCAL_FILE_PATH")
 def test_the_server_env_follows_the_default(
     suite, isolated_modules, temp_home, monkeypatch, cloud_in_env_file
 ):
-    """Local mode starts the server in coding mode with local paths accepted; a cloud
-    URL kept only in ~/.cognee/.env turns all of it off, in every reader."""
+    """Local mode starts the server in coding mode, without access to local files; a
+    cloud URL kept only in ~/.cognee/.env turns all of it off, in every reader."""
     require_coding(suite)
     if cloud_in_env_file:
         (temp_home / ".cognee").mkdir(parents=True, exist_ok=True)
@@ -634,9 +682,48 @@ def test_the_server_env_follows_the_default(
         assert {name: os.environ.get(name) for name in _SERVER_VARS} == {
             "DISTILLATION_MODE": "coding",
             "AUTO_FEEDBACK": "false",
-            "ACCEPT_LOCAL_FILE_PATH": "true",
+            "ACCEPT_LOCAL_FILE_PATH": None,
         }
     else:
         assert os.environ.get("DISTILLATION_MODE") is None
         assert os.environ.get("ACCEPT_LOCAL_FILE_PATH") is None
         assert os.environ.get("AUTO_FEEDBACK") == "true"
+
+
+@pytest.mark.parametrize(
+    "env, accepted",
+    [
+        ({"COGNEE_CODING_MEMORY": "true"}, "true"),
+        ({"COGNEE_CODING_EDITS": "true"}, "true"),
+        ({"COGNEE_CODING_REVIEW": "true"}, "true"),
+        ({"COGNEE_CODING_MEMORY": "true", "ACCEPT_LOCAL_FILE_PATH": "false"}, "false"),
+        ({"COGNEE_CODING_MEMORY": "false", "COGNEE_CODING_EDITS": "true"}, None),
+        ({}, None),
+    ],
+)
+def test_the_server_reads_local_files_only_when_coding_memory_was_asked_for(
+    suite, isolated_modules, monkeypatch, env, accepted
+):
+    if suite.name != "claude-code":
+        pytest.skip(f"{suite.name}: coding memory is not on by default here")
+    common = isolated_modules(suite, "_plugin_common")
+    for name in ("COGNEE_CODING_MEMORY", *_SERVER_VARS):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    common.apply_cognee_env()
+    assert os.environ.get("ACCEPT_LOCAL_FILE_PATH") == accepted
+
+
+@pytest.mark.parametrize("setting, said", [("true", True), (None, False)])
+def test_unchecked_lessons_are_reported_only_when_coding_memory_was_asked_for(
+    suite, isolated_modules, monkeypatch, setting, said
+):
+    if suite.name != "claude-code":
+        pytest.skip("Claude Code only")
+    lessons = isolated_modules(suite, "_coding_lessons")
+    monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
+    if setting:
+        monkeypatch.setenv("COGNEE_CODING_MEMORY", setting)
+    line = lessons._unchecked_notice({"checkout": "/repo"}, {"stamps_checked": False})
+    assert ("lessons are not checked against your code" in line) is said

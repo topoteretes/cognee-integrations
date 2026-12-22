@@ -260,7 +260,8 @@ def test_session_start_asks_the_server_to_load_only_a_git_checkout(
 @pytest.mark.parametrize(
     "reads, memory, edits, expected",
     [
-        (None, None, None, 1),  # local mode: coding memory, and with it the edits area, is on
+        (None, None, None, 0),  # local mode: lessons only, which need no code index
+        (None, None, "true", 1),
         (None, "false", None, 0),
         ("true", "false", None, 1),
         (None, "true", None, 1),

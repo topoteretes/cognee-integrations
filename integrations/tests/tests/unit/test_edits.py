@@ -1509,6 +1509,21 @@ def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
     assert _denied(session.try_edit(session.queue, DEBUG, INFO, prompt="prompt-0002")[0])
 
 
+@pytest.mark.parametrize("asked", [False, True])
+def test_with_nothing_set_an_edit_to_shared_code_goes_through(session, temp_home, asked):
+    # The lessons-only default of local mode never refuses an edit; asking for the edits
+    # area alone is enough to have it.
+    session.env["COGNEE_CODING_MEMORY"] = ""
+    if asked:
+        session.env["COGNEE_CODING_EDITS"] = "true"
+    session.serve("two_symbols")
+    before, _after = session.try_edit(session.queue, *SHARED)
+    assert bool(_denied(before)) is asked
+    assert (SHARED[1] in session.queue.read_text()) is not asked
+    if not asked:
+        assert before == {} and session.edits(temp_home) == []
+
+
 def test_a_change_to_many_symbols_one_of_which_other_files_use_is_stopped_too(session):
     # Twelve symbols: past the earlier limit of eight, such a change was never asked
     # about (SDK-2161). Now it is, and stopped as any change to shared code is.

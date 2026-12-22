@@ -45,7 +45,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   section.
 - **A server started in coding mode accepts local file paths.** The plugin starts it with
   `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so the server judges lessons
-  against the code. Any client of that server can then name a path on this disk.
+  against the code. Every client that can log in to that server can then have it
+  read any file you can read.
 - **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
   cognee PR #7204) before the pidfile record.
 - **The note about a server in the other mode says how to fix it for good.** It names the mode

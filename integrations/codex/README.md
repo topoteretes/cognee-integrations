@@ -428,8 +428,8 @@ mode built for the server's coding distillation (`DISTILLATION_MODE=coding`, cog
 With the setting unset, nothing below applies.
 
 A server that the plugin starts in coding mode gets `ACCEPT_LOCAL_FILE_PATH=true` (unless you set
-the variable), so it can judge lessons against the checkout; any client of that server can then
-name a path on this disk. Session start reads the running server's mode from its `/health`
+the variable), so it can judge lessons against the checkout. Every client that can log in to that
+server can then have it read any file you can read. Session start reads the running server's mode from its `/health`
 (`modes.distillation`, cognee PR #7204), else from the plugin's record of the server, and says
 how to restart the server when the mode differs from this session's setting.
 
@@ -441,10 +441,11 @@ plugin, Cursor, Antigravity and Hermes start it in normal mode. So with default 
 
 - **A Claude Code session started it (coding mode).** Codex session start says that the server
   runs coding distillation without per-call feedback, so this session's normal distillation and
-  feedback won't apply until it restarts. Cursor, Antigravity and Hermes say the same in their
-  own words.
-- **Codex or another plugin started it (normal mode).** Claude Code sessions say that the server
-  won't make coding lessons until it restarts.
+  feedback won't apply until it restarts. Cursor and Antigravity say the same in their own
+  words.
+- **Codex or another plugin started it (normal mode).** A Claude Code session with nothing
+  set then uses the recall on every prompt, as before; one with `COGNEE_CODING_MEMORY=true` says
+  that the server won't make coding lessons until it restarts.
 
 To have every plugin use one mode again, set `COGNEE_CODING_MEMORY` in `~/.cognee/.env`, which
 Claude Code, Codex, Cursor and Antigravity all read:
@@ -452,7 +453,7 @@ Claude Code, Codex, Cursor and Antigravity all read:
 | Goal | Setting |
 |---|---|
 | Every plugin in normal mode: the behaviour before Claude Code made coding memory its default | `COGNEE_CODING_MEMORY=false` |
-| Every plugin in coding mode | `COGNEE_CODING_MEMORY=true`, and the same in the environment of Hermes, which does not read that file |
+| Every plugin in coding mode, except Hermes, which does not read the setting | `COGNEE_CODING_MEMORY=true` |
 
 The running server keeps its mode until it restarts. Close every session that uses Cognee (the
 server stops on its own when the last one closes) and start a new one, or run the `kill <pid>`

@@ -10,6 +10,7 @@ reaches this module too.
 from __future__ import annotations
 
 import json
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from typing import Optional
@@ -22,10 +23,10 @@ import _plugin_common as _pc
 #: one setting for every plugin makes the next server's mode predictable.
 _CODING_RESTART_ADVICE = (
     "The server keeps the mode of the session that started it: Claude Code starts it in "
-    "coding mode by default, and Codex, Cursor, Antigravity and Hermes in normal mode. To "
-    "fix it for good, choose one mode for every plugin in ~/.cognee/.env: "
-    "COGNEE_CODING_MEMORY=true for coding mode, or COGNEE_CODING_MEMORY=false for normal "
-    "mode (Hermes reads it from its own environment). Then close every session that uses "
+    "coding mode by default, and the other plugins in normal mode. To fix it for good, "
+    "choose one mode in ~/.cognee/.env: COGNEE_CODING_MEMORY=true for coding mode, or "
+    "COGNEE_CODING_MEMORY=false for normal mode (Hermes does not read this setting and "
+    "always starts the server in normal mode). Then close every session that uses "
     "Cognee; the server stops on its own, and the next session starts it in that mode."
 )
 
@@ -50,6 +51,60 @@ def coding_default_notice(text: str) -> str:
         _pc.hook_log("coding_default_notice_failed", {"error": str(exc)[:200]})
         return ""
     return text
+
+
+def choose_default_mode(
+    url: str, session_key: str, *, source: str = "", managed: bool = False
+) -> None:
+    """Choose lessons or recall for a session that has no setting of its own.
+
+    Coding lessons are made only by a server in coding mode. So the session follows
+    the server that is running: lessons when it runs coding mode or when there is none
+    (this session then starts it in coding mode), else the recall on every prompt, also
+    when its mode is unknown. The choice is kept for the session, across a resume or a
+    compaction. A resumed session without one began before this default and used the
+    recall: it keeps that, since a switch would send its whole transcript again.
+    """
+    from _env_file import (
+        _is_local_mode,
+        _switch,
+        coding_memory_requested,
+        save_session_choice,
+        session_choice,
+    )
+
+    if _switch("COGNEE_CODING_MEMORY") is False or coding_memory_requested():
+        return
+    if not _is_local_mode():
+        return
+    chosen = session_choice(session_key)
+    if chosen is None:
+        try:
+            chosen = source not in ("resume", "compact") and _makes_lessons(url, managed)
+        except Exception as exc:
+            _pc.hook_log("coding_default_choice_failed", {"error": str(exc)[:200]})
+            chosen = False
+    try:
+        save_session_choice(chosen, session_key)
+    except OSError as exc:
+        _pc.hook_log("coding_default_choice_failed", {"error": str(exc)[:200]})
+    _pc.drop_coding_env()
+    _pc.hook_log("coding_default_chosen", {"lessons": chosen, "source": source})
+
+
+def _makes_lessons(url: str, managed: bool) -> bool:
+    """Whether the server at ``url`` makes coding lessons, or this session will start it."""
+    port = urllib.parse.urlparse(url if "://" in url else f"http://{url}").port or 80
+    verdict, _evidence = _pc.server_presence(url, confirm_absent=False)
+    if verdict == _pc.PRESENCE_ABSENT:
+        return not managed  # nothing runs: this session starts the server, unless it may not
+    reported = _pc.server_coding_mode(port)
+    if reported is not None:
+        return reported
+    record = _pc.live_server_record(port)
+    if record:
+        return record.get("coding_memory") is True
+    return _pc.unowned_server_coding_mode(port) is True
 
 
 def server_modes(port: int, timeout: float = 1.0) -> dict:
