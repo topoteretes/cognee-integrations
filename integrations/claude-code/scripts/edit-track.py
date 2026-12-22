@@ -7,8 +7,9 @@ file is kept as it is, and an edit to code that other files use is refused once
 edit to code shows one line. Silent otherwise, and a failure only reaches hook.log.
 
 Claude Code starts this script at every edit of every session. With the area off it
-ends before it loads anything of the plugin, so that a session without coding memory
-pays for the start of the process and nothing else.
+ends once ``_edit_area`` has loaded the settings file, before it loads anything else of
+the plugin, so that a session without coding memory pays for the start of the process
+and one small file.
 """
 
 from __future__ import annotations
