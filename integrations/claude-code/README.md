@@ -58,7 +58,7 @@ which can log in names.
 Memory is kept until you delete it (the `cognee-forget` skill, or deleting the
 dataset). The plugin never expires server-side memory on its own.
 
-**Other network calls.** Local mode installs `cognee==1.6.17` from PyPI into
+**Other network calls.** Local mode installs `cognee==1.6.18` from PyPI into
 `~/.cognee-plugin/venv` once. The install is `scripts/session-start.py`, which runs
 `uv pip install` with that pinned version (a `uv` already on PATH, or the copy an
 earlier plugin version left under `~/.cognee-plugin/uv`), or `python -m pip install`
@@ -1226,7 +1226,7 @@ cognee-index-repo.sh https://github.com/org/repo --branch dev
   (`code.reingest_skipped`, `branch_not_fetched`) until it has one.
 - A folder the server reads in place takes no branch, since it is indexed as it is
   checked out: the command stops with an error.
-- It needs a server newer than cognee 1.6.17. On an older one the command stops with an
+- It needs cognee 1.6.18 or later on the server. On an older one the command stops with an
   error; it never indexes the default branch instead.
 
 Given a path while the server is remote, the command indexes the repository that path
