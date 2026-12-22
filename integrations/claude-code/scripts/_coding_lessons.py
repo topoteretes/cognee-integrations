@@ -15,7 +15,9 @@ SDK-2023, capability ``coding_lessons_v1``):
   the project has no lessons of its own, lessons of the user's other projects
   that name no code, from the datasets recall may read.
 * **The first read of a file in a context** (``for_file``): the lessons stamped
-  on that file, with what happened to the code since (``status_note``).
+  on that file, with what happened to the code since (``status_note``). A
+  server that names the files with a stamped lesson (``stampedFiles``, cognee
+  #7313) is asked only for those.
 
 A lesson whose statement one of the checkout's instruction files already holds word
 for word (``CLAUDE.md`` and what it imports, which Claude Code gives Claude itself)
@@ -199,7 +201,8 @@ def _state_path(session_id: str) -> Path:
 
 
 def read_state(session_id: str) -> dict:
-    """``{"start_given", "own_total", "known": {id: {"s", "d"}}, "counted"}``."""
+    """``{"start_given", "own_total", "stamped": {"root", "files"}, "known": {id:
+    {"s", "d"}}, "counted"}``."""
     import _coding_memory
 
     try:
@@ -401,7 +404,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
 
     ``options`` are the request's own (``query``, ``file``, ``limit``,
     ``maxDistance``, ``projects``, ``gitBranch``). Returns ``{"lessons", "total",
-    "todo", "stamps_checked"}``, the lessons in the server's order: nearest first
+    "todo", "stamps_checked", "stamped_files"}``, in the server's order: nearest first
     with a query, else most used first. The first scope is the one the project
     writes with: its failure is the caller's; an earlier scope's is ignored.
     A lesson that restates the checkout's instruction files is left out
@@ -423,14 +426,23 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     todo: dict = {}
     total = 0
     checked = False
+    # The files with a stamped lesson, or None for "not known": a scope that did
+    # not answer, an answer to a ``file`` request and an older server name none.
+    stamped: set | None = set()
     for answer in answers:
         if not isinstance(answer, dict):
+            stamped = None
             continue
         try:
             total += int(answer.get("totalLessons") or 0)
         except (TypeError, ValueError):
             pass
         checked = checked or bool(answer.get("stampsChecked"))
+        named = answer.get("stampedFiles")
+        if stamped is not None and isinstance(named, list):
+            stamped.update(str(path) for path in named)
+        else:
+            stamped = None
         for row in answer.get("lessons") or []:
             item = _lesson(row, project["dataset_id"]) if isinstance(row, dict) else None
             if item and item["id"] not in lessons:
@@ -451,7 +463,17 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         "total": max(total, len(merged)),
         "todo": list(todo.values()),
         "stamps_checked": checked,
+        "stamped_files": None if stamped is None else sorted(stamped),
     }
+
+
+def _stamped_state(project: dict, answer: dict) -> dict:
+    """The state field for the files an answer names as having a stamped lesson,
+    with the checkout their paths count from. Nothing when it names none: an
+    earlier answer's list stays."""
+    if answer["stamped_files"] is None:
+        return {}
+    return {"stamped": {"root": project["root"], "files": answer["stamped_files"]}}
 
 
 def fetch_others(project: dict, query: str) -> list:
@@ -659,6 +681,7 @@ def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
             parts["lessons"],
             start_given=True,
             own_total=answer["total"],
+            **_stamped_state(project, answer),
         )
     except Exception as exc:
         hook_log("coding_lessons_failed", {"moment": "start", "error": str(exc)[:200]})
@@ -707,7 +730,7 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
     project = project_of(cwd)
     if not project:
         return None
-    answers: dict = {"project": project}
+    answers: dict = {"project": project, "stamped": {}}
     total = state.get("own_total")
     query = prompt[:QUERY_CAP]
     owed = not state.get("start_given")
@@ -723,17 +746,20 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
             gitBranch=project["branch"],
             **ranked,
         )
+        answers["stamped"] = _stamped_state(project, answers["start"])
         total = answers["start"]["total"]
         if owed and total:
             return answers
     if total:
-        answers["near"] = fetch(
+        near = fetch(
             project,
             query=query,
             projects="own",
             maxDistance=_distance_env(ENV_CUTOFF, DEFAULT_CUTOFF),
             limit=PROMPT_CANDIDATES,
-        )["lessons"]
+        )
+        answers["near"] = near["lessons"]
+        answers["stamped"].update(_stamped_state(project, near))
     else:
         answers["others"] = fetch_others(project, query)
     return answers
@@ -828,6 +854,11 @@ def for_prompt(
             )
             given.extend(others)
             hook_log("coding_cross_project_lessons", {"lessons": [item["id"] for item in others]})
+        # A learning run may stamp a lesson during the session: each prompt's
+        # answer replaces the list of stamped files, written only when it differs.
+        stamped = answers["stamped"]
+        if stamped and stamped["stamped"] != state.get("stamped"):
+            fields.update(stamped)
         if given or fields:
             _remember(session_id, record.MAIN, given, **fields)
     except Exception as exc:
@@ -864,6 +895,26 @@ def _in_repository(file_path: str, root: str) -> str:
     return relative.as_posix()
 
 
+def _has_no_stamped_lesson(state: dict, file_path: str, cwd: str) -> bool:
+    """Whether the server's last list of stamped files says ``file_path`` has none.
+
+    False when the session holds no list (an older server), and when ``cwd`` is
+    in another checkout than the list's (a subagent in a worktree): the list's
+    project and paths are those of the checkout it was asked for.
+    """
+    from _project_identity import identify_project_and_checkout
+
+    stamped = state.get("stamped")
+    if not isinstance(stamped, dict) or not isinstance(stamped.get("files"), list):
+        return False
+    root = str(stamped.get("root") or "")
+    checkout = identify_project_and_checkout(cwd)["checkout"]
+    if not root or os.path.realpath(checkout) != os.path.realpath(root):
+        return False
+    relative = _in_repository(file_path, root)
+    return bool(relative) and relative not in stamped["files"]
+
+
 def for_file(
     session_id: str,
     prompt_id: str,
@@ -875,7 +926,8 @@ def for_file(
     """PreToolUse(Read): the lessons stamped on a file the context reads first.
 
     Returns the text for the model and the line for the user. A file the context
-    has read, a file outside the repository and a project without lessons cost
+    has read, a file outside the repository, a project without lessons and a
+    file the server named no stamped lesson for (``_has_no_stamped_lesson``) cost
     no request. ``deadline`` ends the hook's limit for the server, which the read
     gate of the same hook shares (``_server_wait.start_deadline``).
     """
@@ -892,6 +944,9 @@ def for_file(
             return "", ""
         state = read_state(session_id)
         if state.get("start_given") and not state.get("own_total"):
+            return "", ""
+        # Not noted as asked: a later list may name the file, and that read asks.
+        if _has_no_stamped_lesson(state, file_path, cwd):
             return "", ""
 
         def request():

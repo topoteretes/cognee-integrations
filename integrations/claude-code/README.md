@@ -568,6 +568,10 @@ the user sees every lesson Claude gets:
   not check the code yet. Only a server on this machine can read the checkout, so only there
   are stamps checked. The first read of a file sends the file's path, relative to the
   repository (`src/queue.py`), to any server, remote ones included.
+  A server that names the files with a stamped lesson in its answers at session start and on
+  each prompt (cognee #7313) is asked only on the first read of those files; a lesson stamped
+  during a session is found by file from the next prompt on. A server that does not name them
+  is asked on the first read of every file.
 - **Other projects.** While the project has no lessons of its own, each prompt asks for lessons
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their
