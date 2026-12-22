@@ -182,7 +182,7 @@ export function resolveConfig(rawConfig: unknown): Required<CogneePluginConfig> 
   const improveOnSessionEnd = typeof raw.improveOnSessionEnd === "boolean" ? raw.improveOnSessionEnd : DEFAULT_IMPROVE_ON_SESSION_END;
   const requestTimeoutMs = typeof raw.requestTimeoutMs === "number" ? raw.requestTimeoutMs : DEFAULT_REQUEST_TIMEOUT_MS;
   const ingestionTimeoutMs = typeof raw.ingestionTimeoutMs === "number" ? raw.ingestionTimeoutMs : DEFAULT_INGESTION_TIMEOUT_MS;
-  // Opt-in: the server's form default (4096 tokens) can exceed the embedding
+  // Opt-in: the server's default (2048 tokens) can exceed the embedding
   // model's input limit, but a smaller size costs more LLM passes, so it is the
   // user's call (#428). Anything but a positive integer means "send nothing".
   const chunkSize = Number.isInteger(raw.chunkSize) && (raw.chunkSize as number) > 0 ? (raw.chunkSize as number) : 0;

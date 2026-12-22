@@ -5,8 +5,10 @@
 PreToolUse and PostToolUse of ``Agent``, both synchronous: only such a hook can
 rewrite a call, or hand Claude context when a subagent has returned. In the
 background (SDK-2158), also SubagentStop of the two, which reads the answer, and
-UserPromptSubmit, which tells Claude what a return has to say. It ends at once for
-any other subagent, for a prompt with nothing to tell, and with the edits area off.
+UserPromptSubmit, which tells Claude what a return has to say, and PostToolUse of
+``SendMessage``, which keeps a message Claude sent the edit subagent. It ends at once
+for any other subagent, for a prompt or a message in a session that started neither in
+the background, and with the edits area off.
 """
 
 from __future__ import annotations
@@ -32,11 +34,15 @@ def main() -> None:
     if not isinstance(payload, dict):
         return
     event = payload.get("hook_event_name")
-    if event == "UserPromptSubmit":
+    message = payload.get("tool_name") == "SendMessage"
+    if message and event != "PostToolUse":
+        return
+    if event == "UserPromptSubmit" or message:
         from _injection_ledger import session_dir
 
         session_id = str(payload.get("session_id") or "")
-        # Nothing was ever started in the background in this session: nothing to tell.
+        # Nothing was ever started in the background in this session: nothing to tell,
+        # and nobody a message could have gone to.
         if not session_id or not (session_dir(session_id) / "handover.json").is_file():
             return
     else:
@@ -58,6 +64,8 @@ def main() -> None:
         output = _edit_handover.act_on_background_return(payload)
     elif event == "UserPromptSubmit":
         output = _edit_handover.deliver_at_prompt(payload)
+    elif message:
+        output = _edit_handover.record_message_to_edit_agent(payload)
     else:
         output = _edit_handover.act_on_subagent_return(payload)
     if output:

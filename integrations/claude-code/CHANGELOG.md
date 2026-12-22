@@ -74,7 +74,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   counted in the turn's summary. Nothing is
   stopped: the record is for the review at the end of a turn. An edit is classified only
   against the content the code index really holds, by hash, and is unknown otherwise;
-  that needs a route no cognee release has yet, so until one does every edit to code is
+  that needs a route of cognee 1.6.14 or later, and on an older server every edit to code is
   unknown. `COGNEE_CODING_EDITS=false` turns the area off.
 - **`cognee-enola`, the code index from a command line (SDK-2026a).** For the subagents
   the plugin starts: `cognee-enola <tool> [json-arguments]` prints enola's answer for
@@ -257,12 +257,52 @@ project adheres to [Semantic Versioning](https://semver.org/).
   out of the 2-second limit (`server.late`, four in subagents). A server without the field
   is asked for every file, as before. A lesson stamped during a session is found by file
   from the next prompt on.
+- **The review of the whole change no longer repeats the check, trusts an outdated script, or
+  asks for the security reviewer for a word.** In one measured session two reviews took about
+  ten minutes and 265k tokens and proved nothing, after the check subagent had tested the same
+  shared edits in the same turns. Three changes:
+  - *Stale check scripts.* `cognee-adhoc` now keeps, with every run, the hashes of the files
+    the session had changed when the script started. The review's inputs mark each recorded
+    run `stale` when a changed file no longer has that content, and the reviewers are told, in
+    the inputs (`notes`) and in their definitions, that a recorded script that fails now is
+    never a problem by itself: they judge what it asserts against the code as it is now. A
+    reviewer had reported as a problem a script that asserted what the code did before a later
+    edit of the same session changed it on purpose.
+  - *What the check already tested.* The conclusions the edit and check subagents return are
+    now kept with their turn (secrets masked, as a reviewer's), with the hashes of the files
+    they are about, and given to the reviewers as `checks` in the inputs: a conclusion that
+    passed on code that has not changed since is not tested again. At most 20 returns with 20
+    conclusions each are given, the problems first. The behaviour reviewer is
+    not started when the change is reviewed only as one of shared code (not as a large one)
+    and every file with a non-trivial edit was given by name to a check subagent whose list
+    has at least one `passed` and no `problem` or `unchecked`, and has had no edit since.
+  - *The security reviewer.* It was asked for when a changed line held a word such as
+    `permission` or a module such as `httpx.` anywhere: in a test's mocked answer, a comment,
+    a docstring. Now tests and documents do not count, and in code neither do comments, plain
+    imports, docstring sentences, the sentence a string holds, or a module used as a type; one
+    name in quotes (`user["role"]`), an SQL statement and a line the hook cannot place still
+    count. The reason now names the file
+    (`word permission in src/access.py`).
 - **A new conversation gets the lessons of its first prompt.** At a fresh start and after
   `/clear`, session start no longer gives the project's 10 most used lessons, which were
   about whatever the earlier sessions did. The first prompt gives the start lessons instead,
   the 10 nearest to that prompt, with the branch's open items, in one request to the
   server. A resumed session and a compaction still get the most used lessons at session
   start. The line about a server that cannot read the checkout comes with them.
+- **Bundled cognee is 1.6.17** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
+  1.6.14 added the route that says which content the server's code index holds
+  (`POST /api/v1/enola/refresh/status`), which the 1.6.13 this plugin installed answers
+  with 404: there, every edit to code had the verdict `unknown` and none was stopped. Lessons
+  need 1.6.14 too: 1.6.13 has no request for them.
+  No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Codex, Cursor, Antigravity,
+  OpenClaw and Hermes plugins, which share the venv or the database, move to 1.6.17 at
+  the same time. **Update every Cognee plugin on the machine together.**
+  With 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
+  server's environment sets another size.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
@@ -311,6 +351,101 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **The request for the check no longer passes off a stale, cut copy as the item.** After
+  the edit subagent returned, Claude was told to give the check subagent "the item, word
+  for word", next to the plugin's copy of it: the text the edit subagent was started
+  with, cut at 600 characters without a mark. In a real session Claude had changed the
+  item while the subagent worked, by a message to it, and the request still showed the
+  item as first given, cut in the middle of a sentence. The plugin now keeps each
+  message Claude sends to an edit subagent working in the background (`SendMessage` to
+  its id; `handover.revised`), and the request shows the first text, then each message
+  in order: a message can add to the item or replace it, and nothing in it says which.
+  A copy that was cut ends in `[… cut here]`, and Claude is asked for the item as it
+  last gave it, in its own full words, not from the copy. A message sent to the subagent
+  by a name is not seen. A request whose item is in the plugin's words (a change Claude
+  or a command made) is unchanged.
+- **A new file and a file the index leaves out get their verdict at the edit.** In one
+  measured session 80 of 112 recorded edits were `unknown` with the reason `index_behind`,
+  and waited for the end of their turn. Two kinds of them are now settled when they are
+  recorded. A code file that an edit tool or a command creates is `trivial` with the reason
+  `new_file`: the index holds no content of its path, so no file can use what it has, and
+  enola is not asked. A path that was removed and written again still has its earlier
+  content in the index and stays `index_behind`. A file the index leaves out, such as a
+  test file, is `not_indexed` at the edit when the last finished build started after the
+  file last changed and no other build runs or is asked for: the hook before an edit tool
+  now keeps when the file last changed, and the hook before a command keeps it for the code
+  files git already lists as changed. An edit made while a build runs is still
+  `index_behind`: until the server says which index enola answered from, a question about
+  the file from before the edit can be answered from the new index without an error
+  (cognee #7141). A module a command moves (`git mv`, `mv`) is not a new file: other files
+  may use what it holds, so a file a command creates while a code file is gone stays
+  `index_behind`. A turn that ends without a review now says `no edit changed code that
+  other files used`, since other files may use a new module.
+- **A lesson that repeats the checkout's instruction files is no longer given.** In one
+  session 3 of the 10 start lessons were paragraphs of the repository's `AGENTS.md`, which
+  `CLAUDE.md` imports, so Claude already had them. A lesson whose statement stands word for
+  word in `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` (of each folder from the
+  repository's root down to the session's folder) or in a file they import is now left out at
+  session start, on a prompt and on the first read of a file, and logged as
+  `coding.lessons_restated`. The server cannot leave it out of its limit yet, so the start may
+  give fewer than 10. Claude Code only.
+- **An edit that changes no structure is no longer a failed structure check.** For two
+  indexes that do not differ (an edit inside a function, the most common one) enola
+  answers `**No architectural changes detected.**` with no count of regressions. The
+  plugin could not read that, logged `structure.failed` with `no answer in time: not asked
+  again`, although enola had answered within a second, and no comparison of that kind was
+  ever read: ten in one session. It is now read as "nothing added". `structure.failed`
+  for the comparison says what happened: `no answer in time`, `enola's error: …` or
+  `answer not read: …`, with the first line of what enola said, masked.
+- **The structure check leaves out findings that are not the project's.** A finding about
+  a check script under `.cognee/adhoc/` (enola indexes the folder, since it reads neither
+  `.gitignore` nor `.git/info/exclude`), and a dead-code candidate that is the `upgrade`
+  or `downgrade` of a file in a `versions/` folder, which Alembic calls by name: one was
+  given to Claude as `this change added a problem to the structure of the code`. The
+  README says how to keep the check scripts out of your own `enola check`.
+- **A learning run no longer fails because a hook was sending the session's queue.** One
+  drain of the queued capture runs at a time, and a drain that finds the lock taken reports
+  the whole queue as remaining at once. A learning run starts at the end of a turn, at the
+  moment that turn's hooks drain: in a real session it was refused the lock twice within
+  2 s, asked the server to learn without the 54 (then 31) entries a hook sent seconds
+  later, and was logged as failed (`coding.learning_run` `ok: false`, `reason:
+  incomplete_drain`), 2 runs of 3. The run, which is detached, now waits for the drain in
+  progress and sends what it left before it asks the server to learn, within the time a
+  background drain already has (`COGNEE_DRAIN_BUDGET_FINAL`). The hooks' own time limit
+  (`COGNEE_DRAIN_BUDGET`) is unchanged, and entries the server does not take are still
+  reported as `incomplete_drain`.
+- **A drain that works for more than 60 s keeps its lock.** The lock counted as left behind
+  60 s after the drain began, while a background drain may work for 120 s: another drain
+  then took it and sent the same entries again, and the server stored them twice. A drain
+  now renews its lock before each entry it sends.
+- **A subagent's report no longer costs a recall.** Claude Code submits another agent's
+  message, such as the report a background subagent hands back, to the prompt hooks as one
+  `<agent-message from="...">` envelope. Nobody typed it, but the prompt hook, which holds
+  Claude Code while it runs, sent the report to recall as the question: in one session 14
+  of 42 prompts were such reports, three of them among the five slowest lookups (11 to
+  20 s), and in coding memory mode each used up a turn and waited up to 2 s for lessons. The
+  envelope now joins the ones the hook skips (`recall.lookup_machine_prompt_skipped`,
+  `reason: "agent-message"`); text typed after it is still recalled. Prompt capture is
+  unchanged: the report is still kept for the session record. In coding memory the turn's
+  start commit is still recorded, so the review of the change sees what Claude committed in
+  it; a turn that a task notification began now records its start commit too.
+- **The prompt store hook no longer asks the server who the user is on every prompt.**
+  `store-user-prompt.py` looked up the connection (`connections/me`, then `users/me`, with
+  15 s and 10 s timeouts) before it wrote anything. A busy local server took 6 to 25 s to
+  answer, on every prompt (median 8 s over 42 prompts), and the pending prompt was written
+  only afterwards. The hook is asynchronous, so nobody waited for it, but the answer has
+  only two users: a watcher being started (the user id) and the credits of a remote server
+  (the tenant id). It is now asked once, by whichever of them runs, after the pending prompt
+  is written; with a server on this machine and a running watcher it is not asked at all.
+- **The edits area follows `COGNEE_CODING_MEMORY` set in `~/.cognee/.env`.** The hooks of
+  the edits area ask `_edit_area` whether the area is on before they load the plugin, and it
+  read the process environment only. With the setting in the file alone, which the README
+  says is enough, the lessons and the review ran while `edit-track.py` returned at once: no
+  edit was stopped or recorded, and nothing said so. `_edit_area` now loads the settings
+  file as the rest of the plugin does (`_env_file.load_env_file`: a real export still wins),
+  so `COGNEE_CODING_EDITS` and `COGNEE_CODING_EDIT_STOP` count from the file too. A session
+  without coding memory still loads nothing else of the plugin at an edit or a Bash
+  command; reading the file adds about 2 ms to each of those hooks.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity

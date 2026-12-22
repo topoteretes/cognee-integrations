@@ -19,6 +19,10 @@ SDK-2023, capability ``coding_lessons_v1``):
   server that names the files with a stamped lesson (``stampedFiles``, cognee
   #7313) is asked only for those.
 
+A lesson whose statement one of the checkout's instruction files already holds word
+for word (``CLAUDE.md`` and what it imports, which Claude Code gives Claude itself)
+is given at none of them (``instruction_texts``).
+
 A context (the main conversation, or one subagent) gets a lesson at most once:
 ``_context_record`` keeps the ids. Every lesson carries a tag such as
 ``[L-3f2a1c]`` that Claude writes where it follows the lesson; ``end_of_turn``
@@ -38,6 +42,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from datetime import date
 from pathlib import Path
 
@@ -109,6 +114,16 @@ _STATUS_NOTES = {
 _TAG_RE = re.compile(r"\[L-([0-9a-f]{6})\]")
 _PROJECT_TAG_RE = re.compile(r"^project-(.+)-[0-9a-f]{16}$")
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+#: The files Claude Code loads as instructions from a folder of the checkout.
+INSTRUCTION_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+#: An import in an instruction file: ``@AGENTS.md``. Code blocks and code spans hold none.
+_IMPORT_RE = re.compile(r"(?:^|\s)@([^\s`]+)")
+_CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
+#: How far imports are followed: as many in a row as Claude Code follows, and bounds on
+#: what one request for lessons reads, since a checkout's files can name any path.
+IMPORT_HOPS = 4
+MAX_INSTRUCTION_FILES = 50
+MAX_INSTRUCTION_BYTES = 256 * 1024
 
 
 # -- Settings and server support ----------------------------------------------------
@@ -230,7 +245,8 @@ def project_of(cwd: str) -> dict | None:
 
     ``scopes`` are the node sets the project's lessons may carry (the server
     takes one per request). ``checkout`` is sent only to a server on this
-    machine, the only one that can read it.
+    machine, the only one that can read it. ``folder`` is the session's folder
+    inside ``root``, for the instruction files Claude Code loads there.
     """
     import _coding_memory
     from _plugin_common import service_url_is_local
@@ -248,6 +264,7 @@ def project_of(cwd: str) -> dict | None:
         "scopes": _coding_memory.project_read_scopes(dataset, session_id, cwd),
         "name": identity["name"],
         "root": identity["checkout"],
+        "folder": cwd,
         "checkout": identity["checkout"] if service_url_is_local() else "",
         "branch": _coding_memory.git_branch(cwd),
     }
@@ -316,6 +333,65 @@ def _lesson(row: dict, dataset_id: str) -> dict | None:
     }
 
 
+def instruction_texts(project: dict) -> list:
+    """The text of the files Claude Code gives Claude as this checkout's instructions.
+
+    ``INSTRUCTION_FILES`` of every folder from the checkout's root down to the
+    session's folder, and the files they import (``@AGENTS.md``; a relative path
+    counts from the importing file), each with its whitespace collapsed as a
+    lesson's statement is. A file that cannot be read holds nothing, and neither
+    does one that is not a regular file (a pipe or a device would never end).
+    Imports are followed ``IMPORT_HOPS`` deep, nearest first, up to
+    ``MAX_INSTRUCTION_FILES`` files and ``MAX_INSTRUCTION_BYTES`` of each.
+    """
+    root = Path(project["root"])
+    folders = [root]
+    try:
+        below = Path(os.path.realpath(project["folder"])).relative_to(os.path.realpath(root))
+    except (OSError, ValueError):
+        below = Path()
+    for part in below.parts:
+        folders.append(folders[-1] / part)
+    waiting = deque((folder / name, 0) for folder in folders for name in INSTRUCTION_FILES)
+    seen: set = set()
+    texts = []
+    while waiting and len(texts) < MAX_INSTRUCTION_FILES:
+        path, hops = waiting.popleft()
+        try:
+            # The file itself, whatever links lead to it: links can form a loop.
+            key = os.path.realpath(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not os.path.isfile(key):
+                continue
+            with open(key, "rb") as file:
+                text = file.read(MAX_INSTRUCTION_BYTES).decode("utf-8", "replace")
+        except (OSError, ValueError):
+            continue
+        texts.append(" ".join(text.split()))
+        if hops == IMPORT_HOPS:
+            continue
+        for target in _IMPORT_RE.findall(_CODE_RE.sub(" ", text)):
+            target = os.path.expanduser(target.rstrip(".,;:!?)"))
+            # An absolute target replaces the parent.
+            waiting.append((path.parent / target, hops + 1))
+    return texts
+
+
+def _without_restated(project: dict, lessons: list) -> list:
+    """``lessons`` without those an instruction file of the checkout holds word for
+    word: Claude has that file, so the lesson would tell it nothing."""
+    if not lessons:
+        return lessons
+    texts = instruction_texts(project)
+    kept = [item for item in lessons if not any(item["statement"] in text for text in texts)]
+    if len(kept) < len(lessons):
+        restated = [item["id"] for item in lessons if item not in kept]
+        hook_log("coding_lessons_restated", {"lessons": restated})
+    return kept
+
+
 def _ask(dataset_id: str, body: dict, timeout: float) -> dict:
     from _plugin_common import _json_http_request
 
@@ -331,6 +407,9 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     "todo", "stamps_checked", "stamped_files"}``, in the server's order: nearest first
     with a query, else most used first. The first scope is the one the project
     writes with: its failure is the caller's; an earlier scope's is ignored.
+    A lesson that restates the checkout's instruction files is left out
+    (``_without_restated``), after the server's ``limit``: the server cannot leave
+    it out, so fewer than ``limit`` may come back. ``total`` still counts it.
     """
     options = {key: value for key, value in options.items() if value not in (None, "")}
 
@@ -371,7 +450,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         for row in answer.get("todoItems") or []:
             if isinstance(row, dict) and str(row.get("text") or "").strip():
                 todo.setdefault(str(row.get("id") or row.get("text")), row)
-    merged = list(lessons.values())
+    merged = _without_restated(project, list(lessons.values()))
     if "query" in options:
         merged.sort(key=lambda item: item["distance"] if item["distance"] is not None else 9.0)
     else:

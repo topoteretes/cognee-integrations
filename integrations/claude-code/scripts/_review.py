@@ -32,7 +32,8 @@ The state is ``sessions/<id>/review.json``: the last few turns by ``prompt_id``,
 under a lock, since the hooks of one turn run at the same time. The review's
 inputs are ``sessions/<id>/review-inputs/<sha256 of prompt_id>.json``, written
 once at the hold and never changed: the commit the turn started from, every
-changed file and the turn's own check-script runs (``inputs_path``). The security
+changed file, the turn's own check-script runs, each current or stale, and what the
+edit and check subagents of the turn concluded (``inputs_path``). The security
 heuristics and every reviewer work from them, so a commit in the turn, a long
 file list or another prompt's runs give no reviewer a different change.
 
@@ -102,10 +103,12 @@ HOLD_KEY = "review"
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _TURNS_KEPT = 8
-_TEXT_CAP = 600
 _FILES_SHOWN = 20
 #: The check-script runs the review's inputs keep, the last ones of the turn.
 _RUNS_KEPT = 200
+#: What the subagents concluded that the inputs keep: every reviewer reads all of it.
+_CHECKS_KEPT = 20
+_CONCLUSIONS_KEPT = 20
 #: ``cognee-adhoc`` stops a script after this long by itself (below the Bash tool's 120 s).
 _ADHOC_DEFAULT_SECONDS = 100
 #: The Bash tool's own limit for a command that asks for none, in milliseconds.
@@ -331,11 +334,9 @@ def _relative(root: str, path: str) -> str:
 
 def _file_hash(root: str, path: str):
     """The SHA-256 of the file's content, as the index keeps it; None for no file."""
-    try:
-        with open(path if os.path.isabs(path) else os.path.join(root, path), "rb") as stream:
-            return hashlib.sha256(stream.read()).hexdigest()
-    except OSError:
-        return None
+    import _edits
+
+    return _edits.hash_file(path if os.path.isabs(path) else os.path.join(root, path))
 
 
 def _git_seconds(end: float) -> float:
@@ -425,6 +426,11 @@ def _classify_once_index_is_current(session_id: str, prompt_id: str, root: str, 
 
 
 # -- Does the diff call for the security reviewer? -------------------------------------------
+#
+# Heuristics, with no model, on the code the change adds or removes. What counts is code
+# that decides permissions or which user sees which data, or that reads, writes, sends or
+# deletes: not a word in a comment, a string, a docstring or a document, and not a test,
+# which can call for nothing the product does. A line the heuristics cannot place counts.
 
 #: Permissions, and which user sees which data.
 _SECURITY_WORDS = re.compile(
@@ -432,15 +438,46 @@ _SECURITY_WORDS = re.compile(
     r"|owner_id|tenant|login_required|access_control|api[_-]?key|secret|password|passwd"
     r"|credential|\bjwt\b|bearer|access[_-]?token)"
 )
-#: File or network access, and deletion.
+#: File or network access, and deletion. Of a module, a function it names or a call of
+#: one of its classes: ``httpx.get``, ``httpx.AsyncClient(``, not the type ``httpx.Request``.
 _SECURITY_APIS = re.compile(
-    r"(\bopen\(|\bos\.(remove|unlink|rmdir|chmod|chown|system|popen)\b|\bshutil\.|\bsubprocess\."
-    r"|\beval\(|\bexec\(|\bpickle\.|\brequests\.|\bhttpx\.|\burllib\b|\baiohttp\b|\bsocket\."
+    r"(\bopen\(|\bos\.(remove|unlink|rmdir|chmod|chown|system|popen)\b"
+    r"|\b(shutil|subprocess|pickle|requests|httpx|socket)\.([a-z_]\w*|\w+(\.\w+)*\()"
+    r"|\beval\(|\bexec\(|\burllib\b|\baiohttp\b"
     r"|\bfetch\(|\baxios\b|child_process|\bfs\.(unlink|rm|writeFile|readFile|chmod)"
     r"|DELETE\s+FROM|DROP\s+(TABLE|DATABASE)|\bTRUNCATE\b|\.delete\(|\.unlink\(|\brmtree\()"
 )
 _SECURITY_PATHS = re.compile(
     r"(?i)(^|/)(auth|authn|authz|permissions?|acl|rbac|security|polic(y|ies)|secrets?)([/_.]|$)"
+)
+#: A test, by its folder or its name: it decides nothing the product does.
+_TEST_FILES = re.compile(
+    r"(?i)((^|/)(tests?|__tests__|specs?|e2e)/"
+    r"|(^|/)(test_[^/]*|conftest\.py|[^/]*_test\.\w+|[^/]*\.(test|spec)\.\w+)$)"
+)
+#: Documents: text about the code.
+_DOCUMENTS = frozenset({".md", ".mdx", ".rst", ".txt", ".adoc"})
+#: Languages whose comments start with ``#``; the others' start with ``//``.
+_HASH_COMMENTS = frozenset({".py", ".pyi", ".pyx", ".rb", ".sh", ".bash", ".pl", ".r", ".tf"})
+#: A string that starts and ends on the line, and text between backquotes.
+_STRINGS = re.compile(
+    r'"""[^\n]*?"""|\'\'\'[^\n]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|``[^`\n]*``|`[^`\n]*`'
+)
+#: What a string holds when it is one name, such as a key: ``user["role"]``.
+_NAME_IN_STRING = re.compile(r"[\w.:-]+")
+#: An SQL statement, by its first word in capitals.
+_QUERY = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|DROP|TRUNCATE|GRANT|REVOKE|ALTER)\s+[\w*]")
+#: A line that only imports modules by their names: what it brings is used under those
+#: names, on lines of their own.
+_PLAIN_IMPORT = re.compile(r"^\s*import\s+[\w.]+(\s*,\s*[\w.]+)*\s*;?\s*$")
+#: What a line of code has and a line of a docstring's sentences does not: brackets or
+#: an assignment, a name in several parts, a statement's first word, ``name:``, or one
+#: name alone.
+_CODE_SHAPE = re.compile(
+    r"[()\[\]{}=]|\w_\w|[a-z][A-Z]|\w\.\w"
+    r"|^\s*(return|raise|if|elif|else|for|while|with|await|yield|assert|del|except|import"
+    r"|from|def|class|const|let|var|throw|export|case|new)\b"
+    r"|^\s*[\w.]+\s*:|^\s*[\w.]+,?\s*$"
 )
 _MAX_DIFF_BYTES = 2 * 1024 * 1024
 
@@ -454,8 +491,8 @@ def _read_text(root: str, name: str):
 
 
 def _changed_lines(root: str, files: list, seconds: float = 5.0, base="HEAD") -> list:
-    """The lines the working tree adds or removes in ``files`` since ``base``, and the
-    text of new files.
+    """``(file, line)`` for each line the working tree adds or removes in ``files``
+    since ``base``, and for each line of a new file.
 
     ``base`` is the commit the turn started from, so a commit made in the turn stays
     in the diff. None, in a repository with no commit yet: every file there is
@@ -467,7 +504,7 @@ def _changed_lines(root: str, files: list, seconds: float = 5.0, base="HEAD") ->
         for name in relative:
             text = _read_text(root, name)
             if text is not None:
-                lines.extend(text.splitlines())
+                lines.extend((name, line) for line in text.splitlines())
         return lines
     try:
         diff = subprocess.run(
@@ -487,34 +524,89 @@ def _changed_lines(root: str, files: list, seconds: float = 5.0, base="HEAD") ->
         ).stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return lines
+    name, in_head = "", False
     for line in diff[:_MAX_DIFF_BYTES].splitlines():
-        if line[:1] in "+-" and not line.startswith(("+++", "---")):
-            lines.append(line[1:])
+        if line.startswith("diff --git "):
+            name, in_head = "", True
+        elif line.startswith("@@"):
+            in_head = False
+        elif in_head:
+            # ``--- a/<old>`` then ``+++ b/<new>``: the new name, or the old one of a
+            # file that was removed.
+            if line.startswith(("--- a/", "+++ b/")):
+                name = line[6:]
+        elif line[:1] in "+-":
+            lines.append((name, line[1:]))
     for name in untracked:
         text = _read_text(root, name)
         if text is not None:
-            lines.extend(text.splitlines())
+            lines.extend((name, line) for line in text.splitlines())
     return lines
+
+
+def _keep_name(found) -> str:
+    """What stays of a string for the words: the one name it holds, or nothing."""
+    text = found.group(0)
+    inner = text.strip("\"'")
+    return inner if text[0] != "`" and _NAME_IN_STRING.fullmatch(inner) else '""'
+
+
+def _security_texts(name: str, line: str) -> tuple:
+    """``(text the words are looked for in, text the calls are looked for in)`` for one
+    changed line of file ``name``; "" for a text in which nothing counts.
+
+    A file that is not code (a configuration file) counts as it is. In code, a comment
+    counts for neither, and the sentence a string holds does not count for the words: a
+    message that says "no permission" decides none, while one name in quotes does, as in
+    ``user["role"]``, and ``open("x")`` is a call with its string. A line with an SQL
+    statement counts as it is, in a ``.sql`` file and in a query over several lines. A line
+    of sentences, as in a docstring, and a plain ``import`` count for neither.
+    """
+    import _edits
+
+    if _edits.name_kind_of_file(name) == _edits.NOT_CODE:
+        return line, line
+    mark = "#" if Path(name).suffix.lower() in _HASH_COMMENTS else "//"
+    # In Python a line may start with ``*`` and be code: ``**auth_headers(),``.
+    marks = (mark,) if mark == "#" else (mark, "/*", "*", "<!--")
+    if line.lstrip().startswith(marks) or _PLAIN_IMPORT.match(line):
+        return "", ""
+    if _QUERY.search(line):
+        return line, line
+    words = _STRINGS.sub(_keep_name, line).split(mark, 1)[0]
+    if not _CODE_SHAPE.search(words):
+        return "", ""
+    return words, line
 
 
 def security_reasons(root: str, files: list, seconds: float = 5.0, base="HEAD") -> list:
     """Why the diff of ``files`` since ``base`` calls for the security reviewer; [] when
-    it does not.
+    it does not. At most one reason of each kind, each with the file it was found in.
 
-    Heuristics, with no model: a changed line that names permissions or
-    credentials, or uses a file, network, process or deletion API, or a changed
-    file under a path such as ``auth/``.
+    ``path``: a changed file under a path such as ``auth/``. ``word``: a changed line
+    of code that names permissions or credentials. ``api``: one that uses a file,
+    network, process or deletion API. Tests and documents never count
+    (``_security_texts`` says what counts in a line).
     """
+
+    def counts(name: str) -> bool:
+        return not _TEST_FILES.search(name) and Path(name).suffix.lower() not in _DOCUMENTS
+
     reasons = []
     for path in files:
-        if _SECURITY_PATHS.search(_relative(root, path)):
-            reasons.append("path " + _relative(root, path))
+        name = _relative(root, path)
+        if counts(name) and _SECURITY_PATHS.search(name):
+            reasons.append("path " + name)
             break
-    for line in _changed_lines(root, files, seconds, base):
-        for kind, pattern in (("word", _SECURITY_WORDS), ("api", _SECURITY_APIS)):
-            found = pattern.search(line)
+    for name, line in _changed_lines(root, files, seconds, base):
+        if not counts(name):
+            continue
+        texts = _security_texts(name, line)
+        for kind, pattern, text in zip(("word", "api"), (_SECURITY_WORDS, _SECURITY_APIS), texts):
+            found = pattern.search(text)
             if found and not any(reason.startswith(kind + " ") for reason in reasons):
-                reasons.append("{} {}".format(kind, found.group(0).strip().lower()[:40]))
+                match = found.group(0).strip().lower()[:40]
+                reasons.append("{} {} in {}".format(kind, match, name))
     return reasons
 
 
@@ -618,7 +710,7 @@ def _base_commit(payload: dict, prompt_id: str, root: str, seconds: float) -> tu
     return (head, "head") if head else (None, "none")
 
 
-def _turn_runs(session_id: str, prompt_ids) -> tuple:
+def _turn_runs(session_id: str, prompt_ids, hashes: dict) -> tuple:
     """``(runs, dropped)``: these turns' finished ``cognee-adhoc`` runs, oldest first.
 
     From the session's manifest, read once: the rows of this session and prompts
@@ -626,6 +718,11 @@ def _turn_runs(session_id: str, prompt_ids) -> tuple:
     one is a launcher that ended before its script did: running it again would
     compare with nothing. Rows that cannot be read are skipped. The last
     ``_RUNS_KEPT`` are kept, and ``dropped`` counts the others.
+
+    ``stale``: one of the changed files (``hashes``, as they are now) did not have
+    this content when the script started, so the script tested other code and its
+    exit code then says nothing about the code now. A run recorded without the
+    files' hashes (before they were kept) cannot be shown current: it is stale.
     """
     try:
         text = _adhoc.manifest_path(session_id).read_text(encoding="utf-8", errors="replace")
@@ -652,9 +749,93 @@ def _turn_runs(session_id: str, prompt_ids) -> tuple:
                 "args": [str(arg) for arg in args] if isinstance(args, list) else [],
                 "exit_code": code,
                 "agent_id": str(row.get("agent_id") or ""),
+                "stale": not _has_contents(row.get("files"), hashes),
             }
         )
     return runs[-_RUNS_KEPT:], max(0, len(runs) - _RUNS_KEPT)
+
+
+def _has_contents(then, hashes: dict, paths=None) -> bool:
+    """Whether ``paths`` (every changed file, without them) have now, in ``hashes``,
+    the content that ``then`` (path -> hash) recorded for them. A file ``then`` does
+    not hold had not been changed yet, or was not looked at: it does not match."""
+    if not isinstance(then, dict):
+        return False
+    return all(path in then and then[path] == hashes.get(path) for path in paths or hashes)
+
+
+#: The subagents of a handed change, as ``_edit_stop`` names them.
+_CHECK_AGENT = "cognee-check"
+
+
+def _turn_checks(root: str, agents: list) -> tuple:
+    """``(checks, dropped)``: what the edit and check subagents of the reviewed turns
+    concluded, for the reviewers: ``agent``, the ``files`` it changed or checked, its
+    ``conclusions``, and ``unchanged``, whether each of those files still has the
+    content it had then.
+
+    The last ``_CHECKS_KEPT`` returns are kept, and ``dropped`` counts the others. Of
+    each, ``_CONCLUSIONS_KEPT`` conclusions are kept: the problems first, then what was
+    left unchecked, and what passed last, since a reviewer can test that again.
+    """
+    order = {"problem": 0, "unchecked": 1}
+    concluded = [a for a in agents if a.get("conclusions") and isinstance(a.get("files"), dict)]
+    checks = []
+    for agent in concluded[-_CHECKS_KEPT:]:
+        files = agent["files"]
+        conclusions = sorted(agent["conclusions"], key=lambda c: order.get(c.get("verdict"), 2))
+        checks.append(
+            {
+                "agent": str(agent.get("agent") or ""),
+                "files": [_relative(root, path) for path in files],
+                "unchanged": bool(files)
+                and all(_file_hash(root, path) == then for path, then in files.items()),
+                "conclusions": conclusions[:_CONCLUSIONS_KEPT],
+                "conclusions_dropped": max(0, len(conclusions) - _CONCLUSIONS_KEPT),
+            }
+        )
+    return checks, max(0, len(concluded) - _CHECKS_KEPT)
+
+
+def _is_shared_code_checked(edits: list, agents: list, hashes: dict) -> bool:
+    """Whether a check subagent already tested every file that makes the change one of
+    shared code, as the file is now.
+
+    Those files are the ones with a non-trivial edit. One is checked when a check
+    subagent of the reviewed turns was given it by name, returned a conclusion list
+    with at least one ``passed`` and neither a ``problem`` nor an ``unchecked``, and
+    the file has now the content it had for that check: no edit since.
+    """
+    passed = [
+        agent["files"]
+        for agent in agents
+        if agent.get("agent") == _CHECK_AGENT
+        and agent.get("list")
+        and agent.get("passed")
+        and not agent.get("problem")
+        and not agent.get("unchecked")
+        and isinstance(agent.get("files"), dict)
+    ]
+    shared = {str(edit["path"]) for edit in _with(edits, NONTRIVIAL)}
+    return bool(shared) and all(
+        hashes.get(path) is not None
+        and any(_has_contents(files, hashes, [path]) for files in passed)
+        for path in shared
+    )
+
+
+#: What the review's inputs tell a reviewer about their ``runs`` and ``checks``.
+_INPUT_NOTES = (
+    "runs: a run with stale true ran against code that has changed since. Run it again "
+    "only as a starting point: when it fails, read what it asserts and judge that against "
+    "the code as it is now and the user's request. A recorded script that fails now is "
+    "never a problem by itself.",
+    "checks: what the edit and check subagents already concluded in these turns. A "
+    "conclusion with the verdict passed, in an entry with unchanged true, was tested on "
+    "the code as it is now: do not test it again. checks_dropped counts the older entries "
+    "left out here, and conclusions_dropped the conclusions left out of an entry, starting "
+    "with those that passed: test what they may have been about like anything else.",
+)
 
 
 def _remove(path: Path) -> None:
@@ -690,7 +871,14 @@ def _start_review(
     files = [_relative(root, path) for path in _changed_files(turn)]
     base, base_from = _base_commit(payload, covered[0], root, _git_seconds(end))
     security = security_reasons(root, files, _git_seconds(end), base)
-    reviewers = [BEHAVIOUR, CROSS_SYSTEM] + ([SECURITY] if security else [])
+    # The changed files as they are now: what a recorded run or check is compared with.
+    hashes = {path: _file_hash(root, path) for path in _changed_files(turn)}
+    agents = turn.get("agents") or []
+    # A change reviewed only because it is one of shared code, all of which a check
+    # subagent has tested as it is now: the behaviour reviewer would test it again.
+    checked = tuple(why) == (SHARED,) and _is_shared_code_checked(_list_edits(turn), agents, hashes)
+    reviewers = ([] if checked else [BEHAVIOUR]) + [CROSS_SYSTEM]
+    reviewers += [SECURITY] if security else []
     path = inputs_path(session_id, prompt_id)
     now = time.time()
     state = {
@@ -704,6 +892,7 @@ def _start_review(
         "inputs": str(path),
         "agents": {},
         "why": list(why),
+        "shared_checked": checked,
     }
     if covered != (prompt_id,):
         state["covered"] = list(covered)
@@ -711,7 +900,8 @@ def _start_review(
         decision = "already_held" if _hold.held(session_id, prompt_id, HOLD_KEY) else "hold_failed"
         _log("decided", prompt_id=prompt_id, decision=decision)
         return Stop()
-    runs, dropped = _turn_runs(session_id, covered)
+    runs, dropped = _turn_runs(session_id, covered, hashes)
+    checks, checks_dropped = _turn_checks(root, agents)
     inputs = {
         "prompt_id": prompt_id,
         "prompts": list(covered),
@@ -721,6 +911,9 @@ def _start_review(
         "files": files,
         "runs": runs,
         "runs_dropped": dropped,
+        "checks": checks,
+        "checks_dropped": checks_dropped,
+        "notes": list(_INPUT_NOTES),
         "written_at": now,
     }
     pruned: list = []
@@ -762,6 +955,9 @@ def _start_review(
         security=security,
         base=base_from,
         runs=len(runs),
+        stale_runs=sum(1 for run in runs if run["stale"]),
+        checks=len(checks),
+        shared_checked=checked,
         **({"covered": list(covered)} if covered != (prompt_id,) else {}),
     )
     line = _messages.line(
@@ -1068,10 +1264,12 @@ def _settle_deferred(session_id: str, covered) -> None:
 
 
 def _merge_turns(session_id: str, covered) -> dict:
-    """The edits and changed files of the turns ``covered``, each edit with its ``_turn``."""
-    merged: dict = {"edits": [], "changed_files": []}
+    """The edits and changed files of the turns ``covered``, each edit with its ``_turn``,
+    and what the subagents of a handed change returned in them (``agents``)."""
+    merged: dict = {"edits": [], "changed_files": [], "agents": []}
     for prompt_id in covered:
         turn = turn_edits(session_id, prompt_id)
+        merged["agents"].extend(a for a in turn.get("agents") or [] if isinstance(a, dict))
         merged["edits"].extend({**edit, "_turn": prompt_id} for edit in _list_edits(turn))
         for path in turn.get("changed_files") or []:
             if path and path not in merged["changed_files"]:
@@ -1189,7 +1387,7 @@ def _decide(
                 )
         else:
             kind = "no_review"
-            line = _messages.line("no review needed: every edit stayed inside its file")
+            line = _messages.line("no review needed: no edit changed code that other files used")
         _log("decided", prompt_id=prompt_id, decision=kind, edits=len(edits), late=late)
         return Stop(lines=_admit(session_id, prompt_id, kind, line))
     if payload.get("stop_hook_active"):
@@ -1205,17 +1403,6 @@ def _decide(
 
 
 # -- The reviewers' runs ----------------------------------------------------------------------
-
-
-def _short(text) -> str:
-    """Model text as the record and the log keep it: without secrets, cut."""
-    flat = " ".join(str(text or "").split())[:_TEXT_CAP]
-    try:
-        from _capture_policy import sanitize
-
-        return str(sanitize(flat))
-    except Exception:
-        return ""
 
 
 def reviewer_started(payload: dict) -> None:
@@ -1272,9 +1459,9 @@ def reviewer_returned(payload: dict) -> None:
         if verdict == "problem":
             problems.append(
                 {
-                    "conclusion": _short(item.get("conclusion")),
-                    "command": _short(item.get("command")),
-                    "output": _short(item.get("output")),
+                    "conclusion": _conclusions.shorten_text(item.get("conclusion")),
+                    "command": _conclusions.shorten_text(item.get("command")),
+                    "output": _conclusions.shorten_text(item.get("output")),
                 }
             )
     lessons = [str(lesson) for lesson in (parsed or {}).get("lessons") or []][:50]
