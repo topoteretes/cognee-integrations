@@ -44,14 +44,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   says that its memory learns less. `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` puts every
   plugin back in normal mode (the previous behaviour), and `COGNEE_CODING_MEMORY=true` puts every
   plugin in coding mode; see the README.
-- **Bundled cognee is 1.6.17** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+- **Bundled cognee is 1.6.18** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
   No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
-  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Codex, Cursor,
-  OpenClaw and Hermes plugins, which share the venv or the database, move to 1.6.17 at
-  the same time. **Update every Cognee plugin on the machine together.**
-  With 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Codex, Cursor
+  and OpenClaw plugins, which share the venv, move to 1.6.18 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.18 adds no migration to it.
+  **Update every Cognee plugin on the machine together.**
+  Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
   names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
   server's environment sets another size.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared

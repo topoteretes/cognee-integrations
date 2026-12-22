@@ -107,7 +107,7 @@ def test_without_a_branch_nothing_changes(cg, server):
 @pytest.mark.parametrize(
     ("status", "schema", "said"),
     [
-        (200, _schema("raw_data"), "newer than cognee 1.6.17"),
+        (200, _schema("raw_data"), "needs cognee 1.6.18 or later"),
         (200, {"paths": {}}, "could not check"),
         (404, {"detail": "no"}, "could not check"),
     ],
@@ -130,7 +130,7 @@ def test_a_server_that_knows_the_field_but_not_the_key_is_explained(cg, server):
     detail = "Unknown codegraph_config keys: branch. Supported: batch_size, index_vectors."
     server.force_response("POST", REMEMBER, 400, {"detail": detail})
     result = _index(cg, server, URL, branch="dev")
-    assert "newer than cognee 1.6.17" in result["error"]
+    assert "needs cognee 1.6.18 or later" in result["error"]
     assert cg.load_repo_states() == []
 
 

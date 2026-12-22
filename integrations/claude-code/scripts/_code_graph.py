@@ -924,7 +924,7 @@ def invalid_branch_reason(branch: str) -> str:
 
 _BRANCH_UNSUPPORTED = (
     "this Cognee server cannot index a chosen branch: it does not know the branch option of "
-    "codegraph_config, which is newer than cognee 1.6.17. Nothing was submitted. Upgrade the "
+    "codegraph_config, which needs cognee 1.6.18 or later. Nothing was submitted. Upgrade the "
     "server, or index without --branch to get the default branch"
 )
 

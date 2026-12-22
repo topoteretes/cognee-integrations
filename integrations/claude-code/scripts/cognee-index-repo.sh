@@ -18,7 +18,7 @@
 #                  indexed as it is checked out, so there it is an error. Each
 #                  branch gets its own dataset. A checkout indexed at a branch
 #                  keeps it (refreshes, and runs without --branch) until another
-#                  one is named. Needs a server newer than cognee 1.6.17; an
+#                  one is named. Needs a server with cognee 1.6.18 or later; an
 #                  older one is an error, never a silent default branch.
 # --decline:       index nothing; record that this repository must not be
 #                  offered for indexing at session start again (per kind of

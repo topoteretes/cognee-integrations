@@ -83,8 +83,8 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   has the server clone that branch instead of the remote's default, for a git URL and for
   a checkout on Cognee Cloud or another remote server. The checkout's graph then follows
   pushes to that branch, and each branch gets its own dataset. A folder the server reads
-  in place is indexed as it is checked out, so there the option is an error. It needs a
-  server newer than cognee 1.6.17: on an older one the command stops with an error
+  in place is indexed as it is checked out, so there the option is an error. It needs
+  cognee 1.6.18 or later on the server: on an older one the command stops with an error
   instead of indexing the default branch.
 - **The credit line comes back, at most four a turn.** Claude is asked to close a message
   that used something Cognee gave it in the conversation with a block whose language is
@@ -362,18 +362,21 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   the 10 nearest to that prompt, with the branch's open items, in one request to the
   server. A resumed session and a compaction still get the most used lessons at session
   start. The line about a server that cannot read the checkout comes with them.
-- **Bundled cognee is 1.6.17** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+- **Bundled cognee is 1.6.18** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
   1.6.14 added the route that says which content the server's code index holds
   (`POST /api/v1/enola/refresh/status`), which the 1.6.13 this plugin installed answers
   with 404: there, every edit to code had the verdict `unknown` and none was stopped. Lessons
-  need 1.6.14 too: 1.6.13 has no request for them.
+  need 1.6.14 too: 1.6.13 has no request for them. 1.6.18 adds the branch option of the code
+  index, the list of the files that have a lesson, and enola's word on which file content an
+  answer was computed from; its enola is 0.5.9 (0.5.4 before).
   No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
-  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Codex, Cursor, Antigravity,
-  OpenClaw and Hermes plugins, which share the venv or the database, move to 1.6.17 at
-  the same time. **Update every Cognee plugin on the machine together.**
-  With 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Codex, Cursor, Antigravity
+  and OpenClaw plugins, which share the venv, move to 1.6.18 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.18 adds no migration to it.
+  **Update every Cognee plugin on the machine together.**
+  Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
   names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
   server's environment sets another size.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared

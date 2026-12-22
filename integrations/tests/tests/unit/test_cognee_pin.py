@@ -24,8 +24,9 @@ checkout, which is where the cross-plugin guard is worth having.
 Hermes does not use the shared venv: local mode runs its server from a private
 runtime under ``~/.cognee-plugin/hermes``. It does use the same ``~/.cognee``
 database and port 8011, though, and cognee cannot start on a database that a
-newer release has migrated (Alembic: "Can't locate revision"). So its pin must
-move with the others too, or a server Hermes boots fails after any other plugin
+newer release has migrated (Alembic: "Can't locate revision"). So its pin moves
+with the others, or stays on a release with the same migrations
+(``SAME_MIGRATIONS``); else a server Hermes boots fails after any other plugin
 upgrades the database.
 """
 
@@ -44,6 +45,11 @@ HERMES_CONFIG_PY = (
     / "cognee_integration_hermes"
     / "config.py"
 )
+
+#: For a pin of the plugins, the older releases with exactly the same database migrations.
+#: Hermes may stay on one of them. Compare the ``alembic`` and ``migrations`` folders of the
+#: two release tags of cognee before adding one.
+SAME_MIGRATIONS = {"1.6.18": {"1.6.17"}}
 
 #: Skipped, never failed, when openclaw was not fetched — a sparse checkout says
 #: nothing about whether the pins agree. Absence is only tolerated here; on a full
@@ -103,8 +109,9 @@ def test_openclaw_uses_the_same_ready_marker():
 
 
 @requires_hermes_tree
-def test_hermes_pins_the_same_cognee_as_the_plugins_sharing_its_database():
+def test_hermes_pins_a_cognee_that_starts_on_the_database_of_the_other_plugins():
     source = HERMES_CONFIG_PY.read_text(encoding="utf-8")
     match = re.search(r'^LOCAL_COGNEE_REQUIREMENT = "cognee==([^"]+)"', source, re.M)
     assert match, "hermes config.py: no LOCAL_COGNEE_REQUIREMENT"
-    assert match.group(1) == _python_pin(ALL_SUITES[0])
+    pin = _python_pin(ALL_SUITES[0])
+    assert match.group(1) in {pin, *SAME_MIGRATIONS.get(pin, ())}
