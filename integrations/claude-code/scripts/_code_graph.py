@@ -72,7 +72,8 @@ server reads the repo, and the two cases differ permanently:
   working tree in place, so the graph covers uncommitted and untracked changes
   and the per-turn refresh keeps it current.
 * ``spec_kind == "url"`` — the server clones the repo and can only ever see
-  PUSHED commits on the default branch. A local edit cannot reach it, so a
+  PUSHED commits on one branch: the remote's default, or the one named when the
+  repo was indexed (``branch`` in the state). A local edit cannot reach it, so a
   working-tree change never re-submits one: a re-pull would fetch the same
   commits and rewrite the same graph. When the URL was indexed from a checkout
   (``repo_root`` set), the freshness gate is the pushed commit instead
@@ -559,15 +560,20 @@ def _fetches_every_branch(root: str, name: str) -> bool:
     )
 
 
-def pushed_fingerprint(root: str) -> str:
+def pushed_fingerprint(root: str, branch: str = "") -> str:
     """The commit a server-side clone of this checkout's remote would hold.
 
-    The tip of ``default_branch_ref`` as the last fetch or push left it, read
-    locally with no network call: a hook must not hit the remote with the
-    user's credentials. "" when the remote's default branch is unknown: the
-    cloned graph is then not refreshed, and ``reingest_if_changed`` says why.
+    The tip of ``branch``, or of ``default_branch_ref`` without one, as the last
+    fetch or push left it, read locally with no network call: a hook must not hit
+    the remote with the user's credentials. "" when the remote's default branch
+    is unknown, or ``branch`` was never fetched here: the cloned graph is then
+    not refreshed, and ``reingest_if_changed`` says why.
     """
-    ref = default_branch_ref(root)
+    if branch:
+        name = _remote_name(root) if root else ""
+        ref = f"refs/remotes/{name}/{branch}" if name else ""
+    else:
+        ref = default_branch_ref(root)
     if not ref:
         return ""
     return _run_git(["rev-parse", "--verify", "--quiet", ref], root).strip()
@@ -600,7 +606,7 @@ def _repo_slug(root_or_spec: str) -> str:
     return f"{_readable_tail(canonical)}-{digest}"
 
 
-def default_code_dataset(spec: str) -> str:
+def default_code_dataset(spec: str, branch: str = "") -> str:
     """A stable, readable, collision-free per-repo dataset name.
 
     Narrow datasets keep the CODE snapshot cache and the delta pre-read small,
@@ -611,12 +617,22 @@ def default_code_dataset(spec: str) -> str:
     would let each ingestion delete the other's nodes. The path digest makes
     the name unique per checkout while the readable tail keeps it recognizable
     in a dataset listing.
+
+    A named ``branch`` is part of the identity for the same reason: two branches
+    of one URL in one dataset would replace each other's graph, also when two
+    people on one server index different branches. Without a branch the name is
+    what it always was.
     """
     canonical = canonical_spec(spec)
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
+    # A space is in no URL a server clones and in no branch name.
+    identity = f"{canonical} {branch}" if branch else canonical
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:8]
     # Dots are fine in the repo slug but cognee rejects them in a dataset name
     # (check_dataset_name), so a repo like ``foo.js`` could never be indexed.
     tail = _readable_tail(canonical).lower().replace(".", "-")
+    if branch:
+        shown = re.sub(r"[^a-z0-9_-]+", "-", branch.lower())[:40].strip("-")
+        tail = f"{tail}-{shown}" if shown else tail
     return f"codebase-{tail}-{digest}"
 
 
@@ -860,6 +876,82 @@ def auto_code_lane(prompt: str, cwd: str, service_url=None, is_local_server=None
 # ---------------------------------------------------------------------------
 
 
+#: What git allows nowhere in a branch name (``git check-ref-format --branch``).
+_BRANCH_FORBIDDEN_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
+
+
+def invalid_branch_reason(branch: str) -> str:
+    """Why ``branch`` cannot be a branch name, or "" when it can.
+
+    The rules of cognee's ``check_branch_name``, so a bad name is refused here
+    before anything is sent, and never reaches a local git command either.
+    """
+    if not branch:
+        return "it is empty"
+    if branch.startswith("-"):
+        return "it starts with '-'"
+    if branch in ("HEAD", "@"):
+        return f"'{branch}' is not a branch name"
+    if _BRANCH_FORBIDDEN_CHARS.search(branch):
+        return "it contains a space, a control character or one of ~ ^ : ? * [ \\"
+    if ".." in branch or "@{" in branch or "//" in branch:
+        return "it contains '..', '@{' or '//'"
+    if branch.startswith("/") or branch.endswith(("/", ".")):
+        return "it starts with '/' or ends with '/' or '.'"
+    if any(part.startswith(".") or part.endswith(".lock") for part in branch.split("/")):
+        return "a part of it starts with '.' or ends with '.lock'"
+    return ""
+
+
+_BRANCH_UNSUPPORTED = (
+    "this Cognee server cannot index a chosen branch: it does not know the branch option of "
+    "codegraph_config, which is newer than cognee 1.6.17. Nothing was submitted. Upgrade the "
+    "server, or index without --branch to get the default branch"
+)
+
+
+def _branch_refusal(service_url, api_key, *, opener=guarded_urlopen, timeout=30.0):
+    """Why a branch must not be sent to this server: an error envelope, UNREACHABLE or None.
+
+    A server older than the ``codegraph_config`` form field (cognee < 1.6.13)
+    ignores it without a word and would index the default branch instead of the
+    one asked for. Its schema tells, so it is read first, and a schema that
+    cannot be read refuses too. A server that knows the field but not its
+    ``branch`` key answers 400 by itself (see ``do_index_repo``).
+    """
+    headers = {"X-Api-Key": api_key} if api_key else {}
+    req = urllib.request.Request(service_url.rstrip("/") + "/openapi.json", headers=headers)
+    try:
+        with opener(req, timeout=timeout) as resp:
+            schema = json.loads(resp.read().decode("utf-8"))
+        content = schema["paths"]["/api/v1/remember"]["post"]["requestBody"]["content"]
+        body = content["multipart/form-data"]["schema"]
+        if "$ref" in body:
+            body = schema["components"]["schemas"][body["$ref"].rsplit("/", 1)[-1]]
+        known = "codegraph_config" in body["properties"]
+    except urllib.error.HTTPError as e:
+        return _error(e.code, _branch_unknown("HTTP %s" % e.code))
+    except (TimeoutError, socket.timeout):
+        return _error(0, _branch_unknown("timed out"), transient=True)
+    except urllib.error.URLError as e:
+        if isinstance(getattr(e, "reason", None), (TimeoutError, socket.timeout)):
+            return _error(0, _branch_unknown("timed out"), transient=True)
+        return UNREACHABLE
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return _error(0, _branch_unknown("no description of /api/v1/remember in it"))
+    except OSError:
+        return UNREACHABLE
+    return None if known else _error(0, _BRANCH_UNSUPPORTED)
+
+
+def _branch_unknown(why: str) -> str:
+    return (
+        "could not check whether this Cognee server can index a chosen branch "
+        f"(GET /openapi.json: {why}). Nothing was submitted, since an older server would "
+        "index the default branch instead"
+    )
+
+
 def _multipart_body(fields):
     """Multipart encoder over (name, value) pairs — repeated names allowed,
     which List[str] Form fields (raw_data) require."""
@@ -889,6 +981,7 @@ def do_index_repo(
     repo_spec,
     dataset,
     *,
+    branch="",
     index_vectors=False,
     run_in_background=True,
     opener=guarded_urlopen,
@@ -901,21 +994,32 @@ def do_index_repo(
     unreachable: background submits return fast, so a timeout usually means
     a slow synchronous run that may still land — surfaced as a transient
     note, never retried blindly.
+
+    ``branch`` has the server clone that branch of a git URL instead of the
+    remote's default. It is sent only to a server that will not ignore it
+    (``_branch_refusal``).
     """
+    if branch:
+        refusal = _branch_refusal(service_url, api_key, opener=opener)
+        if refusal:
+            if refusal != UNREACHABLE:
+                sys.stderr.write("[cognee-code-graph] %s\n" % refusal["error"])
+            return refusal
     url = service_url.rstrip("/") + "/api/v1/remember"
-    body, boundary = _multipart_body(
-        [
-            ("datasetName", dataset),
-            ("content_type", "code"),
-            # cognee >= 1.5.4 reads the repo specs from raw_data; 1.5.3 called
-            # the same field repositories. Sending the old name to a 1.5.4
-            # server drops the spec silently (unknown Form parts are ignored),
-            # which is what issue #420 reported.
-            ("raw_data", str(repo_spec)),
-            ("run_in_background", "true" if run_in_background else "false"),
-            ("index_vectors", "true" if index_vectors else "false"),
-        ]
-    )
+    fields = [
+        ("datasetName", dataset),
+        ("content_type", "code"),
+        # cognee >= 1.5.4 reads the repo specs from raw_data; 1.5.3 called
+        # the same field repositories. Sending the old name to a 1.5.4
+        # server drops the spec silently (unknown Form parts are ignored),
+        # which is what issue #420 reported.
+        ("raw_data", str(repo_spec)),
+        ("run_in_background", "true" if run_in_background else "false"),
+        ("index_vectors", "true" if index_vectors else "false"),
+    ]
+    if branch:
+        fields.append(("codegraph_config", json.dumps({"branch": branch})))
+    body, boundary = _multipart_body(fields)
     headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
     if api_key:
         headers["X-Api-Key"] = api_key
@@ -937,6 +1041,8 @@ def do_index_repo(
             msg = "server refused to clone the repository (HTTP 403) — " + detail
         elif e.code in (401, 403):
             msg = "unauthorized (HTTP %s) — check COGNEE_API_KEY / credentials" % e.code
+        elif branch and e.code == 400 and "Unknown codegraph_config keys: branch" in detail:
+            msg = _BRANCH_UNSUPPORTED
         elif e.code == 400 and "unsupported content_type" in detail.lower():
             # An older server rejects the content_type value outright, and says
             # so in those words. Matching on a bare "content_type" substring
@@ -995,6 +1101,8 @@ def do_index_repo(
         return _error(200, msg)
 
     result = {"ok": True, "repository": str(repo_spec)}
+    if branch:
+        result["branch"] = branch
     if isinstance(data, dict):
         for field in ("dataset_id", "pipeline_run_id", "status"):
             if data.get(field):
@@ -1066,6 +1174,7 @@ def index_repo(
     spec,
     dataset="",
     *,
+    branch="",
     index_vectors=False,
     wait_seconds=0.0,
     opener=guarded_urlopen,
@@ -1088,12 +1197,23 @@ def index_repo(
     ``repo_root`` is the git root then, and the fingerprint is the pushed
     commit. ``is_local_server`` defaults to what the service URL says.
 
+    ``branch`` is the branch the server clones, instead of the remote's default.
+    A path read in place takes none: it is indexed as it is checked out. A
+    checkout already indexed at a branch keeps it when indexed again without
+    one, so "re-index this" does not move its graph to the default branch;
+    naming the default branch does.
+
     The state records the server (``server_identity``): the graph exists there
     and nowhere else.
     """
     if is_local_server is None:
         is_local_server = service_is_local(service_url)
     is_local_server = _reads_disk(is_local_server)
+    branch = str(branch or "").strip()
+    if branch and invalid_branch_reason(branch):
+        return _error(
+            0, f"invalid branch name: {invalid_branch_reason(branch)}. Nothing was submitted"
+        )
     spec = canonical_spec(spec)
     remote = is_remote_repo(spec)
     repo_root = "" if remote else spec
@@ -1108,13 +1228,24 @@ def index_repo(
                 "reach, or pass its git URL",
             )
         remote = True
-    dataset = dataset or default_code_dataset(spec)
+    if branch and not remote:
+        return _error(
+            0,
+            "this server reads the folder in place, so it indexes whatever is checked out "
+            "there and takes no branch: check the branch out in the folder, or pass the "
+            "repository's git URL with --branch. Nothing was submitted",
+        )
+    prior = find_indexed_repo(repo_root, service_url, is_local_server) if repo_root else {}
+    if str(prior.get("repo_root") or "") == repo_root and remote:
+        branch = branch or str(prior.get("branch") or "")
+    dataset = dataset or default_code_dataset(spec, branch)
 
     result = do_index_repo(
         service_url,
         api_key,
         spec,
         dataset,
+        branch=branch,
         index_vectors=index_vectors,
         opener=opener,
     )
@@ -1124,11 +1255,13 @@ def index_repo(
     server = server_identity(service_url)
     spec_kind = "url" if remote else "path"
     dataset_id = str(result.get("dataset_id") or "") if isinstance(result, dict) else ""
-    prior = find_indexed_repo(repo_root, service_url, is_local_server) if repo_root else {}
-    built_before = str(prior.get("repo_root") or "") == repo_root and not _pending_run(prior).get(
-        "first"
+    built_before = (
+        str(prior.get("repo_root") or "") == repo_root
+        # Another branch is another graph, which nothing has built yet.
+        and str(prior.get("branch") or "") == branch
+        and not _pending_run(prior).get("first")
     )
-    fingerprint = _state_fingerprint(repo_root, remote)
+    fingerprint = _state_fingerprint(repo_root, remote, branch)
 
     def build_repo_state(pending: bool) -> dict:
         state = {
@@ -1144,6 +1277,8 @@ def index_repo(
                 str(result.get("status") or "submitted") if isinstance(result, dict) else ""
             ),
         }
+        if branch:
+            state["branch"] = branch
         if pending:
             # Accepted, but whether the run built the graph is not known yet: the
             # next session start asks the server (``confirm_pending_index``).
@@ -1189,20 +1324,27 @@ def index_repo(
             _clear_index_failure(repo_root, server, spec_kind)
     if remote and repo_root and not fingerprint:
         name = _remote_name(repo_root) or "origin"
-        result["note"] = (
-            "this checkout does not know which branch is its remote's default, so the graph "
-            "will not follow later pushes until it does: fetch that branch and run "
-            f"`git remote set-head {name} --auto` in the checkout"
-        )
+        if branch:
+            result["note"] = (
+                f"this checkout has never fetched the branch {branch} from {name}: check that "
+                "the branch exists there. The graph will not follow later pushes to it until "
+                "it is fetched in the checkout"
+            )
+        else:
+            result["note"] = (
+                "this checkout does not know which branch is its remote's default, so the graph "
+                "will not follow later pushes until it does: fetch that branch and run "
+                f"`git remote set-head {name} --auto` in the checkout"
+            )
     result["dataset"] = dataset
     return result
 
 
-def _state_fingerprint(repo_root: str, remote: bool) -> str:
+def _state_fingerprint(repo_root: str, remote: bool, branch: str = "") -> str:
     """What "unchanged since the last index" means for one indexed checkout."""
     if not repo_root:
         return ""
-    return pushed_fingerprint(repo_root) if remote else git_fingerprint(repo_root)
+    return pushed_fingerprint(repo_root, branch) if remote else git_fingerprint(repo_root)
 
 
 # Escalating retry backoff for a repo whose re-index keeps failing.
@@ -1365,7 +1507,9 @@ def reingest_if_changed(
     ever holds pushed commits: a local edit would re-pull the same commits and
     produce the same graph, so the gate there is the pushed commit. When this
     checkout cannot tell which branch that is (``default_branch_ref``), nothing
-    is submitted and the outcome says so: ``{"skipped": "no_default_branch"}``.
+    is submitted and the outcome says so: ``{"skipped": "no_default_branch"}``. A
+    graph of a named branch follows that branch, and is skipped the same way
+    (``branch_not_fetched``) while the checkout has no copy of its pushed tip.
 
     Only the graph built on this server is refreshed (``state_serves``): a
     graph elsewhere is another server's, and submitting to this one would index
@@ -1378,12 +1522,15 @@ def reingest_if_changed(
             return {}
         root = str(state.get("repo_root") or "")
         cloned = state.get("spec_kind") == "url"
-        fingerprint = _state_fingerprint(root, cloned)
+        branch = str(state.get("branch") or "") if cloned else ""
+        fingerprint = _state_fingerprint(root, cloned, branch)
         if not fingerprint:
             if cloned:
                 # A clone follows the remote's default branch; with that branch
                 # unknown here there is no pushed commit to follow, and a graph
                 # that quietly stops following pushes is worse than a logged why.
+                if branch:
+                    return {"skipped": "branch_not_fetched", "repo_root": root, "branch": branch}
                 return {"skipped": "no_default_branch", "repo_root": root}
             return {}
         if fingerprint == str(state.get("fingerprint") or ""):
@@ -1402,6 +1549,7 @@ def reingest_if_changed(
             api_key,
             state.get("spec") or root,
             str(state.get("dataset") or default_code_dataset(root)),
+            branch=branch,
             # Kept on a refresh, and it costs the change, not the repository:
             # the server writes (and so embeds) a code fact again only when its
             # content changed since the last load, and skips an unchanged
@@ -1966,7 +2114,7 @@ def main(argv):
     or ``confirm <path>``.
 
     argv mirrors the sibling scripts: service_url, api_key, command, spec,
-    dataset, index_vectors, wait_seconds, expected_server. The ``dataset``
+    dataset, index_vectors, wait_seconds, expected_server, branch. The ``dataset``
     command prints the code dataset covering a path on that server (empty line
     when that path is not indexed there) — dataset names carry a path digest,
     so callers resolve the name from the checkout instead of reconstructing it.
@@ -1984,7 +2132,7 @@ def main(argv):
     differs from the hooks'), it stops and changes nothing.
     """
     _load_plugin_env_file()
-    a = list(argv) + [""] * 8
+    a = list(argv) + [""] * 9
     expected_server = str(a[7]).strip().lower()
     service_url, api_key, command, spec = a[0], a[1], a[2], a[3]
     dataset = a[4]
@@ -2037,7 +2185,7 @@ def main(argv):
                 {
                     "error": "usage: _code_graph.py <service_url> <api_key> "
                     "index <repo-path-or-url> [dataset] [index_vectors] "
-                    "[wait_seconds] | decline [path] | dataset [path]",
+                    "[wait_seconds] [expected_server] [branch] | decline [path] | dataset [path]",
                     "status": 2,
                 }
             )
@@ -2049,6 +2197,7 @@ def main(argv):
             api_key,
             spec,
             dataset,
+            branch=a[8],
             index_vectors=index_vectors,
             wait_seconds=wait_seconds,
         )

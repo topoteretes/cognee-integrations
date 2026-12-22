@@ -3300,7 +3300,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
             "If the result has `wait_outcome` `errored`, the server could not clone or "
             "parse the repository: say so, and that a private repository is the usual "
             "cause. The graph follows later pushes; if the result has a `note`, tell the "
-            "user what it says."
+            "user what it says. If the user names a branch to index, add `--branch <name>` "
+            "to the command."
         )
     elif service_url_is_local(service_url):
         where = "Cognee's local server reads the folder in place and the code stays on this machine"

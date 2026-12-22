@@ -1091,8 +1091,27 @@ Index one yourself — this repository, a different one, a git URL, or one you a
 "never" for — with:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-index-repo.sh" <repo-path-or-git-url> [--server <url>] [--dataset <name>] [--index-vectors] [--wait <seconds>]
+"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-index-repo.sh" <repo-path-or-git-url> [--branch <name>] [--server <url>] [--dataset <name>] [--index-vectors] [--wait <seconds>]
 ```
+
+`--branch` indexes that branch instead of the remote's default. It applies when the
+server clones the repository: a git URL, or a path while the server is remote.
+
+```bash
+cognee-index-repo.sh https://github.com/org/repo --branch dev
+```
+
+- The graph holds the branch as last pushed, and a checkout's graph follows pushes to
+  that branch. Indexing the checkout again without `--branch` keeps the branch; naming
+  another one, the default included, moves it.
+- Each branch gets its own dataset, so two branches never replace each other's graph.
+  `--code` searches from a checkout use the branch it was last indexed at.
+- A checkout that never fetched the branch says so in the index result, and is not
+  re-indexed (`code.reingest_skipped`, `branch_not_fetched`) until it is fetched.
+- A folder the server reads in place takes no branch, since it is indexed as it is
+  checked out: the command stops with an error.
+- It needs a server newer than cognee 1.6.17. On an older one the command stops with an
+  error; it never indexes the default branch instead.
 
 Given a path while the server is remote, the command indexes the repository that path
 is a checkout of, by its git remote. `--server` picks the server instead of
@@ -1137,7 +1156,7 @@ are using, because the output looks identical either way.
 | Server | Indexed from | Graph reflects | Updated by |
 |---|---|---|---|
 | **Local** (default) | The repository path on this machine | Your working tree, **including uncommitted and untracked changes** | Every turn that changes a file |
-| **Cloud / remote** | A git URL the server clones (for a checkout: its git remote) | The **last pushed commit** on the default branch | Pushing; a checkout is re-indexed at the next session start, a bare URL when you index it again |
+| **Cloud / remote** | A git URL the server clones (for a checkout: its git remote) | The **last pushed commit** on the default branch, or on the one given with `--branch` | Pushing; a checkout is re-indexed at the next session start, a bare URL when you index it again |
 
 A remote server cannot read your disk. It only ever sees code you have pushed, so a
 local edit — however recent — is invisible to it until it lands on the remote. The
