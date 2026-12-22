@@ -181,7 +181,7 @@ openclaw cognee setup --hybrid
 
 **Hybrid mode** keeps `memory-core` enabled in config, but on OpenClaw versions with exclusive memory slots only the slot winner loads at runtime. This plugin registers its own memory flush plan, so pre-compaction flush works when Cognee owns the memory slot.
 
-Both modes also write the plugin's hook permissions (`allowPromptInjection`, `allowConversationAccess`) into the plugin entry — see the note below for why both are needed.
+Both modes also write the plugin's `allowConversationAccess` hook permission into the plugin entry — see the note below for what it and the prompt permission gate.
 
 Then configure the Cognee connection in `~/.openclaw/openclaw.json`:
 
@@ -193,7 +193,6 @@ Then configure the Cognee connection in `~/.openclaw/openclaw.json`:
       "cognee-openclaw": {
         "enabled": true,
         "hooks": {
-          "allowPromptInjection": true,
           "allowConversationAccess": true
         },
         "config": {
@@ -211,12 +210,12 @@ Then configure the Cognee connection in `~/.openclaw/openclaw.json`:
 }
 ```
 
-> **Both `hooks` keys are required — they gate different hook groups.** `openclaw cognee setup` writes them for you; if you configure manually, set both:
+> **`hooks` permissions.** `openclaw cognee setup` writes what is needed; if you configure manually:
 >
-> - **`allowConversationAccess: true`** — OpenClaw blocks *conversation hooks* (`llm_output`, `agent_end`) for installed (non-bundled) plugins unless this is explicitly `true`. Without it, Q&A session capture and post-agent memory sync are **silently skipped** — the only trace is a warning in gateway diagnostics.
-> - **`allowPromptInjection: true`** — gates *prompt-injection hooks* (`before_prompt_build`), which the plugin uses to inject recalled memories. This one defaults to allowed, but set it explicitly: it also signals hook startup intent to OpenClaw's plugin activation.
+> - **`allowConversationAccess: true`** is required. OpenClaw blocks *conversation hooks* (`llm_output`, `agent_end`) for installed (non-bundled) plugins unless this is explicitly `true`. Without it, Q&A session capture and post-agent memory sync are **silently skipped** — the only trace is a warning in gateway diagnostics.
+> - **The prompt permission** gates *prompt hooks* (`before_prompt_build`), which the plugin uses to inject recalled memories. It defaults to allowed, so leave it out. Current OpenClaw calls it `allowPromptModification`; older versions called it `allowPromptInjection`, and each rejects the other's name as an unrecognized key (`Config validation failed: plugins.entries.cognee-openclaw.hooks: Unrecognized key`). Recall is off only if the key your version knows is set to `false`; `openclaw cognee setup` sets it back to `true`.
 >
-> Earlier versions of this README claimed `allowConversationAccess` was renamed to `allowPromptInjection` in OpenClaw 2026.4.2 — that was wrong; the two keys coexist and both matter. Restart the gateway after adding or changing either flag.
+> If a config written by an earlier `openclaw cognee setup` still has `allowPromptInjection` after an OpenClaw upgrade, run `openclaw doctor --fix`: it renames the key. Restart the gateway after adding or changing a flag.
 
 ### Multi-Agent Quick Start
 
@@ -229,7 +228,7 @@ For a gateway with multiple named agents sharing a default dataset:
     "entries": {
       "cognee-openclaw": {
         "enabled": true,
-        "hooks": { "allowPromptInjection": true, "allowConversationAccess": true }
+        "hooks": { "allowConversationAccess": true }
       },
       "memory-core": { "enabled": false },
       "memory-lancedb": { "enabled": false }
@@ -296,7 +295,7 @@ Cognee Cloud tenants (staging and production) serve the **same `/api/v1/*` API a
     "entries": {
       "cognee-openclaw": {
         "enabled": true,
-        "hooks": { "allowPromptInjection": true, "allowConversationAccess": true },
+        "hooks": { "allowConversationAccess": true },
         "config": {
           "baseUrl": "https://tenant-xxx.aws.cognee.ai",
           "apiKey": "${COGNEE_API_KEY}"
@@ -344,7 +343,7 @@ For production use, enable multi-scope mode by setting any scope-specific datase
     "entries": {
       "cognee-openclaw": {
         "enabled": true,
-        "hooks": { "allowPromptInjection": true, "allowConversationAccess": true },
+        "hooks": { "allowConversationAccess": true },
         "config": {
           "baseUrl": "http://localhost:8011",
           "companyDataset": "acme-shared",

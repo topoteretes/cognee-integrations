@@ -88,7 +88,6 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:cognify_poll_transient` | `cognify.poll_transient` |
 | `hook:conn_state_unverified` | `conn.state_unverified` |
 | `hook:connection_state_write_failed` | `connection.state_write_failed` |
-| `hook:context_lookup_dim_mismatch` | `recall.lookup_dim_mismatch` |
 | `hook:context_lookup_empty` | `recall.lookup_empty` |
 | `hook:context_lookup_exception` | `recall.lookup_exception` |
 | `hook:context_lookup_hit` | `recall.lookup_hit` |
@@ -116,7 +115,6 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:recall_mode_notice_failed` | `recall.mode_notice_failed` |
 | `hook:recall_mode_notice_shown` | `recall.mode_notice_shown` |
 | `hook:launch_dataset_ids_skipped` | `launch.dataset_ids_skipped` |
-| `hook:dim_check_error` | `dim.check_error` |
 | `hook:drain_backoff_write_failed` | `drain.backoff_write_failed` |
 | `hook:drain_lock_error` | `drain.lock_error` |
 | `hook:drain_lock_release_failed` | `drain.lock_release_failed` |

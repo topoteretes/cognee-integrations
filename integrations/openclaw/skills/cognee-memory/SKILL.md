@@ -137,8 +137,8 @@ The plugin integrates automatically via OpenClaw's hook system:
 - `agent_end` → sync changed memory files after each run
 - `session_end` → bridge the session cache into the permanent knowledge graph
 
-See the [plugin README](../../README.md) for required hook permissions
-(`allowPromptInjection`, `allowConversationAccess`) and configuration options.
+See the [plugin README](../../README.md) for the required hook permission
+(`allowConversationAccess`) and configuration options.
 
 ---
 

@@ -27,6 +27,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   every session that uses Cognee. The plugin reads the mode from the server's `GET /health`
   (`modes`, in newer cognee), and from the server pidfile when the server does not report it.
   It never restarts or stops the server.
+### Fixed
+- **The prompt hook no longer crashes after an empty recall on a local server.** On a
+  recall that found nothing, the hook started a background thread that imported cognee to
+  check whether the embedding model had changed, waited two seconds, and then exited
+  while that import was still running. The interpreter then aborted (SIGABRT, exit status
+  -6) after the hook had already printed its answer, so Antigravity saw a failed hook. The
+  check is removed, as the Claude Code plugin did earlier: an empty recall says "no memory
+  matches for this prompt" again, and no longer adds up to two seconds to the prompt. The
+  `recall.lookup_dim_mismatch` and `dim.check_error` events are gone with it.
 
 ### Changed
 - **Claude Code now starts the shared local server in coding mode by default.** This

@@ -13,6 +13,17 @@ date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
 
 ## [Unreleased]
 
+### Fixed
+- **`openclaw cognee setup` works again on current OpenClaw.** It failed with
+  `Config validation failed: plugins.entries.cognee-openclaw.hooks: Unrecognized key:
+  "allowPromptInjection"` and wrote nothing (seen on OpenClaw 2026.12.17, with and without
+  `--hybrid`): OpenClaw renamed that hook permission to `allowPromptModification` and rejects
+  the old name. Setup no longer writes a prompt permission key at all. It defaults to allowed
+  under both names, and each host rejects the name it does not know. If the config already
+  holds the key, under either name, setup sets it to `true`, so a `false` left there no
+  longer blocks recall. `allowConversationAccess` is written as before. A config that still
+  has `allowPromptInjection` after an OpenClaw upgrade is renamed by `openclaw doctor --fix`.
+
 ## [2026.12.18]
 
 ### Changed

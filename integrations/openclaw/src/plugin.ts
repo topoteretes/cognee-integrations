@@ -55,6 +55,10 @@ import { cogneeSessionId, datasetNameForScope, isMultiScopeEnabled, normalizeAge
 import { syncFiles, syncFilesScoped } from "./sync.js";
 import { bootServerIfNeeded, waitForServerHealth, isLocalUrl, readBootError, resolveOrMintApiKey, spawnExitWatcher, exitWatcherPidfilePath, writeExitWatcherBridge } from "./server.js";
 
+// The key under plugins.entries.<id>.hooks that gates prompt hooks, as OpenClaw
+// names it today and as it named it before the rename.
+const PROMPT_PERMISSION_KEYS = ["allowPromptModification", "allowPromptInjection"] as const;
+
 /** Expand a leading `~` in a workspace path to the user's home directory. */
 function expandHome(p: string | undefined): string | undefined {
   if (!p) return p;
@@ -1139,32 +1143,40 @@ const memoryCogneePlugin = {
                 entries["memory-lancedb"] = { enabled: false };
               }
 
-              // Ensure cognee-openclaw is enabled with both hook permissions:
+              // Ensure cognee-openclaw is enabled with its hook permissions.
               // allowConversationAccess is mandatory for installed (non-bundled)
               // plugins to receive conversation hooks (llm_output, agent_end) —
               // without it Q&A capture and post-agent sync are silently skipped.
-              // allowPromptInjection defaults to allowed, but setting it
-              // explicitly also signals hook runtime startup intent to OpenClaw.
+              //
+              // The prompt permission (before_prompt_build, used for recall)
+              // defaults to allowed, and OpenClaw renamed its key from
+              // allowPromptInjection to allowPromptModification. Each host
+              // rejects the other's name as an unrecognized key, which fails
+              // the whole write, so setup never adds it. It only lifts a block
+              // that is already in the config, under the name found there.
               const cogneeEntry = (entries["cognee-openclaw"] ??= { enabled: true });
               cogneeEntry.enabled = true;
-              cogneeEntry.hooks = {
+              const hooks: Record<string, unknown> = {
                 ...cogneeEntry.hooks,
-                allowPromptInjection: true,
                 allowConversationAccess: true,
               };
+              for (const key of PROMPT_PERMISSION_KEYS) {
+                if (Object.hasOwn(hooks, key)) hooks[key] = true;
+              }
+              cogneeEntry.hooks = hooks;
             },
           });
 
           if (opts.hybrid) {
             console.log("Cognee memory setup complete (hybrid mode):");
             console.log("  - Memory slot set to cognee-openclaw");
-            console.log("  - Hook permissions set (allowPromptInjection, allowConversationAccess)");
+            console.log("  - Hook permission set (allowConversationAccess)");
             console.log("  - memory-core enabled in config");
             console.log("\nNote: if your OpenClaw version enforces exclusive memory slots, only the slot winner loads at runtime.");
           } else {
             console.log("Cognee memory setup complete:");
             console.log("  - Memory slot set to cognee-openclaw");
-            console.log("  - Hook permissions set (allowPromptInjection, allowConversationAccess)");
+            console.log("  - Hook permission set (allowConversationAccess)");
             console.log("  - memory-core disabled");
             console.log("  - memory-lancedb disabled");
           }
@@ -1852,8 +1864,8 @@ const memoryCogneePlugin = {
     // preferred long-term memory and naming the memory tools (claude-code's
     // COGNEE_PREFER_MEMORY equivalent). Goes into appendSystemContext so
     // providers cache it; skipped on harness-noise turns. before_prompt_build
-    // is a prompt-injection hook — `openclaw cognee setup` grants
-    // allowPromptInjection (it defaults to allowed anyway). Registered as its
+    // is a prompt hook, allowed by default (allowPromptModification, formerly
+    // allowPromptInjection; `openclaw cognee setup` un-blocks it). Registered as its
     // own handler (OpenClaw concatenates system-context from every
     // before_prompt_build result) rather than on before_agent_start, which
     // was deprecated in 2026.7 and removed from the plugin hook API in
