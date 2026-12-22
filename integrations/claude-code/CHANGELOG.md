@@ -302,6 +302,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **The edits area follows `COGNEE_CODING_MEMORY` set in `~/.cognee/.env`.** The hooks of
+  the edits area ask `_edit_area` whether the area is on before they load the plugin, and it
+  read the process environment only. With the setting in the file alone, which the README
+  says is enough, the lessons and the review ran while `edit-track.py` returned at once: no
+  edit was stopped or recorded, and nothing said so. `_edit_area` now loads the settings
+  file as the rest of the plugin does (`_env_file.load_env_file`: a real export still wins),
+  so `COGNEE_CODING_EDITS` and `COGNEE_CODING_EDIT_STOP` count from the file too. A session
+  without coding memory still loads nothing else of the plugin at an edit or a Bash
+  command; reading the file adds about 2 ms to each of those hooks.
 - **Session start follows `COGNEE_LOCAL_API_URL`.** The hooks already read it, but the
   session booted, waited for and registered on `localhost:8011` whatever it said, so a
   plugin pointed at another local port talked to one server while its session identity
