@@ -178,6 +178,22 @@ def test_user_removing_the_key_is_respected(am):
     assert not am.restore()
 
 
+def test_asking_again_after_the_option_was_off_counts(am, monkeypatch):
+    settings, _ = am._paths()
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{}")
+    monkeypatch.setenv(am.ENV, "true")
+    assert "as you asked" in am.sync(cloud=True)
+    settings.write_text("{}")  # the user deletes the line, as the README says
+    assert am.sync(cloud=True) == ""  # and that holds while the option stays on
+    assert settings.read_text() == "{}"
+    monkeypatch.setenv(am.ENV, "false")
+    am.sync(cloud=True)
+    monkeypatch.setenv(am.ENV, "true")
+    assert "as you asked" in am.sync(cloud=True)
+    assert json.loads(settings.read_text()) == {"autoMemoryEnabled": False}
+
+
 def test_restore_without_marker_leaves_claude_dir_alone(am):
     settings, _ = am._paths()
     assert not am.restore()

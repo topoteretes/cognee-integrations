@@ -28,7 +28,8 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
 - **The read gate is off by default.** The reads area (refusing a repeated `Read`, `cat`,
   `head` or `sed -n`; answering a search, a listing or a large read from the code index;
   memory on a search) runs only with `COGNEE_CODING_READS=true`. Unset, every call goes
-  through untouched. The plugin description now mentions it.
+  through untouched. The plugin description now mentions it. In coding memory, session
+  start still asks the server for the code index, which the checks of edits need.
 - **`COGNEE_CREDIT_LINE=off` covers the `cognee-code` and `cognee-architecture` skills.**
   The skills no longer hold the credit request; the search script prints it after the
   result of a `--code` query while the credit line is on. Off also drops "credit recalled

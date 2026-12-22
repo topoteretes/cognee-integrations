@@ -3494,7 +3494,8 @@ def _record_code_index(payload: dict | None, coding: bool = False) -> None:
 
 
 def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
-    """Ask the server to load this checkout into enola, for the reads area (SDK-2025).
+    """Ask the server to load this checkout into enola, for the reads area (SDK-2025)
+    and the edits area (SDK-2026a), which needs the index to judge the first edit.
 
     The server answers at once and builds the index in the background, so the first
     question of a read hook does not wait for it. Nothing happens with Cognee Cloud,
@@ -3502,9 +3503,10 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
     the read hooks then let every call through.
     """
     try:
+        import _edit_area
         from config import coding_area_enabled
 
-        if not coding_area_enabled("reads"):
+        if not (coding_area_enabled("reads") or _edit_area.is_area_on()):
             return output
         import _enola
 

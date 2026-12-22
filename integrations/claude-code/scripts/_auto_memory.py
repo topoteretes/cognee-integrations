@@ -155,6 +155,20 @@ def configure() -> str:
         )
 
 
+def _forget_earlier_choice() -> None:
+    """Nothing is asked for: drop the note that the user decided against an earlier
+    request, so that asking again counts as a new request."""
+    _, marker_path = _paths()
+    marker = _read(marker_path)
+    if marker.pop("user_choice_reported", None) is None:
+        return
+    marker.pop("owned", None)  # only ever False here: ``restore`` handled a True one
+    if marker:
+        atomic_json(marker_path, marker)
+    else:
+        marker_path.unlink(missing_ok=True)
+
+
 def _advise_once() -> str:
     """Cloud mode, nothing asked: say once that both memories are on, and write no setting."""
     settings_path, marker_path = _paths()
@@ -187,6 +201,8 @@ def sync(cloud: bool) -> str:
             "gave back your auto-memory setting, which this plugin had turned off",
             reason="it is on again from the next session; /memory turns it off",
         )
+    if not is_asked_for() and not state().get("plugin_owned"):
+        _forget_earlier_choice()
     return _advise_once() if cloud else ""
 
 
