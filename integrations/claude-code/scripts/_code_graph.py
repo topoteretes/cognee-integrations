@@ -861,7 +861,7 @@ def auto_code_lane(prompt: str, cwd: str, service_url=None, is_local_server=None
     identifiers = extract_identifiers(prompt)
     if not identifiers:
         return {}
-    state = find_indexed_repo(cwd, service_url, is_local_server)
+    state = searched_state(find_indexed_repo(cwd, service_url, is_local_server))
     if not state or not state.get("dataset"):
         return {}
     return {
@@ -1255,12 +1255,11 @@ def index_repo(
     server = server_identity(service_url)
     spec_kind = "url" if remote else "path"
     dataset_id = str(result.get("dataset_id") or "") if isinstance(result, dict) else ""
-    built_before = (
-        str(prior.get("repo_root") or "") == repo_root
-        # Another branch is another graph, which nothing has built yet.
-        and str(prior.get("branch") or "") == branch
-        and not _pending_run(prior).get("first")
-    )
+    # The graph this checkout has now, if it has one: what searches keep using, and
+    # what a failed run falls back to, until the run for another branch has built
+    # that branch's graph.
+    current = _built_state(prior) if str(prior.get("repo_root") or "") == repo_root else {}
+    built_before = bool(current) and str(current.get("branch") or "") == branch
     fingerprint = _state_fingerprint(repo_root, remote, branch)
 
     def build_repo_state(pending: bool) -> dict:
@@ -1287,6 +1286,8 @@ def index_repo(
                 "first": not built_before,
                 "since": time.time(),
             }
+            if current and not built_before:
+                state["pending"]["previous"] = current
         return state
 
     outcome = ""
@@ -1419,6 +1420,10 @@ def _clear_retry_failure(state: dict) -> None:
 # that errored built nothing, while a refresh that errored left the earlier
 # graph in place. A state without ``pending`` is confirmed, which covers every
 # state written before runs were confirmed.
+#
+# A first index of another branch of a checkout that already has a
+# graph also carries that graph's state, ``pending["previous"]``: searches use it
+# until the new graph is there, and it comes back if the run errored.
 
 _FAILED_DIR = _STATE_DIR / "failed"
 
@@ -1427,6 +1432,29 @@ def _pending_run(state: dict) -> dict:
     """The run ``state`` still waits to hear about, or {}."""
     pending = state.get("pending") if isinstance(state, dict) else None
     return pending if isinstance(pending, dict) and pending.get("dataset_id") else {}
+
+
+def _built_state(state: dict) -> dict:
+    """The state of the graph the checkout has now, or {} when none was built.
+
+    ``state`` itself, unless its first index has not reported back yet: then the
+    one it is to replace (``pending["previous"]``), if any.
+    """
+    pending = _pending_run(state)
+    if not pending.get("first"):
+        return state
+    previous = pending.get("previous")
+    return previous if isinstance(previous, dict) else {}
+
+
+def searched_state(state: dict) -> dict:
+    """The state whose graph a search from the checkout reads.
+
+    The graph the checkout has now, while another branch is still being indexed.
+    With none, ``state`` as it is: its first graph may be ready before the run is
+    confirmed.
+    """
+    return _built_state(state) or state
 
 
 def _index_failure_path(root: str, server: str, spec_kind: str) -> Path:
@@ -1567,12 +1595,16 @@ def reingest_if_changed(
             state["server"] = state.get("server") or server_identity(service_url)
             if result.get("dataset_id"):
                 # Taken, not yet built: the next session start asks how the run
-                # ended. A first index still unconfirmed stays a first index.
+                # ended. A first index still unconfirmed stays a first index, and
+                # keeps the graph it would fall back to.
+                unconfirmed = _pending_run(state)
                 state["pending"] = {
                     "dataset_id": str(result["dataset_id"]),
-                    "first": bool(_pending_run(state).get("first")),
+                    "first": bool(unconfirmed.get("first")),
                     "since": time.time(),
                 }
+                if unconfirmed.get("previous"):
+                    state["pending"]["previous"] = unconfirmed["previous"]
             _clear_retry_failure(state)
             save_repo_state(state)
             outcome["submitted"] = True
@@ -1921,7 +1953,7 @@ def read_code_index_status(base: dict, now: float | None = None) -> str:
         age = (time.time() if now is None else now) - float(pending.get("since") or 0)
         if age < _PENDING_SHOWN_SECONDS:
             return "indexing" if pending.get("first") else "refreshing"
-    if state and not pending.get("first"):
+    if _built_state(state):
         return "on"
     fallback = str(base.get("status") or "")
     # The fallback was noted at session start. A "never" the user gave since then
@@ -1954,7 +1986,9 @@ def confirm_pending_index(state: dict, service_url, api_key, *, opener=guarded_u
     ``completed`` confirms the state. ``errored`` after a first index means no
     graph was built: the state is removed, so the repository counts as new
     again (asked about, or retried by ``always`` after a backoff), and
-    ``{"index_failed": True}`` is returned. ``errored`` after a refresh keeps
+    ``{"index_failed": True}`` is returned. When that first index was of another
+    branch, the checkout goes back to the graph it had (``restored`` names its
+    dataset). ``errored`` after a refresh keeps
     the state, whose earlier graph is still there, and goes through the retry
     backoff with the fingerprint cleared, so the refresh runs again:
     ``{"refresh_failed": True}``. Anything else (still running, or the server
@@ -1980,8 +2014,13 @@ def confirm_pending_index(state: dict, service_url, api_key, *, opener=guarded_u
         return {}
     if pending.get("first"):
         _delete_repo_state(state)
+        failed = {"index_failed": True, "dataset": state.get("dataset")}
+        previous = _built_state(state)
+        if previous:
+            save_repo_state(previous)
+            return {**failed, "restored": previous.get("dataset")}
         _record_index_failure(root, server, spec_kind, "the server's run errored")
-        return {"index_failed": True, "dataset": state.get("dataset")}
+        return failed
     state.pop("pending", None)
     state["fingerprint"] = ""
     _record_retry_failure(state, "the server's run errored", time.time())
@@ -2143,7 +2182,7 @@ def main(argv):
         wait_seconds = 0.0
 
     if command == "dataset":
-        state = find_indexed_repo(spec or os.getcwd(), service_url)
+        state = searched_state(find_indexed_repo(spec or os.getcwd(), service_url))
         print(str(state.get("dataset") or ""))
         return
 

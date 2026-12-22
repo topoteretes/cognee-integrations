@@ -186,13 +186,95 @@ def test_indexing_again_keeps_the_branch_until_another_is_named(cg, server, chec
     assert [(s["branch"], s["dataset"]) for s in states] == [("main", moved["dataset"])]
 
 
-def test_another_branch_counts_as_a_first_index(cg, server, checkout, monkeypatch):
-    """Nothing has built that graph yet: a run that errors must not leave the
-    checkout recorded as indexed at a branch that has no graph."""
-    monkeypatch.setattr(cg, "poll_code_graph_status", lambda *a, **k: "completed")
+@pytest.fixture
+def run_ends(cg, monkeypatch):
+    """What the server says when asked how a run ended."""
+    answer = {"is": "completed"}
+    monkeypatch.setattr(cg, "poll_code_graph_status", lambda *a, **k: answer["is"])
+    return lambda how: answer.update({"is": how})
+
+
+def _session_start(cg, server, repo):
+    return cg.autoindex_on_session_start(str(repo), server.url, "", is_local_server=False)
+
+
+def _searched(cg, server, repo):
+    lane = cg.auto_code_lane("who calls process_payment?", str(repo), server.url, False)
+    return lane.get("dataset")
+
+
+def test_a_switch_that_fails_later_goes_back_to_the_earlier_graph(cg, server, checkout, run_ends):
+    """A mistyped branch, without --wait: the server only finds out afterwards."""
+    main = _index(cg, server, checkout, wait_seconds=1)
+    (before,) = cg.load_repo_states()
+    _index(cg, server, checkout, branch="devv")
+    # Nothing has built that graph: searches stay on the one that is there.
+    assert _searched(cg, server, checkout) == main["dataset"]
+
+    run_ends("errored")
+    outcome = _session_start(cg, server, checkout)
+    assert outcome["index_failed"] is True and outcome["restored"] == main["dataset"]
+    assert cg.load_repo_states() == [before]
+    assert _searched(cg, server, checkout) == main["dataset"]
+
+
+def test_a_switch_that_succeeds_drops_the_earlier_graph(cg, server, checkout, run_ends):
+    _index(cg, server, checkout, wait_seconds=1)
+    dev = _index(cg, server, checkout, branch="dev")
+    _session_start(cg, server, checkout)
+    (state,) = cg.load_repo_states()
+    assert state["dataset"] == dev["dataset"] and "pending" not in state
+    assert _searched(cg, server, checkout) == dev["dataset"]
+
+
+def test_two_switches_in_a_row_fall_back_to_the_last_graph_that_was_built(
+    cg, server, checkout, run_ends
+):
+    main = _index(cg, server, checkout, wait_seconds=1)
+    _index(cg, server, checkout, branch="devv")
+    _index(cg, server, checkout, branch="devvv")
+    assert _searched(cg, server, checkout) == main["dataset"]
+    run_ends("errored")
+    assert _session_start(cg, server, checkout)["restored"] == main["dataset"]
+
+
+def test_a_push_during_the_switch_keeps_the_earlier_graph(cg, server, checkout, run_ends):
+    main = _index(cg, server, checkout, wait_seconds=1)
+    _index(cg, server, checkout, branch="dev")
+    _commit(checkout, "x = 2\n")
+    _pushed(checkout, "dev")
+    assert _refresh(cg, server, checkout)["submitted"] is True
+    assert _searched(cg, server, checkout) == main["dataset"]
+    run_ends("errored")
+    assert _session_start(cg, server, checkout)["restored"] == main["dataset"]
+
+
+def test_going_back_before_the_switch_ended_is_a_refresh(cg, server, checkout, run_ends):
+    main = _index(cg, server, checkout, branch="main", wait_seconds=1)
+    _index(cg, server, checkout, branch="dev")
+    _index(cg, server, checkout, branch="main")
+    (state,) = cg.load_repo_states()
+    assert state["dataset"] == main["dataset"]
+    assert state["pending"]["first"] is False and "previous" not in state["pending"]
+
+
+def test_a_first_index_that_fails_has_nothing_to_go_back_to(cg, server, checkout, run_ends):
+    _index(cg, server, checkout, branch="devv")
+    run_ends("errored")
+    assert "restored" not in _session_start(cg, server, checkout)
+    assert cg.load_repo_states() == []
+
+
+def test_the_status_line_stays_on_when_a_switch_never_reports(cg, server, checkout, run_ends):
     _index(cg, server, checkout, wait_seconds=1)
     _index(cg, server, checkout, branch="dev")
-    assert cg.load_repo_states()[0]["pending"]["first"] is True
+    base = {"root": str(checkout.resolve()), "server": server.url, "status": "not_indexed"}
+    (state,) = cg.load_repo_states()
+    state["spec_kind"], since = "path", state["pending"]["since"]
+    cg._delete_repo_state({**state, "spec_kind": "url"})
+    cg.save_repo_state(state)  # the mock is a local address: read by its path there
+    assert cg.read_code_index_status(base, now=since + 1) == "indexing"
+    assert cg.read_code_index_status(base, now=since + 3600) == "on"
 
 
 def test_a_failed_branch_leaves_the_earlier_graph_in_use(cg, server, checkout, monkeypatch):

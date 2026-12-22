@@ -1105,7 +1105,9 @@ cognee-index-repo.sh https://github.com/org/repo --branch dev
   that branch. Indexing the checkout again without `--branch` keeps the branch; naming
   another one, the default included, moves it.
 - Each branch gets its own dataset, so two branches never replace each other's graph.
-  `--code` searches from a checkout use the branch it was last indexed at.
+  `--code` searches from a checkout use the branch it was last indexed at. While a new
+  branch is being indexed they keep using the earlier one, and if that index fails (a
+  mistyped branch, say) the checkout stays on the earlier branch.
 - A checkout that never fetched the branch says so in the index result, and is not
   re-indexed (`code.reingest_skipped`, `branch_not_fetched`) until it is fetched.
 - A folder the server reads in place takes no branch, since it is indexed as it is
