@@ -210,3 +210,75 @@ def test_local_mode_gives_the_setting_back(am, monkeypatch):
     assert json.loads(settings.read_text()) == {"theme": "dark"}
     assert not marker.exists()
     assert am.sync(cloud=False) == ""
+
+
+def write_settings(am, text):
+    settings, _ = am._paths()
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(text)
+    return settings
+
+
+def test_the_row_asks_only_while_both_memories_are_on_and_nothing_is_decided(am, monkeypatch):
+    settings = write_settings(am, "{}")
+    assert am.should_ask(cloud=True) and not am.should_ask(cloud=False)
+    for name, value in (
+        (am.ENV, "false"),
+        (am.ENV, "true"),
+        (am.OPTION_ENV, "true"),
+        ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setenv(name, value)
+            assert not am.should_ask(cloud=True), (name, value)
+    settings.write_text('{"autoMemoryEnabled": false}')
+    assert not am.should_ask(cloud=True)
+
+
+def test_only_the_row_or_the_notice_speaks(am):
+    write_settings(am, "{}")
+    assert am.sync(cloud=True, row_drawn=True) == ""
+    assert "does not change it" in am.sync(cloud=True)
+
+
+def test_keep_both_changes_nothing_and_is_not_asked_again(am, capsys):
+    settings = write_settings(am, '{"theme": "dark"}')
+    assert am.main(["--choose", "both"]) == 0
+    assert "both memories stay on" in capsys.readouterr().out
+    assert settings.read_text() == '{"theme": "dark"}'
+    assert not am.should_ask(cloud=True)
+    assert am.sync(cloud=True) == ""
+    assert settings.read_text() == '{"theme": "dark"}'
+
+
+@pytest.mark.parametrize("before", ["{}", '{"autoMemoryEnabled": true}'])
+def test_only_cognee_turns_it_off_until_the_user_turns_it_on(am, capsys, before):
+    settings = write_settings(am, before)
+    assert am.main(["--choose", "cognee"]) == 0
+    assert "/memory" in capsys.readouterr().out
+    assert json.loads(settings.read_text()) == {"autoMemoryEnabled": False}
+    assert not am.should_ask(cloud=True)
+    assert am.sync(cloud=True) == ""
+    assert json.loads(settings.read_text()) == {"autoMemoryEnabled": False}
+    settings.write_text('{"autoMemoryEnabled": true}')  # /memory
+    am.sync(cloud=True)
+    assert json.loads(settings.read_text()) == {"autoMemoryEnabled": True}
+
+
+def test_only_cognee_counts_after_the_user_deleted_the_line_before(am, monkeypatch):
+    settings = write_settings(am, "{}")
+    monkeypatch.setenv(am.ENV, "true")
+    am.sync(cloud=True)
+    settings.write_text("{}")
+    am.sync(cloud=True)
+    monkeypatch.delenv(am.ENV)
+    am.choose("cognee")
+    assert json.loads(settings.read_text()) == {"autoMemoryEnabled": False}
+
+
+def test_a_choice_that_cannot_be_carried_out_is_not_kept(am, capsys):
+    settings = write_settings(am, "not json")
+    assert am.main(["--choose", "cognee"]) == 1
+    assert capsys.readouterr().err
+    assert settings.read_text() == "not json"
+    assert am._read_choice() == ""

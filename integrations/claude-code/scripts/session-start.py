@@ -3610,7 +3610,8 @@ def main():
 
         # Native memory is only taken over in cloud mode; anywhere else, give back
         # a setting we changed earlier.
-        notice = sync_auto_memory(cloud_enabled())
+        row_drawn = _band_draws_this_session(str((payload or {}).get("session_id") or ""))
+        notice = sync_auto_memory(cloud_enabled(), row_drawn)
         if notice:
             hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
             hso["systemMessage"] = (str(hso.get("systemMessage") or "") + "\n" + notice).strip()

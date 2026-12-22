@@ -55,8 +55,8 @@ Explain the paths relevant to the question:
   body-free receipt (hashes, references, decisions; no prompt or memory text) to
   `sessions/<host id>/recall-receipts.jsonl`, removed with the session folder after a
   week idle. Server memory stays until explicitly deleted. `cognee-report` measures observed outcomes.
-- Claude's native auto-memory is left alone unless the user asked: in cloud mode the plugin
-  option "Turn off Claude's auto memory" or `COGNEE_DISABLE_AUTO_MEMORY=true` sets
+- Claude's native auto-memory is left alone unless the user asked: in cloud mode the
+  button "only Cognee" under the status row, the plugin option "Turn off Claude's auto memory" or `COGNEE_DISABLE_AUTO_MEMORY=true` sets
   `autoMemoryEnabled: false` in `~/.claude/settings.json`. Turning the option off gives the
   setting back at the next session start. After removing the plugin, `/memory` (or deleting
   that line from the settings file) turns auto memory back on.

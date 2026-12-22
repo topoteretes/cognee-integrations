@@ -57,8 +57,8 @@ offer updates (`COGNEE_UPDATE_CHECK=off`). The plugin sends usage
 Anthropic, Cognee or any third party beyond the calls above.
 
 **Claude settings.** The plugin leaves Claude's native auto memory alone unless you ask.
-In cloud mode, the plugin option "Turn off Claude's auto memory" (asked when you enable the
-plugin, off by default) or `COGNEE_DISABLE_AUTO_MEMORY=true` sets `autoMemoryEnabled: false`
+In cloud mode, the button "only Cognee" of the question under the status row, the plugin
+option "Turn off Claude's auto memory" (asked when you enable the plugin, off by default) or `COGNEE_DISABLE_AUTO_MEMORY=true` sets `autoMemoryEnabled: false`
 in `~/.claude/settings.json`. To turn it back on, also after removing the plugin: `/memory`,
 or delete that line from the file. Existing memory files are retained. See
 [Memory preference](#memory-preference).
@@ -816,16 +816,21 @@ automatically, so Claude consults Cognee first when answering. To reinforce this
 Cognee as authoritative and prefer the Cognee tools/skills over Claude Code's built-in
 file memory (`MEMORY.md`).
 
-The plugin does not change Claude Code's auto-memory setting unless you ask. In cloud mode
-the first session start says once that both memories are on. To have Cognee as the only
-memory there, turn on the plugin option "Turn off Claude's auto memory" (Claude Code asks
+The plugin does not change Claude Code's auto-memory setting unless you ask. The two
+memories work side by side. In cloud mode, while both are on, a line under the status row
+asks once whether to keep both or use only Cognee; it stays until you press a button, and
+nothing changes before that. "Only Cognee" turns Claude's auto memory off from the next
+session, also when the settings file says `true`; the answer is kept in
+`~/.cognee-plugin/claude-code/auto-memory-choice.json`. Where the row is not drawn, the first
+session start says once that both memories are on. You can also turn on the plugin option "Turn off Claude's auto memory" (Claude Code asks
 for the plugin's options when you enable it; it is off by default) or set
 `COGNEE_DISABLE_AUTO_MEMORY=true`, which wins over the option when set. SessionStart then
 sets `autoMemoryEnabled: false` in `~/.claude/settings.json` when you have not chosen a
 value, and says so with how to undo it. An explicit `true` is preserved and reported once.
 The change takes effect next session.
 
-**Turning it back on.** Turn the option off (or unset the variable): the next SessionStart
+**Turning it back on.** After "only Cognee": `/memory`. Otherwise turn the option off (or unset
+the variable): the next SessionStart
 restores the previous value. The same happens when the plugin next starts outside cloud
 mode, and for a setting that a version before 1.8.18 turned off without asking. **After
 removing the plugin** no hook runs that could restore it, so do it yourself: run `/memory`

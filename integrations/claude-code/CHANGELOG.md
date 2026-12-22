@@ -24,7 +24,11 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   the default and no longer needed. A setting an earlier version turned off without asking
   is given back at the next session start, with a notice. Every notice about the change,
   and the README, say how to turn auto memory back on after the plugin is removed (`/memory`,
-  or delete the line from the settings file). Cloud mode says once that both memories are on.
+  or delete the line from the settings file).
+- **Cloud mode asks once which memory to use.** While Claude's auto memory is on beside
+  Cognee, a line under the status row offers "keep both" and "only Cognee". Nothing changes
+  until a button is pressed. Where the row is not drawn, session start says once that both
+  memories are on.
 - **The read gate is off by default.** The reads area (refusing a repeated `Read`, `cat`,
   `head` or `sed -n`; answering a search, a listing or a large read from the code index;
   memory on a search) runs only with `COGNEE_CODING_READS=true`. Unset, every call goes
