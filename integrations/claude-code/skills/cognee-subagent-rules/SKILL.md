@@ -35,6 +35,9 @@ project, or a check script of your own.
   answers a permission prompt with "don't ask again", Claude Code saves the
   command with this spelling, starting with `~/`.
 - Keep each test small and aimed at one conclusion.
+- A check script written earlier tests the code as it was then. When one fails now, it
+  is not a `problem` by itself: the code may have been changed on purpose since. Read
+  what the script asserts and test that against the code as it is now.
 
 Reading the code is how you find what to test. It is not a test.
 

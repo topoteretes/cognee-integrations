@@ -150,6 +150,35 @@ def _count_conclusions_by_verdict(parsed) -> dict:
     return {v: sum(1 for c in conclusions if c["verdict"] == v) for v in _VERDICTS}
 
 
+def _describe_return(payload: dict, name: str, agent_id: str, parsed, files=None) -> dict:
+    """What a return adds to the turn's record for the review of the whole change: the
+    subagent's ``conclusions``, and ``files``, the hashes of the code they are about.
+
+    For the check subagent, the changed files its request names, as they are now, or
+    as they were when it was started in the background (``files``, from
+    ``_record_launch``): a file edited while it worked is then not taken for checked.
+    For the edit subagent, the files it changed, as they are now.
+    """
+    import _conclusions
+
+    try:
+        if files is None and name == CHECK_AGENT:
+            request = str(_read_tool_input(payload).get("prompt") or "")
+            files = _edit_check.hash_files_named_in(payload, request)
+        elif files is None:
+            import _edits
+
+            session_id = str(payload.get("session_id") or "")
+            edits = _edit_record.list_agent_edits(session_id, agent_id)
+            paths = dict.fromkeys(str(edit["path"]) for edit in edits)
+            files = {path: _edits.hash_file(path) for path in paths}
+        return {"conclusions": _conclusions.list_for_record(parsed), "files": files}
+    except Exception as exc:
+        # The return is told all the same: the review then takes nothing for checked.
+        _log("failed", step="describe_return", agent=name, error=str(exc)[:200])
+        return {}
+
+
 def _count_check_scripts(session_id: str, agent_id: str) -> int:
     """How many check scripts the subagent ran, from the session's manifest."""
     import _adhoc
@@ -224,7 +253,9 @@ def act_on_subagent_return(payload: dict):
             prompt_id=prompt_id,
             agent_id=answer["agent_id"],
         )
-        _edit_record.add_agent_return(session_id, prompt_id, {"agent": name, **counts, **cost})
+        said = _describe_return(payload, name, answer["agent_id"], parsed)
+        entry = {"agent": name, **counts, **cost, **said}
+        _edit_record.add_agent_return(session_id, prompt_id, entry)
         # What the subagent's edits did to the structure is told here at the latest:
         # its own hooks compared, and kept what they found for the main conversation.
         finding = _edit_after.collect_structure_finding_now(payload)
@@ -321,7 +352,10 @@ def _record_launch(payload: dict, name: str) -> None:
         str(payload.get("session_id") or ""),
         str(payload.get("prompt_id") or ""),
     )
-    item = str(_read_tool_input(payload).get("prompt") or "")[:_ITEM_CHARS]
+    request = str(_read_tool_input(payload).get("prompt") or "")
+    item = request[:_ITEM_CHARS]
+    # The code a check tests is the code as it is when the check starts.
+    files = _edit_check.hash_files_named_in(payload, request) if name == CHECK_AGENT else None
 
     def launch(record: dict) -> None:
         agents = record["agents"]
@@ -330,6 +364,7 @@ def _record_launch(payload: dict, name: str) -> None:
             "prompt_id": prompt_id,
             "item": item,
             "launched": time.time(),
+            **({"files": files} if files is not None else {}),
         }
         for old in list(agents)[:-_AGENTS_KEPT]:
             agents.pop(old, None)
@@ -384,6 +419,8 @@ def act_on_background_return(payload: dict) -> None:
         # The last stop: it holds a list, or the subagent handed its answer back.
         final = parsed is not None or found_in != "last_message"
         entry = {"agent": name, **counts, "tokens": None, "duration_ms": None}
+        launch_files = launched.get("files") if isinstance(launched.get("files"), dict) else None
+        entry.update(_describe_return(payload, name, agent_id, parsed, launch_files))
 
         def returned(record: dict) -> bool:
             agent = record["agents"].get(agent_id)

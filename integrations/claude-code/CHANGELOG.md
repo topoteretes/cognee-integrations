@@ -248,6 +248,32 @@ project adheres to [Semantic Versioning](https://semver.org/).
   comes with the first feature that does. See "Check scripts" in the README.
 
 ### Changed
+- **The review of the whole change no longer repeats the check, trusts an outdated script, or
+  asks for the security reviewer for a word.** In one measured session two reviews took about
+  ten minutes and 265k tokens and proved nothing, after the check subagent had tested the same
+  shared edits in the same turns. Three changes:
+  - *Stale check scripts.* `cognee-adhoc` now keeps, with every run, the hashes of the files
+    the session had changed when the script started. The review's inputs mark each recorded
+    run `stale` when a changed file no longer has that content, and the reviewers are told, in
+    the inputs (`notes`) and in their definitions, that a recorded script that fails now is
+    never a problem by itself: they judge what it asserts against the code as it is now. A
+    reviewer had reported as a problem a script that asserted what the code did before a later
+    edit of the same session changed it on purpose.
+  - *What the check already tested.* The conclusions the edit and check subagents return are
+    now kept with their turn (secrets masked, as a reviewer's), with the hashes of the files
+    they are about, and given to the reviewers as `checks` in the inputs: a conclusion that
+    passed on code that has not changed since is not tested again. At most 20 returns with 20
+    conclusions each are given, the problems first. The behaviour reviewer is
+    not started when the change is reviewed only as one of shared code (not as a large one)
+    and every file with a non-trivial edit was given by name to a check subagent whose list
+    has at least one `passed` and no `problem` or `unchecked`, and has had no edit since.
+  - *The security reviewer.* It was asked for when a changed line held a word such as
+    `permission` or a module such as `httpx.` anywhere: in a test's mocked answer, a comment,
+    a docstring. Now tests and documents do not count, and in code neither do comments, plain
+    imports, docstring sentences, the sentence a string holds, or a module used as a type; one
+    name in quotes (`user["role"]`), an SQL statement and a line the hook cannot place still
+    count. The reason now names the file
+    (`word permission in src/access.py`).
 - **A new conversation gets the lessons of its first prompt.** At a fresh start and after
   `/clear`, session start no longer gives the project's 10 most used lessons, which were
   about whatever the earlier sessions did. The first prompt gives the start lessons instead,

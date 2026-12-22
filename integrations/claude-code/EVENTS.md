@@ -852,8 +852,14 @@ counted together, without a file an edit or a Bash command of the turns created 
 with only the change a command made itself, or both; `files`, the `reviewers` asked for, `security`, why the security
 reviewer is among them, empty when it is not, `base`, where the commit the review
 compares with came from: `start` for the one the prompt hook recorded for this prompt,
-`head` for `HEAD` at Stop, `none` in a repository with no commit, and `runs`, how many
-check-script runs the review's inputs hold); `no_review` (every edit trivial, and none
+`head` for `HEAD` at Stop, `none` in a repository with no commit, `runs`, how many
+check-script runs the review's inputs hold, `stale_runs`, how many of them ran against
+code that has changed since, `checks`, how many returns of the edit and check subagents
+the inputs hold, and `shared_checked`, whether the behaviour reviewer was left out
+because the check subagent had tested all the shared code as it is now. Each `security`
+reason is `path <file>`, or `word <name> in <file>` or `api <call> in <file>` for the
+first changed line of code that names a permission or reaches a file, the network or a
+deletion); `no_review` (every edit trivial, and none
 large); `review_unknown` (no non-trivial or large edit, and some that could not be
 checked); `not_held`
 (a non-trivial edit or a large change in a turn a Stop hook had already continued,
