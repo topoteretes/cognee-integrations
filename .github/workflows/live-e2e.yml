@@ -156,10 +156,20 @@ jobs:
       #
       # The report also goes to an artifact. The job summary gets at most the
       # first 900 KB: past GitHub's 1 MiB cap the step's summary is dropped whole.
+      #
+      # GitHub masks secrets in logs and summaries but not in artifacts, and in a
+      # public repository any signed-in user can download those. The booted server
+      # has the LLM key, so the key is replaced before the report is written.
       - name: Collect plugin logs on failure
         if: failure()
+        env:
+          LLM_API_KEY: ${{ secrets.LIVE_E2E_LLM_API_KEY }}
         run: |
           report="$RUNNER_TEMP/live-plugin-logs.md"
+          mask='import os, sys
+          key = os.environ.get("LLM_API_KEY", "").strip().encode()
+          text = sys.stdin.buffer.read()
+          sys.stdout.buffer.write(text.replace(key, b"***") if key else text)'
           mapfile -t homes < <(
             grep -oE '\[live artifacts\] home=[^ ]+' integrations/tests/pytest-live.log 2>/dev/null \
               | sed 's/^.*home=//' | sort -u
@@ -224,7 +234,7 @@ jobs:
             { find "${roots[@]}" \( -name 'server-console.log*' -o -path '*/.cognee/logs/*.log' \) 2>/dev/null; [ -n "$shared" ] && echo "$shared"; } \
               | xargs -r grep -n -A 60 'Recall endpoint error' 2>/dev/null \
               || echo "(no 'Recall endpoint error' in these logs)"
-          } > "$report"
+          } | python3 -c "$mask" > "$report"
 
           limit=900000
           if [ "$(wc -c < "$report")" -le "$limit" ]; then
