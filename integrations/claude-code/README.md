@@ -44,7 +44,7 @@ capture off; recall and explicit remember keep working.
 Memory is kept until you delete it (the `cognee-forget` skill, or deleting the
 dataset). The plugin never expires server-side memory on its own.
 
-**Other network calls.** Local mode installs `cognee==1.6.13` from PyPI into
+**Other network calls.** Local mode installs `cognee==1.6.17` from PyPI into
 `~/.cognee-plugin/venv` once. The install is `scripts/session-start.py`, which runs
 `uv pip install` with that pinned version (a `uv` already on PATH, or the copy an
 earlier plugin version left under `~/.cognee-plugin/uv`), or `python -m pip install`
@@ -556,6 +556,12 @@ the user sees every lesson Claude gets:
   (`sessions/<id>/contexts/`): a context gets a lesson at most once, and a second read of a file
   asks nothing. A subagent's line is shown when the turn ends. Only the `Read` tool gives a
   file's lessons: a file that Claude reads with `cat`, `head` or `sed -n` gets none.
+- **Not what Claude already has.** A lesson whose statement stands word for word in one of the
+  checkout's instruction files is not given at any of the three moments, because Claude Code
+  gives Claude those files itself: `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` of
+  each folder from the repository's root down to the session's folder, and the files they
+  import (`@AGENTS.md`), up to four imports in a row. The server still counts such a lesson and takes it into its limit, so
+  the start may give fewer than 10 (`coding.lessons_restated` in the log names them).
 - **Stamps.** A lesson stamped on code says what happened to that code since: `(code changed)`,
   `(moved to worker.py)`, `(code removed)` or `(several matches)`. `(code may have changed)`
   means that the code's file changed after the server's last code index, so the server could
@@ -604,7 +610,11 @@ signals in its tool calls start one in the background, with no model involved:
 
 The user sees `Cognee · learning from this turn (a command failed, then passed)`, and later, on
 the first prompt after the run reported, `Cognee · learned "…"` when it stored a lesson. A run
-that stores nothing is silent. A project runs one learning run at a time and at most one every
+that stores nothing is silent. Before it asks the server to learn, the run waits for the
+session's queued capture to reach the server: for a hook that is sending it at that moment,
+then for what that hook left, for up to `COGNEE_DRAIN_BUDGET_FINAL` (120 s). What is still queued
+after that is tried up to twice more, each try with the same limit, so on a very slow server a run
+can take about 6 minutes before it asks. A project runs one learning run at a time and at most one every
 10 minutes (`COGNEE_LEARNING_GAP`, seconds); a turn that signals inside that time is learned
 from at the end of the session, like every turn without a signal. `COGNEE_LEARNING_SIGNALS=log`
 only logs the signals (`coding.learning_signal` in `hook.log`), and `off` ignores them.
@@ -1388,8 +1398,9 @@ coding memory. `COGNEE_CODING_EDITS=false` turns the area off. Each verdict is l
 `edit.classified` (see `EVENTS.md`).
 
 The verdict depends on a route of the server that says which content its index holds
-(`POST /api/v1/enola/refresh/status`). No cognee release has it yet: until one does,
-every edit to code is unknown, and no edit is stopped.
+(`POST /api/v1/enola/refresh/status`). Cognee 1.6.14 and later have it, the release the
+plugin installs among them. On an older server every edit to code is unknown, and no edit
+is stopped.
 
 #### An edit to shared code is stopped once
 
@@ -1455,6 +1466,22 @@ to Claude)`. A subagent's edits are compared while it works, and what is found i
 for the main conversation: a subagent may not be able to edit, and a finding is given
 once. A turn that ends before that leaves the finding for a later one. enola finds cycles between
 packages, not between two files of one package.
+
+Two kinds of finding are left out, because the edits did not add them to the project:
+
+- one about a check script under `.cognee/adhoc/`. enola reads neither `.gitignore` nor
+  `.git/info/exclude`, so it indexes those scripts as any other file;
+- a dead-code candidate that is the `upgrade` or `downgrade` function of a file in a
+  `versions/` folder: Alembic calls a migration's two steps by name. Other functions a
+  framework calls by name (a plugin entry point, a hook looked up with `getattr`) are
+  still reported: enola 0.5.4 has no setting that declares one, so say in your answer
+  why it stays.
+
+Your own `enola check` or `enola --generate` in the checkout counts the check scripts
+too, as new symbols and new coupling. `ignore:` in the checkout's `mcp-arch.yaml`
+leaves a folder out (`".cognee/adhoc/**"`), but in enola 0.5.4 that list replaces the
+built-in one (test files and `.venv/` among them), so list those again with it. The plugin does not write that file, and the Cognee server's own index does not
+read it.
 
 ## Forget (delete) behavior
 

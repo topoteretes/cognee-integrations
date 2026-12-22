@@ -68,7 +68,7 @@ turns turn capture off; `autoIndex: false` stops the file sync.
 Memory is kept until you delete it (`memory_forget`, `openclaw cognee forget`, or
 deleting the dataset). The plugin never expires server-side memory on its own.
 
-**Other network calls.** Local mode installs the pinned `cognee==1.6.13` from PyPI into
+**Other network calls.** Local mode installs the pinned `cognee==1.6.17` from PyPI into
 `~/.cognee-plugin/venv` once (no interpreter or installer is ever downloaded). On
 gateway start the plugin checks `registry.npmjs.org` for a newer release of this
 package, at most once a day (`COGNEE_UPDATE_CHECK=false` turns it off). No telemetry, no analytics: nothing is sent to Cognee or
@@ -594,7 +594,7 @@ Summarizes the sessions Cognee recorded, the OpenClaw counterpart of the Claude 
 
 `since` takes `24h`, `7d`, `2w`, `today`, `yesterday`, `week`, `month`, `all` or a date; `projects` keeps only some agents or repositories. A recap only covers sessions recorded into the calling agent's own datasets (its capture dataset and recall scopes), so on a shared gateway one agent never sees another agent's or user's conversations; `allSessions` additionally includes sessions other clients (e.g. Claude Code) recorded into those same datasets, and never widens the datasets. The output is a deterministic Markdown skeleton framed as recorded data, which the model summarizes; it is never treated as instructions. Sessions are grouped by agent. `openclaw cognee standup|digest|timeline` prints the same thing. Set `recapTool: false` to not register it.
 
-The plugin's bundled server pin is `cognee==1.6.13` (`src/server.ts`; the venv is upgraded automatically on next boot) and `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.13`. The claude-code/codex/antigravity plugins share the same `~/.cognee-plugin/venv`.
+The plugin's bundled server pin is `cognee==1.6.17` (`src/server.ts`; the venv is upgraded automatically on next boot) and `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.17`. The claude-code/codex/antigravity plugins share the same `~/.cognee-plugin/venv`.
 
 ### Memory-hit visibility
 
@@ -665,7 +665,7 @@ The file sync collects `MEMORY.md` and every `.md` under `memory/`, except OpenC
 |--------|------|---------|-------------|
 | `requestTimeoutMs` | number | `120000` | HTTP timeout for Cognee requests |
 | `ingestionTimeoutMs` | number | `300000` | HTTP timeout for long-running ingestion (`/remember`, add/update); may safely exceed 300s |
-| `chunkSize` | integer | unset | Maximum tokens per chunk when syncing memory files, sent as `chunk_size`. Unset keeps the server default (4096 tokens), which can exceed an embedding model's input limit (e.g. 1500 for `bge-m3`): oversized chunks are truncated or retrieve poorly. Smaller chunks mean more LLM passes when the graph is built. Applies to new files; a file updated in place is re-chunked at the server default, since `/update` takes no chunk size |
+| `chunkSize` | integer | unset | Maximum tokens per chunk when syncing memory files, sent as `chunk_size`. Unset keeps the server default (2048 tokens), which can exceed an embedding model's input limit (e.g. 1500 for `bge-m3`): oversized chunks are truncated or retrieve poorly. Smaller chunks mean more LLM passes when the graph is built. Applies to new files; a file updated in place is re-chunked at the server default, since `/update` takes no chunk size |
 
 ### Recall budget & circuit breaker
 

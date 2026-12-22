@@ -448,6 +448,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_lessons_unsupported` | `coding.lessons_unsupported` |
 | `hook:coding_lessons_failed` | `coding.lessons_failed` |
 | `hook:coding_lessons_unchecked` | `coding.lessons_unchecked` |
+| `hook:coding_lessons_restated` | `coding.lessons_restated` |
 | `hook:coding_start_lessons` | `coding.start_lessons` |
 | `hook:coding_prompt_lessons` | `coding.prompt_lessons` |
 | `hook:coding_cross_project_lessons` | `coding.cross_project_lessons` |
@@ -513,7 +514,7 @@ and allowlisted first token; neither event includes command text.
 
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
 
-`recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
+`recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Another agent's message, such as a subagent's hand-back report, is `agent-message`. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
 
 ## Hook runs
 
@@ -568,6 +569,9 @@ these records. It is in the `turn.line` record of the line that showed it (see
 - `coding.lessons_unchecked`: the server was sent the checkout and could not read it
   (`stampsChecked: false`), most often because it runs without `ACCEPT_LOCAL_FILE_PATH=true`;
   `checkout_sent`.
+- `coding.lessons_restated`: lessons of the project were not given because an instruction
+  file of the checkout (`CLAUDE.md` and what it imports) holds their statement word for word;
+  `lessons` (ids). Written by every request that left one out.
 - `coding.lessons_failed`: a moment gave nothing because of an error; `moment` (`start`,
   `prompt`, `file`, `stop` or `use`) and `error`.
 - `coding.start_lessons`: the lessons given at session start, or on the first prompt when the
@@ -589,7 +593,10 @@ these records. It is in the `turn.line` record of the line that showed it (see
   signal's fields.
 - `coding.learning_started`: a run was started; the signal's fields.
 - `coding.learning_run`: the run asked the server to learn; `ok`, and `reason` for a local
-  run, or `cloud: true` when it was handed to the cloud worker (which may defer it).
+  run, or `cloud: true` when it was handed to the cloud worker (which may defer it). A
+  local run first waits for a drain another process is running and sends what it left
+  (no event of its own: the drain's `warmup.drained`), so `reason` `incomplete_drain`
+  means entries the server did not take, not ones a hook was still sending.
 - `coding.learning_failed`: `step` (`spawn`, `payload`, `run`, `start` or `learned`) and
   `error`.
 - `coding.lesson_learned`: a run's stored lessons were shown; `lessons` (ids).
@@ -820,8 +827,14 @@ settle only under the prompt current when they run.
 `structure.finding`: the code index compared the code before and after an edit and
 found something new in its structure (`_edit_structure.py`), such as a dependency cycle:
 `files` (how many edited files the new index holds) and `found` (how many findings were
-new). They were given to Claude and shown to the user. `structure.failed`: a step
-failed, with `step` and `error`; nothing was reported.
+new). They were given to Claude and shown to the user. A finding about a check script
+under `.cognee/adhoc/`, or a dead-code candidate that is an Alembic migration's
+`upgrade` or `downgrade`, is not counted and not given. `structure.failed`: a step
+failed, with `step` and `error`; nothing was reported. For `step: "compare"` the
+`error` says which: `no answer in time` (enola was late, paused or not available),
+`enola's error: <its first line>`, or `answer not read: <the first line under the
+title>`, the line masked and cut to 80 characters; each ends with `: not asked again`.
+Two indexes that do not differ in structure are not a failure and log nothing.
 
 `edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
 how many were `classified` and how many are `left` unknown: the code index did not
