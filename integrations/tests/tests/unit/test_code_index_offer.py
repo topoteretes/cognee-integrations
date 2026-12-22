@@ -105,6 +105,7 @@ def test_a_cloud_session_says_what_leaves_the_machine(start, repo, monkeypatch):
     # A checkout that cannot tell its remote's default branch is indexed with a
     # note saying the graph will not follow pushes; the user hears it.
     assert "if the result has a `note`, tell the user what it says" in text
+    assert "If the user names a branch to index, add `--branch <name>`" in text
     assert "the code stays on this machine" not in text
     # A yes covers this tenant only: the command is told which one.
     assert f"--server {CLOUD} --expect-server remote --wait 60`" in text

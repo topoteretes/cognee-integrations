@@ -187,12 +187,14 @@ def code_lane_for(file_path: str) -> dict:
     such dataset.
     """
     try:
-        from _code_graph import CODE_EXTENSIONS, find_indexed_repo
+        from _code_graph import CODE_EXTENSIONS, find_indexed_repo, searched_state
 
         # CODE_EXTENSIONS holds bare extensions ("py", not ".py").
         if Path(file_path).suffix.lower().lstrip(".") not in CODE_EXTENSIONS:
             return {}
-        state = find_indexed_repo(os.path.dirname(file_path), service_url=_local_api_url())
+        state = searched_state(
+            find_indexed_repo(os.path.dirname(file_path), service_url=_local_api_url())
+        )
         if not state or not state.get("dataset") or not state.get("repo_root"):
             return {}
         root = str(state["repo_root"])

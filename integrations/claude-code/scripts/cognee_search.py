@@ -169,7 +169,8 @@ def _code_dataset(cwd: str, service_url: str) -> str:
     try:
         import _code_graph
 
-        return str(_code_graph.find_indexed_repo(cwd, service_url=service_url).get("dataset") or "")
+        state = _code_graph.find_indexed_repo(cwd, service_url=service_url)
+        return str(_code_graph.searched_state(state).get("dataset") or "")
     except Exception:
         return ""
 

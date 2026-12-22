@@ -2,7 +2,7 @@
 # Index a code repository into Cognee's code graph (enola pipeline).
 #
 # Usage:
-#   cognee-index-repo.sh <repo-path-or-git-url> [--server <url> [--expect-server local|remote]] [--dataset <name>] [--index-vectors] [--wait <seconds>]
+#   cognee-index-repo.sh <repo-path-or-git-url> [--server <url> [--expect-server local|remote]] [--branch <name>] [--dataset <name>] [--index-vectors] [--wait <seconds>]
 #   cognee-index-repo.sh <repo-path> [--server <url> [--expect-server local|remote]] --decline
 #
 # <repo-path-or-git-url>: a local repository path or a remote git URL (the
@@ -12,6 +12,14 @@
 #                         checkout's git remote as an https URL and clones
 #                         that: no file is uploaded, no local credential is
 #                         sent, and a checkout with no remote is an error.
+# --branch:        the branch to index instead of the remote's default. For a
+#                  repository the server clones: a git URL, or a path on a
+#                  remote server. A path that the server reads in place is
+#                  indexed as it is checked out, so there it is an error. Each
+#                  branch gets its own dataset. A checkout indexed at a branch
+#                  keeps it (refreshes, and runs without --branch) until another
+#                  one is named. Needs a server newer than cognee 1.6.17; an
+#                  older one is an error, never a silent default branch.
 # --decline:       index nothing; record that this repository must not be
 #                  offered for indexing at session start again (per kind of
 #                  server: declining Cognee Cloud leaves a local server free
@@ -49,7 +57,8 @@
 #     fingerprint and re-submits in the background after any turn that changed
 #     a file, keeping the graph current per turn.
 #   * git URL     -> the server clones the repo and can only ever see PUSHED
-#     commits on the default branch. Local edits are invisible to it, so the
+#     commits on the default branch (or on the one --branch names). Local
+#     edits are invisible to it, so the
 #     plugin does NOT re-submit these on edits (a re-pull would change
 #     nothing). A checkout indexed on a remote server is re-submitted at the
 #     next session start after a push; a bare URL advances when you re-run
@@ -66,6 +75,7 @@ WAIT_SECONDS="0"
 COMMAND="index"
 SERVER=""
 EXPECTED_SERVER=""
+BRANCH=""
 
 shift || true
 while [ $# -gt 0 ]; do
@@ -73,6 +83,14 @@ while [ $# -gt 0 ]; do
         --dataset|-d)
             shift
             DATASET="${1:-}"
+            ;;
+        --branch|-b)
+            shift
+            BRANCH="${1:-}"
+            if [ -z "$BRANCH" ]; then
+                echo "Error: --branch needs a branch name" >&2
+                exit 1
+            fi
             ;;
         --index-vectors)
             INDEX_VECTORS="true"
@@ -156,11 +174,11 @@ PY
 
 if [ -z "$REPO" ]; then
     echo "Error: no repository path or git URL provided" >&2
-    echo "Usage: cognee-index-repo.sh <repo-path-or-git-url> [--server <url> [--expect-server local|remote]] [--dataset <name>] [--index-vectors] [--wait <seconds>] | <repo-path> [--server <url>] --decline" >&2
+    echo "Usage: cognee-index-repo.sh <repo-path-or-git-url> [--server <url> [--expect-server local|remote]] [--branch <name>] [--dataset <name>] [--index-vectors] [--wait <seconds>] | <repo-path> [--server <url>] --decline" >&2
     exit 1
 fi
 
-RESULT="$(python3 "${SELF_DIR}/_code_graph.py" "$SERVICE_URL" "$API_KEY" "$COMMAND" "$REPO" "$DATASET" "$INDEX_VECTORS" "$WAIT_SECONDS" "$EXPECTED_SERVER" || true)"
+RESULT="$(python3 "${SELF_DIR}/_code_graph.py" "$SERVICE_URL" "$API_KEY" "$COMMAND" "$REPO" "$DATASET" "$INDEX_VECTORS" "$WAIT_SECONDS" "$EXPECTED_SERVER" "$BRANCH" || true)"
 
 if [ -n "$RESULT" ] && [ "$RESULT" != "UNREACHABLE" ]; then
     printf '%s\n' "$RESULT"

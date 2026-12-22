@@ -558,7 +558,8 @@ def _maybe_reingest_code_repo(payload: dict) -> None:
             hook_log("code_reingest_error", outcome)
         elif outcome.get("skipped"):
             # Nothing could be compared: a cloned graph whose remote's default
-            # branch this checkout does not know (no_default_branch).
+            # branch this checkout does not know (no_default_branch), or whose named
+            # branch it never fetched (branch_not_fetched).
             hook_log("code_reingest_skipped", outcome)
         else:
             hook_log("code_reingest_unchanged", {"repo_root": outcome.get("repo_root", "")})

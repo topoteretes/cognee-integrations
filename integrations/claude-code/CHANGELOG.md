@@ -52,6 +52,13 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   reverted with 1.8.5; from 1.8.5 to 1.8.17 the plugin did change the setting in cloud mode.
 
 ### Added
+- **Index a branch you name (SDK-1711).** `cognee-index-repo.sh <repo> --branch <name>`
+  has the server clone that branch instead of the remote's default, for a git URL and for
+  a checkout on Cognee Cloud or another remote server. The checkout's graph then follows
+  pushes to that branch, and each branch gets its own dataset. A folder the server reads
+  in place is indexed as it is checked out, so there the option is an error. It needs a
+  server newer than cognee 1.6.17: on an older one the command stops with an error
+  instead of indexing the default branch.
 - **The credit line comes back, at most four a turn.** Claude is asked to close a message
   that used something Cognee gave it in the conversation with a block whose language is
   `cognee`, holding one short sentence (at most 20 words) that names Cognee and the source
