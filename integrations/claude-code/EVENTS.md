@@ -448,6 +448,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_lessons_unsupported` | `coding.lessons_unsupported` |
 | `hook:coding_lessons_failed` | `coding.lessons_failed` |
 | `hook:coding_lessons_unchecked` | `coding.lessons_unchecked` |
+| `hook:coding_lessons_restated` | `coding.lessons_restated` |
 | `hook:coding_start_lessons` | `coding.start_lessons` |
 | `hook:coding_prompt_lessons` | `coding.prompt_lessons` |
 | `hook:coding_cross_project_lessons` | `coding.cross_project_lessons` |
@@ -568,6 +569,9 @@ these records. It is in the `turn.line` record of the line that showed it (see
 - `coding.lessons_unchecked`: the server was sent the checkout and could not read it
   (`stampsChecked: false`), most often because it runs without `ACCEPT_LOCAL_FILE_PATH=true`;
   `checkout_sent`.
+- `coding.lessons_restated`: lessons of the project were not given because an instruction
+  file of the checkout (`CLAUDE.md` and what it imports) holds their statement word for word;
+  `lessons` (ids). Written by every request that left one out.
 - `coding.lessons_failed`: a moment gave nothing because of an error; `moment` (`start`,
   `prompt`, `file`, `stop` or `use`) and `error`.
 - `coding.start_lessons`: the lessons given at session start, or on the first prompt when the

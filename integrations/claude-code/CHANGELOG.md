@@ -316,6 +316,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A lesson that repeats the checkout's instruction files is no longer given.** In one
+  session 3 of the 10 start lessons were paragraphs of the repository's `AGENTS.md`, which
+  `CLAUDE.md` imports, so Claude already had them. A lesson whose statement stands word for
+  word in `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` (of each folder from the
+  repository's root down to the session's folder) or in a file they import is now left out at
+  session start, on a prompt and on the first read of a file, and logged as
+  `coding.lessons_restated`. The server cannot leave it out of its limit yet, so the start may
+  give fewer than 10. Claude Code only.
 - **An edit that changes no structure is no longer a failed structure check.** For two
   indexes that do not differ (an edit inside a function, the most common one) enola
   answers `**No architectural changes detected.**` with no count of regressions. The
