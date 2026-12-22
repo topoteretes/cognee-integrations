@@ -442,11 +442,12 @@ def test_the_hook_does_nothing_inside_the_servers_own_claude_process(session, te
     assert hook.OBSERVER_CHILD_ENV == importlib.import_module("_plugin_common").OBSERVER_CHILD_ENV
 
 
+@pytest.mark.parametrize("url", ["", "https://tenant.example.com"], ids=["local", "cloud"])
 @pytest.mark.parametrize("where", ["environment", "file"])
 @pytest.mark.parametrize("memory", ["", "true", "1", "ON", " yes ", "false", "0", "maybe"])
 @pytest.mark.parametrize("area", [None, "", "false", "0", "OFF", " no ", "true", "maybe"])
 def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
-    claude, isolated_modules, monkeypatch, temp_home, where, memory, area
+    claude, isolated_modules, monkeypatch, temp_home, url, where, memory, area
 ):
     # The hooks decide before they load the plugin: a session without coding memory
     # pays for the start of the process and the settings file only. The settings count
@@ -454,11 +455,15 @@ def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
     settings = {"COGNEE_CODING_MEMORY": memory}
     if area is not None:
         settings["COGNEE_CODING_EDITS"] = area
-    for name in ("COGNEE_CODING_MEMORY", "COGNEE_CODING_EDITS"):
-        monkeypatch.delenv(name, raising=False)  # also takes back what the file sets
     if where == "file":
         _write_settings_file(temp_home, settings)
     light = isolated_modules(claude, "_edit_area")  # clears COGNEE_* from the environment
+    for name in ("COGNEE_CODING_MEMORY", "COGNEE_CODING_EDITS"):
+        # The harness pins coding memory off, and an export wins over the file. This
+        # also takes back what the file sets.
+        monkeypatch.delenv(name, raising=False)
+    if url:
+        monkeypatch.setenv("COGNEE_BASE_URL", url)
     if where == "environment":
         for name, value in settings.items():
             monkeypatch.setenv(name, value)
@@ -468,7 +473,10 @@ def test_the_light_check_of_the_area_agrees_with_the_plugins_settings(
     # As the hooks that load the plugin see the settings (doctor, session start).
     config = importlib.import_module("config")
     assert memory_on == config.coding_memory_enabled()
-    assert memory_on == (memory.strip().lower() in ("1", "true", "yes", "on"))
+    value = memory.strip().lower()
+    # Without an on or off value, coding memory is on in local mode only.
+    default = not url and value not in ("0", "false", "no", "off")
+    assert memory_on == (value in ("1", "true", "yes", "on") or default)
     assert area_on == (config.coding_memory_enabled() and config.coding_area_enabled("edits"))
     assert (light.is_coding_memory_on(), light.is_area_on()) == (memory_on, area_on)
 
@@ -492,11 +500,12 @@ def test_an_exported_setting_of_the_area_wins_over_the_settings_file(
     assert importlib.import_module("config").coding_memory_enabled() == (exported == "true")
 
 
-def test_coding_memory_set_in_the_settings_file_alone_turns_the_area_on(session, temp_home):
+def test_coding_memory_set_in_the_settings_file_alone_switches_the_area(session, temp_home):
     # With the setting only in ~/.cognee/.env the lessons and the review ran, and
     # edit-track.py returned at once: no edit was stopped or recorded.
     session.serve("one_symbol")
-    del session.env["COGNEE_CODING_MEMORY"]
+    session.env["COGNEE_CODING_MEMORY"] = None  # nothing exported
+    _write_settings_file(temp_home, {"COGNEE_CODING_MEMORY": "false"})
     assert session.edit(session.queue, INFO, DEBUG) == {}
     assert session.edits(temp_home) == []
     _write_settings_file(temp_home, {"COGNEE_CODING_MEMORY": "true"})
@@ -514,7 +523,7 @@ def test_coding_memory_set_in_the_settings_file_alone_turns_the_area_on(session,
 def test_the_edit_stop_switched_off_in_the_settings_file_alone_stops_nothing(session, temp_home):
     old, new = "    if not items:\n", "    if items is None:\n"
     session.serve("two_symbols")
-    del session.env["COGNEE_CODING_MEMORY"]
+    session.env["COGNEE_CODING_MEMORY"] = None  # nothing exported
     _write_settings_file(
         temp_home, {"COGNEE_CODING_MEMORY": "true", "COGNEE_CODING_EDIT_STOP": "false"}
     )
@@ -1498,6 +1507,21 @@ def test_an_edit_to_code_other_files_use_is_stopped_once_and_handed_over(
     assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {})
     session.index(session.queue)
     assert _denied(session.try_edit(session.queue, DEBUG, INFO, prompt="prompt-0002")[0])
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_with_nothing_set_an_edit_to_shared_code_goes_through(session, temp_home, asked):
+    # The lessons-only default of local mode never refuses an edit; asking for the edits
+    # area alone is enough to have it.
+    session.env["COGNEE_CODING_MEMORY"] = ""
+    if asked:
+        session.env["COGNEE_CODING_EDITS"] = "true"
+    session.serve("two_symbols")
+    before, _after = session.try_edit(session.queue, *SHARED)
+    assert bool(_denied(before)) is asked
+    assert (SHARED[1] in session.queue.read_text()) is not asked
+    if not asked:
+        assert before == {} and session.edits(temp_home) == []
 
 
 def test_a_change_to_many_symbols_one_of_which_other_files_use_is_stopped_too(session):

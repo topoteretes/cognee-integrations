@@ -34,6 +34,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import urllib.parse
 from pathlib import Path
 
 _COGNEE_HOME = Path.home() / ".cognee"
@@ -251,6 +252,147 @@ def forced_backend_with_source() -> tuple[str, str]:
 def forced_backend() -> str:
     """ "local", "cloud", or "" — the exported backend switch, if any."""
     return forced_backend_with_source()[0]
+
+
+_ON_VALUES = ("1", "true", "yes", "on")
+_OFF_VALUES = ("0", "false", "no", "off")
+
+
+#: The local-mode default as this process (or the plugin process that started it)
+#: saw it before plugin code wrote ``COGNEE_BASE_URL``. "true" or "false";
+#: children inherit it. Set by ``pin_coding_memory``.
+_PINNED_CODING_VAR = "COGNEE_PLUGIN_CODING_MEMORY"
+
+#: Hosts of a ``COGNEE_BASE_URL`` on this machine, as session start decides
+#: whether it may boot a server there (``session-start._is_local_url``).
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+
+
+def _is_local_url(url: str) -> bool:
+    """True when ``url`` points at this machine (a scheme is optional)."""
+    try:
+        host = urllib.parse.urlparse(url if "://" in url else f"http://{url}").hostname
+    except ValueError:
+        return False
+    return (host or "localhost").lower() in _LOCAL_HOSTS
+
+
+def _switch(name: str) -> bool | None:
+    """An on/off setting: True, False, or None when unset or not an on/off value."""
+    value = os.environ.get(name, "").strip().lower()
+    if value in _ON_VALUES:
+        return True
+    return False if value in _OFF_VALUES else None
+
+
+def _is_local_mode() -> bool:
+    """Local is a backend switch forcing local, or else the address the hooks resolve
+    (``COGNEE_BASE_URL``, then ``COGNEE_LOCAL_API_URL``) being unset or on this machine."""
+    backend = forced_backend()
+    if backend:
+        return backend == "local"
+    url = os.environ.get("COGNEE_BASE_URL", "").strip()
+    url = url or os.environ.get("COGNEE_LOCAL_API_URL", "").strip()
+    return not url or _is_local_url(url)
+
+
+def coding_memory_requested() -> bool:
+    """Whether the user asked for coding memory, rather than getting it by default.
+
+    ``COGNEE_CODING_MEMORY=true`` asks for all of it. With that unset, in local mode,
+    ``COGNEE_CODING_EDITS=true`` or ``COGNEE_CODING_REVIEW=true`` asks for it too, since
+    neither area runs without it.
+    """
+    memory = _switch("COGNEE_CODING_MEMORY")
+    if memory is not None:
+        return memory
+    asked = _switch("COGNEE_CODING_EDITS") or _switch("COGNEE_CODING_REVIEW")
+    return bool(asked) and _is_local_mode()
+
+
+def coding_area_requested(area: str) -> bool:
+    """The switch of the ``edits`` or ``review`` area. Both can hold up Claude's work, so
+    the default (lessons only) leaves them off: they need their own switch or
+    ``COGNEE_CODING_MEMORY=true``. The review reads the record of the edits area, so
+    asking for the review asks for that as well."""
+    own = _switch("COGNEE_CODING_" + area.upper())
+    if own is not None:
+        return own
+    if area == "edits" and _switch("COGNEE_CODING_REVIEW"):
+        return True
+    return _switch("COGNEE_CODING_MEMORY") is True
+
+
+def coding_memory_on() -> bool:
+    """Whether coding memory runs, from the settings and the session's own record.
+
+    ``COGNEE_CODING_MEMORY`` decides when it is ``true`` or ``false``, in either mode.
+    Unset (or any other value) means off in cloud mode, and in local mode what session
+    start chose for this session (``save_session_choice``): on, unless the session
+    joined a server that does not run coding mode. ``pin_coding_memory`` hands the
+    answer to child processes. Call ``load_env_file`` first, so the env file counts.
+    """
+    memory = _switch("COGNEE_CODING_MEMORY")
+    if memory is not None:
+        return memory
+    if coding_memory_requested():
+        return True
+    local = _is_local_mode()
+    chosen = session_choice()
+    if chosen is not None:
+        return chosen and local
+    pinned = os.environ.get(_PINNED_CODING_VAR, "")
+    if pinned in ("true", "false"):
+        return pinned == "true"
+    return local
+
+
+def pin_coding_memory() -> None:
+    """Record the local-mode default before plugin code writes ``COGNEE_BASE_URL``.
+
+    Call it right before every such write. A value already pinned (by this
+    process or a parent) stays.
+    """
+    if os.environ.get(_PINNED_CODING_VAR, "") not in ("true", "false"):
+        os.environ[_PINNED_CODING_VAR] = "true" if coding_memory_on() else "false"
+
+
+def coding_memory_is_default() -> bool:
+    """True when coding memory runs only because it is the local-mode default, which
+    gives lessons and nothing else. Call ``load_env_file`` first."""
+    return not coding_memory_requested() and coding_memory_on()
+
+
+def _session_choice_file(session_key: str = "") -> Path | None:
+    """``sessions/<id>/coding-default`` of this session, or None without a usable id."""
+    key = session_key or os.environ.get("COGNEE_SESSION_KEY", "")
+    key = (key or os.environ.get("CLAUDE_CODE_SESSION_ID", "")).strip()
+    if not key.strip(".") or not all(c.isalnum() or c in "._-" for c in key):
+        return None
+    root = Path.home() / ".cognee-plugin" / "claude-code" / "sessions"
+    return root / key / "coding-default"
+
+
+def session_choice(session_key: str = "") -> bool | None:
+    """What session start chose while nothing was set: True for lessons, False for the
+    recall on every prompt, None when it chose nothing (or the file is unreadable)."""
+    path = _session_choice_file(session_key)
+    try:
+        text = path.read_text(encoding="utf-8").strip() if path else ""
+    except (OSError, ValueError):
+        return None
+    return {"lessons": True, "recall": False}.get(text)
+
+
+def save_session_choice(on: bool, session_key: str = "") -> None:
+    """Keep the choice for the session's other hooks, each a process of its own, and pin
+    it for this process and its children. Raises OSError when it cannot be written."""
+    os.environ[_PINNED_CODING_VAR] = "true" if on else "false"
+    path = _session_choice_file(session_key)
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("lessons" if on else "recall", encoding="utf-8")
 
 
 def _apply_backend_switch() -> None:

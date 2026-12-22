@@ -219,6 +219,9 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:server_exited_before_healthy` | `server.exited_before_healthy` |
 | `hook:server_pidfile_clear_failed` | `server.pidfile_clear_failed` |
 | `hook:server_pidfile_write_failed` | `server.pidfile_write_failed` |
+| `hook:server_mode_probe_failed` | `server.mode_probe_failed` |
+| `hook:coding_server_notice_shown` | `coding.server_notice_shown` |
+| `hook:coding_server_notice_failed` | `coding.server_notice_failed` |
 | `hook:server_ready_clear_failed` | `server.ready_clear_failed` |
 | `hook:session_detail_error` | `session.detail_error` |
 | `hook:session_map_read_failed` | `session.map_read_failed` |

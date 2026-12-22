@@ -32,7 +32,13 @@ from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
 from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import load_env_file, parse_env_file
+from _env_file import (
+    coding_memory_on,
+    coding_memory_requested,
+    load_env_file,
+    parse_env_file,
+    pin_coding_memory,
+)
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
@@ -149,6 +155,29 @@ def venv_python() -> Path:
     return _VENV_PYTHON
 
 
+#: What ``apply_cognee_env`` set for coding mode, to take back (``drop_coding_env``).
+_CODING_ENV: dict[str, str] = {}
+
+
+def _set_coding_env(name: str, value: str) -> None:
+    if name not in os.environ:
+        os.environ[name] = _CODING_ENV[name] = value
+
+
+def drop_coding_env() -> None:
+    """Take back the coding-mode variables when the session turns out to use the recall.
+
+    They are set at import, before a hook knows its session. Values the user set stay.
+    """
+    if not _CODING_ENV or coding_memory_on():
+        return
+    for name, value in _CODING_ENV.items():
+        if os.environ.get(name) == value:
+            del os.environ[name]
+    _CODING_ENV.clear()
+    os.environ.setdefault("AUTO_FEEDBACK", "true")
+
+
 def apply_cognee_env() -> None:
     """Pin cognee's data dirs + caching into the environment.
 
@@ -184,7 +213,7 @@ def apply_cognee_env() -> None:
     os.environ.setdefault("DATA_ROOT_DIRECTORY", str(_COGNEE_DATA_DIR))
     os.environ.setdefault("CACHE_ROOT_DIRECTORY", str(_COGNEE_CACHE_DIR))
     os.environ.setdefault("CACHING", "true")
-    if os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower() in ("1", "true", "yes", "on"):
+    if coding_memory_on():
         # Coding memory (SDK-1336) runs the server's coding distillation, which
         # learns from whole requests at improve time: no per-trace feedback, one
         # project node set per repository so state lessons stay per project.
@@ -192,9 +221,14 @@ def apply_cognee_env() -> None:
         # AUTO_FEEDBACK are server settings, so they only reach a server this
         # plugin starts; COGNEE_PROJECT_NODE_SET is a plugin setting, applied in
         # every hook (it tags this plugin's own writes).
-        os.environ.setdefault("DISTILLATION_MODE", "coding")
-        os.environ.setdefault("AUTO_FEEDBACK", "false")
-        os.environ.setdefault("COGNEE_PROJECT_NODE_SET", "auto")
+        _set_coding_env("DISTILLATION_MODE", "coding")
+        _set_coding_env("AUTO_FEEDBACK", "false")
+        _set_coding_env("COGNEE_PROJECT_NODE_SET", "auto")
+        if coding_memory_requested():
+            # Lessons judged against the code, lessons by file and the edits area need
+            # the server to read the checkout. cognee then reads any path that a client
+            # names, and the login of this server is public, so the default leaves it off.
+            _set_coding_env("ACCEPT_LOCAL_FILE_PATH", "true")
     os.environ.setdefault("AUTO_FEEDBACK", "true")
     os.environ.setdefault("LLM_INSTRUCTOR_MODE", "json_schema_mode")
 
@@ -230,7 +264,15 @@ def set_session_key(session_key: str) -> str:
     normalized = _sanitize_session_key(session_key)
     if normalized:
         os.environ["COGNEE_SESSION_KEY"] = normalized
+        drop_coding_env()
     return normalized
+
+
+def use_payload_session(payload: dict) -> None:
+    """Name the session of a hook's payload, before asking ``coding_memory_enabled``."""
+    candidate, _source = resolve_session_key_from_payload(payload)
+    if candidate:
+        set_session_key(candidate)
 
 
 def _generate_session_id(cwd: str = "", host_key: str = "") -> str:
@@ -3355,6 +3397,7 @@ def resolved_http_endpoint_auth() -> tuple[str, str]:
     service_url = _normalize_service_url(_local_api_url())
     api_key = _api_key().strip()
     if service_url:
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = service_url
     if api_key:
         previous = str(os.environ.get("COGNEE_API_KEY", "") or "").strip()
@@ -3493,109 +3536,6 @@ def live_server_record(port: int) -> dict:
     except Exception:
         return {}
     return record if isinstance(record, dict) else {}
-
-
-_CODING_RESTART_ADVICE = (
-    "To restart it, close the other Claude Code and Codex sessions using Cognee; the "
-    "server stops on its own, and the next session starts it in {mode}."
-)
-_CODING_UNOWNED_ADVICE = (
-    "Shut it down and restart the plugin (start a new session); the plugin then starts "
-    "its own server in coding mode."
-)
-
-
-def coding_server_note(port: int, coding: bool) -> str:
-    """The SessionStart note when the running local server's distillation mode
-    differs from this session's coding memory setting (SDK-1336), or ''.
-
-    The coding env (DISTILLATION_MODE=coding, AUTO_FEEDBACK=false) reaches only a
-    server this plugin spawns, and a shared server keeps the mode it booted
-    with, so a session joining one learns it from the pidfile instead. A server
-    with no pidfile record is asked through its process instead
-    (``unowned_server_coding_mode``). Never restarts the server: other sessions
-    are using it.
-    """
-    record = live_server_record(port)
-    stamp = record.get("coding_memory") if record else None
-    pid = int(record.get("pid", 0) or 0) if record else 0
-    if not pid:
-        # No pidfile record: the plugin did not start this server, so it never
-        # stops on its own when the sessions close.
-        if not coding:
-            return ""
-        mode = unowned_server_coding_mode(port)
-        if mode is True:
-            return ""
-        if mode is False:
-            return _messages.line(
-                "coding memory: this Cognee server wasn't started by the plugin and runs "
-                'without coding mode (DISTILLATION_MODE is not "coding" in its environment '
-                "or .env), so it won't make coding lessons. Restart it with "
-                "DISTILLATION_MODE=coding and AUTO_FEEDBACK=false, or "
-                + _CODING_UNOWNED_ADVICE[0].lower()
-                + _CODING_UNOWNED_ADVICE[1:]
-            )
-        return coding_unowned_server_note()
-    if not isinstance(stamp, bool):
-        if not coding:
-            return ""
-        return _messages.line(
-            "coding memory: a Cognee server was already running and it is unknown "
-            "whether it runs coding mode (it was started by another integration or an "
-            "older plugin version), so it may not make coding lessons until it restarts. "
-            + _CODING_RESTART_ADVICE.format(mode="coding mode")
-        )
-    if stamp == coding:
-        return ""
-    kill_now = (
-        f"To restart it now, run `kill {pid}` and start a new session (an improve in "
-        "progress is cut short, and other open sessions have no memory until they restart)."
-    )
-    if coding:
-        return _messages.line(
-            f"coding memory: the running Cognee server (pid {pid}) was started "
-            "without coding mode, so it won't make coding lessons until it restarts. "
-            + _CODING_RESTART_ADVICE.format(mode="coding mode")
-            + " "
-            + kill_now
-        )
-    return _messages.line(
-        f"the running Cognee server (pid {pid}) was started in coding "
-        "memory mode, so it runs coding distillation without per-call feedback, and this "
-        "session's normal distillation and feedback won't apply until it restarts. "
-        + _CODING_RESTART_ADVICE.format(mode="normal mode")
-        + " "
-        + kill_now
-    )
-
-
-def coding_unowned_server_note(
-    url: str = "", *, remote: bool = False, managed: bool = False
-) -> str:
-    """The coding-mode SessionStart note for a server the plugin did not start.
-
-    Its mode is unknown: a local server with no pidfile record, a remote URL or a
-    managed endpoint (``COGNEE_MANAGED_ENDPOINT``). Cognee Cloud is not asked
-    here. A remote URL or managed endpoint also has to be unset before the
-    restart, or the plugin connects to the same server again.
-    """
-    where = f"the Cognee server at {url}" if url and (remote or managed) else "this Cognee server"
-    note = _messages.line(
-        f"coding memory: {where} wasn't started by the plugin, so it's unknown "
-        "whether it runs coding mode, and it may not make coding lessons. " + _CODING_UNOWNED_ADVICE
-    )
-    settings = [
-        name
-        for name, on in (("COGNEE_BASE_URL", remote), ("COGNEE_MANAGED_ENDPOINT", managed))
-        if on
-    ]
-    if settings:
-        note += (
-            f" Remove {' and '.join(settings)} (from your environment or ~/.cognee/.env) "
-            "before restarting, or the plugin reconnects to the same server."
-        )
-    return note
 
 
 _ENV_FILE_SLACK_SECONDS = 2.0
@@ -4719,6 +4659,7 @@ def resolve_runtime_mode() -> dict:
     service_url = _normalize_service_url(service_url_raw)
     api_key, key_source = _api_key_with_source(service_url)
     if service_url:
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = service_url
     if api_key:
         os.environ["COGNEE_API_KEY"] = api_key
@@ -6134,6 +6075,17 @@ def run_session_improve_detailed(dataset: str, session_id: str, *, trigger: str 
 
 # Split out to keep this file under the plugin directory's 256 KiB per-file
 # limit; re-exported so every importer keeps using _plugin_common.<name>.
+from _coding_server import (  # noqa: E402,F401
+    _CODING_DEFAULT_NOTICE_MARKER,
+    _CODING_RESTART_ADVICE,
+    _CODING_UNOWNED_ADVICE,
+    choose_default_mode,
+    coding_default_notice,
+    coding_server_note,
+    coding_unowned_server_note,
+    server_coding_mode,
+    server_modes,
+)
 from _credits import (  # noqa: E402,F401
     _CREDITS_ENTRY_MAX_AGE_SECONDS,
     _CREDITS_LOCK,

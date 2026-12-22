@@ -12,6 +12,33 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **In local mode, Claude gets lessons by default.** With `COGNEE_CODING_MEMORY` unset, a
+  local session (no server address, one on this machine such as `http://localhost:8011`, or
+  `COGNEE_BACKEND=local`) now gets the lessons of coding memory in place of the recall on every
+  prompt. Cloud mode is unchanged. The first such session says so once.
+  `COGNEE_CODING_MEMORY=false` brings back the recall on every prompt, and **turns the lessons
+  off too**; `true` turns on all of coding memory, in either mode.
+- **The default does not refuse edits or ask for reviewers.** The edits area and the review
+  need `COGNEE_CODING_MEMORY=true`, or in local mode `COGNEE_CODING_EDITS=true` or
+  `COGNEE_CODING_REVIEW=true` (which turns on the edits area too).
+- **With nothing set, a session follows the local server that is running.** Coding lessons are
+  made only by a server in coding mode, and every plugin on the machine shares one server. A
+  session that joins one in normal mode (Codex or Cursor started it), or one whose mode is
+  unknown (your own, for example in Docker), keeps the recall on every prompt. The choice is made
+  once per session. Set `COGNEE_CODING_MEMORY` to have the same whichever plugin starts first.
+- **A server started because you asked for coding memory accepts local file paths.** The plugin
+  starts it with `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so lessons are
+  judged against the code and found by file. Every client that can log in to that server can
+  then have it read any file you can read. By default the variable is not set.
+- **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
+  cognee PR #7204) before the pidfile record.
+- **The note about a server in the other mode says how to fix it for good.** It is shown only
+  with an explicit `COGNEE_CODING_MEMORY`. It names the mode this session expects and the mode
+  the server was started in, and tells you to set one value in `~/.cognee/.env` before closing
+  the sessions. It no longer says that the next session starts the server in this session's
+  mode, which was wrong whenever another plugin started it next.
+
 ## [1.8.18]
 
 Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).

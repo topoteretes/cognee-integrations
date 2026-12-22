@@ -33,7 +33,7 @@ from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
 from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import load_env_file, parse_env_file
+from _env_file import coding_memory_on, load_env_file, parse_env_file
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
@@ -166,7 +166,7 @@ def apply_cognee_env() -> None:
     os.environ.setdefault("DATA_ROOT_DIRECTORY", str(_COGNEE_DATA_DIR))
     os.environ.setdefault("CACHE_ROOT_DIRECTORY", str(_COGNEE_CACHE_DIR))
     os.environ.setdefault("CACHING", "true")
-    if os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower() in ("1", "true", "yes", "on"):
+    if coding_memory_on():
         # Coding memory (SDK-1336) runs the server's coding distillation, which
         # learns from whole requests at improve time: no per-trace feedback, one
         # project node set per repository so state lessons stay per project.
@@ -177,6 +177,12 @@ def apply_cognee_env() -> None:
         os.environ.setdefault("DISTILLATION_MODE", "coding")
         os.environ.setdefault("AUTO_FEEDBACK", "false")
         os.environ.setdefault("COGNEE_PROJECT_NODE_SET", "auto")
+        # Coding mode reads the checkout that an improve or a code-index request
+        # names: lessons judged against the code, lessons by file, the edits
+        # area. cognee refuses such local paths unless this is set, and with it
+        # set any client of the server can name a path on this disk. A server
+        # the plugin starts in normal mode keeps refusing them.
+        os.environ.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
     os.environ.setdefault("AUTO_FEEDBACK", "true")
 
 
@@ -3248,10 +3254,45 @@ def live_server_record(port: int) -> dict:
     return record if isinstance(record, dict) else {}
 
 
+#: How to end a mismatch for good. The server keeps the mode of the session that
+#: started it, and the plugins differ when COGNEE_CODING_MEMORY is unset, so only
+#: one setting for every plugin makes the next server's mode predictable.
 _CODING_RESTART_ADVICE = (
-    "To restart it, close the other Claude Code and Codex sessions using Cognee; the "
-    "server stops on its own, and the next session starts it in {mode}."
+    "The server keeps the mode of the session that started it: Claude Code starts it in "
+    "coding mode by default, and Codex, Cursor, Antigravity and Hermes in normal mode. To "
+    "fix it for good, choose one mode for every plugin in ~/.cognee/.env: "
+    "COGNEE_CODING_MEMORY=true for coding mode, or COGNEE_CODING_MEMORY=false for normal "
+    "mode (Hermes reads it from its own environment). Then close every session that uses "
+    "Cognee; the server stops on its own, and the next session starts it in that mode."
 )
+
+
+def server_modes(port: int, timeout: float = 1.0) -> dict:
+    """The ``modes`` that the local server on ``port`` reports on ``/health``:
+    ``distillation`` (``coding`` or ``default``) and ``auto_feedback``.
+
+    A server keeps both for its lifetime and applies them to every client. {}
+    from a server that predates the field (cognee PR #7204) or on any failure.
+    """
+    try:
+        with urllib.request.urlopen(
+            f"http://localhost:{int(port)}/health", timeout=timeout
+        ) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception:
+        return {}
+    modes = body.get("modes") if isinstance(body, dict) else None
+    return modes if isinstance(modes, dict) else {}
+
+
+def server_coding_mode(port: int) -> Optional[bool]:
+    """Whether the server on ``port`` says it runs coding mode; None when it doesn't say."""
+    mode = server_modes(port).get("distillation")
+    if mode in ("coding", "default"):
+        return mode == "coding"
+    return None
+
+
 _CODING_UNOWNED_ADVICE = (
     "Shut it down and restart the plugin (start a new session); the plugin then starts "
     "its own server in coding mode."
@@ -3264,20 +3305,24 @@ def coding_server_note(port: int, coding: bool) -> str:
 
     The coding env (DISTILLATION_MODE=coding, AUTO_FEEDBACK=false) reaches only a
     server this plugin spawns, and a shared server keeps the mode it booted
-    with, so a session joining one learns it from the pidfile instead. A server
-    with no pidfile record is asked through its process instead
+    with, so a session joining one learns it from the server's ``/health``
+    (``server_coding_mode``), else from the pidfile. A server with no pidfile
+    record and no mode on ``/health`` is asked through its process instead
     (``unowned_server_coding_mode``). Never restarts the server: other sessions
     are using it.
     """
     record = live_server_record(port)
     stamp = record.get("coding_memory") if record else None
     pid = int(record.get("pid", 0) or 0) if record else 0
+    reported = server_coding_mode(port)
+    if reported is not None:
+        stamp = reported
     if not pid:
         # No pidfile record: the plugin did not start this server, so it never
         # stops on its own when the sessions close.
         if not coding:
             return ""
-        mode = unowned_server_coding_mode(port)
+        mode = reported if reported is not None else unowned_server_coding_mode(port)
         if mode is True:
             return ""
         if mode is False:
@@ -3297,7 +3342,7 @@ def coding_server_note(port: int, coding: bool) -> str:
             "coding memory: a Cognee server was already running and it is unknown "
             "whether it runs coding mode (it was started by another integration or an "
             "older plugin version), so it may not make coding lessons until it restarts. "
-            + _CODING_RESTART_ADVICE.format(mode="coding mode")
+            + _CODING_RESTART_ADVICE
         )
     if stamp == coding:
         return ""
@@ -3307,19 +3352,15 @@ def coding_server_note(port: int, coding: bool) -> str:
     )
     if coding:
         return _messages.line(
-            f"coding memory: the running Cognee server (pid {pid}) was started "
-            "without coding mode, so it won't make coding lessons until it restarts. "
-            + _CODING_RESTART_ADVICE.format(mode="coding mode")
-            + " "
-            + kill_now
+            "coding memory: this session expects a Cognee server in coding mode, but the "
+            f"running server (pid {pid}) was started in normal mode, so it won't make "
+            "coding lessons until it restarts. " + _CODING_RESTART_ADVICE + " " + kill_now
         )
     return _messages.line(
-        f"the running Cognee server (pid {pid}) was started in coding "
-        "memory mode, so it runs coding distillation without per-call feedback, and this "
-        "session's normal distillation and feedback won't apply until it restarts. "
-        + _CODING_RESTART_ADVICE.format(mode="normal mode")
-        + " "
-        + kill_now
+        "this session expects a Cognee server in normal mode, but the running server "
+        f"(pid {pid}) was started in coding memory mode, so it runs coding distillation "
+        "without per-call feedback, and this session's normal distillation and feedback "
+        "won't apply until it restarts. " + _CODING_RESTART_ADVICE + " " + kill_now
     )
 
 

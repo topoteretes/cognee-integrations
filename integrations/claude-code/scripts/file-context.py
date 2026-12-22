@@ -68,6 +68,7 @@ from _plugin_common import (  # noqa: E402
     resolve_session_key_from_payload,
     server_known_bad,
     set_session_key,
+    use_payload_session,
 )
 from config import coding_memory_enabled, file_context_lanes
 
@@ -645,6 +646,7 @@ def main() -> None:
         decision = _read_gate.choose_read_response(
             {**payload, "tool_name": "Read"}, deadline=deadline
         )
+    use_payload_session(payload)
     coding = coding_memory_enabled()
     if isinstance(decision, _read_gate.Denial):
         if coding:

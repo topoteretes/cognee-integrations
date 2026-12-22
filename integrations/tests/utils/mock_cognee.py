@@ -58,6 +58,7 @@ class MockCogneeServer:
         self.identity = identity or IdentityFake()
         self._recall_results: list[Any] = []
         self._health_status = 200
+        self._health_modes: dict | None = None
         # Cognify/memify status reported for every dataset id: a status string,
         # or a list walked one entry per poll (see set_dataset_status).
         self._dataset_status: Any = STATUS_COMPLETED
@@ -106,6 +107,10 @@ class MockCogneeServer:
     def set_recall_results(self, results: list[Any]) -> None:
         """Configure the JSON array returned by POST /api/v1/recall."""
         self._recall_results = list(results)
+
+    def set_health_modes(self, modes: dict | None) -> None:
+        """Report ``modes`` on GET /health, as newer servers do (cognee PR #7204)."""
+        self._health_modes = modes
 
     def set_health_status(self, status: int) -> None:
         """Configure GET /health (e.g. 503 for the not-ready / skip path)."""
@@ -451,7 +456,10 @@ class MockCogneeServer:
     def _health(self, req: Request) -> Response:
         self._record(req)
         status = self._health_status
-        return _json(status, {"status": "ok" if status < 400 else "unavailable"})
+        body: dict = {"status": "ok" if status < 400 else "unavailable"}
+        if self._health_modes is not None:
+            body["modes"] = self._health_modes
+        return _json(status, body)
 
     def _docs(self, req: Request) -> Response:
         self._record(req)

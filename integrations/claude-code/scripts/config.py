@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Optional
 
 import _messages
-from _env_file import load_env_file
+from _env_file import coding_area_requested, coding_memory_on, load_env_file
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from event_names import event_fields
@@ -133,8 +133,8 @@ _ENV_MAP = {
     "COGNEE_PLUGIN_IDENTITY": "plugin_identity",
     "COGNEE_SHARED_AGENT_MEMORY": "shared_agent_memory",
     # Coding memory mode (SDK-1336): capture once per request, and lessons at
-    # session start, on each prompt and on a file's first read (SDK-2027). Off
-    # unless set to true.
+    # session start, on each prompt and on a file's first read (SDK-2027). Unset, a
+    # local session gets the lessons, unless it joined a server in normal mode.
     # Background remember + cognify polling (read at the call sites via _float_env;
     # registered here for config-file support and discoverability).
     "COGNEE_COGNIFY_POLL_INTERVAL": "cognify_poll_interval",
@@ -208,13 +208,13 @@ def load_config() -> dict:
 
 
 def coding_memory_enabled() -> bool:
-    """True when ``COGNEE_CODING_MEMORY`` is on (see ``_coding_memory``)."""
-    return str(os.environ.get("COGNEE_CODING_MEMORY", "")).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    """True when coding memory runs (see ``_coding_memory``).
+
+    ``COGNEE_CODING_MEMORY=true`` or ``false`` decides; unset, it is off in cloud mode,
+    and on in local mode unless the session joined a server that does not run coding
+    mode (``_env_file.coding_memory_on``).
+    """
+    return coding_memory_on()
 
 
 #: Areas of coding memory with an off switch of their own, ``COGNEE_CODING_<AREA>``.
@@ -231,16 +231,19 @@ _SWITCH_OFF = ("0", "false", "no", "off")
 def coding_area_enabled(area: str) -> bool:
     """Whether ``COGNEE_CODING_<AREA>`` leaves this area on.
 
-    Unset means on, except for ``OPT_IN_CODING_AREAS``: ``reads`` is off until
-    ``COGNEE_CODING_READS`` is set to a true value. Only the area's own switch:
-    whether coding memory runs at all is ``coding_memory_enabled``, which callers
-    check as before.
+    Unset means on for ``lessons``, and off for ``reads`` until ``COGNEE_CODING_READS``
+    is set to a true value. ``edits`` and ``review`` follow an explicit
+    ``COGNEE_CODING_MEMORY=true``, and are off while coding memory is on only by
+    default (``_env_file.coding_area_requested``). Whether coding memory runs at all
+    is ``coding_memory_enabled``, which callers check as before.
     """
     if area not in CODING_AREAS:
         raise ValueError("unknown coding-memory area: {!r}".format(area))
     value = str(os.environ.get("COGNEE_CODING_" + area.upper(), "")).strip().lower()
     if area in OPT_IN_CODING_AREAS:
         return value in _SWITCH_ON
+    if area in ("edits", "review"):
+        return coding_area_requested(area)
     return value not in _SWITCH_OFF
 
 

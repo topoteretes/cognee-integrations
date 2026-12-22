@@ -113,6 +113,33 @@ def test_a_full_session_works_the_way_the_host_runs_it(
     assert any(e.get("type") == "qa" and e.get("question") == first for e in entries), entries
 
 
+def test_a_local_session_with_nothing_set_follows_a_coding_server(
+    suite, private_mock_server, tmp_path
+):
+    """Claude Code's default on a server in coding mode, through every hook: no recall and
+    no entry while Claude works; the request is sent at Stop. (The test above is the same
+    session on a server whose mode is unknown, which keeps the recall.)"""
+    if suite.name != "claude-code" or not hl.host_shell_available(suite):
+        pytest.skip("Claude Code's default, run through the host's shell")
+    mock = private_mock_server
+    mock.set_health_modes({"distillation": "coding", "auto_feedback": False})
+    home = make_home(tmp_path, "cognee")
+    write_env_file(home, mock.url, DEFAULT_TEST_API_KEY)
+    project = home / "project"
+    project.mkdir()
+
+    session = HostSession(suite, home, project, mock)
+    session.start()
+    session.prompt("what is the project codename?")
+    session.tool_call()
+
+    session.assert_every_hook_succeeded()
+    assert session.calls("/api/v1/recall") == []
+    assert session.calls("/api/v1/remember/entry") == []
+    [choice] = home.glob(".cognee-plugin/claude-code/sessions/*/coding-default")
+    assert choice.read_text() == "lessons"
+
+
 # --- text people type ---------------------------------------------------------
 
 

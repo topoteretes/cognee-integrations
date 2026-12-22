@@ -709,9 +709,12 @@ def _unchecked_notice(project: dict, answer: dict) -> str:
     Lessons are then stored unjudged and none are found by file. It is said once,
     with the start lessons. The cause and its fix, when the server refuses local
     paths, are in the line of the reads area (session-start.py), so this line
-    names no fix.
+    names no fix. Not said while coding memory is on only by default: the plugin then
+    starts the server without access to files on purpose.
     """
-    if not project["checkout"] or answer["stamps_checked"]:
+    from _env_file import coding_memory_is_default
+
+    if not project["checkout"] or answer["stamps_checked"] or coding_memory_is_default():
         return ""
     hook_log("coding_lessons_unchecked", {"checkout_sent": True})
     return _messages.problem(
