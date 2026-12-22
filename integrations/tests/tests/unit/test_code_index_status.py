@@ -236,6 +236,8 @@ def test_a_prompt_has_a_running_run_checked_at_most_every_half_minute(
 def start(claude, hook_module, mock_server, monkeypatch):
     start = hook_module(claude, "session-start.py")
     monkeypatch.setenv("COGNEE_BASE_URL", mock_server.url)
+    # The index is asked for at start for the reads area, off until asked for (SDK-2227).
+    monkeypatch.setenv("COGNEE_CODING_READS", "true")
     return start
 
 

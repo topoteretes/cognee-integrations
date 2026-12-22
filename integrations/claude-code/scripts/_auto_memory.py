@@ -1,4 +1,14 @@
-"""Reversible ownership of Claude Code's native auto-memory setting."""
+"""Claude Code's native auto-memory setting: changed only when the user asked (SDK-2227).
+
+The plugin turns ``autoMemoryEnabled`` off in ``~/.claude/settings.json`` only in
+cloud mode and only when the user asked for it: the plugin option "Turn off Claude's
+auto memory" (asked when the plugin is enabled, off by default), or
+``COGNEE_DISABLE_AUTO_MEMORY=true``, which wins over the option when set. Without
+that the settings file is not written. A value an earlier version turned off without
+asking is given back at the next session start, and cloud mode says once that both
+memories are on. Every notice about a change says how to undo it by hand, since a
+removed plugin runs no hook that could.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +22,28 @@ from pathlib import Path
 import _messages
 from _file_lock import file_lock
 from _injection_ledger import atomic_json
+
+ENV = "COGNEE_DISABLE_AUTO_MEMORY"
+#: The ``disable_claude_memory`` option of ``plugin.json``, as Claude Code gives it to hooks.
+OPTION_ENV = "CLAUDE_PLUGIN_OPTION_DISABLE_CLAUDE_MEMORY"
+_ON = {"1", "true", "yes", "on"}
+#: How to undo the change by hand, with the plugin installed or removed.
+TURN_BACK_ON = (
+    "turn it back on with /memory, or delete the autoMemoryEnabled line from "
+    "~/.claude/settings.json; that also works after this plugin is removed"
+)
+
+
+def is_asked_for() -> bool:
+    """Whether the user asked the plugin to turn Claude's auto memory off.
+
+    ``COGNEE_DISABLE_AUTO_MEMORY`` decides when it is set; otherwise the plugin option.
+    Unset means no: the plugin then leaves the setting alone.
+    """
+    raw = os.environ.get(ENV, "").strip().lower()
+    if raw:
+        return raw in _ON
+    return os.environ.get(OPTION_ENV, "").strip().lower() in _ON
 
 
 def _paths():
@@ -82,9 +114,10 @@ def restore() -> bool:
 
 
 def configure() -> str:
-    """Return a notice once; leave invalid settings and explicit user choices alone."""
-    if os.environ.get("COGNEE_DISABLE_AUTO_MEMORY", "").lower() in {"0", "false", "no", "off"}:
-        return _messages.line("restored the previous auto-memory setting") if restore() else ""
+    """Turn auto memory off because the user asked; a notice once, or "".
+
+    Invalid settings and an explicit choice in the settings file are left alone.
+    """
     settings_path, marker_path = _paths()
     with file_lock(settings_path.with_name(".cognee-settings.lock"), timeout=0.2) as acquired:
         if not acquired:
@@ -95,7 +128,10 @@ def configure() -> str:
                 return ""
             marker["user_choice_reported"] = True
             atomic_json(marker_path, marker)
-            return _messages.line("left your explicit autoMemoryEnabled=true setting unchanged")
+            return _messages.line(
+                "left Claude's auto memory on",
+                reason="settings.json says autoMemoryEnabled: true; turn it off with /memory",
+            )
         if settings.get("autoMemoryEnabled") is False:
             return ""
         if marker.get("owned"):
@@ -114,16 +150,44 @@ def configure() -> str:
         settings["autoMemoryEnabled"] = False
         _write_settings(settings_path, settings)
         return _messages.line(
-            "disabled Claude auto-memory starting next session; "
-            "opt out with COGNEE_DISABLE_AUTO_MEMORY=false."
+            "turned Claude's auto memory off from the next session, as you asked",
+            reason=TURN_BACK_ON,
         )
 
 
+def _advise_once() -> str:
+    """Cloud mode, nothing asked: say once that both memories are on, and write no setting."""
+    settings_path, marker_path = _paths()
+    settings, marker = _read(settings_path), _read(marker_path)
+    if marker.get("advised") or marker.get("owned"):
+        return ""
+    marker["advised"] = True
+    atomic_json(marker_path, marker)
+    if (
+        settings.get("autoMemoryEnabled") is False
+        or os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "").strip()
+    ):
+        return ""
+    return _messages.line(
+        "Claude's auto memory is on alongside Cognee, and the plugin does not change it",
+        reason="to use Cognee alone, turn it off with /memory or with the plugin option "
+        "Turn off Claude's auto memory",
+    )
+
+
 def sync(cloud: bool) -> str:
-    """Take over native memory in cloud mode; anywhere else give back what we changed."""
-    if cloud:
+    """Turn native memory off in cloud mode when asked; otherwise give back what we changed."""
+    if cloud and is_asked_for():
         return configure()
-    return _messages.line("restored the previous auto-memory setting") if restore() else ""
+    if restore():
+        if cloud:
+            _, marker_path = _paths()
+            atomic_json(marker_path, {"advised": True})
+        return _messages.line(
+            "gave back your auto-memory setting, which this plugin had turned off",
+            reason="it is on again from the next session; /memory turns it off",
+        )
+    return _advise_once() if cloud else ""
 
 
 def state() -> dict:
@@ -133,6 +197,7 @@ def state() -> dict:
         return {
             "enabled": settings.get("autoMemoryEnabled", "default"),
             "plugin_owned": bool(marker.get("owned")),
+            "asked_for": is_asked_for(),
             "environment_override": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY", ""),
         }
     except (OSError, ValueError) as exc:

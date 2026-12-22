@@ -35,6 +35,10 @@ something from Cognee (the instruction came with it, or a line of the ``info`` g
 was admitted for it, ``_turn_lines``). A line in a turn that gave nothing may credit
 what an earlier turn gave, which the instruction allows, or nothing at all.
 
+The ``cognee-code`` and ``cognee-architecture`` skills hold no request of their own:
+``cognee_search.py`` prints ``CODE_GRAPH_REQUEST`` after the result of a ``--code``
+query, on stderr, while the credit line is on (SDK-2227).
+
 ``COGNEE_CREDIT_LINE`` turns the instruction and the count on or off; unset, they follow
 ``COGNEE_PLUGIN_CITE_MEMORY``, the switch that turned credits off before. The notes kept
 in ``credit.written`` are masked like any stored text (``_capture_policy.sanitize``). The
@@ -80,6 +84,16 @@ INSTRUCTION = (
     "Never credit Cognee for what you found yourself: the code you read, the project's "
     "instruction files, what the user told you. If nothing Cognee gave you was used, do "
     "not mention Cognee."
+)
+#: Printed after the result of a ``--code`` query (``cognee_search.py``), so that the
+#: cognee-code and cognee-architecture skills ask for the credit only while it is on.
+CODE_GRAPH_REQUEST = (
+    "Crediting Cognee: when a message of yours relies on what this code-graph query "
+    "returned, put a block whose language is `cognee` at the end of that message, or "
+    "right before the question it ends with, holding one short sentence of at most 20 "
+    "words: Cognee's code graph <what it showed>, so <what it changed in your answer>. "
+    "At most four such blocks in a turn. Not for a result you did not use, and not for "
+    "what you read in the files."
 )
 FIRST_ADDENDUM = (
     "No answer in this session has credited Cognee yet: if what you used is a lesson or "

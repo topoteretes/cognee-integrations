@@ -2588,9 +2588,20 @@ def _evict_own_statusline(reason: str) -> None:
 
 _MEMORY_PREFERENCE_STEER = (
     "Use cognee-search for memory and cognee-remember to save it. "
-    "Before searching, say 'Searching Cognee…' in progress text. "
-    "Briefly credit recalled memory only when used."
+    "Before searching, say 'Searching Cognee…' in progress text."
 )
+#: Added to the steer only while the credit line is on (``_credit.is_on``).
+_MEMORY_CREDIT_STEER = " Briefly credit recalled memory only when used."
+
+
+def _memory_preference_steer() -> str:
+    try:
+        import _credit
+
+        credit = _credit.is_on()
+    except Exception:
+        credit = False
+    return _MEMORY_PREFERENCE_STEER + (_MEMORY_CREDIT_STEER if credit else "")
 
 
 def _apply_memory_preference(output: dict) -> dict:
@@ -2613,9 +2624,8 @@ def _apply_memory_preference(output: dict) -> dict:
     hso = dict(result.get("hookSpecificOutput") or {})
     hso.setdefault("hookEventName", "SessionStart")
     existing = str(hso.get("additionalContext") or "").strip()
-    hso["additionalContext"] = (
-        f"{existing}\n\n{_MEMORY_PREFERENCE_STEER}" if existing else _MEMORY_PREFERENCE_STEER
-    )
+    steer = _memory_preference_steer()
+    hso["additionalContext"] = f"{existing}\n\n{steer}" if existing else steer
     result["hookSpecificOutput"] = hso
     return result
 

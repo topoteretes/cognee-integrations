@@ -104,7 +104,11 @@ def test_nothing_is_recorded_for_other_tools_or_when_nothing_uses_the_record(
 
 
 def test_reads_are_recorded_without_coding_memory(claude, run_hook, temp_home):
+    # Neither coding memory nor the reads area (off unless asked for) uses the record.
     run_hook(claude, "context-record.py", stdin=_read(QUEUE, 1, 40))
+    assert not (state_dir(claude, temp_home) / "sessions" / SESSION).exists()
+    on = {"COGNEE_CODING_READS": "true"}
+    run_hook(claude, "context-record.py", stdin=_read(QUEUE, 1, 40), env=on)
     assert _reads(claude, temp_home, "main") == {QUEUE: [[1, 40]]}
     # In coding memory the lessons and edits areas use it too, so the switch leaves it on.
     both = {**CODING, "COGNEE_CODING_READS": "false"}
