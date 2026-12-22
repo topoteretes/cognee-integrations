@@ -6,7 +6,7 @@ them directly (``impact_analysis`` at depth 1). From the answers it gives one of
 three verdicts:
 
 - ``trivial``: every changed symbol was asked about, and none has a user in
-  another file;
+  another file; or the change created the file (``NEW_FILE``), and enola is not asked;
 - ``nontrivial``: one of them has, with those files;
 - ``unknown``, with a reason: enola could not say. Never trivial by default.
 
@@ -98,6 +98,9 @@ NOT_INDEXED = "not_indexed"
 #: The reason of an edit that changed more symbols than are asked about, none of which
 #: has a user elsewhere: the others were not asked about. The review takes it (SDK-2161).
 TOO_MANY_SYMBOLS = "too_many_symbols"
+#: The reason of the trivial verdict of a file the change created: no file can use
+#: code that was not there. What uses it later was written after it, in view of it.
+NEW_FILE = "new_file"
 
 
 def find_side_index_holds(state: dict, path: str, before_hash, after_hash) -> str:
@@ -154,14 +157,30 @@ def is_left_out_of_index(state: dict, path: str, changed_at) -> bool:
     return indexed_at > changed_at
 
 
-def explain_missing_side(state: dict) -> Verdict:
-    """The verdict when the index holds neither side: it is behind, or cannot be asked.
+def explain_missing_side(
+    state: dict, path: str = "", created: bool = False, changed_at=None
+) -> Verdict:
+    """The verdict of a change to ``path`` when the index holds neither side of it.
 
-    Right after an edit no build has seen it yet, so a file the index leaves out is
-    told apart only at the end of the turn (``is_left_out_of_index``).
+    - enola cannot be asked: unknown (``enola_unavailable``).
+    - The change created the file, and the index holds no content of it: trivial
+      (``NEW_FILE``). A path that was removed and written again still has its earlier
+      content in the index until the next build, and is behind like any other.
+    - The index leaves the file out (``is_left_out_of_index``): ``NOT_INDEXED``.
+      ``changed_at`` is when the file last changed before this change, kept by the
+      hook before it. The last build is then one that saw the file and took no code
+      of it, which holds while no other build runs or is asked for; the end of the
+      turn settles the rest.
+    - Otherwise the index is behind.
     """
-    unavailable = state.get("last_error") and not any((state.get("hashes") or {}).values())
-    return Verdict(UNKNOWN, "enola_unavailable" if unavailable else INDEX_BEHIND)
+    held = state.get("hashes") or {}
+    if state.get("last_error") and not any(held.values()):
+        return Verdict(UNKNOWN, "enola_unavailable")
+    if created:
+        return Verdict(UNKNOWN, INDEX_BEHIND) if held.get(path) else Verdict(TRIVIAL, NEW_FILE)
+    if path and is_left_out_of_index(state, path, changed_at):
+        return Verdict(UNKNOWN, NOT_INDEXED)
+    return Verdict(UNKNOWN, INDEX_BEHIND)
 
 
 def parse_changed_symbols(text: str):

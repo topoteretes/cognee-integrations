@@ -1387,7 +1387,7 @@ def _decide(
                 )
         else:
             kind = "no_review"
-            line = _messages.line("no review needed: every edit stayed inside its file")
+            line = _messages.line("no review needed: no edit changed code that other files used")
         _log("decided", prompt_id=prompt_id, decision=kind, edits=len(edits), late=late)
         return Stop(lines=_admit(session_id, prompt_id, kind, line))
     if payload.get("stop_hook_active"):

@@ -737,9 +737,12 @@ before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 answer that could not be read, at most 80 characters, secrets masked; absent when enola
 only cut its list of users), `not_indexed` (enola has no code of this
 file: it does not read its language, or its index leaves the file out, as it does test
-files. Right after the edit no build has seen it, so such a file is `index_behind` at the
-edit, and is logged again with `not_indexed` and the tool `diff` once the Stop's wait
-finds a finished build that started after the file last changed and has no code of it.
+files. The index leaves a file out when a finished build that started after the file
+last changed has no code of it, and no other build runs or is asked for. At the edit
+that is told from when the file last changed before it, which the hook before the tool
+or the command keeps; a command keeps it only for a file git already listed as changed.
+Otherwise such a file is `index_behind` at the edit, and is logged again with
+`not_indexed` and the tool `diff` once the Stop's wait finds such a build.
 Counted per edit, its last reason is the one that holds),
 `outside_symbols` (the change is outside every function and class),
 `too_many_symbols` (the change touches more symbols than are asked about, 64, and none
@@ -750,7 +753,10 @@ sensitive path), `failed` (the verdict itself failed, with an `edit.failed` besi
 file), and for a file a command changed `deleted` (removed), `restored` (put back as
 the last commit has it) or `too_many_files` (the command changed more code files than
 are asked about). A trivial verdict for a file that is not code has the
-reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
+reason `not_code`, and for a code file the edit or the command created `new_file`: the
+index holds no content of its path, so no file can use what it has, and enola is not
+asked. A path that was removed and written again is `index_behind` instead, and so is a file a
+command created while a code file of the last commit is gone: it may be that one, moved. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
 `edit.refused`: an edit to code that other files use was stopped once, before it ran
 (`_edit_stop.py`), with `path`, `tool`, the number of `users`, `prompt_id` and

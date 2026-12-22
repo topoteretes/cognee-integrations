@@ -342,6 +342,23 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 
 ### Fixed
+- **A new file and a file the index leaves out get their verdict at the edit.** In one
+  measured session 80 of 112 recorded edits were `unknown` with the reason `index_behind`,
+  and waited for the end of their turn. Two kinds of them are now settled when they are
+  recorded. A code file that an edit tool or a command creates is `trivial` with the reason
+  `new_file`: the index holds no content of its path, so no file can use what it has, and
+  enola is not asked. A path that was removed and written again still has its earlier
+  content in the index and stays `index_behind`. A file the index leaves out, such as a
+  test file, is `not_indexed` at the edit when the last finished build started after the
+  file last changed and no other build runs or is asked for: the hook before an edit tool
+  now keeps when the file last changed, and the hook before a command keeps it for the code
+  files git already lists as changed. An edit made while a build runs is still
+  `index_behind`: until the server says which index enola answered from, a question about
+  the file from before the edit can be answered from the new index without an error
+  (cognee #7141). A module a command moves (`git mv`, `mv`) is not a new file: other files
+  may use what it holds, so a file a command creates while a code file is gone stays
+  `index_behind`. A turn that ends without a review now says `no edit changed code that
+  other files used`, since other files may use a new module.
 - **A lesson that repeats the checkout's instruction files is no longer given.** In one
   session 3 of the 10 start lessons were paragraphs of the repository's `AGENTS.md`, which
   `CLAUDE.md` imports, so Claude already had them. A lesson whose statement stands word for
