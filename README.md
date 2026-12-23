@@ -126,12 +126,12 @@ More in [`integrations/CONFIGURATION.md`](integrations/CONFIGURATION.md#python-v
 
 Python packages on PyPI, named `cognee-integration-<framework>`:
 [Strands](integrations/strands/README.md), [CrewAI](integrations/crewai/README.md),
-[LangGraph](integrations/langgraph/README.md), [Google ADK](integrations/google-adk/README.md)
-and the [Claude Agent SDK](integrations/claude-agent-sdk/README.md) (`cognee-integration-claude`).
+[LangGraph](integrations/langgraph/README.md), [Google ADK](integrations/google-adk/README.md),
+[LlamaIndex](integrations/llamaindex/README.md) and the [Claude Agent SDK](integrations/claude-agent-sdk/README.md) (`cognee-integration-claude`).
 They need `LLM_API_KEY` in the environment. For TypeScript there is
 [Mastra](integrations/mastra/README.md), and for Band agents [Band](integrations/band/README.md).
 
-Strands and the Claude Agent SDK give the agent `remember` and `recall` tools:
+Strands, LlamaIndex and the Claude Agent SDK give the agent `remember` and `recall` tools:
 
 ```python
 from cognee_integration_strands import cognee_tools

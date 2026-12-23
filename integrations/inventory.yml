@@ -245,6 +245,18 @@ integrations:
     source_repo: https://github.com/topoteretes/cognee-integrations
     notes: "Tapes cassette (cassette/v1alpha1) – syncs recorded agent sessions into cognee and exposes sync/search as MCP tools proxied under /v1/cassettes/cognee/."
 
+  - slug: llamaindex
+    name: "Cognee Integration for LlamaIndex"
+    owner: cognee
+    language: python
+    registry: pypi
+    package_name: "cognee-integration-llamaindex"
+    cognee_dependency: sdk
+    current_version: "0.1.0"
+    migration_status: done
+    source_repo: https://github.com/topoteretes/cognee-integrations
+    notes: "LlamaIndex FunctionTools (remember, recall) and a CogneeMemoryBlock for llama_index Memory (cognee v1.6)"
+
   # ── Chat bots & editor (memory over the cognee HTTP API) ───────────
 
   - slug: chat-memory
