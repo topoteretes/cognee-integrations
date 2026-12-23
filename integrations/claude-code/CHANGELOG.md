@@ -12,6 +12,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **Lessons still come when the server fails to check them.** With `COGNEE_CODING_MEMORY=true`,
+  a commit in an indexed repository can make cognee up to 1.6.18 answer every lessons request
+  that names the checkout with HTTP 500, because enola puts a warning before its answer. Claude
+  then got no lessons, and nothing said so. The plugin now asks again without the checkout: the
+  lessons come without a check against the code and none are found by file. The user is told once
+  per session (`lessons are not checked against your code`).
+  New lessons are still affected: in the same state the server fails to store those of a session
+  when one of them names a function or a file. It tries again only at a later learning run of the
+  same session.
+- **A turn whose edits could not be checked says when the code index is the cause.** The line
+  `no review: couldn't check who uses the edits in …` ends in `(the code index is not working)`.
+  The checks themselves, and storing new lessons, need a fix in cognee.
+
 ### Changed
 - **In local mode, Claude gets lessons by default.** With `COGNEE_CODING_MEMORY` unset, a
   local session (no server address, one on this machine such as `http://localhost:8011`, or
