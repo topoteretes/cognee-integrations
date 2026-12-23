@@ -592,7 +592,9 @@ read**, and the login of the local server is the documented default password unl
 `DEFAULT_USER_PASSWORD`. Without it, which is the default, lessons are stored without being
 judged against your code and none are found by file. When you asked for coding memory and the
 server still cannot read the checkout, session start says
-`Cognee · lessons are not checked against your code`.
+`Cognee · lessons are not checked against your code`. When the server fails on a request with the
+checkout (HTTP 5xx), the plugin asks again without it: Claude gets the lessons unchecked and none
+by file, and the same line names the HTTP status, once per session.
 
 #### Which mode a session gets
 
@@ -853,7 +855,7 @@ result:
 | `Cognee · review incomplete · no conclusions tested` | every reviewer returned a list, but none of them tested anything: each conclusion is unchecked, or the lists are empty |
 | `Cognee · review didn't run: Claude started no reviewer` | Claude ended the turn without starting the reviewers |
 | `Cognee · no review needed: no edit changed code that other files used` | the turn made only trivial edits, none of them large |
-| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit and no large change, and some edits the code index could not classify, a file its index leaves out among them (enola leaves out test files) |
+| `Cognee · no review: couldn't check who uses the edits in sender.py` | no non-trivial edit and no large change, and some edits the code index could not classify, a file its index leaves out among them (enola leaves out test files). It ends in `(the code index is not working)` when the server could not use the index at all |
 | `Cognee · no review: the code index didn't catch up in time for sender.py` | no non-trivial edit and no large change, and the index was behind for some edits. The hook waits for it once, at most 10 s (`COGNEE_REVIEW_INDEX_WAIT`), and all the review does at one Stop keeps to 15 s, below the hook's limit. A file the index leaves out is not waited for, nor named here |
 
 The review's start and every result but "passed" are always shown, whatever else the turn showed.

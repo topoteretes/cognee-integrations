@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import uuid
 
 import pytest
@@ -534,6 +535,66 @@ def test_a_server_that_cannot_read_the_checkout_says_so_at_start(cl, server, mon
         "Cognee · lessons are not checked against your code (the Cognee server cannot "
         "read this checkout)"
     )
+
+
+CHECK_FAILED = (
+    "Cognee · lessons are not checked against your code (the Cognee server failed to "
+    "check them, HTTP 500)"
+)
+
+
+def _fail_with_a_checkout(cl, server, monkeypatch, code=500) -> None:
+    """The server fails every request that names the checkout, as cognee 1.6.18 does
+    after a commit: enola then puts a warning before its JSON."""
+
+    def ask(dataset_id, body, timeout):
+        if "checkout" in body:
+            server.requests.append((dataset_id, dict(body)))
+            raise urllib.error.HTTPError("http://x", code, "error", {}, None)
+        return server.ask(dataset_id, body, timeout)
+
+    monkeypatch.setattr(cl, "_ask", ask)
+
+
+def test_lessons_come_unchecked_when_the_server_fails_on_the_checkout(
+    suite, cl, server, monkeypatch, temp_home
+):
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    _fail_with_a_checkout(cl, server, monkeypatch)
+    context, message = cl.at_start(SESSION, str(cl.root))
+    assert "A lesson." in context
+    assert message.splitlines()[-1] == CHECK_FAILED
+    first, second = [body for _dataset, body in server.requests]
+    assert first.pop("checkout") and first == second  # the same request, without it
+    assert _events(suite, temp_home, "coding_lessons_check_failed")[0]["status"] == 500
+
+
+def test_a_server_that_starts_to_fail_in_a_session_is_reported_once(cl, server, monkeypatch):
+    server.rows[DATASET] = [lesson(n, f"Lesson {n}.", distance=0.1 * n) for n in (1, 2, 3)]
+    _context, message = cl.at_start(SESSION, str(cl.root))
+    assert CHECK_FAILED not in message
+    server.rows[DATASET].append(lesson(4, "A new lesson.", distance=0.1))
+    _fail_with_a_checkout(cl, server, monkeypatch)  # the commit
+    context, line = cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert "A new lesson." in context and CHECK_FAILED in line
+    _context, line = cl.for_prompt(SESSION, "prompt-0002", "a question", str(cl.root))
+    assert CHECK_FAILED not in line
+
+
+@pytest.mark.parametrize("code", [400, 404])
+def test_a_refused_request_is_not_sent_again(cl, server, monkeypatch, code):
+    server.rows[DATASET] = [lesson(1, "A lesson.")]
+    _fail_with_a_checkout(cl, server, monkeypatch, code)
+    assert cl.at_start(SESSION, str(cl.root)) == ("", "")
+    assert len(server.requests) == 1
+
+
+def test_a_files_lessons_are_not_asked_for_without_the_checkout(cl, server, monkeypatch):
+    server.rows[DATASET] = [lesson(1, "A lesson.", files=("app.py",))]
+    cl.at_start(SESSION, str(cl.root), "startup")
+    _fail_with_a_checkout(cl, server, monkeypatch)
+    assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "app.py"), str(cl.root)) == ("", "")
+    assert [body.get("file") for _dataset, body in server.requests] == ["app.py"]
 
 
 def _end_the_pause(cl) -> None:

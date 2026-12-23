@@ -1382,9 +1382,10 @@ def _decide(
                     "no review: the code index didn't catch up in time for " + _name_files(behind)
                 )
             else:
-                line = _messages.line(
-                    "no review: couldn't check who uses the edits in " + _name_files(unchecked)
-                )
+                what = "no review: couldn't check who uses the edits in " + _name_files(unchecked)
+                # The user cannot tell this from an edit enola has no answer for.
+                broken = any(edit.get("reason") == "enola_unavailable" for edit in unchecked)
+                line = _messages.problem(what, "the code index is not working" if broken else "")
         else:
             kind = "no_review"
             line = _messages.line("no review needed: no edit changed code that other files used")

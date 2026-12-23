@@ -42,6 +42,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 from collections import deque
 from datetime import date
 from pathlib import Path
@@ -399,13 +400,34 @@ def _ask(dataset_id: str, body: dict, timeout: float) -> dict:
     return answer if isinstance(answer, dict) else {}
 
 
+def _ask_unchecked_if_failed(dataset_id: str, body: dict, timeout: float) -> dict:
+    """``_ask``, and once more without the checkout when the server fails on it (5xx).
+
+    The server checks lessons against the checkout with its code index, and fails the
+    whole request when it cannot read what the index answers: cognee up to 1.6.18 does
+    after a commit. Without the checkout the same lessons come unchecked, and the answer
+    has ``check_failed``, the HTTP status. A request for one file's lessons is not sent
+    again: without the checkout the server finds none by file.
+    """
+    try:
+        return _ask(dataset_id, body, timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code < 500 or "checkout" not in body or "file" in body:
+            raise
+        hook_log("coding_lessons_check_failed", {"status": exc.code})
+        unchecked = {key: value for key, value in body.items() if key != "checkout"}
+        return {**_ask(dataset_id, unchecked, timeout), "check_failed": exc.code}
+
+
 def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     """The project's lessons: one request per scope, merged.
 
     ``options`` are the request's own (``query``, ``file``, ``limit``,
     ``maxDistance``, ``projects``, ``gitBranch``). Returns ``{"lessons", "total",
-    "todo", "stamps_checked", "stamped_files"}``, in the server's order: nearest first
-    with a query, else most used first. The first scope is the one the project
+    "todo", "stamps_checked", "stamped_files", "check_failed"}``, in the server's order:
+    nearest first with a query, else most used first. ``check_failed`` is the HTTP status
+    of a request the server failed because of the checkout, or 0
+    (``_ask_unchecked_if_failed``). The first scope is the one the project
     writes with: its failure is the caller's; an earlier scope's is ignored.
     A lesson that restates the checkout's instruction files is left out
     (``_without_restated``), after the server's ``limit``: the server cannot leave
@@ -417,7 +439,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         body = {"projectNodeSets": scope, **options}
         if project["checkout"]:
             body["checkout"] = project["checkout"]
-        return lambda: _ask(project["dataset_id"], body, timeout)
+        return lambda: _ask_unchecked_if_failed(project["dataset_id"], body, timeout)
 
     answers = _together([one(scope) for scope in project["scopes"]])
     if isinstance(answers[0], Exception):
@@ -426,6 +448,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     todo: dict = {}
     total = 0
     checked = False
+    check_failed = 0
     # The files with a stamped lesson, or None for "not known": a scope that did
     # not answer, an answer to a ``file`` request and an older server name none.
     stamped: set | None = set()
@@ -438,6 +461,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         except (TypeError, ValueError):
             pass
         checked = checked or bool(answer.get("stampsChecked"))
+        check_failed = check_failed or int(answer.get("check_failed") or 0)
         named = answer.get("stampedFiles")
         if stamped is not None and isinstance(named, list):
             stamped.update(str(path) for path in named)
@@ -464,6 +488,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         "todo": list(todo.values()),
         "stamps_checked": checked,
         "stamped_files": None if stamped is None else sorted(stamped),
+        "check_failed": check_failed,
     }
 
 
@@ -681,6 +706,7 @@ def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
             parts["lessons"],
             start_given=True,
             own_total=answer["total"],
+            check_failed_said=bool(answer["check_failed"]),
             **_stamped_state(project, answer),
         )
     except Exception as exc:
@@ -704,7 +730,8 @@ def at_start(session_id: str, cwd: str, source: str = "") -> tuple[str, str]:
 
 
 def _unchecked_notice(project: dict, answer: dict) -> str:
-    """The line for a server that was sent the checkout and could not read it.
+    """The line for a server that was sent the checkout and could not read it, or failed
+    on it (``check_failed``).
 
     Lessons are then stored unjudged and none are found by file. It is said once,
     with the start lessons. The cause and its fix, when the server refuses local
@@ -716,10 +743,13 @@ def _unchecked_notice(project: dict, answer: dict) -> str:
 
     if not project["checkout"] or answer["stamps_checked"] or coding_memory_is_default():
         return ""
-    hook_log("coding_lessons_unchecked", {"checkout_sent": True})
+    failed = answer.get("check_failed") or 0
+    hook_log("coding_lessons_unchecked", {"checkout_sent": True, "status": failed})
     return _messages.problem(
         "lessons are not checked against your code",
-        "the Cognee server cannot read this checkout",
+        f"the Cognee server failed to check them, HTTP {failed}"
+        if failed
+        else "the Cognee server cannot read this checkout",
     )
 
 
@@ -762,6 +792,7 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
             limit=PROMPT_CANDIDATES,
         )
         answers["near"] = near["lessons"]
+        answers["near_answer"] = near
         answers["stamped"].update(_stamped_state(project, near))
     else:
         answers["others"] = fetch_others(project, query)
@@ -857,6 +888,15 @@ def for_prompt(
             )
             given.extend(others)
             hook_log("coding_cross_project_lessons", {"lessons": [item["id"] for item in others]})
+        # The server can start to fail during the session, at a commit: said once.
+        failing = [
+            answer
+            for answer in (answers.get("start"), answers.get("near_answer"))
+            if answer and answer["check_failed"]
+        ]
+        if failing and not state.get("check_failed_said"):
+            notice = notice or _unchecked_notice(project, failing[0])
+            fields["check_failed_said"] = True
         # A learning run may stamp a lesson during the session: each prompt's
         # answer replaces the list of stamped files, written only when it differs.
         stamped = answers["stamped"]

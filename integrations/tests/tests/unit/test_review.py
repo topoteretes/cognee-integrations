@@ -417,6 +417,11 @@ def _reasons(turn) -> dict:
     return {Path(edit["path"]).name: (edit["verdict"], edit["reason"]) for edit in edits}
 
 
+def test_a_turn_says_when_the_code_index_is_why_nothing_was_checked(turn):
+    turn.edits(("sender.py", "unknown", "enola_unavailable"))
+    assert turn.stop() == {"systemMessage": COULD_NOT + " (the code index is not working)"}
+
+
 def test_a_file_the_index_leaves_out_is_not_waited_for(turn):
     # Seen with a real server: three Stops in a row waited 10 s for a test file and
     # ended with "the code index didn't catch up in time for tests/test_orders.py".
