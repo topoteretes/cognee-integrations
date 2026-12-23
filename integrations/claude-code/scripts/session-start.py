@@ -3633,15 +3633,24 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
     return output
 
 
+def _runs_check_scripts() -> bool:
+    """Whether a subagent of this session may run check scripts: only those of the edits
+    area and of the review do. Off by default, where coding memory gives lessons only."""
+    from config import coding_area_enabled
+
+    return coding_area_enabled("edits") or coding_area_enabled("review")
+
+
 def _prepare_check_scripts(payload: dict | None = None) -> None:
-    """Coding memory: keep ``.cognee/adhoc/`` out of git and out of the code index,
+    """The edits area and the review: keep ``.cognee/adhoc/`` out of git and out of the code index,
     and install ``cognee-adhoc`` and ``cognee-enola``.
 
     A check script is a throwaway test run with ``cognee-adhoc``. At every start the
     folder is excluded, created with a ``.gitignore`` of its own before any script is
     written into it, and the launcher is pointed at this plugin version. The plugin
     writes no permission rules: a checkout where an earlier version's
-    ``cognee-adhoc --allow`` added some has those rules taken out, once.
+    ``cognee-adhoc --allow`` added some has those rules taken out, once, in all of coding
+    memory.
     """
     import _adhoc
 
@@ -3650,11 +3659,12 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
         root = _adhoc.git_root(cwd)
         if not root:
             return
-        _adhoc.exclude_adhoc_from_git(root)
-        _adhoc.ignore_adhoc_contents(root)
-        scripts = Path(__file__).resolve().parent
-        _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
-        _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)
+        if _runs_check_scripts():
+            _adhoc.exclude_adhoc_from_git(root)
+            _adhoc.ignore_adhoc_contents(root)
+            scripts = Path(__file__).resolve().parent
+            _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
+            _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)
         if _adhoc.remove_allow_rules(root):
             hook_log("adhoc_allow_rules_removed", {})
     except Exception as exc:
@@ -3859,7 +3869,7 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
     try:
         import _adhoc
 
-        first_time = _adhoc.prompt_notice()
+        first_time = _adhoc.prompt_notice() if _runs_check_scripts() else ""
         if first_time:
             notice = f"{notice}\n{first_time}".strip()
     except Exception as exc:
