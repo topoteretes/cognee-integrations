@@ -49,6 +49,7 @@ Install these from their public registries — you do **not** need to clone this
 | Google ADK | `cognee-integration-google-adk` | `pip install cognee-integration-google-adk` |
 | Claude Agent SDK | `cognee-integration-claude` | `pip install cognee-integration-claude` |
 | Hermes Agent | `cognee-integration-hermes-agent` | `pip install cognee-integration-hermes-agent` |
+| LlamaIndex | `cognee-integration-llamaindex` | `pip install cognee-integration-llamaindex` |
 | OpenClaw | `@cognee/cognee-openclaw` | `npm install @cognee/cognee-openclaw` or install from clawhub.ai|
 | n8n | `n8n-nodes-cognee` | install via n8n community nodes |
 | Dify (Cloud) | `cognee` | install from the Dify marketplace |
@@ -179,6 +180,7 @@ The tools come in two styles depending on the integration's version:
 |---|---|---|---|
 | Strands | `cognee-integration-strands` | `cognee_tools(session_id=None)` | `remember`, `recall` |
 | Claude Agent SDK | `cognee-integration-claude` | `cognee_tools(session_id=None)` | `remember`, `recall` |
+| LlamaIndex | `cognee-integration-llamaindex` | `cognee_tools(session_id=None)` | `remember`, `recall` |
 | CrewAI | `cognee-integration-crewai` | `from … import add_tool, search_tool` | `add_tool`, `search_tool` |
 | Google ADK | `cognee-integration-google-adk` | `from … import add_tool, search_tool` | `add_tool`, `search_tool` |
 | LangGraph | `cognee-integration-langgraph` | `get_sessionized_cognee_tools(user_id)` | `add_tool`, `search_tool` |
