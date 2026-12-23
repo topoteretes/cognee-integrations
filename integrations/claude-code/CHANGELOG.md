@@ -12,6 +12,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **A session of coding memory makes coding lessons on any server, whoever started it.** With a
+  cognee that takes the mode per call (cognee #7400), the plugin names its mode with each tool
+  call and each `improve`. The server it starts then stays in the default mode, so Codex, Cursor
+  and other sessions on it learn as they always do, and the note about a server in the other mode
+  is no longer shown. An older cognee is started in coding mode, as before.
+- **Claude gets the first lessons of an indexed repository.** cognee writes them from its
+  `CLAUDE.md`, `AGENTS.md` and README when it indexes a folder. The plugin now asks for them
+  (`extract_first_lessons`, cognee #7400), stores them under the project of its sessions, and reads them from the dataset of
+  the code graph. Before, no request looked there. Writing them makes model calls and sends
+  those files to the server's model. A repository that is already indexed gets them
+  the next time it is indexed after its code changed.
+
 ### Fixed
 - **Lessons still come when the server fails to check them.** With `COGNEE_CODING_MEMORY=true`,
   a commit in an indexed repository can make cognee up to 1.6.18 answer every lessons request

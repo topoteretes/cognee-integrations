@@ -48,6 +48,7 @@ from _plugin_common import (
     apply_cognee_env,
     auto_recall_active,
     clear_server_pidfile,
+    coding_server_env,
     ensure_launch_record,
     get_session_key,
     hook_log,
@@ -914,6 +915,7 @@ def _ensure_local_server_running(
         # We are spawning the server, so run it in agent mode: it tears itself
         # down once all registered agents disconnect.
         server_env["COGNEE_AGENT_MODE"] = "true"
+        coding_server_env(server_env)
         # cognee >= 1.6.0 creates the default user at startup only when
         # DEFAULT_USER_PASSWORD is set, and never rewrites a stored password. Hand
         # the server the well-known local credentials so a fresh install gets the
@@ -2488,6 +2490,11 @@ def _coding_server_note(
     except Exception as exc:
         hook_log("coding_server_note_failed", {"error": str(exc)[:200]})
         return ""
+    if note and coding:
+        import _coding_memory
+
+        if _coding_memory.takes_mode_per_call():
+            return ""  # this session's calls name their mode: the server's does not matter
     if note:
         hook_log(
             "coding_server_mode_mismatch",

@@ -612,6 +612,17 @@ def test_the_default_does_not_depend_on_the_running_server(
     assert ("was started in normal mode" in note) is (stamp is False)
 
 
+@pytest.mark.parametrize("per_call", [True, False])
+def test_the_servers_mode_does_not_matter_when_each_call_names_its_own(
+    session_start, pc, cm, closed_port_url, monkeypatch, per_call
+):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
+    monkeypatch.setattr(cm, "takes_mode_per_call", lambda: per_call)
+    pc.write_server_pidfile(_port(closed_port_url), os.getpid(), coding_memory=False)
+    note = session_start._coding_server_note(closed_port_url, True, managed=False)
+    assert ("was started in normal mode" in note) is not per_call
+
+
 def test_codex_stays_off_by_default_and_names_a_claude_code_coding_server(
     suite, session_start, pc, closed_port_url, monkeypatch
 ):
