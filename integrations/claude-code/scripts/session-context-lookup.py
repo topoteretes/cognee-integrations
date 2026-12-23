@@ -74,7 +74,6 @@ from _plugin_common import (
     server_ready_hint,
     set_session_key,
     slow_streak_threshold,
-    use_payload_session,
     warmup_backlog,
     with_base_url_notice,
     write_connection_state,
@@ -1564,7 +1563,6 @@ def main():
 
     prompt = recall_user_prompt(payload, on_skip=on_skip)
     if not prompt:
-        use_payload_session(payload)
         if coding_memory_enabled() and _REPORT_ENVELOPES.intersection(skipped):
             _record_report_turn(payload)
         return

@@ -1634,7 +1634,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     code_autoindex code_index_offer_skipped code_index_offered code_lane_armed
     code_reingest_skipped code_reingest_skipped_server code_reingest_submitted
     code_reingest_unchanged coding_block_delivered coding_capture_no_session_key
-    coding_cooldown_improve coding_default_chosen coding_lessons_warmed
+    coding_cooldown_improve coding_lessons_warmed
     coding_memory_server_unsupported
     coding_server_mode_mismatch coding_state_locked coding_unit_captured
     coding_unit_drained cognee_extras_missing_at_newer cognee_extras_missing_at_pin

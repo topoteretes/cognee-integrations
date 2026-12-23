@@ -34,8 +34,7 @@ capture off; recall and explicit remember keep working.
 
 **What Claude gets.** In cloud mode, the memory that matches each prompt. In local mode, by
 default, lessons learned in earlier sessions, at session start and on each prompt; the recall on
-every prompt instead when the local server runs in normal mode, or with
-`COGNEE_CODING_MEMORY=false` (see [Coding memory](#coding-memory)).
+every prompt instead with `COGNEE_CODING_MEMORY=false` (see [Coding memory](#coding-memory)).
 
 **Tool calls it can refuse.** None by default. With `COGNEE_CODING_MEMORY=true` or
 `COGNEE_CODING_EDITS=true` it refuses an edit to code that other files use, once, and with
@@ -535,7 +534,7 @@ they run only when you ask for them.
 
 | `COGNEE_CODING_MEMORY` | Lessons | Edits and review | Recall on every prompt |
 |---|---|---|---|
-| unset, local mode | on, unless the running server is [in normal mode](#which-mode-a-session-gets) | off | only where the lessons are off |
+| unset, local mode | on | off | off |
 | unset, cloud mode | off | off | on |
 | `false` | **off** | off | on |
 | `true` | on | on | off |
@@ -550,8 +549,7 @@ stored, takes their place. The lessons are useful without the edits and the revi
 have the lessons alone:
 
 - in local mode, leave `COGNEE_CODING_MEMORY` unset;
-- in cloud mode, or to have them whichever plugin started the local server, set
-  `COGNEE_CODING_MEMORY=true`, `COGNEE_CODING_EDITS=false` and `COGNEE_CODING_REVIEW=false`.
+- in cloud mode, set `COGNEE_CODING_MEMORY=true`, `COGNEE_CODING_EDITS=false` and `COGNEE_CODING_REVIEW=false`.
 
 To add one part to the default in local mode, set `COGNEE_CODING_EDITS=true`, or
 `COGNEE_CODING_REVIEW=true`, which turns on the edits area too because the review reads its
@@ -596,30 +594,23 @@ server still cannot read the checkout, session start says
 checkout (HTTP 5xx), the plugin asks again without it: Claude gets the lessons unchecked and none
 by file, and the same line names the HTTP status, once per session.
 
-#### Which mode a session gets
+#### The mode of the shared server
+
+Your settings alone decide what a session gets, not the server and not whether the repository is
+indexed. A project has lessons once Cognee has learned from its sessions. Until then Claude gets
+none, and what the plugin stored before can still be searched for.
 
 Every Cognee plugin on this machine uses the same local server, on `localhost:8011`, and the
 server keeps the mode it started in until every session that uses it has closed. Claude Code
 starts it in coding mode by default; Codex, Cursor and Antigravity do so only with
-`COGNEE_CODING_MEMORY=true`, and Hermes always starts it in normal mode. Coding lessons are made
-only in coding mode. So with nothing set, a Claude Code session follows the server:
-
-| The local server | The session gets |
-|---|---|
-| not running (this session starts it) | lessons |
-| runs in coding mode | lessons |
-| runs in normal mode, or its mode is unknown (one you started yourself, for example in Docker) | recall on every prompt |
-
-This means that **the default depends on which plugin started the server**: you can have lessons
-one day and recall the next. Set `COGNEE_CODING_MEMORY` to have the same every time. Session
-start chooses once, and the session keeps it when it is resumed or compacted
-(`~/.cognee-plugin/claude-code/sessions/<id>/coding-default`, `lessons` or `recall`). A session
-that was started before this default and is resumed keeps the recall.
+`COGNEE_CODING_MEMORY=true`, and Hermes always starts it in normal mode. **New coding lessons are
+made only in coding mode.** On a server in normal mode, a session with coding memory gets the
+lessons that are stored, but no new ones are made from it.
 
 Session start reads the server's mode from its `/health` (`modes.distillation`, cognee PR #7204),
-else from the record the plugins keep of the servers they start. With an explicit setting that
-differs from the server's mode, it names both modes and how to end the mismatch. It never
-restarts the server, because other sessions use it.
+else from the record the plugins keep of the servers they start. When it differs from the
+session's, it names both modes and how to end the mismatch. It never restarts the server, because
+other sessions use it.
 
 Codex, Cursor and Antigravity say at session start when they join a server in coding mode,
 because their memory learns less while it runs: no learning from feedback on their answers, and
@@ -1061,7 +1052,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 |---|---|---|
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
-| `COGNEE_CODING_MEMORY` | unset (lessons only in local mode, off in cloud mode) | `true` turns all of [coding memory](#coding-memory) on, in either mode. `false` turns all of it off, **the lessons too**, and brings back the recall on every prompt. Unset, a local session gets the lessons unless the running server is [in normal mode](#which-mode-a-session-gets). Coding memory is capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
+| `COGNEE_CODING_MEMORY` | unset (lessons only in local mode, off in cloud mode) | `true` turns all of [coding memory](#coding-memory) on, in either mode. `false` turns all of it off, **the lessons too**, and brings back the recall on every prompt. Unset, a local session gets the lessons. Coding memory is capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
 | `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (`LESSONS`: on; `EDITS` and `REVIEW`: on only with `COGNEE_CODING_MEMORY=true`; `READS`: off) | `false` turns that area of coding memory off and leaves the others on. In local mode, `EDITS=true` or `REVIEW=true` adds that area to the default, and `REVIEW` brings `EDITS` with it; no area runs with `COGNEE_CODING_MEMORY=false`, except `READS`. `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two are the switches for the edits and review features as they arrive. `READS` is the exception: the [reads](#reads) area is off until `COGNEE_CODING_READS=true`, because it can refuse a tool call, and it is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
 | `COGNEE_LESSON_CUTOFF` | `0.5` | Largest distance from the prompt of a project lesson given on a prompt; a value outside `0` (excluded) to `2` falls back to the default |
 | `COGNEE_LESSON_CROSS_CUTOFF` | `0.8` | The same for lessons of other projects, while the project has none; same range |

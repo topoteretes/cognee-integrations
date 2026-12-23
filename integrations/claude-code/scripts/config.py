@@ -134,7 +134,7 @@ _ENV_MAP = {
     "COGNEE_SHARED_AGENT_MEMORY": "shared_agent_memory",
     # Coding memory mode (SDK-1336): capture once per request, and lessons at
     # session start, on each prompt and on a file's first read (SDK-2027). Unset, a
-    # local session gets the lessons, unless it joined a server in normal mode.
+    # local session gets the lessons.
     # Background remember + cognify polling (read at the call sites via _float_env;
     # registered here for config-file support and discoverability).
     "COGNEE_COGNIFY_POLL_INTERVAL": "cognify_poll_interval",
@@ -211,8 +211,7 @@ def coding_memory_enabled() -> bool:
     """True when coding memory runs (see ``_coding_memory``).
 
     ``COGNEE_CODING_MEMORY=true`` or ``false`` decides; unset, it is off in cloud mode,
-    and on in local mode unless the session joined a server that does not run coding
-    mode (``_env_file.coding_memory_on``).
+    and on in local mode (``_env_file.coding_memory_on``).
     """
     return coding_memory_on()
 

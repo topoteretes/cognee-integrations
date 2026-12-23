@@ -727,3 +727,70 @@ def test_unchecked_lessons_are_reported_only_when_coding_memory_was_asked_for(
         monkeypatch.setenv("COGNEE_CODING_MEMORY", setting)
     line = lessons._unchecked_notice({"checkout": "/repo"}, {"stamps_checked": False})
     assert ("lessons are not checked against your code" in line) is said
+
+
+@pytest.mark.parametrize("recorded", [1, 0], ids=["from-the-second-prompt", "from-the-first"])
+def test_a_session_that_gets_coding_memory_midway_does_not_send_earlier_requests(
+    cm, tmp_path, monkeypatch, recorded
+):
+    """The other mode sent them while they ran. Coding memory's prompt hook recorded only
+    the later prompt; when it recorded the first one, everything is still to be sent."""
+    if cm.agent() == "codex":
+        pytest.skip("the function is shared; the transcript here is Claude Code's")
+    units = [
+        {"id": f"u{n}", "request": f"question {n}", "answer": f"answer {n}", "answer_id": f"a{n}"}
+        | {"request_time": f"2026-12-01T10:0{n}:00Z", "answer_time": f"2026-12-01T10:0{n}:30Z"}
+        for n in range(3)
+    ]
+    calls = [{"id": f"t{n}", "time": f"2026-12-01T10:0{n}:10Z"} for n in range(3)]
+    data = {"turns": [{"prompt_time": f"2026-12-01T10:0{recorded}:00.4Z"}]}
+    assert cm._skip_requests_sent_before(data, {"units": units, "calls": calls}) == recorded
+    assert data.get("qa_sent_ids", []) == ["u0"][:recorded]
+    assert data.get("sent_ids", []) == ["t0"][:recorded]
+
+
+def test_requests_are_only_skipped_at_the_first_capture_of_a_session(cm):
+    units = [{"id": f"u{n}", "request_time": f"2026-12-01T10:0{n}:00Z"} for n in range(2)]
+    turns = [{"prompt_time": "2026-12-01T10:01:00Z"}]
+    assert cm._skip_requests_sent_before({"turns": turns, "sent_ids": []}, {"units": units}) == 0
+    # No prompt was recorded: nothing says what was sent, so nothing is left out.
+    assert cm._skip_requests_sent_before({}, {"units": units}) == 0
+
+
+def test_the_first_capture_after_the_change_sends_only_the_new_request(cm, tmp_path, monkeypatch):
+    if cm.agent() == "codex":
+        pytest.skip("the transcript here is Claude Code's")
+    sent: list = []
+    monkeypatch.setenv("COGNEE_SESSION_KEY", SESSION_KEY)
+    monkeypatch.setattr(cm, "server_supported", lambda: True)
+    monkeypatch.setattr(cm, "_session", lambda: ("session", "dataset"))
+    monkeypatch.setattr(cm, "_deliver", lambda dataset, session, entries: sent.extend(entries))
+    monkeypatch.setattr(cm, "_drain", lambda *args: None)
+    monkeypatch.setattr(cm, "_maybe_cooldown_improve", lambda *args: None)
+    monkeypatch.setattr(cm, "now_iso", lambda: "2026-12-01T10:02:00+00:00")
+
+    def record(kind, name, second, content):
+        stamp = f"2026-12-01T10:0{name}:0{second}Z"
+        return {"type": kind, "uuid": f"{kind}{name}{second}", "timestamp": stamp} | {
+            "message": {"role": kind, "content": content}
+        }
+
+    records = []
+    for n in (1, 2):
+        call = {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": f"ls {n}"}}
+        done = {"type": "tool_result", "tool_use_id": f"t{n}", "content": "ok"}
+        records += [
+            record("user", n, 0, f"question {n}"),
+            record("assistant", n, 1, [call]),
+            record("user", n, 2, [done]),
+            record("assistant", n, 3, [{"type": "text", "text": f"answer {n}"}]),
+        ]
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+    cm.begin_turn(SESSION_KEY, "question 2", str(tmp_path))
+
+    summary = cm.capture({"transcript_path": str(transcript), "cwd": str(tmp_path)})
+
+    assert summary["sent_before"] == 1
+    assert [entry["question"] for entry in sent if entry["type"] == "qa"] == ["question 2"]
+    assert len([entry for entry in sent if entry["type"] == "trace"]) == 1

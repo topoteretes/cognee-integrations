@@ -1265,6 +1265,37 @@ def _qa_entries(payload: dict, parsed: dict, data: dict, cwd: str, sanitize, fin
     return out
 
 
+def _skip_requests_sent_before(data: dict, parsed: dict) -> int:
+    """Mark what the session sent before coding memory was on; how many requests.
+
+    A session can get coding memory in the middle: the setting or the plugin's default
+    changed. The other mode has sent its earlier requests while they ran. The first one
+    :func:`begin_turn` recorded is the first of coding memory, so what the transcript has
+    before it is not sent again. Only at the session's first capture.
+    """
+    if "sent_ids" in data or "qa_sent_ids" in data:
+        return 0
+    units = [u for u in parsed.get("units") or [] if isinstance(u, dict) and u.get("id")]
+    first = [t for t in data.get("turns") or [] if isinstance(t, dict)][:1]
+    times = [_parse_time(str(u.get("request_time") or "")) for u in units]
+    recorded = _parse_time(str(first[0].get("prompt_time") or "")) if first else None
+    near = [
+        (abs(at - recorded), index)
+        for index, at in enumerate(times)
+        if at is not None and recorded is not None and abs(at - recorded) <= TURN_MATCH_SECONDS
+    ]
+    index = min(near)[1] if near else 0
+    if not index:
+        return 0
+    data["qa_sent_ids"] = [str(u["id"]) for u in units[:index]]
+    data["sent_ids"] = [
+        call["id"]
+        for call in parsed.get("calls") or []
+        if (_parse_time(str(call.get("time") or "")) or times[index]) < times[index]
+    ]
+    return index
+
+
 # -- Capture (Stop / SessionEnd) ----------------------------------------------------------
 
 
@@ -1299,6 +1330,9 @@ def capture(payload: dict, *, final: bool = False) -> dict:
             return {"skipped": "locked"}
         data = state.data
         data.setdefault("started_at", time.time())
+        skipped = _skip_requests_sent_before(data, parsed)
+        if skipped:
+            summary["sent_before"] = skipped
         sent = list(data.get("sent_ids") or [])
         sent_set = set(sent)
         handled = []
