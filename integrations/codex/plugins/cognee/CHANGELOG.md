@@ -14,7 +14,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - **With coding memory on, a session makes coding lessons on any server, whoever started it.** With
-  a cognee that takes the mode per call (cognee #7400), the plugin names its mode with each tool
+  a cognee that takes the mode per call (1.6.19, cognee #7400), the plugin names its mode with each tool
   call and each `improve`. The server it starts then stays in the default mode, and the note about
   a server in the other mode is no longer shown. An older cognee is started in coding mode, as
   before.
@@ -61,17 +61,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   (`true` or `false`) in `~/.cognee/.env` for every plugin before closing the sessions. It no
   longer says that the next session starts the server in this session's mode, which was wrong
   whenever another plugin started it next.
-- **Bundled cognee is 1.6.18** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+- **Bundled cognee is 1.6.19** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
   No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
   `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Cursor, Antigravity
-  and OpenClaw plugins, which share the venv, move to 1.6.18 at the same time. Hermes, which
-  shares the database, needs 1.6.17 or later: 1.6.18 adds no migration to it.
+  and OpenClaw plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.19 adds no migration to it.
   **Update every Cognee plugin on the machine together.**
   Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
   names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
   server's environment sets another size.
+  1.6.19 takes the distillation mode per call (cognee #7400), which each session of coding
+  memory now names.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh

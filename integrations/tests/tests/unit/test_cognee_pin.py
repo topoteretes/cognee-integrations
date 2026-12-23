@@ -49,7 +49,7 @@ HERMES_CONFIG_PY = (
 #: For a pin of the plugins, the older releases with exactly the same database migrations.
 #: Hermes may stay on one of them. Compare the ``alembic`` and ``migrations`` folders of the
 #: two release tags of cognee before adding one.
-SAME_MIGRATIONS = {"1.6.18": {"1.6.17"}}
+SAME_MIGRATIONS = {"1.6.19": {"1.6.17", "1.6.18"}}
 
 #: Skipped, never failed, when openclaw was not fetched — a sparse checkout says
 #: nothing about whether the pins agree. Absence is only tolerated here; on a full
