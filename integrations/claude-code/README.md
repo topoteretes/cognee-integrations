@@ -599,7 +599,10 @@ by file, and the same line names the HTTP status, once per session.
 When a repository is indexed from a folder, cognee writes its first lessons from its `CLAUDE.md`,
 `AGENTS.md` and README, with the server's LLM. It does so only when it is asked to
 (`extract_first_lessons`, cognee PR #7400). In coding memory the plugin asks for them, stores them under the project
-of its sessions, and gives them with the project's other lessons. They are in the dataset of the
+of its sessions, and gives them with the project's other lessons. **Writing them makes model calls
+and sends these files to the model:** `CLAUDE.md`, `AGENTS.md` and the README of its root,
+and the `CLAUDE.md` and `AGENTS.md` of its sub-folders. The server reads them again only when one
+of them changed, and stores at most 20 lessons. They are in the dataset of the
 code graph, so each lessons request then has one more. A repository that was indexed by an earlier
 version gets them the next time it is indexed after its code changed. A repository that is cloned
 from a URL gets none.
@@ -1177,9 +1180,10 @@ risk a duplicate). Only a genuine connection failure falls back.
 ## Code graph
 
 Repositories can be indexed into a deterministic **code graph** (symbols, calls,
-imports, endpoints, dependencies) via cognee's enola-backed pipeline. Indexing makes
-**no LLM or embedding calls** — it is fast and costs no tokens. Requires a cognee
-server >= 1.5.3.
+imports, endpoints, dependencies) via cognee's enola-backed pipeline. Building the graph
+makes **no LLM or embedding calls** — it is fast and costs no tokens. In coding memory,
+indexing a folder also writes [first lessons](#lessons-of-an-indexed-repository), which does
+use the server's model. Requires a cognee server >= 1.5.3.
 
 **You decide whether a repository is indexed.** When a session opens inside a git
 repository that holds code and is not indexed yet, Claude asks once, with your first

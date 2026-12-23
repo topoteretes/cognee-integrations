@@ -21,7 +21,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Claude gets the first lessons of an indexed repository.** cognee writes them from its
   `CLAUDE.md`, `AGENTS.md` and README when it indexes a folder. The plugin now asks for them
   (`extract_first_lessons`, cognee #7400), stores them under the project of its sessions, and reads them from the dataset of
-  the code graph. Before, no request looked there. A repository that is already indexed gets them
+  the code graph. Before, no request looked there. Writing them makes model calls and sends
+  those files to the server's model. A repository that is already indexed gets them
   the next time it is indexed after its code changed.
 
 ### Fixed

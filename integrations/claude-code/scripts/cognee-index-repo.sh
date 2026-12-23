@@ -33,7 +33,8 @@
 #                  --code resolves it from the checkout automatically).
 # --index-vectors: also embed the extracted code facts so semantic search can
 #                  see them (needs an embedding provider; default off — the
-#                  code graph pipeline makes no LLM/embedding calls). Automatic
+#                  code graph itself needs no LLM/embedding calls; first lessons,
+#                  in coding memory, do use the server's model). Automatic
 #                  refreshes keep it, and embed only the facts that changed.
 # --server:        the Cognee server to index on, instead of the one the
 #                  environment names (COGNEE_BASE_URL, then
