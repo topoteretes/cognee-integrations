@@ -336,9 +336,19 @@ def make_home(tmp_path: Path, profile: str) -> Path:
     return home
 
 
-def write_env_file(home: Path, url: str, api_key: str, *, bom: bool = False) -> None:
-    """Cloud mode the way the setup instructions configure it: ``~/.cognee/.env``."""
-    data = f'COGNEE_BASE_URL="{url}"\nCOGNEE_API_KEY={api_key}\n'.encode("utf-8")
+def write_env_file(
+    home: Path, url: str, api_key: str, *, bom: bool = False, coding_memory: str | None = "false"
+) -> None:
+    """Cloud mode the way the setup instructions configure it: ``~/.cognee/.env``.
+
+    The mock server is on this machine, which Claude Code takes for local mode, where
+    coding memory is on by default. ``coding_memory`` keeps it off as in cloud mode;
+    None leaves the setting out.
+    """
+    text = f'COGNEE_BASE_URL="{url}"\nCOGNEE_API_KEY={api_key}\n'
+    if coding_memory is not None:
+        text += f"COGNEE_CODING_MEMORY={coding_memory}\n"
+    data = text.encode("utf-8")
     (home / ".cognee").mkdir(parents=True, exist_ok=True)
     (home / ".cognee" / ".env").write_bytes(b"\xef\xbb\xbf" + data if bom else data)
 

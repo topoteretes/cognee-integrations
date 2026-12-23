@@ -13,6 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **With coding memory on, a session makes coding lessons on any server, whoever started it.** With
+  a cognee that takes the mode per call (cognee #7400), the plugin names its mode with each tool
+  call and each `improve`. The server it starts then stays in the default mode, and the note about
+  a server in the other mode is no longer shown. An older cognee is started in coding mode, as
+  before.
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
@@ -100,6 +105,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **A session that gets coding memory in the middle does not send its earlier requests again.**
+  They were sent while they ran, before `COGNEE_CODING_MEMORY` was turned on.
 - **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
   everywhere.** Session start booted, waited for and registered on `localhost:8011`
   whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session

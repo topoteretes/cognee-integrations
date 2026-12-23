@@ -16,8 +16,10 @@ when_to_use: >-
 
 Build and query an architectural graph of a codebase (symbols, calls, imports,
 endpoints, dependencies) via Cognee's enola-backed pipeline. Requires a Cognee
-server >= 1.5.3. Indexing makes **no LLM or embedding calls** — it is fast,
-deterministic, and token-free.
+server >= 1.5.3. Building the graph makes **no LLM or embedding calls** — it is fast,
+deterministic, and token-free. In coding memory, indexing a folder also has the server
+write first lessons, which sends the repository's `CLAUDE.md`, `AGENTS.md` and README
+files to its configured model.
 
 
 ## Visible search progress

@@ -258,6 +258,7 @@ def enqueue(dataset: str, session_id: str, entry: dict, kind: str, *, coding: bo
 
 
 def request_improve(dataset: str, session_id: str, reason: str = "stop") -> Path:
+    from _env_file import coding_memory_on
     from _plugin_common import get_session_key
 
     key = get_session_key()
@@ -279,6 +280,8 @@ def request_improve(dataset: str, session_id: str, reason: str = "stop") -> Path
                 "dataset": dataset,
                 "session_id": session_id,
                 "host_key": key,
+                # Of this session: the worker serves every session on the machine.
+                "coding": coding_memory_on(),
                 "target": identity,
                 "reason": (
                     reason
@@ -900,6 +903,8 @@ def submit_improve(item: dict):
     set_session_key(item["host_key"])
     dataset = route(item["dataset"], item["session_id"])["write"]
     fields = write_fields(dataset_id_for(dataset) or dataset)
+    if item.get("coding"):
+        fields = {**fields, "distillation_mode": "coding"}
     return _json_http_request(
         "/api/v1/improve",
         {**fields, "session_ids": [item["session_id"]], "run_in_background": False},

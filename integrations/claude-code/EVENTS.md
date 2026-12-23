@@ -483,8 +483,6 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_kept_files_cleanup_failed` | `coding.kept_files_cleanup_failed` |
 | `hook:coding_server_mode_mismatch` | `coding.server_mode_mismatch` |
 | `hook:coding_server_note_failed` | `coding.server_note_failed` |
-| `hook:coding_default_choice_failed` | `coding.default_choice_failed` |
-| `hook:coding_default_chosen` | `coding.default_chosen` |
 | `hook:coding_default_notice_failed` | `coding.default_notice_failed` |
 | `hook:coding_session_start_failed` | `coding.session_start_failed` |
 | `hook:coding_spawn_failed` | `coding.spawn_failed` |

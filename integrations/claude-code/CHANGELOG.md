@@ -12,6 +12,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **A session of coding memory makes coding lessons on any server, whoever started it.** With a
+  cognee that takes the mode per call (cognee #7400), the plugin names its mode with each tool
+  call and each `improve`. The server it starts then stays in the default mode, so Codex, Cursor
+  and other sessions on it learn as they always do, and the note about a server in the other mode
+  is no longer shown. An older cognee is started in coding mode, as before.
+- **Claude gets the first lessons of an indexed repository.** cognee writes them from its
+  `CLAUDE.md`, `AGENTS.md` and README when it indexes a folder. The plugin now asks for them
+  (`extract_first_lessons`, cognee #7400), stores them under the project of its sessions, and reads them from the dataset of
+  the code graph. Before, no request looked there. Writing them makes model calls and sends
+  those files to the server's model. A repository that is already indexed gets them
+  the next time it is indexed after its code changed.
+
 ### Fixed
 - **Lessons still come when the server fails to check them.** With `COGNEE_CODING_MEMORY=true`,
   a commit in an indexed repository can make cognee up to 1.6.18 answer every lessons request
@@ -36,19 +49,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **The default does not refuse edits or ask for reviewers.** The edits area and the review
   need `COGNEE_CODING_MEMORY=true`, or in local mode `COGNEE_CODING_EDITS=true` or
   `COGNEE_CODING_REVIEW=true` (which turns on the edits area too).
-- **With nothing set, a session follows the local server that is running.** Coding lessons are
-  made only by a server in coding mode, and every plugin on the machine shares one server. A
-  session that joins one in normal mode (Codex or Cursor started it), or one whose mode is
-  unknown (your own, for example in Docker), keeps the recall on every prompt. The choice is made
-  once per session. Set `COGNEE_CODING_MEMORY` to have the same whichever plugin starts first.
+- **Only the settings decide what a session gets.** Not the mode of the running server, and not
+  whether the repository is indexed. On a server that another plugin started in normal mode,
+  Claude gets the lessons that are stored, no new ones are made, and session start says so. A
+  project has no lessons until Cognee has learned from a session.
+- **A session that is open or resumed across the update changes to lessons.** What it sent
+  before is not sent again.
 - **A server started because you asked for coding memory accepts local file paths.** The plugin
   starts it with `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so lessons are
   judged against the code and found by file. Every client that can log in to that server can
   then have it read any file you can read. By default the variable is not set.
 - **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
   cognee PR #7204) before the pidfile record.
-- **The note about a server in the other mode says how to fix it for good.** It is shown only
-  with an explicit `COGNEE_CODING_MEMORY`. It names the mode this session expects and the mode
+- **The note about a server in the other mode says how to fix it for good.** It names the mode this session expects and the mode
   the server was started in, and tells you to set one value in `~/.cognee/.env` before closing
   the sessions. It no longer says that the next session starts the server in this session's
   mode, which was wrong whenever another plugin started it next.

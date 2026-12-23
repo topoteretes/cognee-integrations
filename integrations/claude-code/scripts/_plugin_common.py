@@ -155,27 +155,25 @@ def venv_python() -> Path:
     return _VENV_PYTHON
 
 
-#: What ``apply_cognee_env`` set for coding mode, to take back (``drop_coding_env``).
-_CODING_ENV: dict[str, str] = {}
+def _installed_takes_mode_per_call() -> bool:
+    """Whether the cognee in the plugin's venv lets each call choose the distillation
+    mode (cognee #7400). Its files say so: the server to be asked does not run yet."""
+    folder = "Lib/site-packages" if os.name == "nt" else "lib/python3*/site-packages"
+    return any(_VENV_DIR.glob(folder + "/cognee/shared/distillation.py"))
 
 
-def _set_coding_env(name: str, value: str) -> None:
-    if name not in os.environ:
-        os.environ[name] = _CODING_ENV[name] = value
+def coding_server_env(env: dict) -> None:
+    """Give a server that is about to start the mode of its sessions, if it needs one.
 
-
-def drop_coding_env() -> None:
-    """Take back the coding-mode variables when the session turns out to use the recall.
-
-    They are set at import, before a hook knows its session. Values the user set stay.
+    A server that takes the mode per call stays in the default mode, so the other
+    plugins' sessions on it learn as they always do. An older one has one mode for
+    everybody: with coding memory on, it gets coding mode, which learns at improve time
+    and not from each trace. A setting of the user wins.
     """
-    if not _CODING_ENV or coding_memory_on():
-        return
-    for name, value in _CODING_ENV.items():
-        if os.environ.get(name) == value:
-            del os.environ[name]
-    _CODING_ENV.clear()
-    os.environ.setdefault("AUTO_FEEDBACK", "true")
+    coding = coding_memory_on() and not _installed_takes_mode_per_call()
+    if coding:
+        env.setdefault("DISTILLATION_MODE", "coding")
+    env.setdefault("AUTO_FEEDBACK", "false" if coding else "true")
 
 
 def apply_cognee_env() -> None:
@@ -214,22 +212,16 @@ def apply_cognee_env() -> None:
     os.environ.setdefault("CACHE_ROOT_DIRECTORY", str(_COGNEE_CACHE_DIR))
     os.environ.setdefault("CACHING", "true")
     if coding_memory_on():
-        # Coding memory (SDK-1336) runs the server's coding distillation, which
-        # learns from whole requests at improve time: no per-trace feedback, one
-        # project node set per repository so state lessons stay per project.
-        # setdefault: an explicit setting still wins. DISTILLATION_MODE and
-        # AUTO_FEEDBACK are server settings, so they only reach a server this
-        # plugin starts; COGNEE_PROJECT_NODE_SET is a plugin setting, applied in
-        # every hook (it tags this plugin's own writes).
-        _set_coding_env("DISTILLATION_MODE", "coding")
-        _set_coding_env("AUTO_FEEDBACK", "false")
-        _set_coding_env("COGNEE_PROJECT_NODE_SET", "auto")
+        # Coding memory (SDK-1336): one project node set per repository, so state lessons
+        # stay per project. It tags this plugin's own writes. The mode of the server is
+        # set where one is started (``coding_server_env``). setdefault: an explicit
+        # setting still wins.
+        os.environ.setdefault("COGNEE_PROJECT_NODE_SET", "auto")
         if coding_memory_requested():
             # Lessons judged against the code, lessons by file and the edits area need
             # the server to read the checkout. cognee then reads any path that a client
             # names, and the login of this server is public, so the default leaves it off.
-            _set_coding_env("ACCEPT_LOCAL_FILE_PATH", "true")
-    os.environ.setdefault("AUTO_FEEDBACK", "true")
+            os.environ.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
     os.environ.setdefault("LLM_INSTRUCTOR_MODE", "json_schema_mode")
 
 
@@ -264,15 +256,7 @@ def set_session_key(session_key: str) -> str:
     normalized = _sanitize_session_key(session_key)
     if normalized:
         os.environ["COGNEE_SESSION_KEY"] = normalized
-        drop_coding_env()
     return normalized
-
-
-def use_payload_session(payload: dict) -> None:
-    """Name the session of a hook's payload, before asking ``coding_memory_enabled``."""
-    candidate, _source = resolve_session_key_from_payload(payload)
-    if candidate:
-        set_session_key(candidate)
 
 
 def _generate_session_id(cwd: str = "", host_key: str = "") -> str:
@@ -5889,6 +5873,10 @@ def improve_session_via_http(dataset: str, session_id: str, *, timeout: float = 
             improve_payload["checkout"] = checkout
     except Exception as exc:
         hook_log("improve_checkout_failed", {"error": str(exc)[:200]})
+    if coding_memory_on():
+        # The mode of this run, whatever the server's own is (cognee #7400). An older
+        # server ignores the field.
+        improve_payload["distillation_mode"] = "coding"
     try:
         result = _json_http_request(
             "/api/v1/improve",
@@ -6079,7 +6067,6 @@ from _coding_server import (  # noqa: E402,F401
     _CODING_DEFAULT_NOTICE_MARKER,
     _CODING_RESTART_ADVICE,
     _CODING_UNOWNED_ADVICE,
-    choose_default_mode,
     coding_default_notice,
     coding_server_note,
     coding_unowned_server_note,

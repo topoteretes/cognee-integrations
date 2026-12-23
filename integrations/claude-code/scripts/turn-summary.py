@@ -102,8 +102,6 @@ def _coding_lines(
         candidate, _source = resolve_session_key_from_payload(payload)
         if candidate:
             set_session_key(candidate)
-        if not coding_memory_enabled():
-            return []  # this session joined a server in normal mode and uses the recall
         # Read only what came after the record the previous Stop read: a turn
         # that a task notification started must not count the earlier turn again.
         # The same for the subagents' transcripts, from where that Stop's read ended.

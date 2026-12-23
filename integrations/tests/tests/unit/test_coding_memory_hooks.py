@@ -597,108 +597,30 @@ def test_an_explicit_setting_is_never_announced(
     assert not pc._CODING_DEFAULT_NOTICE_MARKER.exists()
 
 
-def _choose(pc, url, **kwargs):
-    """What session start chooses with nothing set, and whether lessons then run."""
-    kwargs.setdefault("source", "startup")
-    pc.choose_default_mode(url, "sess-follow", **kwargs)
-    env_file = importlib.import_module("_env_file")
-    return env_file.session_choice("sess-follow"), importlib.import_module("config")
-
-
-@pytest.mark.parametrize(
-    "stamp, lessons",
-    [(True, True), (False, False), (None, False)],
-    ids=["coding", "normal", "unknown"],
-)
-def test_with_nothing_set_a_session_follows_the_running_server(
-    suite, session_start, pc, closed_port_url, monkeypatch, stamp, lessons
+@pytest.mark.parametrize("stamp", [True, False, None], ids=["coding", "normal", "unknown"])
+def test_the_default_does_not_depend_on_the_running_server(
+    suite, session_start, pc, closed_port_url, monkeypatch, stamp
 ):
     _default_on(suite, monkeypatch)
-    monkeypatch.setenv("COGNEE_SESSION_KEY", "sess-follow")
-    monkeypatch.setattr(pc, "server_presence", lambda *a, **k: (pc.PRESENCE_READY, {}))
     monkeypatch.setattr(pc, "unowned_server_coding_mode", lambda port: None)
     if stamp is not None:
         pc.write_server_pidfile(_port(closed_port_url), os.getpid(), coding_memory=stamp)
-    chosen, config = _choose(pc, closed_port_url)
-    assert chosen is lessons
-    assert config.coding_memory_enabled() is lessons
-    # It follows the server, so there is no mismatch to report.
+    assert importlib.import_module("config").coding_memory_enabled()
     note = session_start._coding_server_note(closed_port_url, True, managed=False)
-    assert "this session expects" not in note
-    assert ("on by default" in note) is lessons
+    assert "on by default" in note
+    # Said with the default too: such a server makes no coding lessons.
+    assert ("was started in normal mode" in note) is (stamp is False)
 
 
-def test_with_nothing_set_and_no_server_the_session_gets_lessons(
-    suite, session_start, pc, closed_port_url, monkeypatch
+@pytest.mark.parametrize("per_call", [True, False])
+def test_the_servers_mode_does_not_matter_when_each_call_names_its_own(
+    session_start, pc, cm, closed_port_url, monkeypatch, per_call
 ):
-    _default_on(suite, monkeypatch)
-    assert _choose(pc, closed_port_url)[0] is True
-
-
-def test_an_absent_server_the_plugin_may_not_start_means_recall(
-    suite, session_start, pc, closed_port_url, monkeypatch
-):
-    _default_on(suite, monkeypatch)
-    assert _choose(pc, closed_port_url, managed=True)[0] is False
-
-
-def test_the_choice_is_kept_for_the_session(suite, session_start, pc, closed_port_url, monkeypatch):
-    """The server may restart in the other mode: a session that switched would send its
-    transcript again, or lose the request it is in."""
-    _default_on(suite, monkeypatch)
-    assert _choose(pc, closed_port_url)[0] is True
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
+    monkeypatch.setattr(cm, "takes_mode_per_call", lambda: per_call)
     pc.write_server_pidfile(_port(closed_port_url), os.getpid(), coding_memory=False)
-    for source in ("resume", "compact", "startup"):
-        assert _choose(pc, closed_port_url, source=source)[0] is True
-
-
-@pytest.mark.parametrize("source", ["resume", "compact"])
-def test_a_session_from_before_the_default_keeps_the_recall(
-    suite, session_start, pc, closed_port_url, monkeypatch, source
-):
-    _default_on(suite, monkeypatch)
-    assert _choose(pc, closed_port_url, source=source)[0] is False
-
-
-@pytest.mark.parametrize(
-    "env, on",
-    [
-        ({"COGNEE_CODING_MEMORY": "true"}, True),
-        ({"COGNEE_CODING_MEMORY": "false"}, False),
-        ({"COGNEE_CODING_EDITS": "true"}, True),
-        ({"COGNEE_BASE_URL": "https://example.invalid"}, False),
-    ],
-)
-def test_a_setting_or_cloud_mode_makes_no_choice(
-    suite, session_start, pc, closed_port_url, monkeypatch, env, on
-):
-    _default_on(suite, monkeypatch)
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(pc, "server_presence", lambda *a, **k: pytest.fail("server asked"))
-    chosen, config = _choose(pc, closed_port_url)
-    assert chosen is None
-    assert config.coding_memory_enabled() is on
-
-
-def test_a_session_on_the_recall_takes_back_the_coding_environment(
-    suite, session_start, pc, monkeypatch
-):
-    """A hook sets the server's coding variables at import, before it knows its session."""
-    _default_on(suite, monkeypatch)
-    for name in ("DISTILLATION_MODE", "AUTO_FEEDBACK", "COGNEE_PROJECT_NODE_SET"):
-        monkeypatch.delenv(name, raising=False)
-    env_file = importlib.import_module("_env_file")
-    env_file.save_session_choice(False, "sess-recall")
-    monkeypatch.delenv("COGNEE_PLUGIN_CODING_MEMORY")  # a new hook process has no pin
-    monkeypatch.delenv("COGNEE_SESSION_KEY", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
-    pc.apply_cognee_env()
-    assert os.environ["DISTILLATION_MODE"] == "coding"
-    pc.use_payload_session({"session_id": "sess-recall"})
-    assert "DISTILLATION_MODE" not in os.environ
-    assert "COGNEE_PROJECT_NODE_SET" not in os.environ
-    assert os.environ["AUTO_FEEDBACK"] == "true"
+    note = session_start._coding_server_note(closed_port_url, True, managed=False)
+    assert ("was started in normal mode" in note) is not per_call
 
 
 def test_codex_stays_off_by_default_and_names_a_claude_code_coding_server(
