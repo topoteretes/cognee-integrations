@@ -1185,6 +1185,13 @@ makes **no LLM or embedding calls** — it is fast and costs no tokens. In codin
 indexing a folder also writes [first lessons](#lessons-of-an-indexed-repository), which does
 use the server's model. Requires a cognee server >= 1.5.3.
 
+**With [coding memory](#coding-memory) on, which is the default in local mode, the plugin
+neither asks whether to index a repository nor refreshes one that is indexed.** Ask Claude to
+index it, or run `cognee-index-repo.sh` yourself, and again after changes: until then,
+code searches answer from the graph as it was. The rest of this section describes the
+question and the refresh of sessions with the recall: cloud mode, or
+`COGNEE_CODING_MEMORY=false`.
+
 **You decide whether a repository is indexed.** When a session opens inside a git
 repository that holds code and is not indexed yet, Claude asks once, with your first
 message: index it, not now, or never for this repository. Nothing is submitted without
@@ -1281,7 +1288,7 @@ are using, because the output looks identical either way.
 
 | Server | Indexed from | Graph reflects | Updated by |
 |---|---|---|---|
-| **Local** (default) | The repository path on this machine | Your working tree, **including uncommitted and untracked changes** | Every turn that changes a file |
+| **Local** (default) | The repository path on this machine | Your working tree, **including uncommitted and untracked changes** as of the last index | Every turn that changes a file; in coding memory, indexing it again |
 | **Cloud / remote** | A git URL the server clones (for a checkout: its git remote) | The **last pushed commit** on the default branch, or on the one given with `--branch` | Pushing; a checkout is re-indexed at the next session start, a bare URL when you index it again |
 
 A remote server cannot read your disk. It only ever sees code you have pushed, so a

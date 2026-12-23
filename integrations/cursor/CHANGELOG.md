@@ -8,7 +8,7 @@ The version here matches the `version` field in `.cursor-plugin/plugin.json` and
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.5]
 
 ### Added
 - **`COGNEE_CODING_MEMORY=true` starts the shared local server in coding mode.** Set it in
@@ -94,6 +94,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   to `COGNEE_LOCAL_API_URL` before the default, and the hooks and the status line check
   `COGNEE_BASE_URL` first, as session start does: with both set, both halves use
   `COGNEE_BASE_URL`.
+  **If you set both to different servers, the hooks now use the other one:** prompts and tool
+  calls that went to the server in `COGNEE_LOCAL_API_URL` go to the one in `COGNEE_BASE_URL`.
+  To stay on the local server, unset `COGNEE_BASE_URL` or set `COGNEE_BACKEND=local`.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
