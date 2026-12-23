@@ -417,7 +417,7 @@ def _ask_unchecked_if_failed(dataset_id: str, body: dict, timeout: float) -> dic
     """``_ask``, and once more without the checkout when the server fails on it (5xx).
 
     The server checks lessons against the checkout with its code index, and fails the
-    whole request when it cannot read what the index answers: cognee up to 1.6.18 does
+    whole request when it cannot read what the index answers: cognee does
     after a commit. Without the checkout the same lessons come unchecked, and the answer
     has ``check_failed``, the HTTP status. A request for one file's lessons is not sent
     again: without the checkout the server finds none by file.
