@@ -155,15 +155,9 @@ def venv_python() -> Path:
 
 def _installed_takes_mode_per_call() -> bool:
     """Whether the cognee in the plugin's venv lets each call choose the distillation
-    mode, for sessions (cognee #7400) and for indexing (#7401). Read from its source:
-    the server to be asked does not run yet."""
+    mode (cognee #7400). Its files say so: the server to be asked does not run yet."""
     folder = "Lib/site-packages" if os.name == "nt" else "lib/python3*/site-packages"
-    for config in _VENV_DIR.glob(folder + "/cognee/tasks/code_graph/config.py"):
-        try:
-            return "distillation_mode" in config.read_text(encoding="utf-8")
-        except OSError:
-            continue
-    return False
+    return any(_VENV_DIR.glob(folder + "/cognee/shared/distillation.py"))
 
 
 def coding_server_env(env: dict) -> None:

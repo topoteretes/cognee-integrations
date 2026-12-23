@@ -20,7 +20,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   is no longer shown. An older cognee is started in coding mode, as before.
 - **Claude gets the first lessons of an indexed repository.** cognee writes them from its
   `CLAUDE.md`, `AGENTS.md` and README when it indexes a folder. The plugin now asks for them
-  (cognee #7401), stores them under the project of its sessions, and reads them from the dataset of
+  (`extract_first_lessons`, cognee #7400), stores them under the project of its sessions, and reads them from the dataset of
   the code graph. Before, no request looked there. A repository that is already indexed gets them
   the next time it is indexed after its code changed.
 

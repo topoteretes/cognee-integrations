@@ -798,14 +798,15 @@ def test_the_first_capture_after_the_change_sends_only_the_new_request(cm, tmp_p
     assert len([entry for entry in sent if entry["type"] == "trace"]) == 1
 
 
-# -- The mode per call (cognee #7400, #7401) -------------------------------------------------
+# -- The mode per call (cognee #7400) -------------------------------------------------
 
 
 def _install_cognee(common, *, per_call: bool) -> None:
     folder = "Lib/site-packages" if os.name == "nt" else "lib/python3.12/site-packages"
-    config = common._VENV_DIR / folder / "cognee" / "tasks" / "code_graph" / "config.py"
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text("distillation_mode: str\n" if per_call else "branch: str\n", "utf-8")
+    shared = common._VENV_DIR / folder / "cognee" / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+    if per_call:
+        (shared / "distillation.py").write_text("", "utf-8")
 
 
 @pytest.mark.parametrize(

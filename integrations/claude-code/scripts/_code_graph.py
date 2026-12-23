@@ -1047,8 +1047,8 @@ def do_index_repo(
     (``_branch_refusal``).
 
     ``coding_scope`` is the project's node set in coding memory, None outside it. The
-    server then writes first lessons from the repository's Markdown files, whatever its
-    own mode is, under the project that the sessions ask for.
+    server then writes first lessons from the repository's guidance files, under the
+    project that the sessions ask for.
     """
     if branch:
         refusal = _branch_refusal(service_url, api_key, opener=opener)
@@ -1070,7 +1070,7 @@ def do_index_repo(
     ]
     config = {"branch": branch} if branch else {}
     if coding_scope is not None:
-        config["distillation_mode"] = "coding"
+        config["extract_first_lessons"] = True
         fields.extend(("node_set", tag) for tag in coding_scope)
     if config:
         fields.append(("codegraph_config", json.dumps(config)))
@@ -1093,9 +1093,9 @@ def do_index_repo(
         if (
             coding_scope is not None
             and e.code == 400
-            and "Unknown codegraph_config keys: distillation_mode." in detail
+            and "Unknown codegraph_config keys: extract_first_lessons." in detail
         ):
-            # Before cognee #7401: the server's own mode decides about first lessons.
+            # Before cognee #7400: the server's own mode decides about first lessons.
             return do_index_repo(
                 service_url,
                 api_key,
