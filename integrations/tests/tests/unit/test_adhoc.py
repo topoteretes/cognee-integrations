@@ -203,9 +203,8 @@ def test_the_plugin_offers_no_allow_rules(claude, run_hook, repo):
 def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
     claude, hook_module, monkeypatch, repo, temp_home
 ):
-    # No part of the plugin writes a check script yet, so nothing asks the user for the
-    # allow rules: the question comes with the first feature that writes one.
     start = hook_module(claude, "session-start.py")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
     monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
     assert start._prepare_check_scripts({"cwd": str(repo), "source": "startup"}) is None
     launcher = state_dir(claude, temp_home) / "bin" / "cognee-adhoc"
@@ -219,6 +218,37 @@ def test_session_start_prepares_the_folder_and_the_command_and_asks_nothing(
     assert not (repo / ".claude").exists()
     source = (claude.scripts_dir / "session-start.py").read_text(encoding="utf-8")
     assert "AskUserQuestion" not in source.split("def _prepare_check_scripts")[1].split("\ndef ")[0]
+
+
+@pytest.mark.parametrize(
+    "settings, prepared",
+    [
+        ({}, False),  # the local default: lessons only
+        ({"COGNEE_CODING_EDITS": "true"}, True),
+        ({"COGNEE_CODING_REVIEW": "true"}, True),
+        ({"COGNEE_CODING_MEMORY": "true"}, True),
+    ],
+)
+def test_only_a_session_that_can_run_check_scripts_is_set_up_for_them(
+    claude, hook_module, isolated_modules, monkeypatch, repo, temp_home, settings, prepared
+):
+    start = hook_module(claude, "session-start.py")
+    for name in ("MEMORY", "EDITS", "REVIEW"):
+        monkeypatch.delenv("COGNEE_CODING_" + name, raising=False)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
+    exclude = repo / ".git" / "info" / "exclude"
+    before = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+
+    start._prepare_check_scripts({"cwd": str(repo), "source": "startup"})
+    shown = start._coding_session_start({}, {"cwd": str(repo), "source": "startup"})
+
+    assert (repo / ".cognee").exists() is prepared
+    after = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+    assert (after != before) is prepared
+    notice = "reviewers ask once per project" in shown.get("systemMessage", "")
+    assert notice is prepared
 
 
 def _old_allow(adhoc, repo, decision="allowed", extra=()):
@@ -282,6 +312,7 @@ def test_coding_session_start_shows_the_prompt_notice_once(
     claude, hook_module, monkeypatch, temp_home
 ):
     start = hook_module(claude, "session-start.py")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
     monkeypatch.setattr(start, "hook_log", lambda *a, **k: None)
     import _coding_lessons
     import _coding_memory

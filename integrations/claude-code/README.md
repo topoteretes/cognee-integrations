@@ -57,7 +57,7 @@ which can log in names.
 Memory is kept until you delete it (the `cognee-forget` skill, or deleting the
 dataset). The plugin never expires server-side memory on its own.
 
-**Other network calls.** Local mode installs `cognee==1.6.18` from PyPI into
+**Other network calls.** Local mode installs `cognee==1.6.19` from PyPI into
 `~/.cognee-plugin/venv` once. The install is `scripts/session-start.py`, which runs
 `uv pip install` with that pinned version (a `uv` already on PATH, or the copy an
 earlier plugin version left under `~/.cognee-plugin/uv`), or `python -m pip install`
@@ -615,7 +615,7 @@ none, and what the plugin stored before can still be searched for.
 
 Every Cognee plugin on this machine uses the same local server, on `localhost:8011`.
 
-**With cognee that takes the mode per call** (cognee PR #7400), each session of coding memory names
+**With cognee that takes the mode per call** (1.6.19 and later, cognee PR #7400), each session of coding memory names
 its mode with every tool call it sends and with every `improve`. It makes coding lessons on any such server, whoever started it, and the sessions of the
 other plugins on that server learn as they always do. The server the plugin starts stays in the
 default mode.
@@ -1185,6 +1185,13 @@ makes **no LLM or embedding calls** — it is fast and costs no tokens. In codin
 indexing a folder also writes [first lessons](#lessons-of-an-indexed-repository), which does
 use the server's model. Requires a cognee server >= 1.5.3.
 
+**With [coding memory](#coding-memory) on, which is the default in local mode, the plugin
+neither asks whether to index a repository nor refreshes one that is indexed.** Ask Claude to
+index it, or run `cognee-index-repo.sh` yourself, and again after changes: until then,
+code searches answer from the graph as it was. The rest of this section describes the
+question and the refresh of sessions with the recall: cloud mode, or
+`COGNEE_CODING_MEMORY=false`.
+
 **You decide whether a repository is indexed.** When a session opens inside a git
 repository that holds code and is not indexed yet, Claude asks once, with your first
 message: index it, not now, or never for this repository. Nothing is submitted without
@@ -1281,7 +1288,7 @@ are using, because the output looks identical either way.
 
 | Server | Indexed from | Graph reflects | Updated by |
 |---|---|---|---|
-| **Local** (default) | The repository path on this machine | Your working tree, **including uncommitted and untracked changes** | Every turn that changes a file |
+| **Local** (default) | The repository path on this machine | Your working tree, **including uncommitted and untracked changes** as of the last index | Every turn that changes a file; in coding memory, indexing it again |
 | **Cloud / remote** | A git URL the server clones (for a checkout: its git remote) | The **last pushed commit** on the default branch, or on the one given with `--branch` | Pushing; a checkout is re-indexed at the next session start, a bare URL when you index it again |
 
 A remote server cannot read your disk. It only ever sees code you have pushed, so a

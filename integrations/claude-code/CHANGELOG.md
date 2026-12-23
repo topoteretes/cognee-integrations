@@ -10,34 +10,10 @@ Code only offers an update when that string changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.8.18]
 
-### Added
-- **A session of coding memory makes coding lessons on any server, whoever started it.** With a
-  cognee that takes the mode per call (cognee #7400), the plugin names its mode with each tool
-  call and each `improve`. The server it starts then stays in the default mode, so Codex, Cursor
-  and other sessions on it learn as they always do, and the note about a server in the other mode
-  is no longer shown. An older cognee is started in coding mode, as before.
-- **Claude gets the first lessons of an indexed repository.** cognee writes them from its
-  `CLAUDE.md`, `AGENTS.md` and README when it indexes a folder. The plugin now asks for them
-  (`extract_first_lessons`, cognee #7400), stores them under the project of its sessions, and reads them from the dataset of
-  the code graph. Before, no request looked there. Writing them makes model calls and sends
-  those files to the server's model. A repository that is already indexed gets them
-  the next time it is indexed after its code changed.
-
-### Fixed
-- **Lessons still come when the server fails to check them.** With `COGNEE_CODING_MEMORY=true`,
-  a commit in an indexed repository can make cognee up to 1.6.18 answer every lessons request
-  that names the checkout with HTTP 500, because enola puts a warning before its answer. Claude
-  then got no lessons, and nothing said so. The plugin now asks again without the checkout: the
-  lessons come without a check against the code and none are found by file. The user is told once
-  per session (`lessons are not checked against your code`).
-  New lessons are still affected: in the same state the server fails to store those of a session
-  when one of them names a function or a file. It tries again only at a later learning run of the
-  same session.
-- **A turn whose edits could not be checked says when the code index is the cause.** The line
-  `no review: couldn't check who uses the edits in …` ends in `(the code index is not working)`.
-  The checks themselves, and storing new lessons, need a fix in cognee.
+The new local default, the changes the Anthropic Directory review of 1.8.17 asked for
+(SDK-2227), fixes to the edit checks and the review, and cognee 1.6.19.
 
 ### Changed
 - **In local mode, Claude gets lessons by default.** With `COGNEE_CODING_MEMORY` unset, a
@@ -65,12 +41,6 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the server was started in, and tells you to set one value in `~/.cognee/.env` before closing
   the sessions. It no longer says that the next session starts the server in this session's
   mode, which was wrong whenever another plugin started it next.
-
-## [1.8.18]
-
-Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
-
-### Changed
 - **Claude's auto memory is changed only when you ask.** In cloud mode the plugin no longer
   sets `autoMemoryEnabled: false` in `~/.claude/settings.json` on its own. The new plugin
   option "Turn off Claude's auto memory" (asked when the plugin is enabled, off by default)
@@ -95,6 +65,25 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   for the credit line in context the user does not see.
 
 ### Fixed
+- **A default session is no longer set up for the review, which is off for it.** Session start
+  created `.cognee/adhoc/` in the repository, added it to `.git/info/exclude`, and said how
+  reviewers ask to run their check scripts. It does so now only with the edits area or the
+  review on.
+- **The texts on the code graph say what coding memory does.** The README and the
+  `cognee-code` skill promised the question at session start and a refresh after each turn.
+  Coding memory, the local default, does neither: run the index command again after changes.
+- **Lessons still come when the server fails to check them.** With `COGNEE_CODING_MEMORY=true`,
+  a commit in an indexed repository can make cognee answer every lessons request
+  that names the checkout with HTTP 500, because enola puts a warning before its answer. Claude
+  then got no lessons, and nothing said so. The plugin now asks again without the checkout: the
+  lessons come without a check against the code and none are found by file. The user is told once
+  per session (`lessons are not checked against your code`).
+  New lessons are still affected: in the same state the server fails to store those of a session
+  when one of them names a function or a file. It tries again only at a later learning run of the
+  same session.
+- **A turn whose edits could not be checked says when the code index is the cause.** The line
+  `no review: couldn't check who uses the edits in …` ends in `(the code index is not working)`.
+  The checks themselves, and storing new lessons, need a fix in cognee.
 - README: "Settings it writes" named one entry while cloud mode could write a second
   (`autoMemoryEnabled`); "Claude's own files" said the transcript is not read, while the
   `Stop` hook reads it to count credit lines, also without coding memory.
@@ -106,6 +95,17 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   reverted with 1.8.5; from 1.8.5 to 1.8.17 the plugin did change the setting in cloud mode.
 
 ### Added
+- **A session of coding memory makes coding lessons on any server, whoever started it.** With a
+  cognee that takes the mode per call (1.6.19, cognee #7400), the plugin names its mode with each tool
+  call and each `improve`. The server it starts then stays in the default mode, so Codex, Cursor
+  and other sessions on it learn as they always do, and the note about a server in the other mode
+  is no longer shown. An older cognee is started in coding mode, as before.
+- **Claude gets the first lessons of an indexed repository.** cognee writes them from its
+  `CLAUDE.md`, `AGENTS.md` and README when it indexes a folder. The plugin now asks for them
+  (`extract_first_lessons`, cognee #7400), stores them under the project of its sessions, and reads them from the dataset of
+  the code graph. Before, no request looked there. Writing them makes model calls and sends
+  those files to the server's model. A repository that is already indexed gets them
+  the next time it is indexed after its code changed.
 - **Index a branch you name (SDK-1711).** `cognee-index-repo.sh <repo> --branch <name>`
   has the server clone that branch instead of the remote's default, for a git URL and for
   a checkout on Cognee Cloud or another remote server. The checkout's graph then follows
@@ -389,7 +389,7 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   the 10 nearest to that prompt, with the branch's open items, in one request to the
   server. A resumed session and a compaction still get the most used lessons at session
   start. The line about a server that cannot read the checkout comes with them.
-- **Bundled cognee is 1.6.18** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+- **Bundled cognee is 1.6.19** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
   1.6.14 added the route that says which content the server's code index holds
@@ -400,12 +400,14 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   answer was computed from; its enola is 0.5.9 (0.5.4 before).
   No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
   `fastembed` and `ollama` extras the plugin probes for are unchanged. The Codex, Cursor, Antigravity
-  and OpenClaw plugins, which share the venv, move to 1.6.18 at the same time. Hermes, which
-  shares the database, needs 1.6.17 or later: 1.6.18 adds no migration to it.
+  and OpenClaw plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.19 adds no migration to it.
   **Update every Cognee plugin on the machine together.**
   Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
   names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
   server's environment sets another size.
+  1.6.19 takes the distillation mode per call (cognee #7400), which each session of coding
+  memory now names.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
@@ -451,7 +453,6 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   first session shows a notice once; nothing is sent before it or for that session. Turn
   it off with `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell. See "Telemetry"
   in the README.
-
 
 ### Fixed
 - **An edit is judged while a new code index is being built.** The plugin asked the
@@ -601,6 +602,9 @@ Changes the Anthropic Directory review of 1.8.17 asked for (SDK-2227).
   The hooks used to check `COGNEE_LOCAL_API_URL` first, so with both set they still split
   from the session; now `COGNEE_BASE_URL` wins in both, as it already did in session start
   and in the remember and search commands.
+  **If you set both to different servers, the hooks now use the other one:** prompts and tool
+  calls that went to the server in `COGNEE_LOCAL_API_URL` go to the one in `COGNEE_BASE_URL`.
+  To stay on the local server, unset `COGNEE_BASE_URL` or set `COGNEE_BACKEND=local`.
 - **The enola pause is per server.** After a server could not answer a checkout's enola
   questions, the five-minute pause applied to that checkout on every server, so pointing the
   hooks at a server that has the routes still got no answers until it expired. The marker now

@@ -7,7 +7,7 @@ package version.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.6.10]
 
 ### Added
 - **`COGNEE_CODING_MEMORY=true` starts the shared local server in coding mode.** Set it in
@@ -44,13 +44,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   says that its memory learns less. `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` puts every
   plugin back in normal mode (the previous behaviour), and `COGNEE_CODING_MEMORY=true` puts every
   plugin in coding mode; see the README.
-- **Bundled cognee is 1.6.18** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+- **Bundled cognee is 1.6.19** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
   No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
   `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Codex, Cursor
-  and OpenClaw plugins, which share the venv, move to 1.6.18 at the same time. Hermes, which
-  shares the database, needs 1.6.17 or later: 1.6.18 adds no migration to it.
+  and OpenClaw plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.19 adds no migration to it.
   **Update every Cognee plugin on the machine together.**
   Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
   names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
@@ -100,6 +100,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   to `COGNEE_LOCAL_API_URL` before the default, and the hooks and the status line check
   `COGNEE_BASE_URL` first, as session start does: with both set, both halves use
   `COGNEE_BASE_URL`.
+  **If you set both to different servers, the hooks now use the other one:** prompts and tool
+  calls that went to the server in `COGNEE_LOCAL_API_URL` go to the one in `COGNEE_BASE_URL`.
+  To stay on the local server, unset `COGNEE_BASE_URL` or set `COGNEE_BACKEND=local`.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
