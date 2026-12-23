@@ -673,21 +673,23 @@ def test_the_server_env_follows_the_default(
     for name in _SERVER_VARS:
         monkeypatch.delenv(name, raising=False)
     common.apply_cognee_env()
+    server = dict(os.environ)
+    common.coding_server_env(server)
     # Codex never turns coding memory on by default: its server starts in normal mode.
     coding = not cloud_in_env_file and suite.name == "claude-code"
     assert config.coding_memory_enabled() is coding
     if light is not None:
         assert light.is_coding_memory_on() is coding
     if coding:
-        assert {name: os.environ.get(name) for name in _SERVER_VARS} == {
+        assert {name: server.get(name) for name in _SERVER_VARS} == {
             "DISTILLATION_MODE": "coding",
             "AUTO_FEEDBACK": "false",
             "ACCEPT_LOCAL_FILE_PATH": None,
         }
     else:
-        assert os.environ.get("DISTILLATION_MODE") is None
-        assert os.environ.get("ACCEPT_LOCAL_FILE_PATH") is None
-        assert os.environ.get("AUTO_FEEDBACK") == "true"
+        assert server.get("DISTILLATION_MODE") is None
+        assert server.get("ACCEPT_LOCAL_FILE_PATH") is None
+        assert server.get("AUTO_FEEDBACK") == "true"
 
 
 @pytest.mark.parametrize(
@@ -794,3 +796,65 @@ def test_the_first_capture_after_the_change_sends_only_the_new_request(cm, tmp_p
     assert summary["sent_before"] == 1
     assert [entry["question"] for entry in sent if entry["type"] == "qa"] == ["question 2"]
     assert len([entry for entry in sent if entry["type"] == "trace"]) == 1
+
+
+# -- The mode per call (cognee #7400, #7401) -------------------------------------------------
+
+
+def _install_cognee(common, *, per_call: bool) -> None:
+    folder = "Lib/site-packages" if os.name == "nt" else "lib/python3.12/site-packages"
+    config = common._VENV_DIR / folder / "cognee" / "tasks" / "code_graph" / "config.py"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("distillation_mode: str\n" if per_call else "branch: str\n", "utf-8")
+
+
+@pytest.mark.parametrize(
+    "per_call, setting, user, expected",
+    [
+        (True, "true", {}, (None, "true")),  # every call names its mode
+        (False, "true", {}, ("coding", "false")),
+        (False, "false", {}, (None, "true")),
+        (True, "true", {"DISTILLATION_MODE": "coding"}, ("coding", "true")),
+        (False, "true", {"AUTO_FEEDBACK": "true"}, ("coding", "true")),
+    ],
+)
+def test_a_started_server_gets_a_mode_only_when_it_cannot_take_one_per_call(
+    suite, isolated_modules, monkeypatch, per_call, setting, user, expected
+):
+    require_coding(suite)
+    common = isolated_modules(suite, "_plugin_common")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", setting)
+    _install_cognee(common, per_call=per_call)
+    server = dict(user)
+    common.coding_server_env(server)
+    assert (server.get("DISTILLATION_MODE"), server.get("AUTO_FEEDBACK")) == expected
+
+
+def test_every_tool_call_names_the_mode(cm):
+    assert cm.trace_entry({"name": "Bash", "input": {}})["distillation_mode"] == "coding"
+
+
+@pytest.mark.parametrize("setting", ["true", "false"])
+def test_an_improve_names_the_mode_of_a_coding_session(
+    suite, isolated_modules, monkeypatch, setting
+):
+    require_coding(suite)
+    common = isolated_modules(suite, "_plugin_common")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", setting)
+    sent = []
+    monkeypatch.setattr(
+        common, "_json_http_request", lambda path, body=None, **kw: sent.append((path, body)) or {}
+    )
+    common.improve_session_via_http("dataset", "session")
+    [body] = [body for path, body in sent if path == "/api/v1/improve"]
+    assert body.get("distillation_mode") == ("coding" if setting == "true" else None)
+
+
+@pytest.mark.parametrize("field", ["distillationMode", "distillation_mode", None])
+def test_whether_a_server_takes_the_mode_is_read_from_its_schema(cm, monkeypatch, field):
+    properties = {field: {}} if field else {"checkout": {}}
+    spec = {"components": {"schemas": {"ImprovePayloadDTO": {"properties": properties}}}}
+    monkeypatch.setattr(cm, "_json_http_request_json", lambda path: spec)
+    assert cm.takes_mode_per_call() is bool(field)
+    monkeypatch.setattr(cm, "_json_http_request_json", lambda path: {}[path])
+    assert cm.takes_mode_per_call() is False

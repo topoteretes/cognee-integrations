@@ -994,6 +994,33 @@ def _error(status, message, *, transient=False):
     return envelope
 
 
+def coding_scope_of(repo_root: str):
+    """The node set a repository's first lessons are stored under, which is the one its
+    sessions' lessons carry; None without coding memory or without a checkout."""
+    if not repo_root:
+        return None
+    try:
+        import _plugin_loader
+
+        # Loaded first: a plain import would restart the index command in the venv.
+        _plugin_loader.load_plugin_common_without_reexec()
+        import _coding_memory
+
+        return _coding_memory.project_scope("", "", repo_root) if _coding_memory.enabled() else None
+    except Exception:
+        return None
+
+
+def first_lessons_dataset(cwd: str, service_url: str) -> str:
+    """The id of the dataset that holds the first lessons of ``cwd``'s repository: the
+    one it is indexed in. "" when it is not indexed on this server, or its first index
+    has not been confirmed."""
+    state = find_indexed_repo(cwd, service_url)
+    if not state or _pending_run(state).get("first"):
+        return ""
+    return str(state.get("dataset_id") or _pending_run(state).get("dataset_id") or "")
+
+
 def do_index_repo(
     service_url,
     api_key,
@@ -1002,6 +1029,7 @@ def do_index_repo(
     *,
     branch="",
     index_vectors=False,
+    coding_scope=None,
     run_in_background=True,
     opener=guarded_urlopen,
     timeout=120.0,
@@ -1017,6 +1045,10 @@ def do_index_repo(
     ``branch`` has the server clone that branch of a git URL instead of the
     remote's default. It is sent only to a server that will not ignore it
     (``_branch_refusal``).
+
+    ``coding_scope`` is the project's node set in coding memory, None outside it. The
+    server then writes first lessons from the repository's Markdown files, whatever its
+    own mode is, under the project that the sessions ask for.
     """
     if branch:
         refusal = _branch_refusal(service_url, api_key, opener=opener)
@@ -1036,8 +1068,12 @@ def do_index_repo(
         ("run_in_background", "true" if run_in_background else "false"),
         ("index_vectors", "true" if index_vectors else "false"),
     ]
-    if branch:
-        fields.append(("codegraph_config", json.dumps({"branch": branch})))
+    config = {"branch": branch} if branch else {}
+    if coding_scope is not None:
+        config["distillation_mode"] = "coding"
+        fields.extend(("node_set", tag) for tag in coding_scope)
+    if config:
+        fields.append(("codegraph_config", json.dumps(config)))
     body, boundary = _multipart_body(fields)
     headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
     if api_key:
@@ -1054,6 +1090,23 @@ def do_index_repo(
             detail = str(payload.get("detail") or payload.get("error") or "")[:300]
         except Exception:
             pass
+        if (
+            coding_scope is not None
+            and e.code == 400
+            and "Unknown codegraph_config keys: distillation_mode." in detail
+        ):
+            # Before cognee #7401: the server's own mode decides about first lessons.
+            return do_index_repo(
+                service_url,
+                api_key,
+                repo_spec,
+                dataset,
+                branch=branch,
+                index_vectors=index_vectors,
+                run_in_background=run_in_background,
+                opener=opener,
+                timeout=timeout,
+            )
         if e.code == 403 and "ALLOW_HTTP_REQUESTS" in detail:
             # Not a credentials problem: the server may not fetch the URL
             # (cognee >= 1.6.13 refuses it unless ALLOW_HTTP_REQUESTS is set).
@@ -1268,6 +1321,7 @@ def index_repo(
         dataset,
         branch=branch,
         index_vectors=index_vectors,
+        coding_scope=coding_scope_of(repo_root),
         opener=opener,
     )
     if result == UNREACHABLE or (isinstance(result, dict) and result.get("error")):
@@ -1290,6 +1344,7 @@ def index_repo(
             "repo_root": repo_root,
             "server": server,
             "dataset": dataset,
+            "dataset_id": dataset_id,
             "index_vectors": bool(index_vectors),
             "fingerprint": fingerprint,
             "last_index_at": time.time(),
@@ -1620,6 +1675,7 @@ def reingest_if_changed(
             # content changed since the last load, and skips an unchanged
             # snapshot outright.
             index_vectors=bool(state.get("index_vectors")),
+            coding_scope=coding_scope_of(root),
             opener=opener,
         )
         outcome = {"changed": True, "repo_root": root, "dataset": state.get("dataset")}
@@ -1631,6 +1687,7 @@ def reingest_if_changed(
             # took the refresh.
             state["server"] = state.get("server") or server_identity(service_url)
             if result.get("dataset_id"):
+                state["dataset_id"] = str(result["dataset_id"])
                 # Taken, not yet built: the next session start asks how the run
                 # ended. A first index still unconfirmed stays a first index, and
                 # keeps the graph it would fall back to.

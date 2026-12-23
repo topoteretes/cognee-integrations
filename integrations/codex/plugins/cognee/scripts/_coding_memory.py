@@ -259,6 +259,23 @@ def server_supported() -> bool:
         return True
 
 
+def takes_mode_per_call() -> bool:
+    """Whether the server lets every call choose the distillation mode (cognee #7400):
+    then its own mode does not matter to a session. False when that is not known."""
+    try:
+        spec = _json_http_request_json("/openapi.json")
+        payload = spec["components"]["schemas"]["ImprovePayloadDTO"]["properties"]
+    except Exception:
+        return False
+    return "distillationMode" in payload or "distillation_mode" in payload
+
+
+def _json_http_request_json(path: str) -> dict:
+    from _plugin_common import _json_http_request
+
+    return _json_http_request(path, None, method="GET", timeout=SERVER_CALL_TIMEOUT)
+
+
 def delete_permission(dataset: str, *, timeout: float = 5.0):
     """Whether this key holds ``delete`` on ``dataset`` directly: True, False or None.
 
@@ -347,7 +364,7 @@ def doctor_line(dataset: str) -> str:
         return "on, but memory is off: " + str(support.get("reason") or "server too old")
     if support.get("ok") is None:
         return "on (server not reachable: could not check it)"
-    mode = server_mode()
+    mode = "; each call chooses the mode" if takes_mode_per_call() else server_mode()
     allowed = delete_permission(dataset)
     if allowed is True:
         return f"on (server supports it{mode}; delete permission on {dataset})"
@@ -1114,6 +1131,9 @@ def trace_entry(call: dict) -> dict:
         "method_return_value": _truncate(call.get("output"), MAX_RETURN_BYTES),
         "error_message": _truncate(call_error(call), MAX_ERROR_BYTES),
         "generate_feedback_with_llm": False,
+        # The server then leaves the trace to improve(), whatever its own mode is. One
+        # from before cognee #7400 ignores the field and goes by its own mode.
+        "distillation_mode": "coding",
     }
     stamp = _event_time(call.get("time"))
     if stamp:

@@ -594,23 +594,36 @@ server still cannot read the checkout, session start says
 checkout (HTTP 5xx), the plugin asks again without it: Claude gets the lessons unchecked and none
 by file, and the same line names the HTTP status, once per session.
 
+#### Lessons of an indexed repository
+
+When a repository is indexed from a folder, cognee writes its first lessons from its `CLAUDE.md`,
+`AGENTS.md` and README. In coding memory the plugin asks for them, stores them under the project
+of its sessions, and gives them with the project's other lessons. They are in the dataset of the
+code graph, so each lessons request then has one more. A repository that was indexed by an earlier
+version gets them the next time it is indexed after its code changed. A repository that is cloned
+from a URL gets none.
+
 #### The mode of the shared server
 
 Your settings alone decide what a session gets, not the server and not whether the repository is
 indexed. A project has lessons once Cognee has learned from its sessions. Until then Claude gets
 none, and what the plugin stored before can still be searched for.
 
-Every Cognee plugin on this machine uses the same local server, on `localhost:8011`, and the
-server keeps the mode it started in until every session that uses it has closed. Claude Code
-starts it in coding mode by default; Codex, Cursor and Antigravity do so only with
-`COGNEE_CODING_MEMORY=true`, and Hermes always starts it in normal mode. **New coding lessons are
-made only in coding mode.** On a server in normal mode, a session with coding memory gets the
-lessons that are stored, but no new ones are made from it.
+Every Cognee plugin on this machine uses the same local server, on `localhost:8011`.
 
-Session start reads the server's mode from its `/health` (`modes.distillation`, cognee PR #7204),
-else from the record the plugins keep of the servers they start. When it differs from the
-session's, it names both modes and how to end the mismatch. It never restarts the server, because
-other sessions use it.
+**With cognee that takes the mode per call** (cognee PRs #7400 and #7401), each session of coding
+memory names its mode with every tool call it sends, with every `improve` and when a repository is
+indexed. It makes coding lessons on any such server, whoever started it, and the sessions of the
+other plugins on that server learn as they always do. The server the plugin starts stays in the
+default mode.
+
+**With an older cognee,** a server has one mode for everybody and keeps it until every session that
+uses it has closed. Claude Code then starts it in coding mode by default; Codex, Cursor and
+Antigravity do so only with `COGNEE_CODING_MEMORY=true`, and Hermes always starts it in normal
+mode. New coding lessons are made only in coding mode. Session start reads the server's mode from
+its `/health` (`modes.distillation`, cognee PR #7204), else from the record the plugins keep of
+the servers they start. When it differs from the session's, it names both modes and how to end the
+mismatch. It never restarts the server, because other sessions use it.
 
 Codex, Cursor and Antigravity say at session start when they join a server in coding mode,
 because their memory learns less while it runs: no learning from feedback on their answers, and

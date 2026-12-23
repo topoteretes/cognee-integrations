@@ -268,7 +268,20 @@ def project_of(cwd: str) -> dict | None:
         "folder": cwd,
         "checkout": identity["checkout"] if service_url_is_local() else "",
         "branch": _coding_memory.git_branch(cwd),
+        "first_lessons_dataset_id": _first_lessons_dataset(cwd),
     }
+
+
+def _first_lessons_dataset(cwd: str) -> str:
+    """The indexed repository has a dataset of its own, and its first lessons are there."""
+    try:
+        from _code_graph import first_lessons_dataset
+        from _plugin_common import _local_api_url
+
+        return first_lessons_dataset(cwd, _local_api_url())
+    except Exception as exc:
+        hook_log("coding_lessons_failed", {"moment": "index", "error": str(exc)[:200]})
+        return ""
 
 
 def session_checkout() -> str:
@@ -419,8 +432,20 @@ def _ask_unchecked_if_failed(dataset_id: str, body: dict, timeout: float) -> dic
         return {**_ask(dataset_id, unchecked, timeout), "check_failed": exc.code}
 
 
+def _is_empty_beside_others(answers: list) -> bool:
+    """Whether the sessions' dataset only has nothing yet, while another request answered.
+
+    cognee answers 422 to a query on a dataset without any stored text, which is the
+    sessions' dataset of a new user. The first lessons of the repository still count.
+    """
+    first = answers[0]
+    empty = isinstance(first, urllib.error.HTTPError) and first.code == 422
+    return empty and any(isinstance(answer, dict) for answer in answers[1:])
+
+
 def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
-    """The project's lessons: one request per scope, merged.
+    """The project's lessons: one request per scope, and one for the first lessons of an
+    indexed repository, which are in the dataset of its code graph. Merged.
 
     ``options`` are the request's own (``query``, ``file``, ``limit``,
     ``maxDistance``, ``projects``, ``gitBranch``). Returns ``{"lessons", "total",
@@ -435,14 +460,18 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     """
     options = {key: value for key, value in options.items() if value not in (None, "")}
 
-    def one(scope: list):
+    def one(dataset_id: str, scope: list):
         body = {"projectNodeSets": scope, **options}
         if project["checkout"]:
             body["checkout"] = project["checkout"]
-        return lambda: _ask_unchecked_if_failed(project["dataset_id"], body, timeout)
+        return lambda: _ask_unchecked_if_failed(dataset_id, body, timeout)
 
-    answers = _together([one(scope) for scope in project["scopes"]])
-    if isinstance(answers[0], Exception):
+    asked = [(project["dataset_id"], scope) for scope in project["scopes"]]
+    first_lessons = project.get("first_lessons_dataset_id")
+    if first_lessons and first_lessons != project["dataset_id"]:
+        asked.append((first_lessons, project["scopes"][0]))
+    answers = _together([one(*each) for each in asked])
+    if isinstance(answers[0], Exception) and not _is_empty_beside_others(answers):
         raise answers[0]
     lessons: dict = {}
     todo: dict = {}
@@ -452,7 +481,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     # The files with a stamped lesson, or None for "not known": a scope that did
     # not answer, an answer to a ``file`` request and an older server name none.
     stamped: set | None = set()
-    for answer in answers:
+    for (dataset_id, _scope), answer in zip(asked, answers):
         if not isinstance(answer, dict):
             stamped = None
             continue
@@ -468,7 +497,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         else:
             stamped = None
         for row in answer.get("lessons") or []:
-            item = _lesson(row, project["dataset_id"]) if isinstance(row, dict) else None
+            item = _lesson(row, dataset_id) if isinstance(row, dict) else None
             if item and item["id"] not in lessons:
                 lessons[item["id"]] = item
         for row in answer.get("todoItems") or []:

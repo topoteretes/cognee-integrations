@@ -537,6 +537,59 @@ def test_a_server_that_cannot_read_the_checkout_says_so_at_start(cl, server, mon
     )
 
 
+REPOSITORY_DATASET = "00000000-0000-0000-0000-00000000c0de"
+
+
+def test_the_first_lessons_of_an_indexed_repository_are_given_too(cl, server):
+    server.rows[DATASET] = [lesson(1, "Learned in a session.", distance=0.2)]
+    server.rows[REPOSITORY_DATASET] = [
+        lesson(2, "Run the tests with ENV=test.", distance=0.1, origin="markdown")
+    ]
+    cl.project["first_lessons_dataset_id"] = REPOSITORY_DATASET
+    context, line = cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert "Learned in a session." in context and "Run the tests with ENV=test." in context
+    assert "2 lessons" in line and "from README.md" in line
+    # Under the project the session writes with, in both datasets.
+    asked = [(dataset, body["projectNodeSets"]) for dataset, body in server.requests]
+    assert sorted(asked) == sorted([(DATASET, SCOPE), (REPOSITORY_DATASET, SCOPE)])
+
+
+def test_a_failing_dataset_of_the_repository_costs_no_lesson_of_the_sessions(
+    cl, server, monkeypatch
+):
+    server.rows[DATASET] = [lesson(1, "Learned in a session.", distance=0.2)]
+    cl.project["first_lessons_dataset_id"] = REPOSITORY_DATASET
+    ask = server.ask
+
+    def refuse(dataset_id, body, timeout):
+        if dataset_id == REPOSITORY_DATASET:
+            raise urllib.error.HTTPError("http://x", 404, "deleted", {}, None)
+        return ask(dataset_id, body, timeout)
+
+    monkeypatch.setattr(cl, "_ask", refuse)
+    assert "Learned in a session." in cl.for_prompt(SESSION, PROMPT, "q", str(cl.root))[0]
+
+
+@pytest.mark.parametrize("code, given", [(422, True), (500, False)])
+def test_first_lessons_are_given_while_the_sessions_dataset_is_still_empty(
+    cl, server, monkeypatch, code, given
+):
+    """cognee answers 422 to a query on a dataset without text: a new user's. Another
+    failure of that dataset is one, as before."""
+    server.rows[REPOSITORY_DATASET] = [lesson(2, "Run the tests with ENV=test.", distance=0.1)]
+    cl.project["first_lessons_dataset_id"] = REPOSITORY_DATASET
+    ask = server.ask
+
+    def answer(dataset_id, body, timeout):
+        if dataset_id == DATASET:
+            raise urllib.error.HTTPError("http://x", code, "error", {}, None)
+        return ask(dataset_id, body, timeout)
+
+    monkeypatch.setattr(cl, "_ask", answer)
+    context, _line = cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert ("Run the tests with ENV=test." in context) is given
+
+
 CHECK_FAILED = (
     "Cognee · lessons are not checked against your code (the Cognee server failed to "
     "check them, HTTP 500)"

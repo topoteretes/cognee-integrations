@@ -8,10 +8,13 @@ the default branch's.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
 import subprocess
+import urllib.error
 
 import pytest
 
@@ -388,3 +391,35 @@ def test_the_command_refuses_a_missing_name(cg, server):
     proc = _command(cg, URL, "--server", server.url, "--branch")
     assert proc.returncode == 1 and "needs a branch name" in proc.stderr
     assert server.calls == []
+
+
+# -- First lessons (cognee #7401) ------------------------------------------------------------
+
+
+def _form(server) -> dict:
+    return server.assert_called("POST", REMEMBER)["form"]
+
+
+def test_coding_memory_asks_for_first_lessons_under_the_projects_tag(cg, server):
+    server.force_response("POST", REMEMBER, 200, {"status": "running", "dataset_id": "d-1"})
+    result = cg.do_index_repo(server.url, "", "/repo", "codebase-x", coding_scope=["project:x"])
+    assert result["ok"] is True
+    assert json.loads(_form(server)["codegraph_config"]) == {"distillation_mode": "coding"}
+    assert _form(server)["node_set"] == "project:x"
+
+
+def test_a_server_that_does_not_know_the_mode_still_indexes(cg, monkeypatch):
+    """cognee 1.6.13 to 1.6.18 answers 400 to the key: the same request goes without it."""
+    sent = []
+
+    def opener(request, timeout=0):
+        sent.append(request.data.decode())
+        if "distillation_mode" in sent[-1]:
+            detail = "Unknown codegraph_config keys: distillation_mode. Supported: batch_size."
+            body = io.BytesIO(json.dumps({"detail": detail}).encode())
+            raise urllib.error.HTTPError(request.full_url, 400, "bad", {}, body)
+        return contextlib.closing(io.BytesIO(b'{"status": "running"}'))
+
+    result = cg.do_index_repo("http://x", "", "/repo", "d", coding_scope=["t"], opener=opener)
+    assert result["ok"] is True and len(sent) == 2
+    assert "distillation_mode" not in sent[1] and "/repo" in sent[1]
