@@ -100,6 +100,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **A session that gets coding memory in the middle does not send its earlier requests again.**
+  They were sent while they ran, before `COGNEE_CODING_MEMORY` was turned on.
 - **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
   everywhere.** Session start booted, waited for and registered on `localhost:8011`
   whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session

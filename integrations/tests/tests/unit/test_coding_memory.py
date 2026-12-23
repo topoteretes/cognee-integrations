@@ -743,7 +743,7 @@ def test_a_session_that_gets_coding_memory_midway_does_not_send_earlier_requests
         for n in range(3)
     ]
     calls = [{"id": f"t{n}", "time": f"2026-12-01T10:0{n}:10Z"} for n in range(3)]
-    data = {"turns": [{"prompt_time": f"2026-12-01T10:0{recorded}:00.4Z"}]}
+    data = {"turns": [{"prompt_time": f"2026-12-01T10:0{recorded}:00.400Z"}]}
     assert cm._skip_requests_sent_before(data, {"units": units, "calls": calls}) == recorded
     assert data.get("qa_sent_ids", []) == ["u0"][:recorded]
     assert data.get("sent_ids", []) == ["t0"][:recorded]
@@ -757,7 +757,12 @@ def test_requests_are_only_skipped_at_the_first_capture_of_a_session(cm):
     assert cm._skip_requests_sent_before({}, {"units": units}) == 0
 
 
-def test_the_first_capture_after_the_change_sends_only_the_new_request(cm, tmp_path, monkeypatch):
+@pytest.mark.parametrize("prompted", [True, False], ids=["prompted", "closed-at-once"])
+def test_the_first_capture_after_the_change_sends_only_new_requests(
+    cm, tmp_path, monkeypatch, prompted
+):
+    """The session was open or resumed across the update. Closed without another prompt, it
+    has no request of coding memory, and the end of the session sends nothing again."""
     if cm.agent() == "codex":
         pytest.skip("the transcript here is Claude Code's")
     sent: list = []
@@ -787,10 +792,17 @@ def test_the_first_capture_after_the_change_sends_only_the_new_request(cm, tmp_p
         ]
     transcript = tmp_path / "session.jsonl"
     transcript.write_text("\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
-    cm.begin_turn(SESSION_KEY, "question 2", str(tmp_path))
+    if prompted:
+        cm.begin_turn(SESSION_KEY, "question 2", str(tmp_path))
+    payload = {"transcript_path": str(transcript), "cwd": str(tmp_path)}
 
-    summary = cm.capture({"transcript_path": str(transcript), "cwd": str(tmp_path)})
+    summary = cm.capture(payload, final=not prompted)
 
-    assert summary["sent_before"] == 1
-    assert [entry["question"] for entry in sent if entry["type"] == "qa"] == ["question 2"]
-    assert len([entry for entry in sent if entry["type"] == "trace"]) == 1
+    assert summary["sent_before"] == (1 if prompted else 2)
+    questions = [entry["question"] for entry in sent if entry["type"] == "qa"]
+    assert questions == (["question 2"] if prompted else [])
+    assert len([entry for entry in sent if entry["type"] == "trace"]) == (1 if prompted else 0)
+    # What was left out stays left out when the session is captured again.
+    sent.clear()
+    cm.capture(payload)
+    assert sent == []

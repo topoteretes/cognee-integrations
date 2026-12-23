@@ -1265,18 +1265,24 @@ def _qa_entries(payload: dict, parsed: dict, data: dict, cwd: str, sanitize, fin
     return out
 
 
-def _skip_requests_sent_before(data: dict, parsed: dict) -> int:
+def _skip_requests_sent_before(data: dict, parsed: dict, final: bool = False) -> int:
     """Mark what the session sent before coding memory was on; how many requests.
 
     A session can get coding memory in the middle: the setting or the plugin's default
     changed. The other mode has sent its earlier requests while they ran. The first one
     :func:`begin_turn` recorded is the first of coding memory, so what the transcript has
-    before it is not sent again. Only at the session's first capture.
+    before it is not sent again. A session that ends (``final``) without a recorded request
+    had none in coding memory, so nothing of it is sent. Only at the session's first capture.
     """
     if "sent_ids" in data or "qa_sent_ids" in data:
         return 0
     units = [u for u in parsed.get("units") or [] if isinstance(u, dict) and u.get("id")]
+    calls = parsed.get("calls") or []
     first = [t for t in data.get("turns") or [] if isinstance(t, dict)][:1]
+    if final and not first:
+        data["qa_sent_ids"] = [str(u["id"]) for u in units]
+        data["sent_ids"] = [call["id"] for call in calls]
+        return len(units)
     times = [_parse_time(str(u.get("request_time") or "")) for u in units]
     recorded = _parse_time(str(first[0].get("prompt_time") or "")) if first else None
     near = [
@@ -1290,7 +1296,7 @@ def _skip_requests_sent_before(data: dict, parsed: dict) -> int:
     data["qa_sent_ids"] = [str(u["id"]) for u in units[:index]]
     data["sent_ids"] = [
         call["id"]
-        for call in parsed.get("calls") or []
+        for call in calls
         if (_parse_time(str(call.get("time") or "")) or times[index]) < times[index]
     ]
     return index
@@ -1330,7 +1336,7 @@ def capture(payload: dict, *, final: bool = False) -> dict:
             return {"skipped": "locked"}
         data = state.data
         data.setdefault("started_at", time.time())
-        skipped = _skip_requests_sent_before(data, parsed)
+        skipped = _skip_requests_sent_before(data, parsed, final)
         if skipped:
             summary["sent_before"] = skipped
         sent = list(data.get("sent_ids") or [])
