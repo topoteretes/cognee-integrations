@@ -19,9 +19,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   then got no lessons, and nothing said so. The plugin now asks again without the checkout: the
   lessons come without a check against the code and none are found by file. The user is told once
   per session (`lessons are not checked against your code`).
+  New lessons are still affected: in the same state the server fails to store those of a session
+  when one of them names a function or a file. It tries again only at a later learning run of the
+  same session.
 - **A turn whose edits could not be checked says when the code index is the cause.** The line
   `no review: couldn't check who uses the edits in …` ends in `(the code index is not working)`.
-  The checks themselves come back with a fix in cognee.
+  The checks themselves, and storing new lessons, need a fix in cognee.
 
 ### Changed
 - **In local mode, Claude gets lessons by default.** With `COGNEE_CODING_MEMORY` unset, a
