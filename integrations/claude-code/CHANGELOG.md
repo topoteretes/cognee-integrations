@@ -13,7 +13,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [1.8.18]
 
 The new local default, the changes the Anthropic Directory review of 1.8.17 asked for
-(SDK-2227), fixes to the edit checks and the review, and cognee 1.6.18.
+(SDK-2227), fixes to the edit checks and the review, and cognee 1.6.19.
 
 ### Changed
 - **In local mode, Claude gets lessons by default.** With `COGNEE_CODING_MEMORY` unset, a
@@ -73,7 +73,7 @@ The new local default, the changes the Anthropic Directory review of 1.8.17 aske
   `cognee-code` skill promised the question at session start and a refresh after each turn.
   Coding memory, the local default, does neither: run the index command again after changes.
 - **Lessons still come when the server fails to check them.** With `COGNEE_CODING_MEMORY=true`,
-  a commit in an indexed repository can make cognee up to 1.6.18 answer every lessons request
+  a commit in an indexed repository can make cognee answer every lessons request
   that names the checkout with HTTP 500, because enola puts a warning before its answer. Claude
   then got no lessons, and nothing said so. The plugin now asks again without the checkout: the
   lessons come without a check against the code and none are found by file. The user is told once
@@ -96,7 +96,7 @@ The new local default, the changes the Anthropic Directory review of 1.8.17 aske
 
 ### Added
 - **A session of coding memory makes coding lessons on any server, whoever started it.** With a
-  cognee that takes the mode per call (cognee #7400), the plugin names its mode with each tool
+  cognee that takes the mode per call (1.6.19, cognee #7400), the plugin names its mode with each tool
   call and each `improve`. The server it starts then stays in the default mode, so Codex, Cursor
   and other sessions on it learn as they always do, and the note about a server in the other mode
   is no longer shown. An older cognee is started in coding mode, as before.
@@ -389,7 +389,7 @@ The new local default, the changes the Anthropic Directory review of 1.8.17 aske
   the 10 nearest to that prompt, with the branch's open items, in one request to the
   server. A resumed session and a compaction still get the most used lessons at session
   start. The line about a server that cannot read the checkout comes with them.
-- **Bundled cognee is 1.6.18** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+- **Bundled cognee is 1.6.19** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
   migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
   1.6.14 added the route that says which content the server's code index holds
@@ -400,12 +400,14 @@ The new local default, the changes the Anthropic Directory review of 1.8.17 aske
   answer was computed from; its enola is 0.5.9 (0.5.4 before).
   No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
   `fastembed` and `ollama` extras the plugin probes for are unchanged. The Codex, Cursor, Antigravity
-  and OpenClaw plugins, which share the venv, move to 1.6.18 at the same time. Hermes, which
-  shares the database, needs 1.6.17 or later: 1.6.18 adds no migration to it.
+  and OpenClaw plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.19 adds no migration to it.
   **Update every Cognee plugin on the machine together.**
   Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
   names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
   server's environment sets another size.
+  1.6.19 takes the distillation mode per call (cognee #7400), which each session of coding
+  memory now names.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
