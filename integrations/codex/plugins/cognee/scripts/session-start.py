@@ -43,10 +43,12 @@ from _plugin_common import (
     PRESENCE_ABSENT,
     PRESENCE_READY,
     _https_context,
+    _local_api_url,
     _reexec_into_venv,
     apply_cognee_env,
     auto_recall_active,
     clear_server_pidfile,
+    coding_server_env,
     ensure_launch_record,
     get_session_key,
     hook_log,
@@ -83,8 +85,8 @@ _WATCHER_STOP = _STATE_DIR / "watcher.stop"
 _WATCHER_SCRIPT = Path(__file__).with_name("idle-watcher.py")
 _EXIT_WATCHER_SCRIPT = Path(__file__).with_name("exit-watcher.py")
 _EXIT_WATCHERS_DIR = _STATE_DIR / "exit-watchers"
+# The default local server; ``_local_service_url`` reads the override.
 _LOCAL_SERVICE_URL = "http://localhost:8011"
-_HEALTH_URL = f"{_LOCAL_SERVICE_URL}/health"
 _HEALTH_TIMEOUT_SECONDS = 30
 _HEALTH_POLL_SECONDS = 1.0
 _SERVER_BOOT_LOCK = _GLOBAL_STATE_DIR / "server-bootstrap.lock"
@@ -149,7 +151,7 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
-_PINNED_COGNEE_VERSION = "1.6.13"
+_PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
 # Maps a configured backend provider env var to the cognee package "extra" that
@@ -446,7 +448,7 @@ def _venv_cognee_version() -> str:
 
 
 # One distribution per extra whose presence in the venv proves that extra's
-# drivers are installed (verified against cognee 1.6.13's optional-dependencies:
+# drivers are installed (verified against cognee 1.6.19's optional-dependencies:
 # fastembed and codegraph are empty extras there, their packages being core).
 # Probing the venv is deliberately preferred over recording installed extras in
 # venv-ready.json: that marker is shared with plugins that don't know about
@@ -752,11 +754,24 @@ def _with_scheme(url: str) -> str:
     return url.rstrip("/")
 
 
+def _local_service_url() -> str:
+    """The local server this session boots and registers on.
+
+    ``COGNEE_LOCAL_API_URL`` (``COGNEE_BASE_URL`` is ``config["base_url"]`` and is
+    read before this), else the default: the order every hook resolves it in
+    (``_plugin_common._local_api_url``). A session that points the hooks at another
+    local port must register there too, or the hooks talk to one server and the
+    session identity lives on another.
+    """
+    return _with_scheme(_local_api_url() or _LOCAL_SERVICE_URL)
+
+
 def _health_url(service_url: str) -> str:
-    return f"{_with_scheme(service_url or _LOCAL_SERVICE_URL)}/health"
+    return f"{_with_scheme(service_url or _local_service_url())}/health"
 
 
-def _health_ok(url: str = _HEALTH_URL, timeout: float = 2.0) -> bool:
+def _health_ok(url: str = "", timeout: float = 2.0) -> bool:
+    url = url or _health_url("")
     try:
         with urllib.request.urlopen(url, timeout=timeout, context=_https_context()) as response:
             return response.status == 200
@@ -764,13 +779,14 @@ def _health_ok(url: str = _HEALTH_URL, timeout: float = 2.0) -> bool:
         return False
 
 
-def _wait_for_health(deadline_seconds: float, health_url: str = _HEALTH_URL) -> bool:
+def _wait_for_health(deadline_seconds: float, health_url: str = "") -> bool:
     """Poll /health until the server is serving or the deadline elapses.
 
     Used by bootstrap workers that did not win the boot single-flight: they
     don't spawn uvicorn, they just wait for whichever worker did to finish
     booting (including migrations) before registering.
     """
+    health_url = health_url or _health_url("")
     deadline = time.monotonic() + deadline_seconds
     while True:
         if _health_ok(health_url):
@@ -785,7 +801,7 @@ def _ensure_local_server_running(
 ) -> None:
     # Target the configured local URL (any port) or the default; boot uvicorn on
     # that URL's port if it's not already serving.
-    service_url = _with_scheme(config.get("base_url", "") or _LOCAL_SERVICE_URL)
+    service_url = _with_scheme(config.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     _, port = _parse_host_port(service_url)
 
@@ -899,6 +915,7 @@ def _ensure_local_server_running(
         # We are spawning the server, so run it in agent mode: it tears itself
         # down once all registered agents disconnect.
         server_env["COGNEE_AGENT_MODE"] = "true"
+        coding_server_env(server_env)
         # cognee >= 1.6.0 creates the default user at startup only when
         # DEFAULT_USER_PASSWORD is set, and never rewrites a stored password. Hand
         # the server the well-known local credentials so a fresh install gets the
@@ -1812,7 +1829,7 @@ def _spawn_bootstrap(
         "session_key": session_key,
         "dataset": dataset,
         "agent_session_name": agent_session_name,
-        "base_url": str(config.get("base_url", "") or _LOCAL_SERVICE_URL),
+        "base_url": str(config.get("base_url", "") or _local_service_url()),
     }
     log_path = _STATE_DIR / "bootstrap.log"
     try:
@@ -2004,7 +2021,7 @@ async def _run_heavy(
     # ready. Local/managed: a health probe decides ready-vs-unreachable.
     service_url = _normalize_service_url(str(config.get("base_url", "") or ""))
     if not service_url and not managed_endpoint:
-        service_url = _LOCAL_SERVICE_URL
+        service_url = _local_service_url()
     if is_cloud_mode(config):
         if _conn_state and _conn_state != "ready":
             write_connection_state(
@@ -2089,7 +2106,7 @@ async def _bootstrap_session(bootstrap: dict) -> None:
         os.environ["COGNEE_SESSION_KEY"] = session_key
     if session_id:
         os.environ["COGNEE_SESSION_ID"] = session_id
-    service_url = _with_scheme(bootstrap.get("base_url", "") or _LOCAL_SERVICE_URL)
+    service_url = _with_scheme(bootstrap.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     config["base_url"] = service_url
     os.environ["COGNEE_BASE_URL"] = service_url
@@ -2163,7 +2180,7 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     # server is spawned, let the connection attempt fail, and let the status
     # line report the missing URL. Everything else keeps the localhost default.
     forced_cloud_unconfigured = not configured_url and config.get("_forced_backend") == "cloud"
-    target_url = configured_url or ("" if forced_cloud_unconfigured else _LOCAL_SERVICE_URL)
+    target_url = configured_url or ("" if forced_cloud_unconfigured else _local_service_url())
     config["base_url"] = target_url
     os.environ["COGNEE_BASE_URL"] = target_url
     if api_key:
@@ -2473,6 +2490,11 @@ def _coding_server_note(
     except Exception as exc:
         hook_log("coding_server_note_failed", {"error": str(exc)[:200]})
         return ""
+    if note and coding:
+        import _coding_memory
+
+        if _coding_memory.takes_mode_per_call():
+            return ""  # this session's calls name their mode: the server's does not matter
     if note:
         hook_log(
             "coding_server_mode_mismatch",

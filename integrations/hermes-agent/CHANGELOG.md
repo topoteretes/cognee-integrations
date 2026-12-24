@@ -13,6 +13,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- **Local mode installs cognee 1.6.17** (was 1.6.13; `LOCAL_COGNEE_REQUIREMENT` and
+  `local-mode-requirements.txt`), with the Claude Code, Codex, Cursor, Antigravity and
+  OpenClaw plugins, which share the `~/.cognee` database and port 8011. A 1.6.17 server
+  adds two migrations (memory withdrawals and the OMP revision store), and cognee 1.6.13
+  cannot start on a database that has them (Alembic reports `Can't locate revision`). A
+  runtime installed for 1.6.13 keeps local mode off until `hermes cognee install-runtime`
+  installs 1.6.17, and embedded mode and the `sdk` transport need cognee 1.6.17 or newer
+  in Hermes's own environment. **Update every Cognee plugin on the machine together.**
 - **Local mode installs cognee 1.6.13** (was 1.6.6; `LOCAL_COGNEE_REQUIREMENT` and
   `local-mode-requirements.txt`). Local mode shares the `~/.cognee` database and port 8011
   with the Claude Code, Codex, Cursor, Antigravity and OpenClaw plugins, which move to

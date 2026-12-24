@@ -258,14 +258,14 @@ def _active_base_url() -> str:
     """The server URL this session is actually talking to — never empty.
 
     Mirrors the hooks' resolution (``_plugin_common._local_api_url_with_source``)
-    exactly, including the ``COGNEE_LOCAL_API_URL`` precedence and the localhost
+    exactly, including ``COGNEE_BASE_URL`` before ``COGNEE_LOCAL_API_URL`` and the localhost
     default, because the value is compared against the ``base_url`` those hooks stamp
     into the markers. It used to return "" when nothing was configured — the common
     local setup — which made the mismatch guard below toothless: with no URL of our
     own to compare, a marker written for someone else's *cloud* tenant was accepted by
     a *local* session. Defaulting here is what gives that guard teeth.
     """
-    for var in ("COGNEE_LOCAL_API_URL", "COGNEE_BASE_URL"):
+    for var in ("COGNEE_BASE_URL", "COGNEE_LOCAL_API_URL"):
         url = os.environ.get(var, "").strip()
         if url:
             return url.rstrip("/")
@@ -1322,6 +1322,16 @@ def _plain(text: str) -> str:
     return _ANSI.sub("", text)
 
 
+def _asks_about_memory(mode: str) -> bool:
+    """Whether the row asks which memory to use (``_auto_memory.should_ask``)."""
+    try:
+        from _auto_memory import should_ask
+
+        return should_ask(mode == "cloud")
+    except Exception:
+        return False
+
+
 def _snapshot(session_id: str, enabled: bool) -> dict:
     """The bar as structured data (``--json``), for the Claude Code mod.
 
@@ -1370,6 +1380,7 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
         "billing_url": billing_url,
         "activity": activity,
         "update": update,
+        "ask_memory": _asks_about_memory(mode),
         "text": line,
     }
 

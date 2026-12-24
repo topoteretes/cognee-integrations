@@ -10,7 +10,8 @@ moments, each by the hook that sees it:
   (``build_check_request_after_own_change``), when no review follows at the end of
   the turn;
 - a command changed shared code, which could not be stopped
-  (``build_check_request_after_command``).
+  (``build_check_request_after_command``): asked right after the command, with the
+  symbols that changed and the files that use them, since no refusal named them.
 
 The request names the files that changed and the **unread callers**: of the files
 that use the changed code, those no context of the session has opened, where a broken
@@ -26,24 +27,28 @@ definition tells it, and this is the part of it a hook can hold.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import _edit_record
-from _edit_checkout import find_tracked_checkout, name_file_in_checkout
+from _edit_checkout import find_tracked_checkout, is_under, name_file_in_checkout
 from _edit_stop import (
     CHECK_AGENT,
     REPEATED,
     build_check_hold_key,
     build_hold_key,
+    describe_shared_code,
     find_handover_agent_name,
 )
-from _edit_verdict import NONTRIVIAL
 from _logfiles import append_event
 
 _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 #: How many unread callers a request names at most.
 MAX_UNREAD_CALLERS = 10
+#: How much of a text Claude gave the edit subagent the plugin keeps and shows.
 _ITEM_CHARS = 600
+#: What ends a kept text that was longer.
+CUT_MARK = " [… cut here]"
 
 
 def _log(event: str, **detail) -> None:
@@ -71,11 +76,29 @@ def list_unread_callers(session_id: str, root: str, users) -> list:
     return unread[:MAX_UNREAD_CALLERS]
 
 
-def build_check_request_text(item: str, changed_files, unread_callers) -> str:
+def keep_item_text(text) -> str:
+    """The plugin's copy of a text Claude gave the edit subagent: its first
+    ``_ITEM_CHARS`` characters, ending in ``CUT_MARK`` when there were more. The copy
+    says what a change was for; it is not what the check subagent is to be given."""
+    text = str(text or "")
+    return text if len(text) <= _ITEM_CHARS else text[:_ITEM_CHARS] + CUT_MARK
+
+
+def build_check_request_text(
+    item: str, changed_files, unread_callers, revisions=None, shared=()
+) -> str:
     """What Claude is told when a change to shared code is finished: start the check.
 
     ``item`` is what the change was for, in Claude's own words or the plugin's; the
-    files are relative to the checkout.
+    files are relative to the checkout. ``revisions`` is None for an item in the
+    plugin's words. For one Claude gave the edit subagent it lists the messages
+    Claude sent that subagent afterwards, in order: such a message can add to the
+    item or replace it, and nothing in it says which, so the first text and each
+    message are shown, and Claude, who wrote them, is asked for the item as it last
+    stood. Its own text is asked for, not the plugin's copy, which can be cut and
+    lacks a message no hook saw (one sent to the subagent by a name).
+    ``shared`` are sentences that say which code other files use, for a change no
+    refusal has described (a command's).
     """
     import _messages
 
@@ -84,10 +107,27 @@ def build_check_request_text(item: str, changed_files, unread_callers) -> str:
         "The change for this item touched code other files use: {}".format(
             item.strip() or "(no text)"
         ),
-        "Start the `{}` subagent with the Agent tool. Give it:".format(CHECK_AGENT),
-        "- the item, word for word;",
-        "- the files that changed: {}.".format(", ".join(changed_files) or "(none recorded)"),
+        *shared,
     ]
+    if revisions:
+        lines.append("You then sent the edit subagent, in this order:")
+        lines.extend(
+            "{}. {}".format(number, str(text).strip())
+            for number, text in enumerate(revisions, start=1)
+        )
+    lines.append("Start the `{}` subagent with the Agent tool. Give it:".format(CHECK_AGENT))
+    if revisions is None:
+        lines.append("- the item, word for word;")
+    else:
+        lines.append(
+            "- the item as you last gave it to the edit subagent, word for word and in "
+            "full: the text you started it with, changed by each message you sent it "
+            "afterwards. Take it from what you wrote, not from the copy above, which "
+            "is cut where marked and holds only the messages the plugin saw;"
+        )
+    lines.append(
+        "- the files that changed: {}.".format(", ".join(changed_files) or "(none recorded)")
+    )
     if unread_callers:
         lines.append(
             "- these files, which use the changed code and which nobody has opened in "
@@ -95,6 +135,35 @@ def build_check_request_text(item: str, changed_files, unread_callers) -> str:
         )
     lines.append("Wait for its answer, then fix each problem it proved or say why not.")
     return "\n".join(lines)
+
+
+def hash_files_named_in(payload: dict, request: str) -> dict:
+    """``{path: SHA-256 of its content now}`` of the session's changed files that
+    ``request`` names, what Claude gave a check subagent: the code that check tests.
+
+    A file is named by its path in the checkout, as the request for a check lists it
+    (``build_check_request_text``), or by its absolute path, as a whole path and not
+    as the end of a longer one. The review of the whole change takes a file for
+    checked while it still has this content (``_review``).
+    """
+    import _edits
+
+    session_id = str(payload.get("session_id") or "")
+    checkout = find_tracked_checkout(str(payload.get("cwd") or ""), session_id)
+    if checkout is None:
+        return {}
+    named = {}
+    for path in _edit_record.list_session_files(session_id):
+        names = [path]
+        if is_under(checkout.root, path):
+            names.append(name_file_in_checkout(checkout.root, path))
+        if any(_names_path(request, name) for name in names):
+            named[path] = _edits.hash_file(path)
+    return named
+
+
+def _names_path(text: str, path: str) -> bool:
+    return bool(re.search(r"(?<![\w./\\-])" + re.escape(path) + r"(?![\w/\\-]|\.\w)", text))
 
 
 def _read_turn_of_main_conversation(payload: dict):
@@ -110,10 +179,15 @@ def _read_turn_of_main_conversation(payload: dict):
     return session_id, prompt_id, edits
 
 
-def _build_check_request(payload: dict, session_id: str, edits: list, item: str) -> str:
+def _build_check_request(
+    payload: dict, session_id: str, edits: list, item: str, revisions=None, describe=None
+) -> str:
     """The request for a check of ``edits``, or "" when there is nothing to check.
 
     ``item`` is what the change was for; a ``{}`` in it stands for the changed files.
+    ``revisions``: as in ``build_check_request_text``, where a ``{}`` is left as it is.
+    ``describe``, when given, makes the sentences about the code other files use, from
+    the root of the checkout.
     The files that use the change are those the edits' verdicts name, and those the
     stop of an edit to one of these files named: an edit recorded while the index was
     behind has no verdict, and would name none.
@@ -129,7 +203,10 @@ def _build_check_request(payload: dict, session_id: str, edits: list, item: str)
     named = [*(user for edit in edits for user in edit.get("users") or []), *at_stop]
     users = [user for user in dict.fromkeys(named) if user not in changed]
     unread = list_unread_callers(session_id, checkout.root, users)
-    return build_check_request_text(item.replace("{}", ", ".join(changed)), changed, unread)
+    if revisions is None:
+        item = item.replace("{}", ", ".join(changed))
+    more = {"shared": describe(checkout.root)} if describe else {}
+    return build_check_request_text(item, changed, unread, revisions, **more)
 
 
 def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
@@ -141,12 +218,14 @@ def build_check_request_after_edit_agent(payload: dict, agent_id: str) -> str:
     session_id, _prompt_id, edits = turn
     agent_edits = [edit for edit in edits if edit.get("agent_id") == agent_id]
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    item = str(tool_input.get("prompt") or "")[:_ITEM_CHARS]
-    return _build_check_request(payload, session_id, agent_edits, item)
+    # A subagent in the foreground holds the conversation until it returns: Claude
+    # could send it nothing meanwhile.
+    item = keep_item_text(tool_input.get("prompt"))
+    return _build_check_request(payload, session_id, agent_edits, item, revisions=[])
 
 
 def build_check_request_after_background_edit(
-    payload: dict, agent_id: str, prompt_id: str, item: str
+    payload: dict, agent_id: str, prompt_id: str, item: str, revisions=()
 ) -> str:
     """The check of what an edit subagent changed in the background, or "" when it
     changed nothing (SDK-2158).
@@ -155,14 +234,15 @@ def build_check_request_after_background_edit(
     edits are the subagent's own, found by its id: under the turn that started it, or,
     when a hook could not read that launch, under the prompt current then. ``prompt_id``
     is the turn that started it, whose stopped edits name the files that use the
-    change, and ``item`` is what that turn asked of it.
+    change, ``item`` is what that turn asked of it, and ``revisions`` are the messages
+    Claude sent it while it worked, both as the plugin kept them (``keep_item_text``).
     """
     session_id = str(payload.get("session_id") or "")
     if payload.get("agent_id") or not (session_id and prompt_id and agent_id):
         return ""
     agent_edits = _edit_record.list_agent_edits(session_id, agent_id)
     started = {**payload, "prompt_id": prompt_id}
-    return _build_check_request(started, session_id, agent_edits, item[:_ITEM_CHARS])
+    return _build_check_request(started, session_id, agent_edits, item, list(revisions))
 
 
 #: The review of the whole change at the end of a turn (SDK-2028), and the key of its
@@ -216,27 +296,53 @@ def build_check_request_after_own_change(payload: dict, path: str) -> str:
     return _build_check_request(payload, session_id, own_edits, "the change you just made to {}")
 
 
-def build_check_request_after_command(payload: dict) -> str:
-    """PostToolUse ``Bash``: the check of the code other files use that this turn's
-    commands changed, once per file per turn, or "". A command cannot be stopped
-    before it runs, so its change is Claude's own. Only a change that already has its
-    verdict is asked about: most have none until the index catches up.
+def build_check_request_after_command(payload: dict, changes) -> str:
+    """PostToolUse ``Bash``: the check of the code other files use that this command
+    changed, once per file per turn, or "". A command cannot be stopped before it runs,
+    so its change is Claude's own, and this request is the first Claude hears of the
+    files that use it: it names the symbols and those files, as a refusal would have.
+
+    ``changes`` are this command's own changes with a non-trivial verdict
+    (``_command_edits.Tracked.shared``). A change of an earlier command that got its
+    verdict later, at the end of the turn, is not asked about here: that pass belongs
+    to the review of the whole change, and "your last command" would not be true of it.
+    Nothing is asked in a subagent, the edit and the check subagent among them: its
+    command's change is part of the work it returns.
     """
     import _hold
 
     turn = _read_turn_of_main_conversation(payload)
     if turn is None:
         return ""
-    session_id, prompt_id, edits = turn
-    shared = [e for e in edits if e.get("tool") == "Bash" and e.get("verdict") == NONTRIVIAL]
+    session_id, prompt_id, _edits_of_turn = turn
     asked_now = [
-        edit
-        for edit in shared
-        if not edit.get("agent_id")
-        and _hold.hold(session_id, prompt_id, build_check_hold_key(str(edit["path"])))
+        change
+        for change in changes
+        if _hold.hold(session_id, prompt_id, build_check_hold_key(change.call.path))
     ]
+    edits = [
+        {"path": change.call.path, "users": list(change.classified.verdict.users)}
+        for change in asked_now
+    ]
+
+    def describe(root: str) -> list:
+        return [
+            describe_shared_code(c.classified.verdict, name_file_in_checkout(root, c.call.path))
+            for c in asked_now
+        ]
+
     item = "the change your last command made to {}"
-    return _build_check_request(payload, session_id, asked_now, item)
+    request = _build_check_request(payload, session_id, edits, item, describe=describe)
+    if request:
+        _log(
+            "check_asked",
+            after="command",
+            prompt_id=prompt_id,
+            files=len(asked_now),
+            symbols=sum(len(c.classified.verdict.symbols) for c in asked_now),
+            users=sum(len(c.classified.verdict.users) for c in asked_now),
+        )
+    return request
 
 
 def deny_write_outside_adhoc(payload: dict):

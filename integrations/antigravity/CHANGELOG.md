@@ -7,8 +7,26 @@ package version.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.6.10]
 
+### Added
+- **`COGNEE_CODING_MEMORY=true` starts the shared local server in coding mode.** Set it in
+  `~/.cognee/.env` or your shell, and the local Cognee server this plugin starts gets
+  `DISTILLATION_MODE=coding`, `AUTO_FEEDBACK=false` and `ACCEPT_LOCAL_FILE_PATH=true`, as
+  the Claude Code and Codex plugins' coding memory does. A value you set yourself for any of
+  the three still wins. Unset or any other value changes nothing: unlike Claude Code, this
+  plugin never turns coding mode on by default. The server pidfile now records whether the
+  server was started in coding mode (`coding_memory`).
+- **A session start says when the shared server runs in coding mode.** In local mode, when
+  the shared server runs in coding mode (a Claude Code session started it, where coding mode
+  is the default, or a Codex session with `COGNEE_CODING_MEMORY=true`) and this plugin did
+  not ask for it, the session start shows one line: Antigravity's memory learns less
+  while that server runs. It does not learn from feedback on its answers (unless the server
+  reports that `AUTO_FEEDBACK` is on), and it adds new lessons only when a session ends. The
+  line says how to change that: set `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` and close
+  every session that uses Cognee. The plugin reads the mode from the server's `GET /health`
+  (`modes`, in newer cognee), and from the server pidfile when the server does not report it.
+  It never restarts or stops the server.
 ### Fixed
 - **The prompt hook no longer crashes after an empty recall on a local server.** On a
   recall that found nothing, the hook started a background thread that imported cognee to
@@ -20,6 +38,23 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `recall.lookup_dim_mismatch` and `dim.check_error` events are gone with it.
 
 ### Changed
+- **Claude Code now starts the shared local server in coding mode by default.** This
+  plugin and Codex still start it in normal mode. With default settings, whichever session starts
+  the server sets its mode for every plugin, and when it is coding mode, Antigravity session start
+  says that its memory learns less. `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` puts every
+  plugin back in normal mode (the previous behaviour), and `COGNEE_CODING_MEMORY=true` puts every
+  plugin in coding mode; see the README.
+- **Bundled cognee is 1.6.19** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
+  No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Codex, Cursor
+  and OpenClaw plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.19 adds no migration to it.
+  **Update every Cognee plugin on the machine together.**
+  Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
+  server's environment sets another size.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
@@ -58,6 +93,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `[cognee notice] …`, which the telemetry notice also relies on.
 
 ### Fixed
+- **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
+  everywhere.** Session start booted, waited for and registered on `localhost:8011`
+  whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session
+  identity lived on one server and the hooks called another. Session start now falls back
+  to `COGNEE_LOCAL_API_URL` before the default, and the hooks and the status line check
+  `COGNEE_BASE_URL` first, as session start does: with both set, both halves use
+  `COGNEE_BASE_URL`.
+  **If you set both to different servers, the hooks now use the other one:** prompts and tool
+  calls that went to the server in `COGNEE_LOCAL_API_URL` go to the one in `COGNEE_BASE_URL`.
+  To stay on the local server, unset `COGNEE_BASE_URL` or set `COGNEE_BACKEND=local`.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

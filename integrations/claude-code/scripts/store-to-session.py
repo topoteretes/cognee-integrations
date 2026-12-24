@@ -558,7 +558,8 @@ def _maybe_reingest_code_repo(payload: dict) -> None:
             hook_log("code_reingest_error", outcome)
         elif outcome.get("skipped"):
             # Nothing could be compared: a cloned graph whose remote's default
-            # branch this checkout does not know (no_default_branch).
+            # branch this checkout does not know (no_default_branch), or whose named
+            # branch it never fetched (branch_not_fetched).
             hook_log("code_reingest_skipped", outcome)
         else:
             hook_log("code_reingest_unchanged", {"repo_root": outcome.get("repo_root", "")})
@@ -568,10 +569,6 @@ def _maybe_reingest_code_repo(payload: dict) -> None:
 
 def main():
     if is_observer_child():
-        return
-    if coding_memory_enabled():
-        # Coding memory (SDK-1336): nothing is sent while the agent works; send-unit.py
-        # sends the whole request at Stop.
         return
     payload_raw = sys.stdin.read()
     if not payload_raw.strip():
@@ -586,6 +583,10 @@ def main():
     session_key_candidate, session_key_source = resolve_session_key_from_payload(payload)
     if session_key_candidate:
         set_session_key(session_key_candidate)
+    if coding_memory_enabled():
+        # Coding memory (SDK-1336): nothing is sent while the agent works; send-unit.py
+        # sends the whole request at Stop.
+        return
     hook_log("store_session_key", {"source": session_key_source, "value": session_key_candidate})
     if not get_session_key():
         hook_log("store_missing_session_key")

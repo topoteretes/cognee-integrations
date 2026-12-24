@@ -1629,12 +1629,13 @@ REVIEWED_INFO_EVENTS = frozenset(
     base_url_changed_mid_session bash_capture_decision boot_refused_server_present
     bootstrap_complete bootstrap_owns_ready bootstrap_registered bootstrap_spawned
     bootstrap_waiting_for_peer bridge_done bridge_skipped_no_auth bridge_target_switched
-    capture_spooled claude_context_cleared clear_context_skipped_stop_hook_active
+    capture_spooled check_asked claude_context_cleared clear_context_skipped_stop_hook_active
     cloud_capture_delivered cloud_work_expired cloud_work_retry cloud_worker_idle_exit
     code_autoindex code_index_offer_skipped code_index_offered code_lane_armed
     code_reingest_skipped code_reingest_skipped_server code_reingest_submitted
     code_reingest_unchanged coding_block_delivered coding_capture_no_session_key
-    coding_cooldown_improve coding_lessons_warmed coding_memory_server_unsupported
+    coding_cooldown_improve coding_lessons_warmed
+    coding_memory_server_unsupported
     coding_server_mode_mismatch coding_state_locked coding_unit_captured
     coding_unit_drained cognee_extras_missing_at_newer cognee_extras_missing_at_pin
     cognee_install_ready cognee_install_skipped_at_pin cognee_install_skipped_newer
@@ -1690,12 +1691,13 @@ REVIEWED_INFO_EVENTS = frozenset(
     read_without_lines refused summary unavailable
     coding_start_lessons coding_prompt_lessons coding_file_lessons
     coding_cross_project_lessons coding_lessons_used coding_lessons_unsupported
+    coding_lessons_restated
     coding_lesson_learned coding_learning_signal coding_learning_started
     coding_learning_run coding_learning_skipped
     decided index_waited late_problems_given problem result reviewer_returned
     reviewer_started rewritten report_turn
     returned
-    launched delivered waiting gone
+    launched revised delivered waiting gone
     turn_numbers
     finding
     written

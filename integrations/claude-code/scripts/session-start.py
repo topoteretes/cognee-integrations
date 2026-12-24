@@ -51,6 +51,7 @@ from _plugin_common import (
     _reexec_into_venv,
     apply_cognee_env,
     clear_server_pidfile,
+    coding_server_env,
     ensure_launch_record,
     get_session_key,
     hook_log,
@@ -59,6 +60,7 @@ from _plugin_common import (
     phase_begin,
     phase_end,
     phase_touch,
+    pin_coding_memory,
     probe_health,
     quiet_hook_output,
     resolve_session_key_from_payload,
@@ -91,8 +93,8 @@ _WATCHER_STOP = _STATE_DIR / "watcher.stop"
 _WATCHER_SCRIPT = Path(__file__).with_name("idle-watcher.py")
 _EXIT_WATCHER_SCRIPT = Path(__file__).with_name("exit-watcher.py")
 _EXIT_WATCHERS_DIR = _STATE_DIR / "exit-watchers"
+# The default local server; ``_local_service_url`` reads the override.
 _LOCAL_SERVICE_URL = "http://localhost:8011"
-_HEALTH_URL = f"{_LOCAL_SERVICE_URL}/health"
 _HEALTH_TIMEOUT_SECONDS = 30
 _HEALTH_POLL_SECONDS = 1.0
 _SERVER_BOOT_LOCK = _GLOBAL_STATE_DIR / "server-bootstrap.lock"
@@ -160,7 +162,7 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
-_PINNED_COGNEE_VERSION = "1.6.13"
+_PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
 # Maps a configured backend provider env var to the cognee package "extra" that
@@ -457,7 +459,7 @@ def _venv_cognee_version() -> str:
 
 
 # One distribution per extra whose presence in the venv proves that extra's
-# drivers are installed (verified against cognee 1.6.13's optional-dependencies:
+# drivers are installed (verified against cognee 1.6.19's optional-dependencies:
 # fastembed and codegraph are empty extras there, their packages being core).
 # Probing the venv is deliberately preferred over recording installed extras in
 # venv-ready.json: that marker is shared with plugins that don't know about
@@ -763,11 +765,24 @@ def _with_scheme(url: str) -> str:
     return url.rstrip("/")
 
 
+def _local_service_url() -> str:
+    """The local server this session boots and registers on.
+
+    ``COGNEE_LOCAL_API_URL`` (``COGNEE_BASE_URL`` is ``config["base_url"]`` and is
+    read before this), else the default: the order every hook resolves it in
+    (``_plugin_common._local_api_url``). A session that points the hooks at another
+    local port must register there too, or the hooks talk to one server and the
+    session identity lives on another.
+    """
+    return _with_scheme(_local_api_url() or _LOCAL_SERVICE_URL)
+
+
 def _health_url(service_url: str) -> str:
-    return f"{_with_scheme(service_url or _LOCAL_SERVICE_URL)}/health"
+    return f"{_with_scheme(service_url or _local_service_url())}/health"
 
 
-def _health_ok(url: str = _HEALTH_URL, timeout: float = 2.0) -> bool:
+def _health_ok(url: str = "", timeout: float = 2.0) -> bool:
+    url = url or _health_url("")
     try:
         with urllib.request.urlopen(url, timeout=timeout, context=_https_context()) as response:
             return response.status == 200
@@ -775,13 +790,14 @@ def _health_ok(url: str = _HEALTH_URL, timeout: float = 2.0) -> bool:
         return False
 
 
-def _wait_for_health(deadline_seconds: float, health_url: str = _HEALTH_URL) -> bool:
+def _wait_for_health(deadline_seconds: float, health_url: str = "") -> bool:
     """Poll /health until the server is serving or the deadline elapses.
 
     Used by bootstrap workers that did not win the boot single-flight: they
     don't spawn uvicorn, they just wait for whichever worker did to finish
     booting (including migrations) before registering.
     """
+    health_url = health_url or _health_url("")
     deadline = time.monotonic() + deadline_seconds
     while True:
         if _health_ok(health_url):
@@ -796,12 +812,13 @@ def _ensure_local_server_running(
 ) -> None:
     # Target the configured local URL (any port) or the default; boot uvicorn on
     # that URL's port if it's not already serving.
-    service_url = _with_scheme(config.get("base_url", "") or _LOCAL_SERVICE_URL)
+    service_url = _with_scheme(config.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     _, port = _parse_host_port(service_url)
 
     def _ready() -> None:
         config["base_url"] = service_url
+        pin_coding_memory()
         os.environ["COGNEE_BASE_URL"] = service_url
 
     if _health_ok(health_url):
@@ -910,6 +927,7 @@ def _ensure_local_server_running(
         # Run in agent mode: the server tears itself down once all registered
         # agents disconnect.
         server_env["COGNEE_AGENT_MODE"] = "true"
+        coding_server_env(server_env)
         # cognee >= 1.6.0 creates the default user at startup only when
         # DEFAULT_USER_PASSWORD is set, and never rewrites a stored password. Hand
         # the server the well-known local credentials so a fresh install gets the
@@ -1826,7 +1844,7 @@ def _spawn_bootstrap(
         "session_key": session_key,
         "dataset": dataset,
         "agent_session_name": agent_session_name,
-        "base_url": str(config.get("base_url", "") or _LOCAL_SERVICE_URL),
+        "base_url": str(config.get("base_url", "") or _local_service_url()),
     }
     log_path = _STATE_DIR / "bootstrap.log"
     try:
@@ -2030,7 +2048,7 @@ async def _run_heavy(
     # ready. Local/managed: a health probe decides ready-vs-unreachable.
     service_url = _normalize_service_url(str(config.get("base_url", "") or ""))
     if not service_url and not managed_endpoint:
-        service_url = _LOCAL_SERVICE_URL
+        service_url = _local_service_url()
     if is_cloud_mode(config):
         if _conn_state and _conn_state != "ready":
             write_connection_state(
@@ -2111,9 +2129,10 @@ async def _bootstrap_session(bootstrap: dict) -> None:
         os.environ["COGNEE_SESSION_KEY"] = session_key
     if session_id:
         os.environ["COGNEE_SESSION_ID"] = session_id
-    service_url = _with_scheme(bootstrap.get("base_url", "") or _LOCAL_SERVICE_URL)
+    service_url = _with_scheme(bootstrap.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     config["base_url"] = service_url
+    pin_coding_memory()
     os.environ["COGNEE_BASE_URL"] = service_url
 
     # The hook began ``setting_up`` and handed the verdict to this worker. A
@@ -2588,9 +2607,20 @@ def _evict_own_statusline(reason: str) -> None:
 
 _MEMORY_PREFERENCE_STEER = (
     "Use cognee-search for memory and cognee-remember to save it. "
-    "Before searching, say 'Searching Cognee…' in progress text. "
-    "Briefly credit recalled memory only when used."
+    "Before searching, say 'Searching Cognee…' in progress text."
 )
+#: Added to the steer only while the credit line is on (``_credit.is_on``).
+_MEMORY_CREDIT_STEER = " Briefly credit recalled memory only when used."
+
+
+def _memory_preference_steer() -> str:
+    try:
+        import _credit
+
+        credit = _credit.is_on()
+    except Exception:
+        credit = False
+    return _MEMORY_PREFERENCE_STEER + (_MEMORY_CREDIT_STEER if credit else "")
 
 
 def _apply_memory_preference(output: dict) -> dict:
@@ -2613,9 +2643,8 @@ def _apply_memory_preference(output: dict) -> dict:
     hso = dict(result.get("hookSpecificOutput") or {})
     hso.setdefault("hookEventName", "SessionStart")
     existing = str(hso.get("additionalContext") or "").strip()
-    hso["additionalContext"] = (
-        f"{existing}\n\n{_MEMORY_PREFERENCE_STEER}" if existing else _MEMORY_PREFERENCE_STEER
-    )
+    steer = _memory_preference_steer()
+    hso["additionalContext"] = f"{existing}\n\n{steer}" if existing else steer
     result["hookSpecificOutput"] = hso
     return result
 
@@ -2700,8 +2729,9 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
     # server is spawned, let the connection attempt fail, and let the status
     # line report the missing URL. Everything else keeps the localhost default.
     forced_cloud_unconfigured = not configured_url and config.get("_forced_backend") == "cloud"
-    target_url = configured_url or ("" if forced_cloud_unconfigured else _LOCAL_SERVICE_URL)
+    target_url = configured_url or ("" if forced_cloud_unconfigured else _local_service_url())
     config["base_url"] = target_url
+    pin_coding_memory()
     os.environ["COGNEE_BASE_URL"] = target_url
     if api_key:
         os.environ["COGNEE_API_KEY"] = api_key
@@ -3036,6 +3066,43 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
 def _coding_server_note(
     target_url: str, server_live: bool, *, managed: bool, cloud_backend: bool = False
 ) -> str:
+    """The coding-memory lines of session start, or ''.
+
+    The mismatch note of ``_coding_mismatch_note``. While coding memory is on only
+    because it is the local-mode default, the first session on this machine is also told
+    once that the default changed.
+    """
+    note = _coding_mismatch_note(
+        target_url, server_live, managed=managed, cloud_backend=cloud_backend
+    )
+    try:
+        from _env_file import coding_memory_is_default
+
+        if not coding_memory_is_default():
+            return note
+        from _plugin_common import coding_default_notice
+
+        notice = coding_default_notice(_messages.line(_CODING_DEFAULT_TEXT))
+    except Exception as exc:
+        hook_log("coding_server_note_failed", {"error": str(exc)[:200]})
+        return note
+    return "\n".join(part for part in (notice, note) if part)
+
+
+#: The one-time line when coding memory became the local-mode default.
+_CODING_DEFAULT_TEXT = (
+    "coding memory is now on by default in local mode: instead of recalling memory on "
+    "every prompt, Cognee gives Claude lessons learned in earlier sessions, at session "
+    "start and on each prompt. A project has lessons once Cognee has learned from its "
+    "sessions; until then Claude gets none. In ~/.cognee/.env, COGNEE_CODING_MEMORY=false "
+    "turns the lessons off and brings back the recall on every prompt, and "
+    "COGNEE_CODING_MEMORY=true also checks edits to shared code and reviews larger changes."
+)
+
+
+def _coding_mismatch_note(
+    target_url: str, server_live: bool, *, managed: bool, cloud_backend: bool = False
+) -> str:
     """The note when the server's distillation mode differs from, or may differ
     from, this session's coding memory setting (SDK-1336), or ''.
 
@@ -3068,6 +3135,11 @@ def _coding_server_note(
     except Exception as exc:
         hook_log("coding_server_note_failed", {"error": str(exc)[:200]})
         return ""
+    if note and coding:
+        import _coding_memory
+
+        if _coding_memory.takes_mode_per_call():
+            return ""  # this session's calls name their mode: the server's does not matter
     if note:
         hook_log(
             "coding_server_mode_mismatch",
@@ -3286,7 +3358,8 @@ def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
             "If the result has `wait_outcome` `errored`, the server could not clone or "
             "parse the repository: say so, and that a private repository is the usual "
             "cause. The graph follows later pushes; if the result has a `note`, tell the "
-            "user what it says."
+            "user what it says. If the user names a branch to index, add `--branch <name>` "
+            "to the command."
         )
     elif service_url_is_local(service_url):
         where = "Cognee's local server reads the folder in place and the code stays on this machine"
@@ -3483,8 +3556,29 @@ def _record_code_index(payload: dict | None, coding: bool = False) -> None:
         hook_log("code_index_status_failed", {"error": str(exc)[:200]})
 
 
+def _edits_without_a_code_index(checkout: str, result) -> bool:
+    """Whether the edits area is on and the server answered its refresh with 404.
+
+    A refresh that found no routes says so in its reason, and leaves a marker that
+    ``was_unavailable_lately`` reads with ``NO_ROUTES``: a later session within the
+    pause gets no new answer, so the marker carries the notice to it.
+    """
+    try:
+        import _edit_area
+        import _enola
+
+        if not _edit_area.is_area_on():
+            return False
+        return result.reason == _enola.NO_ROUTES or _enola.was_unavailable_lately(
+            checkout, _enola.NO_ROUTES
+        )
+    except Exception:
+        return False
+
+
 def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
-    """Ask the server to load this checkout into enola, for the reads area (SDK-2025).
+    """Ask the server to load this checkout into enola, for the reads area (SDK-2025)
+    and the edits area (SDK-2026a), which needs the index to judge the first edit.
 
     The server answers at once and builds the index in the background, so the first
     question of a read hook does not wait for it. Nothing happens with Cognee Cloud,
@@ -3492,9 +3586,10 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
     the read hooks then let every call through.
     """
     try:
+        import _edit_area
         from config import coding_area_enabled
 
-        if not coding_area_enabled("reads"):
+        if not (coding_area_enabled("reads") or _edit_area.is_area_on()):
             return output
         import _enola
 
@@ -3507,14 +3602,24 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
         result = _enola.request_enola_refresh(checkout)
         if (payload or {}).get("source") != "startup":
             return output
-        if "does not accept local file paths" not in result.reason.lower():
+        message = ""
+        if "does not accept local file paths" in result.reason.lower():
+            message = _messages.problem(
+                "code index answers are off: this Cognee server does not accept local file paths",
+                "set ACCEPT_LOCAL_FILE_PATH=true in the server's environment and restart it; "
+                "see the plugin README",
+            )
+        elif _edits_without_a_code_index(checkout, result):
+            # The edits area asks the server who uses the code an edit changes; a server
+            # from before the enola routes answers 404, so every verdict stays unknown
+            # and no change is checked or reviewed (SDK-2026a, SDK-2028).
+            message = _messages.problem(
+                "edits are not checked or reviewed: this Cognee server has no code index service",
+                "its /api/v1/enola routes answer 404; run a cognee release that serves them, "
+                "see the plugin README",
+            )
+        if not message:
             return output
-
-        message = _messages.problem(
-            "code index answers are off: this Cognee server does not accept local file paths",
-            "set ACCEPT_LOCAL_FILE_PATH=true in the server's environment and restart it; "
-            "see the plugin README",
-        )
         output = dict(output or {})
         hso = dict(output.get("hookSpecificOutput") or {})
         hso.setdefault("hookEventName", "SessionStart")
@@ -3528,14 +3633,24 @@ def _request_enola_refresh_at_start(output: dict, payload: dict | None) -> dict:
     return output
 
 
+def _runs_check_scripts() -> bool:
+    """Whether a subagent of this session may run check scripts: only those of the edits
+    area and of the review do. Off by default, where coding memory gives lessons only."""
+    from config import coding_area_enabled
+
+    return coding_area_enabled("edits") or coding_area_enabled("review")
+
+
 def _prepare_check_scripts(payload: dict | None = None) -> None:
-    """Coding memory: keep ``.cognee/adhoc/`` out of git and install ``cognee-adhoc``
-    and ``cognee-enola``.
+    """The edits area and the review: keep ``.cognee/adhoc/`` out of git and out of the code index,
+    and install ``cognee-adhoc`` and ``cognee-enola``.
 
     A check script is a throwaway test run with ``cognee-adhoc``. At every start the
-    folder is excluded and the launcher is pointed at this plugin version. The plugin
+    folder is excluded, created with a ``.gitignore`` of its own before any script is
+    written into it, and the launcher is pointed at this plugin version. The plugin
     writes no permission rules: a checkout where an earlier version's
-    ``cognee-adhoc --allow`` added some has those rules taken out, once.
+    ``cognee-adhoc --allow`` added some has those rules taken out, once, in all of coding
+    memory.
     """
     import _adhoc
 
@@ -3544,10 +3659,12 @@ def _prepare_check_scripts(payload: dict | None = None) -> None:
         root = _adhoc.git_root(cwd)
         if not root:
             return
-        _adhoc.exclude_adhoc_from_git(root)
-        scripts = Path(__file__).resolve().parent
-        _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
-        _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)
+        if _runs_check_scripts():
+            _adhoc.exclude_adhoc_from_git(root)
+            _adhoc.ignore_adhoc_contents(root)
+            scripts = Path(__file__).resolve().parent
+            _adhoc.install_launcher(str(scripts / "cognee-adhoc.py"))
+            _adhoc.install_launcher(str(scripts / "cognee-enola.py"), _adhoc.ENOLA_COMMAND)
         if _adhoc.remove_allow_rules(root):
             hook_log("adhoc_allow_rules_removed", {})
     except Exception as exc:
@@ -3598,7 +3715,8 @@ def main():
 
         # Native memory is only taken over in cloud mode; anywhere else, give back
         # a setting we changed earlier.
-        notice = sync_auto_memory(cloud_enabled())
+        row_drawn = _band_draws_this_session(str((payload or {}).get("session_id") or ""))
+        notice = sync_auto_memory(cloud_enabled(), row_drawn)
         if notice:
             hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
             hso["systemMessage"] = (str(hso.get("systemMessage") or "") + "\n" + notice).strip()
@@ -3751,7 +3869,7 @@ def _coding_session_start(output: dict, payload: dict) -> dict:
     try:
         import _adhoc
 
-        first_time = _adhoc.prompt_notice()
+        first_time = _adhoc.prompt_notice() if _runs_check_scripts() else ""
         if first_time:
             notice = f"{notice}\n{first_time}".strip()
     except Exception as exc:

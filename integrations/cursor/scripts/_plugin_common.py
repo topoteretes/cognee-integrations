@@ -32,7 +32,7 @@ from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
 from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import load_env_file
+from _env_file import coding_mode_requested, load_env_file
 from _logfiles import append_line as _append_log_line
 from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
@@ -161,11 +161,21 @@ def apply_cognee_env() -> None:
     inherits a stable, upgrade-safe data location. CACHING and AUTO_FEEDBACK are
     already cognee's defaults but are set explicitly so a future default change
     can't silently disable session-context distillation.
+
+    ``COGNEE_CODING_MEMORY=true`` (``coding_mode_requested``) starts the shared
+    local server in coding mode, as the Claude Code and Codex plugins' coding
+    memory does. These are server settings, so they reach only a server this
+    plugin starts. Unset or any other value changes nothing.
     """
     os.environ.setdefault("SYSTEM_ROOT_DIRECTORY", str(_COGNEE_SYSTEM_DIR))
     os.environ.setdefault("DATA_ROOT_DIRECTORY", str(_COGNEE_DATA_DIR))
     os.environ.setdefault("CACHE_ROOT_DIRECTORY", str(_COGNEE_CACHE_DIR))
     os.environ.setdefault("CACHING", "true")
+    if coding_mode_requested():
+        # setdefault: an explicit setting still wins.
+        os.environ.setdefault("DISTILLATION_MODE", "coding")
+        os.environ.setdefault("AUTO_FEEDBACK", "false")
+        os.environ.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
     os.environ.setdefault("AUTO_FEEDBACK", "true")
 
 
@@ -2153,13 +2163,13 @@ def touch_activity() -> None:
 
 
 def _local_api_url_with_source() -> tuple[str, str]:
-    """Resolve the runtime endpoint without assuming hook env propagation."""
-    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
-    if local_env:
-        return local_env, "env_local_api_url"
+    """COGNEE_BASE_URL, else COGNEE_LOCAL_API_URL, else localhost: session start's order."""
     service_env = str(os.environ.get("COGNEE_BASE_URL", "") or "").strip()
     if service_env:
         return service_env, "env_service_url"
+    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
+    if local_env:
+        return local_env, "env_local_api_url"
 
     return _DEFAULT_LOCAL_SERVICE_URL, "default_local"
 
@@ -3152,13 +3162,18 @@ def _server_pidfile(port: int) -> Path:
 
 
 def write_server_pidfile(
-    port: int, pid: int, version: str = "", telemetry: Optional[bool] = None
+    port: int,
+    pid: int,
+    version: str = "",
+    telemetry: Optional[bool] = None,
+    coding_memory: Optional[bool] = None,
 ) -> None:
     """Record the uvicorn server spawned on ``port`` (presence evidence).
 
     ``telemetry`` records whether the server was started with the SDK's
     telemetry on: it keeps that until it restarts, whatever a later session sets
-    (``_telemetry.server_note``).
+    (``_telemetry.server_note``). ``coding_memory`` does the same for coding
+    mode (DISTILLATION_MODE=coding), which the other plugins read too.
     """
     record = {
         "pid": int(pid),
@@ -3166,12 +3181,85 @@ def write_server_pidfile(
         "version": version,
         "created_at": datetime.now(timezone.utc).timestamp(),
     }
+    if coding_memory is not None:
+        record["coding_memory"] = bool(coding_memory)
     if telemetry is not None:
         record["telemetry"] = bool(telemetry)
     try:
         _write_json_file(_server_pidfile(port), record)
     except Exception as exc:
         hook_log("server_pidfile_write_failed", {"error": str(exc)[:200]})
+
+
+def live_server_record(port: int) -> dict:
+    """The pidfile record of the live server on ``port``, or {} (none / stale)."""
+    if not _live_server_pid(port):
+        return {}
+    try:
+        record = json.loads(_server_pidfile(port).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+_SERVER_MODE_TIMEOUT_SECONDS = 1.5
+
+
+def server_coding_mode(port: int) -> dict:
+    """The running local server's coding mode: ``{"coding": bool | None,
+    "auto_feedback": bool | None}``.
+
+    Asks ``GET /health`` first (``modes.distillation`` and
+    ``modes.auto_feedback``, which newer cognee servers report). When the
+    server does not say (an older server, or the request fails), falls back to
+    the ``coding_memory`` stamp in the server pidfile. None means unknown.
+    """
+    coding: Optional[bool] = None
+    auto_feedback: Optional[bool] = None
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{int(port)}/health", timeout=_SERVER_MODE_TIMEOUT_SECONDS
+        ) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+        modes = body.get("modes") if isinstance(body, dict) else None
+        if isinstance(modes, dict):
+            distillation = modes.get("distillation")
+            if isinstance(distillation, str) and distillation.strip():
+                coding = distillation.strip().lower() == "coding"
+            if isinstance(modes.get("auto_feedback"), bool):
+                auto_feedback = modes["auto_feedback"]
+    except Exception as exc:
+        hook_log("server_mode_probe_failed", {"port": port, "error": str(exc)[:200]})
+    if coding is None:
+        stamp = live_server_record(port).get("coding_memory")
+        if isinstance(stamp, bool):
+            coding = stamp
+    return {"coding": coding, "auto_feedback": auto_feedback}
+
+
+def coding_server_note(port: int, host: str = "Cursor") -> str:
+    """The session-start line when the shared local server runs coding mode
+    that this plugin did not ask for, else "".
+
+    Coding mode makes every other client learn less: no per-turn feedback
+    analysis (when AUTO_FEEDBACK is off) and new lessons only at improve time.
+    Never restarts the server: other sessions are using it.
+    """
+    if coding_mode_requested():
+        return ""
+    mode = server_coding_mode(port)
+    if mode.get("coding") is not True:
+        return ""
+    feedback = ""
+    if mode.get("auto_feedback") is not True:
+        feedback = "it doesn't learn from feedback on its answers, and "
+    return (
+        "Cognee · the shared Cognee server runs in coding mode, started by another "
+        f"session, so {host}'s memory learns less while it runs: {feedback}it "
+        "adds new lessons only when a session ends. To change that, set "
+        "COGNEE_CODING_MEMORY=false in ~/.cognee/.env and close every session that uses "
+        "Cognee; the next session starts the server in normal mode."
+    )
 
 
 def clear_server_pidfile(port: int) -> None:

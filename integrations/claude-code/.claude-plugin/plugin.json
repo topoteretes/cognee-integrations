@@ -1,8 +1,8 @@
 {
   "name": "cognee-memory",
   "displayName": "Cognee Memory",
-  "description": "Persistent memory for Claude Code, built on Cognee's knowledge graph. Captures your prompts, tool calls and answers, recalls what's relevant on every prompt, and carries decisions and lessons into later sessions. Runs locally or on Cognee Cloud.",
-  "version": "1.8.17",
+  "description": "Persistent memory for Claude Code, built on Cognee's knowledge graph. Captures your prompts, tool calls and answers, and gives Claude what earlier sessions learned: lessons in local mode, or matching memory on every prompt in cloud mode and when you choose it. Runs locally or on Cognee Cloud. Two things to know: Claude is asked, in context you do not see, to prefer Cognee memory and to close an answer that used it with a one-line Cognee credit (COGNEE_CREDIT_LINE=off stops the credit); and two optional features, off by default, can refuse a tool call: a read gate (COGNEE_CODING_READS=true; a repeated Read, Bash, Grep or Glob call, or an answer from the code index) and checks of edits (COGNEE_CODING_MEMORY=true; an edit to code that other files use, once).",
+  "version": "1.8.18",
   "author": {
     "name": "Cognee",
     "url": "https://www.cognee.ai"
@@ -46,6 +46,12 @@
       "title": "Give Claude direct memory tools",
       "description": "Register search and remember as tools Claude can call directly (mcp__cognee-memory__search / remember) instead of going through a skill and a shell command.",
       "default": true
+    },
+    "disable_claude_memory": {
+      "type": "boolean",
+      "title": "Turn off Claude's auto memory",
+      "description": "In cloud mode, set autoMemoryEnabled to false in ~/.claude/settings.json so that Cognee is the only memory. Off by default: the plugin then leaves Claude's settings alone. Turning this off again gives the setting back at the next session start; after removing the plugin, turn auto memory back on with /memory.",
+      "default": false
     },
     "tour": {
       "type": "boolean",

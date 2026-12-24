@@ -34,6 +34,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import urllib.parse
 from pathlib import Path
 
 _COGNEE_HOME = Path.home() / ".cognee"
@@ -251,6 +252,111 @@ def forced_backend_with_source() -> tuple[str, str]:
 def forced_backend() -> str:
     """ "local", "cloud", or "" — the exported backend switch, if any."""
     return forced_backend_with_source()[0]
+
+
+_ON_VALUES = ("1", "true", "yes", "on")
+_OFF_VALUES = ("0", "false", "no", "off")
+
+
+#: The local-mode default as this process (or the plugin process that started it)
+#: saw it before plugin code wrote ``COGNEE_BASE_URL``. "true" or "false";
+#: children inherit it. Set by ``pin_coding_memory``.
+_PINNED_CODING_VAR = "COGNEE_PLUGIN_CODING_MEMORY"
+
+#: Hosts of a ``COGNEE_BASE_URL`` on this machine, as session start decides
+#: whether it may boot a server there (``session-start._is_local_url``).
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+
+
+def _is_local_url(url: str) -> bool:
+    """True when ``url`` points at this machine (a scheme is optional)."""
+    try:
+        host = urllib.parse.urlparse(url if "://" in url else f"http://{url}").hostname
+    except ValueError:
+        return False
+    return (host or "localhost").lower() in _LOCAL_HOSTS
+
+
+def _switch(name: str) -> bool | None:
+    """An on/off setting: True, False, or None when unset or not an on/off value."""
+    value = os.environ.get(name, "").strip().lower()
+    if value in _ON_VALUES:
+        return True
+    return False if value in _OFF_VALUES else None
+
+
+def _is_local_mode() -> bool:
+    """Local is a backend switch forcing local, or else the address the hooks resolve
+    (``COGNEE_BASE_URL``, then ``COGNEE_LOCAL_API_URL``) being unset or on this machine."""
+    backend = forced_backend()
+    if backend:
+        return backend == "local"
+    url = os.environ.get("COGNEE_BASE_URL", "").strip()
+    url = url or os.environ.get("COGNEE_LOCAL_API_URL", "").strip()
+    return not url or _is_local_url(url)
+
+
+def coding_memory_requested() -> bool:
+    """Whether the user asked for coding memory, rather than getting it by default.
+
+    ``COGNEE_CODING_MEMORY=true`` asks for all of it. With that unset, in local mode,
+    ``COGNEE_CODING_EDITS=true`` or ``COGNEE_CODING_REVIEW=true`` asks for it too, since
+    neither area runs without it.
+    """
+    memory = _switch("COGNEE_CODING_MEMORY")
+    if memory is not None:
+        return memory
+    asked = _switch("COGNEE_CODING_EDITS") or _switch("COGNEE_CODING_REVIEW")
+    return bool(asked) and _is_local_mode()
+
+
+def coding_area_requested(area: str) -> bool:
+    """The switch of the ``edits`` or ``review`` area. Both can hold up Claude's work, so
+    the default (lessons only) leaves them off: they need their own switch or
+    ``COGNEE_CODING_MEMORY=true``. The review reads the record of the edits area, so
+    asking for the review asks for that as well."""
+    own = _switch("COGNEE_CODING_" + area.upper())
+    if own is not None:
+        return own
+    if area == "edits" and _switch("COGNEE_CODING_REVIEW"):
+        return True
+    return _switch("COGNEE_CODING_MEMORY") is True
+
+
+def coding_memory_on() -> bool:
+    """Whether coding memory runs. Only the settings decide, so every hook of a session
+    gets the same answer before it knows its session or the server.
+
+    ``COGNEE_CODING_MEMORY`` decides when it is ``true`` or ``false``, in either mode.
+    Unset (or any other value) means on in local mode and off in cloud mode.
+    ``pin_coding_memory`` hands the answer to child processes. Call ``load_env_file``
+    first, so the env file counts.
+    """
+    memory = _switch("COGNEE_CODING_MEMORY")
+    if memory is not None:
+        return memory
+    if coding_memory_requested():
+        return True
+    pinned = os.environ.get(_PINNED_CODING_VAR, "")
+    if pinned in ("true", "false"):
+        return pinned == "true"
+    return _is_local_mode()
+
+
+def pin_coding_memory() -> None:
+    """Record the local-mode default before plugin code writes ``COGNEE_BASE_URL``.
+
+    Call it right before every such write. A value already pinned (by this
+    process or a parent) stays.
+    """
+    if os.environ.get(_PINNED_CODING_VAR, "") not in ("true", "false"):
+        os.environ[_PINNED_CODING_VAR] = "true" if coding_memory_on() else "false"
+
+
+def coding_memory_is_default() -> bool:
+    """True when coding memory runs only because it is the local-mode default, which
+    gives lessons and nothing else. Call ``load_env_file`` first."""
+    return not coding_memory_requested() and coding_memory_on()
 
 
 def _apply_backend_switch() -> None:

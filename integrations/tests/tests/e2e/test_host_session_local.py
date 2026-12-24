@@ -37,8 +37,10 @@ from utils.mock_cognee import MockCogneeServer
 MEMORY = "The project codename is BLUEFIN."
 _LOCAL_PORT = 8011
 
-# The README's local-mode snippet puts only this in ~/.cognee/.env.
-_LOCAL_ENV_FILE = 'LLM_API_KEY="sk-test-not-a-real-key"\n'
+# The README's local-mode snippet puts the LLM key in ~/.cognee/.env. Coding memory
+# is on by default in local mode, and then the prompt hook gives lessons instead of
+# a recall; it is pinned off so this tier keeps covering local recall and capture.
+_LOCAL_ENV_FILE = 'LLM_API_KEY="sk-test-not-a-real-key"\nCOGNEE_CODING_MEMORY=false\n'
 
 
 @pytest.fixture

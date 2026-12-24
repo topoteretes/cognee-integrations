@@ -42,6 +42,9 @@ _HOOK_LOG = Path.home() / ".cognee-plugin" / "claude-code" / "hook.log"
 _UNAVAILABLE_FOLDER = Path.home() / ".cognee-plugin" / "claude-code" / "enola-unavailable"
 #: After a server could not answer for a checkout, it is not asked again for this long.
 UNAVAILABLE_SECONDS = 300
+#: The reason of a refresh a server answered with 404, and the route name of its marker:
+#: a server from before the enola routes (``_request_enola_refresh_at_start`` says so).
+NO_ROUTES = "no_routes"
 REFRESH_EVERY_SECONDS = 30
 CALL_PATH = "/api/v1/enola/call"
 REFRESH_PATH = "/api/v1/enola/refresh"
@@ -70,6 +73,10 @@ class EnolaAnswer(NamedTuple):
     JSON. ``late_line`` holds the line for the first late answer in this session.
     ``indexed_at`` is when the server's latest build of the index started, in seconds
     since the epoch, or 0 when the server does not say.
+    ``hashes`` says which content of the files the question named the answering index
+    holds (cognee #7314): ``{file: sha256 or None}``, or ``{}`` when the server cannot
+    say which index answered. None when the server sent none: no file was named, or
+    the server is from before that field.
     """
 
     available: bool = False
@@ -77,6 +84,7 @@ class EnolaAnswer(NamedTuple):
     text: str = ""
     late_line: str = ""
     indexed_at: float = 0.0
+    hashes: dict | None = None
 
 
 class RefreshResult(NamedTuple):
@@ -97,6 +105,13 @@ def _read_answer_text(body: dict) -> str:
     return strip_stale_warning(str(body.get("text") or ""))
 
 
+def _read_answer_hashes(body: dict):
+    """``EnolaAnswer.hashes`` of the server's answer ``body``."""
+    if "hashes" not in body:
+        return None
+    return dict(body["hashes"]) if isinstance(body["hashes"], dict) else {}
+
+
 # ---------------------------------------------------------------------------
 # The client
 # ---------------------------------------------------------------------------
@@ -106,10 +121,21 @@ def _read_answer_text(body: dict) -> str:
 _STATUS_ROUTE = "refresh_status"
 
 
+def _server_for_markers() -> str:
+    """The server the markers are kept for: a pause is per checkout and per server, so
+    pointing the hooks at another server asks it at once."""
+    try:
+        common = _plugin_loader.load_plugin_common_without_reexec()
+        return str(common._local_api_url() or "")
+    except Exception:
+        return ""
+
+
 def _unavailable_marker_path(checkout: str, route: str = "") -> Path:
     """The file whose change time says when ``checkout``'s server last could not answer:
     any enola question, or with ``route`` the questions of that one route."""
-    name = hashlib.sha256(checkout.encode("utf-8")).hexdigest()[:16]
+    key = checkout + "\n" + _server_for_markers()
+    name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     return _UNAVAILABLE_FOLDER / (name + "-" + route if route else name)
 
 
@@ -166,10 +192,13 @@ def ask_enola(
     agent_id: str = "",
     instead: str,
     seconds: float | None = None,
+    files=(),
 ) -> EnolaAnswer:
     """Call one enola ``tool`` for ``checkout``.
 
     The wait is limited to ``seconds`` if given, or ``_server_wait.wait_seconds()``.
+    ``files``, named as enola lists them, are those the answer is to say the indexed
+    content of (``EnolaAnswer.hashes``).
 
     ``instead`` says what happened in place of the answer, for the late line:
     "this search went through unchanged". ``seconds`` is what is left of the limit
@@ -180,11 +209,14 @@ def ask_enola(
     if was_unavailable_lately(checkout):
         return EnolaAnswer()  # a state, not an event: nothing is logged per call
     common = _plugin_loader.load_plugin_common_without_reexec()
+    question = {"checkout": checkout, "tool": tool, "arguments": arguments}
+    if files:
+        question["files"] = sorted(files)
 
     def request():
         return common._json_http_request(
             CALL_PATH,
-            {"checkout": checkout, "tool": tool, "arguments": arguments},
+            question,
             timeout=(
                 _server_wait.wait_seconds()
                 if seconds is None
@@ -219,6 +251,7 @@ def ask_enola(
         bool(body.get("is_error")),
         _read_answer_text(body),
         indexed_at=float(indexed_at) if isinstance(indexed_at, (int, float)) else 0.0,
+        hashes=_read_answer_hashes(body),
     )
 
 
@@ -249,16 +282,48 @@ class EnolaCheckoutClient:
     it. ``all_answered`` says whether every question got a result or enola's "no"
     for an unknown name. ``index_times`` are the build times of the indexes the
     answers came from, as the server gave them.
+
+    ``content`` is the content the answers must come from: ``{path: sha256}``, each
+    path absolute or relative to the checkout. Every question then names these files,
+    and an answer from an index that holds other content of one of them, or from an
+    index the server cannot name, is not handed back: the caller gets no answer, and
+    ``index_behind`` is true. A status request before the questions cannot say this:
+    the index can change between the two (cognee #7314). An answer without hashes,
+    from a server before that field, is handed back as it is, unless
+    ``needs_hashes``: the caller knows the index may be changing.
     """
 
-    def __init__(self, checkout: str, *, session_id, prompt_id, agent_id, instead, deadline):
+    def __init__(
+        self,
+        checkout: str,
+        *,
+        session_id,
+        prompt_id,
+        agent_id,
+        instead,
+        deadline,
+        content=None,
+        needs_hashes: bool = False,
+    ):
         self.checkout = checkout
         self.deadline = deadline
         self.late_line = ""
         self.all_answered = True
         self.index_times = set()
+        self.index_behind = False
         self._who = {"session_id": session_id, "prompt_id": prompt_id, "agent_id": agent_id}
         self._instead = instead
+        named = {
+            _name_file_for_index(checkout, str(path)): held
+            for path, held in (content or {}).items()
+        }
+        self._content = {file: held for file, held in named.items() if file}
+        self._needs_hashes = needs_hashes
+
+    def _is_from_content(self, answer: EnolaAnswer) -> bool:
+        if answer.hashes is None:
+            return not self._needs_hashes
+        return all(answer.hashes.get(file) == held for file, held in self._content.items())
 
     def ask(self, tool: str, arguments: dict) -> EnolaAnswer:
         answer = ask_enola(
@@ -267,8 +332,12 @@ class EnolaCheckoutClient:
             arguments,
             instead=self._instead,
             seconds=_server_wait.seconds_left(self.deadline),
+            files=tuple(self._content),
             **self._who,
         )
+        if answer.available and not self._is_from_content(answer):
+            self.index_behind = True
+            answer = EnolaAnswer()
         self.late_line = self.late_line or answer.late_line
         settled = answer.available and (not answer.is_error or answer.text.startswith(_NO_FACTS))
         self.all_answered = self.all_answered and settled
@@ -326,6 +395,9 @@ def request_enola_refresh(
         return RefreshResult(False)
     except Exception as exc:
         _log_request_error(checkout, "refresh", exc)
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+            _mark_unavailable(checkout, NO_ROUTES)
+            return RefreshResult(False, NO_ROUTES)
         return RefreshResult(False)
     if not (isinstance(body, dict) and body.get("available")):
         reason = str(body.get("reason") or "") if isinstance(body, dict) else ""

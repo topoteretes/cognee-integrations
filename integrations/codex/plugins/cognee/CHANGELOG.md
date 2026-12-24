@@ -10,9 +10,14 @@ is the cache key and semver record, bumped on each release, not the update trigg
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.8.3]
 
 ### Added
+- **With coding memory on, a session makes coding lessons on any server, whoever started it.** With
+  a cognee that takes the mode per call (1.6.19, cognee #7400), the plugin names its mode with each tool
+  call and each `improve`. The server it starts then stays in the default mode, and the note about
+  a server in the other mode is no longer shown. An older cognee is started in coding mode, as
+  before.
 - **A project is named by its git remote (SDK-2022).** With `COGNEE_PROJECT_NODE_SET=auto`
   (the default in coding mode) every worktree and clone of a repository gets one tag, from
   its `origin` remote, or its only remote (`COGNEE_PROJECT_REMOTE` names another), so they
@@ -35,6 +40,40 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and its warm-up while the rest of coding memory keeps running.
 
 ### Changed
+- **Claude Code now starts the shared local server in coding mode by default; Codex does
+  not.** Coding memory stays opt-in here (`COGNEE_CODING_MEMORY=true`). With default settings,
+  whichever session starts the one local server sets its mode for every plugin, and when it is
+  a Claude Code session, Codex session start says that this session's normal distillation and
+  feedback won't apply until the server restarts. `COGNEE_CODING_MEMORY=false` in
+  `~/.cognee/.env` puts every plugin back in normal mode (the previous behaviour), and
+  `COGNEE_CODING_MEMORY=true` puts every plugin in coding mode; see the README's coding memory
+  section.
+- **A server started in coding mode accepts local file paths.** The plugin starts it with
+  `ACCEPT_LOCAL_FILE_PATH=true` (unless you set the variable), so the server judges lessons
+  against the code. Every client that can log in to that server can then have it
+  read any file you can read.
+- **Session start reads the shared server's mode from `/health`** (`modes.distillation`,
+  cognee PR #7204) before the pidfile record.
+- **The note about a server in the other mode says how to fix it for good.** It names the mode
+  this session expects and the mode the server was started in, explains that the server keeps
+  the mode of the session that started it (Claude Code starts it in coding mode by default,
+  the other plugins in normal mode), and tells you to set the same `COGNEE_CODING_MEMORY`
+  (`true` or `false`) in `~/.cognee/.env` for every plugin before closing the sessions. It no
+  longer says that the next session starts the server in this session's mode, which was wrong
+  whenever another plugin started it next.
+- **Bundled cognee is 1.6.19** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
+  No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Cursor, Antigravity
+  and OpenClaw plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.19 adds no migration to it.
+  **Update every Cognee plugin on the machine together.**
+  Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
+  server's environment sets another size.
+  1.6.19 takes the distillation mode per call (cognee #7400), which each session of coding
+  memory now names.
 - **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
   `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
   migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
@@ -68,6 +107,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **A session that gets coding memory in the middle does not send its earlier requests again.**
+  They were sent while they ran, before `COGNEE_CODING_MEMORY` was turned on.
+- **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
+  everywhere.** Session start booted, waited for and registered on `localhost:8011`
+  whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session
+  identity lived on one server and the hooks called another. Session start now falls back
+  to `COGNEE_LOCAL_API_URL` before the default, and the hooks and the status line check
+  `COGNEE_BASE_URL` first, as session start does: with both set, both halves use
+  `COGNEE_BASE_URL`.
+  **If you set both to different servers, the hooks now use the other one:** prompts and tool
+  calls that went to the server in `COGNEE_LOCAL_API_URL` go to the one in `COGNEE_BASE_URL`.
+  To stay on the local server, unset `COGNEE_BASE_URL` or set `COGNEE_BACKEND=local`.
 - **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
   1.6.13 answers a git URL with HTTP 403 unless the server runs with
   `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check

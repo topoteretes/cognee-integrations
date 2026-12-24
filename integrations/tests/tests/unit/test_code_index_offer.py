@@ -105,6 +105,7 @@ def test_a_cloud_session_says_what_leaves_the_machine(start, repo, monkeypatch):
     # A checkout that cannot tell its remote's default branch is indexed with a
     # note saying the graph will not follow pushes; the user hears it.
     assert "if the result has a `note`, tell the user what it says" in text
+    assert "If the user names a branch to index, add `--branch <name>`" in text
     assert "the code stays on this machine" not in text
     # A yes covers this tenant only: the command is told which one.
     assert f"--server {CLOUD} --expect-server remote --wait 60`" in text
@@ -114,16 +115,17 @@ def test_a_cloud_session_says_what_leaves_the_machine(start, repo, monkeypatch):
 @pytest.mark.parametrize(
     ("local_api_url", "base_url", "asked_about"),
     [
-        (CLOUD, LOCAL, CLOUD),
-        (LOCAL, CLOUD, LOCAL),
+        (CLOUD, LOCAL, LOCAL),
+        (LOCAL, CLOUD, CLOUD),
         ("", CLOUD, CLOUD),
+        (LOCAL, "", LOCAL),
     ],
 )
 def test_the_question_is_about_the_server_recall_uses(
     start, repo, monkeypatch, local_api_url, base_url, asked_about
 ):
     """Recall is what reads the graph, so the question asks about the server
-    the hooks talk to (COGNEE_LOCAL_API_URL before COGNEE_BASE_URL), describes
+    the hooks talk to (COGNEE_BASE_URL before COGNEE_LOCAL_API_URL), describes
     that one, and its command indexes there whatever the shell would resolve."""
     monkeypatch.setenv("COGNEE_LOCAL_API_URL", local_api_url)
     monkeypatch.setenv("COGNEE_BASE_URL", base_url)

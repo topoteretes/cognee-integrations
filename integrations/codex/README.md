@@ -427,6 +427,38 @@ identity is one stderr line and exit 1, pointing at `scripts/doctor.py --json`.
 mode built for the server's coding distillation (`DISTILLATION_MODE=coding`, cognee PR #6568).
 With the setting unset, nothing below applies.
 
+A server that the plugin starts in coding mode gets `ACCEPT_LOCAL_FILE_PATH=true` (unless you set
+the variable), so it can judge lessons against the checkout. Every client that can log in to that
+server can then have it read any file you can read. Session start reads the running server's mode from its `/health`
+(`modes.distillation`, cognee PR #7204), else from the plugin's record of the server, and says
+how to restart the server when the mode differs from this session's setting.
+
+**Next to Claude Code.** Every Cognee plugin on this machine (Claude Code, Codex, Cursor,
+Antigravity, Hermes) uses one local server, on `localhost:8011`, and the server keeps the mode it
+started in: whichever session starts it sets the mode for all of them, until every session that
+uses it has closed. The Claude Code plugin starts it in coding mode by default in local mode; this
+plugin, Cursor, Antigravity and Hermes start it in normal mode. So with default settings:
+
+- **A Claude Code session started it (coding mode).** Codex session start says that the server
+  runs coding distillation without per-call feedback, so this session's normal distillation and
+  feedback won't apply until it restarts. Cursor and Antigravity say the same in their own
+  words.
+- **Codex or another plugin started it (normal mode).** A Claude Code session with nothing
+  set then uses the recall on every prompt, as before; one with `COGNEE_CODING_MEMORY=true` says
+  that the server won't make coding lessons until it restarts.
+
+To have every plugin use one mode again, set `COGNEE_CODING_MEMORY` in `~/.cognee/.env`, which
+Claude Code, Codex, Cursor and Antigravity all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before Claude Code made coding memory its default | `COGNEE_CODING_MEMORY=false` |
+| Every plugin in coding mode, except Hermes, which does not read the setting | `COGNEE_CODING_MEMORY=true` |
+
+The running server keeps its mode until it restarts. Close every session that uses Cognee (the
+server stops on its own when the last one closes) and start a new one, or run the `kill <pid>`
+that the session-start note names.
+
 **Nothing happens while the agent works.** No trace per tool call, no recall per prompt,
 no pre-compact anchor, no
 code-graph indexing and no `improve` every 150 entries.
@@ -911,7 +943,7 @@ Keys are letters, digits, and underscores. Values are taken literally — no `$V
 | `api_key` | `COGNEE_API_KEY` | unset | API key; auto-minted if absent in local mode |
 | mode switch | `COGNEE_BACKEND` | unset | `local` or `cloud` — pins the terminal's mode, overriding the URL rule; flips the Codex **and** Claude Code plugins |
 | plugin-only mode switch | `COGNEE_CODEX_BACKEND` | unset | Same, for this plugin only; beats `COGNEE_BACKEND` |
-| local URL override | `COGNEE_LOCAL_API_URL` | `http://localhost:8011` | Local API base URL |
+| local URL override | `COGNEE_LOCAL_API_URL` | `http://localhost:8011` | Local API base URL, used when `COGNEE_BASE_URL` is unset (`COGNEE_BASE_URL` wins when both are set). The hooks, and the session start that boots and registers on it, all follow it |
 | local LLM | `LLM_API_KEY`, `LLM_MODEL` | unset | Required for local mode runtime |
 | idle watcher poll | `COGNEE_IDLE_POLL` | `10` | Idle watcher poll interval in seconds |
 | improve cooldown | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session |

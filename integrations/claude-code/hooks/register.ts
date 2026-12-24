@@ -25,6 +25,9 @@
 //   * a first-run tour: three dim hint lines under the row, each about the
 //     thing above it, shown once per machine (the plugin's store remembers)
 //     and again on `/cognee-tour`;
+//   * a question under the row in cloud mode, while Claude's auto memory is on
+//     beside Cognee: keep both, or only Cognee. It stays until a button is
+//     pressed, and nothing changes without that press;
 //   * two tools the model calls directly, `mcp__cognee-memory__search` and
 //     `mcp__cognee-memory__remember`, served by the plugin's own Python
 //     scripts: no skill file to read, no Bash row, structured arguments.
@@ -68,6 +71,9 @@ type Snapshot = {
   credits_exhausted?: boolean
   billing_url?: string
   update: string
+  // Whether to ask which memory to use (_auto_memory.should_ask); absent from
+  // an older renderer.
+  ask_memory?: boolean
   text: string
 }
 
@@ -277,6 +283,12 @@ const TOUR_STEPS = [
 let tourOn = true
 let tourStep = -1
 let tourChecked = false
+
+// The question which memory to use (snapshot.ask_memory). Hidden as soon as a
+// button is pressed, and shown again only when the answer could not be kept.
+const MEMORY_QUESTION = "Claude's own memory and Cognee are both on. Keep both, or use only Cognee?"
+let memoryOptionOn = false
+let memoryAnswered = false
 
 // The fix dialog: what the row's reason means and what to do about it. Each
 // guide is plain words first, then steps; `field` names the env-file variable
@@ -1101,6 +1113,22 @@ async function endTour($: any, finished: boolean): Promise<void> {
   if (finished) $.ui.toast(cogneeLine(['that is the tour'], '/cognee-tour replays it'))
 }
 
+// ── which memory to use ─────────────────────────────────────────────────────
+async function answerMemoryQuestion($: any, choice: 'cognee' | 'both'): Promise<void> {
+  if (memoryAnswered) return
+  memoryAnswered = true
+  redraw($)
+  const ran = await runPython($, [`${$.plugin.root}/scripts/_auto_memory.py`, '--choose', choice], { timeoutMs: RENDERER_TIMEOUT_MS })
+  if (ran && ran !== 'timeout' && ran.exitCode === 0) {
+    $.ui.toast(cogneeLine([ran.stdout.trim()]))
+    return
+  }
+  memoryAnswered = false
+  const why = ran && ran !== 'timeout' ? ran.stderr.trim().split('\n').pop() : ''
+  $.ui.toast('✕ ' + cogneeLine(['could not save your choice of memory'], why || undefined))
+  redraw($)
+}
+
 // ── the dataset picker ──────────────────────────────────────────────────────
 function sessionKeyArgs(): string[] {
   return sessionId ? ['--session-key', sessionId] : []
@@ -1219,6 +1247,8 @@ export const register: Register = (on, options) => {
   spinnerOn = options.spinner !== false
   toolsOn = options.tools !== false
   tourOn = options.tour !== false
+  memoryOptionOn = options.disable_claude_memory === true
+  memoryAnswered = false
 
   on('session.start', async ($, e, next) => {
     // A fresh start (or a reload): timers of an earlier life of the module
@@ -1899,7 +1929,30 @@ export const register: Register = (on, options) => {
     const parts = shown.map(s => Box({ flexDirection: 'row', flexShrink: 0, children: s.children }))
     const row = Box({ flexDirection: 'row', flexWrap: 'wrap', width: columns, children: parts })
     const rows: RenderElement[] = [row]
-    const hint = TOUR_STEPS[tourStep]
+    const asksMemory = snap?.ask_memory === true && !memoryOptionOn && !memoryAnswered
+    if (asksMemory) {
+      rows.push(
+        Box({
+          flexDirection: 'row',
+          width: columns,
+          children: [
+            Box({ flexGrow: 1, flexShrink: 1, children: [Text({ wrap: 'wrap', children: [MEMORY_QUESTION] })] }),
+            Box({
+              flexDirection: 'row',
+              flexShrink: 0,
+              children: [
+                Text({ children: ['  '] }),
+                Button({ key: 'memoryBoth', label: 'keep both', onPress: () => void answerMemoryQuestion($, 'both') }),
+                Text({ children: [' '] }),
+                Button({ key: 'memoryCognee', label: 'only Cognee', onPress: () => void answerMemoryQuestion($, 'cognee') }),
+              ],
+            }),
+          ],
+        }),
+      )
+    }
+    // One line at a time: the tour waits for the answer.
+    const hint = asksMemory ? undefined : TOUR_STEPS[tourStep]
     if (hint !== undefined) {
       // The hint wraps as a paragraph in the room the buttons leave; the
       // buttons keep their cells and never split.

@@ -259,10 +259,6 @@ async def _run():
 def main():
     if is_observer_child():
         return
-    if coding_memory_enabled():
-        # Coding memory (SDK-1336): no anchor and no improve here; the start lessons
-        # are given again after the compaction (session-start.py, source compact).
-        return
     # Read the PreCompact payload to recover the host session id, which lets the
     # session resolver map back to this launch's Cognee session id (the body is
     # otherwise unused — PreCompact is just a trigger).
@@ -274,6 +270,10 @@ def main():
     session_key_candidate, _ = resolve_session_key_from_payload(payload)
     if session_key_candidate:
         set_session_key(session_key_candidate)
+    if coding_memory_enabled():
+        # Coding memory (SDK-1336): no anchor and no improve here; the start lessons
+        # are given again after the compaction (session-start.py, source compact).
+        return
 
     phase_begin("anchoring")
     ok = False

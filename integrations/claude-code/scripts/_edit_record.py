@@ -8,7 +8,8 @@ By ``prompt_id``, the last ``TURNS_KEPT`` turns::
 An edit holds its path, tool, agent, hashes, verdict, the files that use what changed
 and the reason; never its content. ``lined`` are the files whose small edit was
 already handed to the turn's lines, and ``agents`` what the subagents of a handed
-change returned (their counts and cost, not their words). Changed under a lock: the
+change returned: their counts and cost, their conclusions with secrets masked, and the
+hashes of the files they changed or checked (``_edit_handover``). Changed under a lock: the
 hooks of one turn run at the same time, in the main conversation and in every subagent.
 """
 
@@ -106,6 +107,17 @@ def list_turn_files(session_id: str, prompt_id: str) -> list:
     return list(dict.fromkeys(str(path) for path in files))
 
 
+def list_session_files(session_id: str) -> list:
+    """The files the turns kept changed, as absolute paths."""
+    files = [path for turn in _read_turns(session_id).values() for path in _files_of(turn)]
+    return list(dict.fromkeys(files))
+
+
+def _files_of(turn) -> list:
+    files = turn.get("changed_files") if isinstance(turn, dict) else None
+    return [str(path) for path in files or [] if path]
+
+
 def list_recorded_contents(session_id: str) -> set:
     """``(path, hash of its content after the edit)`` of every edit the session recorded."""
     turns = _read_turns(session_id).values()
@@ -138,7 +150,8 @@ def add_edits(session_id: str, prompt_id: str, edits: list, small: list) -> list
 
 
 def add_agent_return(session_id: str, prompt_id: str, entry: dict) -> None:
-    """Keep what a subagent of a handed change returned, with its turn: for the turn's numbers."""
+    """Keep what a subagent of a handed change returned, with its turn: for the turn's
+    numbers, and for the review of the whole change (``_review``)."""
 
     def change(record: dict) -> None:
         _find_or_start_turn(record, prompt_id).setdefault("agents", []).append(entry)

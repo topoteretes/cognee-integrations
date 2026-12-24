@@ -58,11 +58,13 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edit_handover:rewritten` | `handover.rewritten` |
 | `_edit_handover:returned` | `handover.returned` |
 | `_edit_handover:launched` | `handover.launched` |
+| `_edit_handover:revised` | `handover.revised` |
 | `_edit_handover:delivered` | `handover.delivered` |
 | `_edit_handover:waiting` | `handover.waiting` |
 | `_edit_handover:gone` | `handover.gone` |
 | `_edit_handover:delivery_failed` | `handover.delivery_failed` |
 | `_edit_check:refused` | `handover.refused` |
+| `_edit_check:check_asked` | `handover.check_asked` |
 | `_edit_handover:failed` | `handover.failed` |
 | `_edit_handover:turn_numbers` | `handover.turn_numbers` |
 | `_edit_structure:finding` | `structure.finding` |
@@ -447,7 +449,9 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `exit-watcher:telemetry_send_failed` | `exit_watcher.telemetry_send_failed` |
 | `hook:coding_lessons_unsupported` | `coding.lessons_unsupported` |
 | `hook:coding_lessons_failed` | `coding.lessons_failed` |
+| `hook:coding_lessons_check_failed` | `coding.lessons_check_failed` |
 | `hook:coding_lessons_unchecked` | `coding.lessons_unchecked` |
+| `hook:coding_lessons_restated` | `coding.lessons_restated` |
 | `hook:coding_start_lessons` | `coding.start_lessons` |
 | `hook:coding_prompt_lessons` | `coding.prompt_lessons` |
 | `hook:coding_cross_project_lessons` | `coding.cross_project_lessons` |
@@ -479,6 +483,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_kept_files_cleanup_failed` | `coding.kept_files_cleanup_failed` |
 | `hook:coding_server_mode_mismatch` | `coding.server_mode_mismatch` |
 | `hook:coding_server_note_failed` | `coding.server_note_failed` |
+| `hook:coding_default_notice_failed` | `coding.default_notice_failed` |
 | `hook:coding_session_start_failed` | `coding.session_start_failed` |
 | `hook:coding_spawn_failed` | `coding.spawn_failed` |
 | `hook:coding_state_locked` | `coding.state_locked` |
@@ -513,7 +518,7 @@ and allowlisted first token; neither event includes command text.
 
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer ends with the credit line. Only a credit on an injected turn is counted. Logged when either is true.
 
-`recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
+`recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Another agent's message, such as a subagent's hand-back report, is `agent-message`. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.
 
 ## Hook runs
 
@@ -568,6 +573,9 @@ these records. It is in the `turn.line` record of the line that showed it (see
 - `coding.lessons_unchecked`: the server was sent the checkout and could not read it
   (`stampsChecked: false`), most often because it runs without `ACCEPT_LOCAL_FILE_PATH=true`;
   `checkout_sent`.
+- `coding.lessons_restated`: lessons of the project were not given because an instruction
+  file of the checkout (`CLAUDE.md` and what it imports) holds their statement word for word;
+  `lessons` (ids). Written by every request that left one out.
 - `coding.lessons_failed`: a moment gave nothing because of an error; `moment` (`start`,
   `prompt`, `file`, `stop` or `use`) and `error`.
 - `coding.start_lessons`: the lessons given at session start, or on the first prompt when the
@@ -589,7 +597,10 @@ these records. It is in the `turn.line` record of the line that showed it (see
   signal's fields.
 - `coding.learning_started`: a run was started; the signal's fields.
 - `coding.learning_run`: the run asked the server to learn; `ok`, and `reason` for a local
-  run, or `cloud: true` when it was handed to the cloud worker (which may defer it).
+  run, or `cloud: true` when it was handed to the cloud worker (which may defer it). A
+  local run first waits for a drain another process is running and sends what it left
+  (no event of its own: the drain's `warmup.drained`), so `reason` `incomplete_drain`
+  means entries the server did not take, not ones a hook was still sending.
 - `coding.learning_failed`: `step` (`spawn`, `payload`, `run`, `start` or `learned`) and
   `error`.
 - `coding.lesson_learned`: a run's stored lessons were shown; `lessons` (ids).
@@ -730,9 +741,12 @@ before the edit nor after it), `enola_no_answer` (no answer in the time limit),
 answer that could not be read, at most 80 characters, secrets masked; absent when enola
 only cut its list of users), `not_indexed` (enola has no code of this
 file: it does not read its language, or its index leaves the file out, as it does test
-files. Right after the edit no build has seen it, so such a file is `index_behind` at the
-edit, and is logged again with `not_indexed` and the tool `diff` once the Stop's wait
-finds a finished build that started after the file last changed and has no code of it.
+files. The index leaves a file out when a finished build that started after the file
+last changed has no code of it, and no other build runs or is asked for. At the edit
+that is told from when the file last changed before it, which the hook before the tool
+or the command keeps; a command keeps it only for a file git already listed as changed.
+Otherwise such a file is `index_behind` at the edit, and is logged again with
+`not_indexed` and the tool `diff` once the Stop's wait finds such a build.
 Counted per edit, its last reason is the one that holds),
 `outside_symbols` (the change is outside every function and class),
 `too_many_symbols` (the change touches more symbols than are asked about, 64, and none
@@ -743,7 +757,10 @@ sensitive path), `failed` (the verdict itself failed, with an `edit.failed` besi
 file), and for a file a command changed `deleted` (removed), `restored` (put back as
 the last commit has it) or `too_many_files` (the command changed more code files than
 are asked about). A trivial verdict for a file that is not code has the
-reason `not_code`. The content of the edit is never logged. `edit.failed`: recording
+reason `not_code`, and for a code file the edit or the command created `new_file`: the
+index holds no content of its path, so no file can use what it has, and enola is not
+asked. A path that was removed and written again is `index_behind` instead, and so is a file a
+command created while a code file of the last commit is gone: it may be that one, moved. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
 `edit.refused`: an edit to code that other files use was stopped once, before it ran
 (`_edit_stop.py`), with `path`, `tool`, the number of `users`, `prompt_id` and
@@ -759,7 +776,12 @@ the subagent's own transcript, read when neither held a list), the counts `probl
 reports them. `handover.rewritten`:
 its `Agent` call was asked to run in the foreground; Claude Code 2.1.198 and later no
 longer read that request. `handover.refused`: the check
-subagent tried to write outside `.cognee/adhoc/`. `handover.failed`: a step failed, with
+subagent tried to write outside `.cognee/adhoc/`. `handover.check_asked`: Claude was asked
+to start the check subagent for a change to code other files use that a command of the
+main conversation made, right after the command (`after`: `command`), with `prompt_id`
+and the number of `files`, of `symbols` that changed and of `users`, the files that use
+them. Once per file per turn; the requests after an edit subagent's return and after a
+repeated edit are not logged. `handover.failed`: a step failed, with
 `step` and `error`; the call went through unchanged.
 
 In the background (SDK-2158): `handover.launched`, the `Agent` call started the
@@ -784,6 +806,11 @@ started it (their `edit.classified` has its `prompt_id`), whatever prompt its ho
 carry: a prompt the user sent meanwhile, or one that brought a report or a task
 notification and may never have a Stop. That turn stays deferred while the subagent
 works, so the review that covers it reviews them.
+`handover.revised`: Claude sent a message to an edit subagent started in the background
+(a `SendMessage` to its id), which can change the item it was given: `agent_id`, the
+number of `revisions` kept for it so far, and the `prompt_id` of the turn that sent it.
+The text is never logged. The request for the check shows the item as first given and
+then each message, in order.
 `handover.waiting`: at Stop, the `agents` still at work in the background (`agent_ids`):
 those the payload's `background_tasks` lists by agent id, for at most 30 min after
 their launch (without that list, those launched less than 30 min ago that have not
@@ -814,8 +841,14 @@ settle only under the prompt current when they run.
 `structure.finding`: the code index compared the code before and after an edit and
 found something new in its structure (`_edit_structure.py`), such as a dependency cycle:
 `files` (how many edited files the new index holds) and `found` (how many findings were
-new). They were given to Claude and shown to the user. `structure.failed`: a step
-failed, with `step` and `error`; nothing was reported.
+new). They were given to Claude and shown to the user. A finding about a check script
+under `.cognee/adhoc/`, or a dead-code candidate that is an Alembic migration's
+`upgrade` or `downgrade`, is not counted and not given. `structure.failed`: a step
+failed, with `step` and `error`; nothing was reported. For `step: "compare"` the
+`error` says which: `no answer in time` (enola was late, paused or not available),
+`enola's error: <its first line>`, or `answer not read: <the first line under the
+title>`, the line masked and cut to 80 characters; each ends with `: not asked again`.
+Two indexes that do not differ in structure are not a failure and log nothing.
 
 `edit.stopped`: the verdicts made at the end of a turn did not reach every file, with
 how many were `classified` and how many are `left` unknown: the code index did not
@@ -839,8 +872,14 @@ counted together, without a file an edit or a Bash command of the turns created 
 with only the change a command made itself, or both; `files`, the `reviewers` asked for, `security`, why the security
 reviewer is among them, empty when it is not, `base`, where the commit the review
 compares with came from: `start` for the one the prompt hook recorded for this prompt,
-`head` for `HEAD` at Stop, `none` in a repository with no commit, and `runs`, how many
-check-script runs the review's inputs hold); `no_review` (every edit trivial, and none
+`head` for `HEAD` at Stop, `none` in a repository with no commit, `runs`, how many
+check-script runs the review's inputs hold, `stale_runs`, how many of them ran against
+code that has changed since, `checks`, how many returns of the edit and check subagents
+the inputs hold, and `shared_checked`, whether the behaviour reviewer was left out
+because the check subagent had tested all the shared code as it is now. Each `security`
+reason is `path <file>`, or `word <name> in <file>` or `api <call> in <file>` for the
+first changed line of code that names a permission or reaches a file, the network or a
+deletion); `no_review` (every edit trivial, and none
 large); `review_unknown` (no non-trivial or large edit, and some that could not be
 checked); `not_held`
 (a non-trivial edit or a large change in a turn a Stop hook had already continued,

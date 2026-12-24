@@ -29,6 +29,9 @@ STATUS_PROCESSING = "DATASET_PROCESSING_STARTED"
 #: Stable ids for the default dataset/data the forget surface serves.
 DEFAULT_DATASET_ID = "11111111-1111-5111-8111-111111111111"
 DEFAULT_DATA_ID = "22222222-2222-5222-8222-222222222222"
+# ``set_enola_answer_hashes``: as the status route says, or as a server before the field.
+HASHES_OF_INDEX = "index"
+NO_HASHES_FIELD = "no_field"
 
 
 def _json(status: int, body: Any) -> Response:
@@ -55,6 +58,7 @@ class MockCogneeServer:
         self.identity = identity or IdentityFake()
         self._recall_results: list[Any] = []
         self._health_status = 200
+        self._health_modes: dict | None = None
         # Cognify/memify status reported for every dataset id: a status string,
         # or a list walked one entry per poll (see set_dataset_status).
         self._dataset_status: Any = STATUS_COMPLETED
@@ -85,6 +89,8 @@ class MockCogneeServer:
         # None: a server from before the route that says what the index holds
         # (SDK-2026a). A dict is the body of POST /api/v1/enola/refresh/status.
         self._enola_index: dict | None = None
+        # What POST /api/v1/enola/call says of the files a question names (cognee #7314).
+        self._enola_answer_hashes = HASHES_OF_INDEX
         # (method, path) -> (status, body): short-circuits the normal handler.
         self._forced: dict[tuple[str, str], tuple[int, Any]] = {}
         self.calls: list[dict[str, Any]] = []
@@ -101,6 +107,10 @@ class MockCogneeServer:
     def set_recall_results(self, results: list[Any]) -> None:
         """Configure the JSON array returned by POST /api/v1/recall."""
         self._recall_results = list(results)
+
+    def set_health_modes(self, modes: dict | None) -> None:
+        """Report ``modes`` on GET /health, as newer servers do (cognee PR #7204)."""
+        self._health_modes = modes
 
     def set_health_status(self, status: int) -> None:
         """Configure GET /health (e.g. 503 for the not-ready / skip path)."""
@@ -388,6 +398,28 @@ class MockCogneeServer:
                 "last_error": last_error,
             }
 
+    def set_enola_answer_hashes(self, hashes) -> None:
+        """Say which content the index that answers POST /api/v1/enola/call holds.
+
+        ``HASHES_OF_INDEX`` (the default): what ``set_enola_index`` holds, and no
+        ``hashes`` key while it holds nothing. A dict: those hashes, of an index other
+        than the one the status route describes. None: ``hashes`` is null, the server
+        cannot say which index answered. ``NO_HASHES_FIELD``: a server from before the
+        field, which ignores ``files``.
+        """
+        self._enola_answer_hashes = hashes
+
+    def _read_enola_answer_hashes(self, files) -> dict:
+        """The ``hashes`` part of an answer to a question that named ``files``."""
+        held = self._enola_answer_hashes
+        if held == HASHES_OF_INDEX:
+            held = self._enola_index["hashes"] if self._enola_index else NO_HASHES_FIELD
+        if not files or held == NO_HASHES_FIELD:
+            return {}
+        if held is None:
+            return {"hashes": None}
+        return {"hashes": {str(each): held.get(str(each)) for each in files}}
+
     def _enola_refresh_status(self, req: Request) -> Response:
         self._record(req)
         if self._enola_index is None:
@@ -412,7 +444,8 @@ class MockCogneeServer:
         if answer is None:
             answer = {"is_error": True, "text": f'No facts matching focus "{focus}".'}
         when = {} if self._enola_answered_at is None else {"indexed_at": self._enola_answered_at}
-        return _json(200, {"available": True, **when, **answer})
+        hashes = self._read_enola_answer_hashes(body.get("files"))
+        return _json(200, {"available": True, **when, **hashes, **answer})
 
     def _enola_refresh(self, req: Request) -> Response:
         self._record(req)
@@ -423,7 +456,10 @@ class MockCogneeServer:
     def _health(self, req: Request) -> Response:
         self._record(req)
         status = self._health_status
-        return _json(status, {"status": "ok" if status < 400 else "unavailable"})
+        body: dict = {"status": "ok" if status < 400 else "unavailable"}
+        if self._health_modes is not None:
+            body["modes"] = self._health_modes
+        return _json(status, body)
 
     def _docs(self, req: Request) -> Response:
         self._record(req)
