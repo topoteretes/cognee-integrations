@@ -36,31 +36,27 @@ Plugins and packages that give coding agents, agent frameworks and chat apps a m
 backed by [cognee](https://github.com/topoteretes/cognee). You install them from their
 registries; you do not need to clone this repository.
 
-- [Coding agents](#coding-agents): Claude Code, Codex, Cursor, OpenCode and others
-- [Agent frameworks](#agent-frameworks): Strands, CrewAI, LangGraph, Google ADK, Claude Agent SDK and others
-- [Workflow tools](#workflow-tools): n8n, Dify
-- [Chat bots and apps](#chat-bots-and-apps): Slack, Telegram, web widget, VS Code
-- [Contributing](#contributing)
+[Coding agents](#coding-agents) · [Agent frameworks](#agent-frameworks) · [Workflow tools](#workflow-tools) · [Chat bots and apps](#chat-bots-and-apps) · [Contributing](#contributing)
 
 ## Coding agents
 
 These plugins capture your prompts, tool calls and answers, and recall relevant memory
 on each prompt. There is no code to write.
 
-| Agent | Install | Docs |
-|---|---|---|
-| Claude Code | `/plugin marketplace add topoteretes/cognee-integrations` then `/plugin install cognee-memory@cognee` | [README](integrations/claude-code/README.md) |
-| Codex | `codex plugin marketplace add topoteretes/cognee-integrations --ref main` then `codex plugin add cognee@cognee` | [README](integrations/codex/README.md) |
-| Cursor | Cursor Marketplace, or `python3 integrations/cursor/scripts/install-cursor-hooks.py` from a checkout | [README](integrations/cursor/README.md) |
-| OpenCode | `npx @cognee/cognee-opencode setup` | [README](integrations/opencode/README.md) |
-| OpenClaw | `openclaw plugins install @cognee/cognee-openclaw` | [README](integrations/openclaw/README.md) |
-| Hermes Agent | `pip install cognee-integration-hermes-agent` then `cognee-hermes-install` | [README](integrations/hermes-agent/README.md) |
-| Antigravity | `agy plugin install integrations/antigravity` from a checkout | [README](integrations/antigravity/README.md) |
-| Vellum Assistant | `vellum exec my-assistant -- assistant plugins install cognee` | [README](integrations/vellum-assistant/README.md) |
-| Grok Bot | see the README | [README](integrations/grok-bot/README.md) |
-| Aider | see the README | [README](integrations/aider/README.md) |
-| VS Code | see the README | [README](integrations/vscode/README.md) |
-| [Pi coding agent](https://github.com/kerryhatcher/pi-cognee) (community) | `pi install npm:@kerryhatcher/pi-cognee` | [repo](https://github.com/kerryhatcher/pi-cognee) |
+| Agent | Install |
+|---|---|
+| [Claude Code](integrations/claude-code/README.md) | [steps below](#claude-code) |
+| [Codex](integrations/codex/README.md) | [steps below](#codex) |
+| [Cursor](integrations/cursor/README.md) | Cursor Marketplace, or `python3 integrations/cursor/scripts/install-cursor-hooks.py` from a checkout |
+| [OpenCode](integrations/opencode/README.md) | `npx @cognee/cognee-opencode setup` |
+| [OpenClaw](integrations/openclaw/README.md) | `openclaw plugins install @cognee/cognee-openclaw` |
+| [Hermes Agent](integrations/hermes-agent/README.md) | `pip install cognee-integration-hermes-agent` then `cognee-hermes-install` |
+| [Antigravity](integrations/antigravity/README.md) | `agy plugin install integrations/antigravity` from a checkout |
+| [Vellum Assistant](integrations/vellum-assistant/README.md) | `vellum exec my-assistant -- assistant plugins install cognee` |
+| [Pi coding agent](https://github.com/kerryhatcher/pi-cognee) (community) | `pi install npm:@kerryhatcher/pi-cognee` |
+
+Also: [Grok Bot](integrations/grok-bot/README.md), [Aider](integrations/aider/README.md) and
+[VS Code](integrations/vscode/README.md).
 
 ### Claude Code
 
@@ -101,8 +97,7 @@ on each prompt. There is no code to write.
    codex plugin add cognee@cognee
    ```
 
-2. Set `LLM_API_KEY` in `~/.cognee/.env` as in step 2 above. Claude Code, Codex and
-   OpenClaw read the same file.
+2. Set `LLM_API_KEY` in `~/.cognee/.env`, the file Claude Code uses (step 2 above).
 
 ### Cognee Cloud or a remote server
 
@@ -129,21 +124,14 @@ More in [`integrations/CONFIGURATION.md`](integrations/CONFIGURATION.md#python-v
 
 ## Agent frameworks
 
-| Framework | Install | Tools |
-|---|---|---|
-| Strands | `pip install cognee-integration-strands` | `cognee_tools()`: `remember`, `recall` |
-| Claude Agent SDK | `pip install cognee-integration-claude` | `cognee_tools()`: `remember`, `recall` |
-| CrewAI | `pip install cognee-integration-crewai` | `add_tool`, `search_tool` |
-| Google ADK | `pip install cognee-integration-google-adk` | `add_tool`, `search_tool` |
-| LangGraph | `pip install cognee-integration-langgraph` | `get_sessionized_cognee_tools(user_id)` |
-| Mastra | `npm install @cognee/cognee-mastra @mastra/core` | see the [README](integrations/mastra/README.md) |
-| Band | see the [README](integrations/band/README.md) | see the README |
+Python packages on PyPI, named `cognee-integration-<framework>`:
+[Strands](integrations/strands/README.md), [CrewAI](integrations/crewai/README.md),
+[LangGraph](integrations/langgraph/README.md), [Google ADK](integrations/google-adk/README.md)
+and the [Claude Agent SDK](integrations/claude-agent-sdk/README.md) (`cognee-integration-claude`).
+They need `LLM_API_KEY` in the environment. For TypeScript there is
+[Mastra](integrations/mastra/README.md), and for Band agents [Band](integrations/band/README.md).
 
-Each needs `LLM_API_KEY` in the environment and Python 3.10 or newer (3.13 or newer for
-the Claude Agent SDK).
-
-With `cognee_tools()` the agent stores and recalls by itself. Writes go to the permanent
-graph; pass `session_id=...` to use the session cache instead:
+Strands and the Claude Agent SDK give the agent `remember` and `recall` tools:
 
 ```python
 from cognee_integration_strands import cognee_tools
@@ -155,7 +143,7 @@ agent("Remember that we signed a contract with Meditech Solutions for £1.2M.")
 print(agent("What is the value of the Meditech Solutions contract?"))
 ```
 
-With `add_tool` and `search_tool` you ingest your documents first:
+CrewAI, Google ADK and LangGraph give it `add_tool` and `search_tool`, and you ingest your documents first:
 
 ```python
 import cognee
@@ -169,8 +157,7 @@ agent = Agent(role="Analyst", goal="…", backstory="…", tools=[add_tool, sear
 print(agent.kickoff("Which contracts are in the healthcare industry?"))
 ```
 
-Each integration's README under `integrations/<name>/` has a runnable example and the
-full tool reference.
+LangGraph builds its tools per user: `get_sessionized_cognee_tools("user-1")`.
 
 ## Workflow tools
 
@@ -191,14 +178,14 @@ These talk to a running cognee server (`COGNEE_BASE_URL`) over HTTP.
 | Web chat widget | `cognee-integration-web-widget` | a chat widget you embed with one script tag |
 | Second brain | `cognee-integration-second-brain` | one personal memory across Telegram and web |
 | Chat-memory core | `cognee-integration-chat-memory` | the `ChatMemoryAdapter` the bots above are built on |
-| Obsidian | see the [README](integrations/obsidian/README.md) | exports a vault into Cognee |
+| [Obsidian](integrations/obsidian/README.md) | script | exports a vault into Cognee |
 
 ## How memory works
 
 - **Permanent knowledge graph**: memory that stays across sessions.
-- **Session cache**: per-session memory with no graph extraction up front. It is written
-  into the permanent graph on sync (`/cognee-memory:cognee-sync`, or
-  `cognee.improve(session_ids=[...])` in the framework packages).
+- **Session cache**: per-session memory with no graph extraction up front
+  (`cognee_tools(session_id=...)` in the framework packages). It is written into the
+  permanent graph on sync: `/cognee-memory:cognee-sync`, or `cognee.improve(session_ids=[...])`.
 
 ## Contributing
 
