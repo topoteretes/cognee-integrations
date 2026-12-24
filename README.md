@@ -36,7 +36,7 @@ Plugins and packages that give coding agents, agent frameworks and chat apps a m
 backed by [cognee](https://github.com/topoteretes/cognee). You install them from their
 registries; you do not need to clone this repository.
 
-[Coding agents](#coding-agents) · [Agent frameworks](#agent-frameworks) · [Workflow tools](#workflow-tools) · [Chat bots and apps](#chat-bots-and-apps) · [Contributing](#contributing)
+[Coding agents](#coding-agents) · [Agent frameworks](#agent-frameworks) · [Workflow tools](#workflow-tools) · [Chat bots and apps](#chat-bots-and-apps)
 
 ## Coding agents
 
@@ -186,32 +186,3 @@ These talk to a running cognee server (`COGNEE_BASE_URL`) over HTTP.
 - **Session cache**: per-session memory with no graph extraction up front
   (`cognee_tools(session_id=...)` in the framework packages). It is written into the
   permanent graph on sync: `/cognee-memory:cognee-sync`, or `cognee.improve(session_ids=[...])`.
-
-## Contributing
-
-Each integration lives in `integrations/<name>/` and is published by itself.
-[`integrations/inventory.yml`](integrations/inventory.yml) lists every integration with
-its owner, package name, version and compatible cognee range. Add an entry when you add
-an integration. CI finds new integrations by language (`pyproject.toml` or
-`package.json`), so no workflow needs editing.
-
-```bash
-# Python
-cd integrations/<name>
-uv sync --dev
-uv run pytest tests/ -v
-uv run ruff check .
-
-# TypeScript
-cd integrations/<name>
-npm install
-npx tsc --noEmit
-```
-
-**Version pins.** A Python integration must pin `cognee` to a bounded range, for example
-`cognee>=0.5.1,<0.6.0`; `scripts/check_version_pins.py` checks this in CI. An integration
-that talks to Cognee over HTTP states the server versions it works with instead.
-
-**Publishing.** Push a tag named `<name>-v<version>`, for example
-`git tag openclaw-v2026.2.4 && git push --tags`. The `publish.yml` workflow runs the
-tests and publishes to npm or PyPI.
