@@ -28,6 +28,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   (`modes`, in newer cognee), and from the server pidfile when the server does not report it.
   It never restarts or stops the server.
 ### Fixed
+- **Hooks run on Windows when `python3` is the Microsoft Store alias.** The launcher only
+  checked that `python3` was on `PATH`. The alias is, even when it is a stub that exits with
+  9009, so every Antigravity hook failed. The launcher now runs `python3` once and falls back to
+  `python` if that fails.
 - **The prompt hook no longer crashes after an empty recall on a local server.** On a
   recall that found nothing, the hook started a background thread that imported cognee to
   check whether the embedding model had changed, waited two seconds, and then exited
