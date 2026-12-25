@@ -424,12 +424,12 @@ def test_hook_runner_selects_an_interpreter_before_running_the_adapter(plugin_ro
     posix = POSIX_HOOK_RUNNER.read_text(encoding="utf-8")
     windows = WINDOWS_HOOK_RUNNER.read_text(encoding="utf-8")
 
-    assert "command -v python3" in posix
+    assert 'if python3 -c "" </dev/null >/dev/null 2>&1; then' in posix
     assert 'exec python3 "$(dirname "$0")/agy_hook.py" "$@"' in posix
     assert 'exec python "$(dirname "$0")/agy_hook.py" "$@"' in posix
     assert "||" not in posix
 
-    assert "where python3 >nul 2>nul" in windows
+    assert 'python3 -c "" <nul >nul 2>nul' in windows
     assert "if errorlevel 1 goto use_python" in windows
     assert 'python3 "%~dp0agy_hook.py" %*' in windows
     assert 'python "%~dp0agy_hook.py" %*' in windows
