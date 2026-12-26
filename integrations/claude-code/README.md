@@ -109,8 +109,10 @@ runs a reviewer's shell commands in the foreground and ends them when the review
 
 **Files the local server can read.** Of your files, only what the plugin sends it and a `.env` in
 `~/.cognee-plugin` or your home folder, unless you turn on all of coding memory, the edit checks
-or the review, or set `ACCEPT_LOCAL_FILE_PATH=true` yourself. A server started that way reads any
-path that a client which can log in names, until it stops.
+or the review, or set `ACCEPT_LOCAL_FILE_PATH=true` yourself. Until a server started that way
+stops, any program on this machine can have it read any file you can read: its login is a
+documented default, unless you set `DEFAULT_USER_PASSWORD`. `COGNEE_ALLOWED_LOCAL_FILE_ROOTS`
+limits it to the folders you list.
 
 **Where it goes.** The plugin sends what it captures to the Cognee server you configure, and
 nowhere else. That server passes text on to a model, to build the graph.
@@ -292,7 +294,7 @@ serves two tools Claude can call directly. What it reads, writes, starts and sen
   | `scripts/switch-dataset.py <name> --json --session-key <session id>` | you pick a dataset or run `/cognee-dataset <name>` (`pin` for the dataset in use, `auto`, or a dataset's id when it is named `pin`) | moves the session to that dataset on the Cognee server, creates the dataset when it is new, and starts saving the session you leave; `pin` and `auto` only set the recall mode |
   | `scripts/cognee_search.py <query> <top_k> --graph\|--code [--dataset-id <id> [--user-picked]]` | Claude calls the `search` tool | `POST /api/v1/recall` on the Cognee server, plus `GET /api/v1/agents/connections/me` first when no session id is on record for this launch |
   | `scripts/recall-trim.py --query <query>` | on the search result, before Claude sees it | none |
-  | `scripts/cognee_remember.py <text>\|--file <path> --node-set <set>` | Claude calls the `remember` tool | `POST /api/v1/remember` on the Cognee server, then `GET /api/v1/datasets/status` for up to 8 seconds; in cloud mode, then the credit balance from the Cognee platform API |
+  | `scripts/cognee_remember.py <text>\|--file <path> --node-set <set>` | Claude calls the `remember` tool | `POST /api/v1/remember` on the Cognee server, then `GET /api/v1/datasets/status` for about 8 seconds; in cloud mode, then the credit balance from the Cognee platform API |
   | `scripts/doctor.py` | you press **run doctor** in the fix dialog | `GET /health` on the Cognee server; with coding memory on, also its `/openapi.json`, your user, your datasets and your delete permission. With the Claude observer, also `GET /health` of its process on this machine. Locally it also asks each candidate Python (the plugin venv's, then the `python3.x` on PATH) for its version, and the venv's for the version of cognee, with fixed one-line `-c` probes |
   | `scripts/_env_file.py --append <NAME>` | you save a value in the fix dialog | none |
   | `scripts/_auto_memory.py --choose cognee\|both` | you answer the question which memory to use | none |
@@ -1390,9 +1392,10 @@ Cloud; the question says what each one does with the code:
 - **Local server**: it reads the folder in place. The code stays on the machine, and
   the graph is re-indexed after any turn that changed the working tree. The server refuses a
   local folder unless it runs with `ACCEPT_LOCAL_FILE_PATH=true`. The plugin sets that only
-  when you asked for coding memory; otherwise put it in `~/.cognee/.env` before the server
-  starts. With it, every client that can log in to that server can have it read any file you
-  can read.
+  when you asked for coding memory. Otherwise put it in `~/.cognee/.env` before the server
+  starts, together with `COGNEE_ALLOWED_LOCAL_FILE_ROOTS`, the folders you want to index
+  (separated by `:`, on Windows by `;`). Without that limit, any program on this machine can have
+  the server read any file you can read. Take both out again when you no longer index folders.
 - **Cognee Cloud, or any remote server**: it cannot read your disk, so it is sent the
   repository's git remote as an `https` URL and clones it itself. No file is uploaded
   and no credential from your git config is sent (`git@github.com:org/repo.git`
