@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-start.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-start.py\"",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-start.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-start.py\"",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" session-start.py",
             "timeout": 120,
             "statusMessage": "Cognee · starting memory"
           }
@@ -20,14 +20,14 @@
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-context-lookup.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-context-lookup.py\"",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-context-lookup.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/session-context-lookup.py\"",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" session-context-lookup.py",
             "timeout": 120,
             "statusMessage": "Cognee · searching memory"
           },
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-user-prompt.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-user-prompt.py\"",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-user-prompt.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-user-prompt.py\"",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" store-user-prompt.py",
             "timeout": 120,
             "statusMessage": "Cognee · saving the prompt"
           }
@@ -41,7 +41,7 @@
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\"",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\"",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" store-to-session.py",
             "timeout": 120,
             "statusMessage": "Cognee · saving the tool trace"
           }
@@ -54,20 +54,20 @@
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\" --stop || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\" --stop",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\" --stop || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/store-to-session.py\" --stop",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" store-to-session.py --stop",
             "timeout": 120,
             "statusMessage": "Cognee · saving the answer"
           },
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/send-unit.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/send-unit.py\"",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/send-unit.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/send-unit.py\"",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" send-unit.py",
             "timeout": 10
           },
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/credits-refresh.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/credits-refresh.py\"",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/credits-refresh.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/credits-refresh.py\"",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" credits-refresh.py",
             "timeout": 10
           }
         ]
@@ -79,7 +79,7 @@
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/pre-compact.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/pre-compact.py\"",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/pre-compact.py\" || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/pre-compact.py\"",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" pre-compact.py",
             "timeout": 120,
             "statusMessage": "Cognee · saving a memory anchor"
           }
@@ -92,7 +92,7 @@
           {
             "type": "command",
             "command": "python3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/sync-session-to-graph.py\" --session-end || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/sync-session-to-graph.py\" --session-end",
-            "commandWindows": "py -3 \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/sync-session-to-graph.py\" --session-end || python \"${PLUGIN_ROOT}/scripts/hook_runner.py\" \"${PLUGIN_ROOT}/scripts/sync-session-to-graph.py\" --session-end",
+            "commandWindows": "cmd /c call \"${PLUGIN_ROOT}\\scripts\\run-codex-hook.cmd\" sync-session-to-graph.py --session-end",
             "statusMessage": "Cognee · syncing session memory"
           }
         ]

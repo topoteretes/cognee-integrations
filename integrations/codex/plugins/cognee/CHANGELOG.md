@@ -107,6 +107,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **Hooks run on Windows when Codex uses PowerShell (#809).** Codex starts `commandWindows`
+  with the session's shell, and Windows PowerShell 5.1 cannot parse the `||` between `py -3`
+  and `python`, so every hook failed with exit code 1. The fallback now lives in
+  `scripts/run-codex-hook.cmd`, and the hook command works in PowerShell and `cmd.exe`.
 - **A session that gets coding memory in the middle does not send its earlier requests again.**
   They were sent while they ran, before `COGNEE_CODING_MEMORY` was turned on.
 - **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
