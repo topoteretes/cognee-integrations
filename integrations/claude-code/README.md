@@ -2,7 +2,7 @@
   <a href="https://www.cognee.ai">
     <img src="https://raw.githubusercontent.com/topoteretes/cognee-integrations/main/assets/cognee-logo.svg" alt="Cognee" width="260">
   </a>
-  <p><strong>Cognee memory for Claude Code</strong> — persistent knowledge-graph memory with automatic capture of prompts and tool traces, and relevant recall on every turn.</p>
+  <p><strong>Cognee memory for Claude Code</strong> — persistent knowledge-graph memory with automatic capture of prompts and tool traces, and relevant lessons or memories with each prompt.</p>
   <p>
     <a href="https://docs.cognee.ai">Docs</a> ·
     <a href="https://discord.gg/NQPKmU5CCg">Discord</a> ·
@@ -17,59 +17,129 @@ Adds persistent memory to Claude Code through Cognee.
 The integration:
 - captures prompts, tool traces, and assistant responses into session memory
 - injects relevant context on prompt submit
-- syncs session memory into graph memory on session end/final exit
+- syncs session memory into graph memory at session end, and at some points during a session
 
 ## What this plugin runs, stores and sends
 
-Everything below is the plugin's own readable Python and shell under this folder; it
-runs no code from anywhere else.
+Everything below is the plugin's own readable Python, shell and TypeScript under this
+folder. In local mode it also runs the `cognee` package it installs from PyPI, as the
+local server (see **Other network calls**).
 
 **Captured.** Your prompts, the tool calls Claude makes (name, arguments and output,
 filtered by the [capture controls](#automatic-capture-controls)), and Claude's
-answers, plus a short memory anchor before compaction. Credentials, private keys and
-database URLs are redacted before anything is stored or uploaded, and `.env`,
-credential and key files are never captured. Text you wrap in `<private>…</private>`
-never leaves the hooks; see [private spans](#private-spans). `COGNEE_CAPTURE=false` turns automatic
-capture off; recall and explicit remember keep working.
+answers. Which tool calls are kept depends on the mode:
 
-**What Claude gets.** In cloud mode, the memory that matches each prompt. In local mode, by
-default, lessons learned in earlier sessions, at session start and on each prompt; the recall on
-every prompt instead with `COGNEE_CODING_MEMORY=false` (see [Coding memory](#coding-memory)).
+- With [coding memory](#coding-memory), the local default: every tool call, MCP and web
+  results included. Each prompt also carries the folder, the transcript's path, the branch and
+  the commits.
+- Without it: `Bash`, `Agent`, `Write` and `Edit`, and in local mode also `Read`, `Grep` and
+  `Glob`. Shell commands that only look something up are left out, and in cloud mode also
+  those that succeed without output.
 
-**Tool calls it can refuse.** None by default. With `COGNEE_CODING_MEMORY=true` or
-`COGNEE_CODING_EDITS=true` it refuses an edit to code that other files use, once, and with
-`COGNEE_CODING_READS=true` a repeated read or search. With the review on, it also holds the end
-of a turn and asks Claude to start reviewer subagents, which use the session's model.
+`COGNEE_CAPTURE_TOOLS` narrows both. Common credentials, private keys and database URLs are
+redacted by pattern before anything is stored or uploaded; this is best effort. A call that
+names a `.env`, credential or key file is not captured, but a command or search that reaches
+such a file without naming it can be. Text you wrap in `<private>…</private>` never leaves the
+hooks; see [private spans](#private-spans). A file given to `remember` is sent unchanged.
+`COGNEE_CAPTURE=false` turns automatic capture off; recall and explicit remember keep working.
 
-**Files the local server can read.** Only what the plugin sends it, unless you ask for coding
-memory: the server then runs with `ACCEPT_LOCAL_FILE_PATH=true` and reads any path that a client
-which can log in names.
+**What Claude gets.** In cloud mode, the memory that matches each prompt, and a short digest of
+the project at session start. In local mode, by default, lessons learned in earlier sessions and
+open to-do items: with your prompts, when a conversation is resumed or compacted, and at the
+first read of a file they belong to. `COGNEE_CODING_MEMORY=false` brings the recall on every
+prompt to local mode instead (see [Coding memory](#coding-memory)). In sessions with that recall,
+Claude also gets a short summary of recalled memory before a compaction.
 
-**Where it goes.** To the Cognee server you configure, and nowhere else.
+**What Claude is asked.** In context you do not see, the plugin asks Claude to:
+
+- write a short [credit line](#the-credit-line) under a message that used something from
+  Cognee (`COGNEE_CREDIT_LINE=off` stops this);
+- write a lesson's tag, such as `[L-3f2a1c]`, next to the step that follows the lesson, and
+  check the code first when a lesson may be out of date (`COGNEE_CODING_LESSONS=false` turns
+  the lessons off);
+- in sessions with the recall on every prompt: search and save memory with Cognee's skills, and
+  say "Searching Cognee…" before a search (`COGNEE_PREFER_MEMORY=false` stops this); ask you
+  whether to index a new repository (`COGNEE_CODE_AUTOINDEX=off`); use `/cognee-report` when you
+  ask how Cognee performs (`COGNEE_REPORT_HINT=false`);
+- with `COGNEE_MANAGED_ENDPOINT` set and that server down at session start, remind you that
+  memory is off.
+
+The text of the skills applies in every mode. The one of `cognee-remember` says that a plain
+"remember this" goes to Cognee, not to Claude's built-in memory. The edit checks and the review
+below add requests of their own while you have them on.
+
+**Tool calls it can refuse.** None of Claude's own tools by default. These settings, all off
+until you set them, change that:
+
+- *Reads*, with `COGNEE_CODING_READS=true`. It refuses a repeated read of an unchanged file,
+  once. It can also answer the first search of the whole repository for a name, the first
+  listing of all its files and the first full read of a large code file from the code index
+  instead of running them (see [Reads](#reads)).
+- *Edit checks*, with `COGNEE_CODING_MEMORY=true`, or in local mode with
+  `COGNEE_CODING_EDITS=true` or `COGNEE_CODING_REVIEW=true`. It refuses an edit that changes
+  code other files use, once in a turn for each file (edits sent in one message can each be
+  refused), and asks Claude to hand the change to one subagent and its check to another (see
+  [Edits of a turn](#edits-of-a-turn)). It can also hold the end of the turn, once, to ask for
+  that check.
+- *The review*, with `COGNEE_CODING_MEMORY=true`, or in local mode with
+  `COGNEE_CODING_REVIEW=true`. It holds the end of a turn and asks Claude to start reviewer
+  subagents. When the review's time is over (5 minutes), it refuses every further tool call of a
+  reviewer.
+
+The edit checks and the review work only in a repository that a server on this machine has
+indexed from its folder, so not with Cognee Cloud. Their subagents use the session's model.
+
+A read, search or edit it refused goes through when Claude sends it again. The subagents that
+check and review are meant to test only: the `Write` tool is refused to them outside
+`.cognee/adhoc/`, and so are a reviewer's shell commands whose text shows a change to your
+files. The plugin also changes two inputs: it sets Claude's `Agent` call for the edit, check and
+review subagents to run in the foreground (Claude Code 2.1.198 and later ignores this), and it
+runs a reviewer's shell commands in the foreground and ends them when the review's time is over.
+
+**Files the local server can read.** Only what the plugin sends it, unless you turn on all of
+coding memory, the edit checks or the review, or set `ACCEPT_LOCAL_FILE_PATH=true` yourself. The
+server then reads any path that a client which can log in names.
+
+**Where it goes.** The plugin sends what it captures to the Cognee server you configure, and
+nowhere else. That server passes text on to a model, to build the graph.
 - *Local mode* (default): a cognee server the plugin starts on this machine, bound
-  to `localhost:8011`. Memory is stored on this machine. To build the graph, that
-  server sends captured text to the LLM and embedding provider you configured
-  (`LLM_API_KEY`, `LLM_PROVIDER`), or to Claude Code through the observer below.
-- *Cloud mode*: your Cognee Cloud instance at `COGNEE_BASE_URL`, over HTTPS,
-  authenticated with your `COGNEE_API_KEY`. The status line's credit balance comes
-  from the Cognee platform API (`api.aws.cognee.ai`).
+  to `localhost:8011`. Memory is stored on this machine. That server sends captured text to
+  the LLM and embedding provider you configured (`LLM_API_KEY`, `LLM_PROVIDER`), or to
+  Claude Code through the observer below.
+- *Cloud mode*: your Cognee Cloud instance, or another remote server, at `COGNEE_BASE_URL`,
+  authenticated with your `COGNEE_API_KEY`. Use an address that starts with `https://`; one
+  without it is called over plain HTTP. The status line's credit balance comes from the
+  Cognee platform API (`api.aws.cognee.ai`).
 
 Memory is kept until you delete it (the `cognee-forget` skill, or deleting the
 dataset). The plugin never expires server-side memory on its own.
 
 **Other network calls.** Local mode installs `cognee==1.6.19` from PyPI into
-`~/.cognee-plugin/venv` once. The install is `scripts/session-start.py`, which runs
-`uv pip install` with that pinned version (a `uv` already on PATH, or the copy an
-earlier plugin version left under `~/.cognee-plugin/uv`), or `python -m pip install`
-in a venv built from a Python 3.10–3.14 already on the machine when there is no
-`uv`. Neither `uv` nor a Python is ever downloaded, and nothing fetched is piped
-into a shell. Cloud mode installs nothing. The background idle watcher fetches this
-repository's `marketplace.json` from `raw.githubusercontent.com` at most hourly to
-offer updates (`COGNEE_UPDATE_CHECK=off`). The plugin sends usage
-[telemetry](#telemetry) to Cognee, at `https://test.prometh.ai`, unless you turn it off; nothing else is sent to
-Anthropic, Cognee or any third party beyond the calls above.
+`~/.cognee-plugin/venv`, and again when a plugin update brings another version or your
+configuration needs a driver that is missing; a newer cognee found there is kept. The install
+is `scripts/session-start.py`, which runs `uv pip install` with that pinned version (a `uv`
+already on PATH, or the copy an earlier plugin version left under `~/.cognee-plugin/uv`), or
+`python -m pip install` in a venv built from a Python 3.10–3.14 already on the machine when
+there is no `uv`. Neither `uv` nor a Python is ever downloaded, and nothing fetched is piped
+into a shell. Cloud mode installs nothing.
 
-**Claude settings.** The plugin leaves Claude's native auto memory alone unless you ask.
+In local mode, the background idle watcher fetches this repository's `marketplace.json` from
+`raw.githubusercontent.com`, at most once an hour, to offer updates (`COGNEE_UPDATE_CHECK=off`
+stops this), and tests your `LLM_API_KEY` with a tiny request to your LLM provider
+(`COGNEE_LLM_KEY_CHECK=off`). The local server's libraries can also download public files: the
+local embedding model from `huggingface.co` (with neither an LLM key nor an embedder of your
+own), token tables from `openaipublic.blob.core.windows.net` (with OpenAI models) and a model
+price list from `raw.githubusercontent.com`. With neither an LLM key nor the observer below, the
+server also gets PyTorch from `download.pytorch.org`, `gliner2` from PyPI and its model from
+`huggingface.co`.
+
+A repository that you index by its address is cloned from there by the server.
+`cognee-report --export-notion` sends a report to Notion when you run it. The plugin sends
+usage [telemetry](#telemetry) to Cognee, at `https://test.prometh.ai`, unless you turn it off,
+and in local mode the server sends its own to the same address. The plugin itself sends nothing
+else to Anthropic, Cognee or any third party.
+
+**Claude settings.** The plugin does not change Claude's auto-memory setting unless you ask.
 In cloud mode, the button "only Cognee" of the question under the status row, the plugin
 option "Turn off Claude's auto memory" (asked when you enable the plugin, off by default) or `COGNEE_DISABLE_AUTO_MEMORY=true` sets `autoMemoryEnabled: false`
 in `~/.claude/settings.json`. To turn it back on, also after removing the plugin: `/memory`,
@@ -81,55 +151,104 @@ turns, swept automatically; see [Logs and state](#logs-and-state)),
 `~/.cognee-plugin/venv/`, `~/.cognee-plugin/api_key.json`,
 `~/.cognee-plugin/rejected-api-keys/` (one file per key a workspace refused, named by a
 hash of the address and key; the key is paused for 24 hours, and deleting a file, or the
-folder, sends it again at once), and
-your settings in `~/.cognee/.env`.
+folder, sends it again at once),
+your settings in `~/.cognee/.env`, and in local mode the memory itself, in
+`~/.cognee/system`, `~/.cognee/data` and `~/.cognee/cache`. Models the local server downloads
+are kept in `~/.cache/huggingface/`. The check of the auto-memory setting can leave an empty
+lock file, `~/.claude/.cognee-settings.lock`. A repository that the local server indexes from
+its folder gets a folder `.enola/`, and with the edit checks or the review on also one for check
+scripts, `.cognee/adhoc/`, which the plugin adds to `.git/info/exclude`.
 
-**Settings it writes.** One entry without being asked, and only where it is needed: in a session
-whose status row the hooks module draws above the prompt, nothing is written;
-in a session where the module does not load (an older Claude Code,
-`--safe-mode`, an organisation that allows only its own mods), session start
-installs the `statusLine` entry in `~/.claude/settings.json` that draws the line
-below the prompt, and refreshes it when the plugin moved. Only an entry whose
-command runs the plugin's own `cognee-statusline.sh` is ever written or
-replaced; a status line you set yourself is never touched. The one other entry the
-plugin can write is `autoMemoryEnabled`, in cloud mode and only when you asked for it
-(see **Claude settings** above). Nothing else in your Claude Code settings is touched.
-The `statusLine` entry is one file for every session, and
+**Settings it writes.** It can change three things in your Claude Code settings, and touches
+nothing else there:
+
+- The `statusLine` entry in `~/.claude/settings.json`, without being asked
+  (`COGNEE_STATUSLINE=0` stops this). In a session where the hooks module does not draw the
+  status row (an older Claude Code, an organisation that allows only its own mods, or the row
+  switched off in `/config`), session start installs the entry that draws the line below the
+  prompt, and refreshes it when the plugin moved. In a session whose row the module draws above
+  the prompt, session start removes it. An entry whose command contains `cognee-statusline`
+  counts as the plugin's own, also one you wrote yourself; any other status line is never
+  touched. A change of this entry writes the whole file anew: a symlinked `settings.json`
+  becomes a normal file, indented by two spaces and readable only by you.
+- `autoMemoryEnabled` in the same file, in cloud mode and only when you asked for it (see
+  **Claude settings** above). The plugin gives the earlier value back when you take the request
+  back or when a session starts in local mode. A value that a version before 1.8.18 turned off
+  without asking is given back too.
+- The allow rules that `cognee-adhoc --allow` of a version before 1.8.17 added to a project's
+  `.claude/settings.local.json`. With [coding memory](#coding-memory) on, the local default,
+  session start takes them out, once.
+
+The `statusLine` entry is in one file for every session, and
 each session start writes what its own session needs: with two sessions open at
-once where only one has the module (an older CLI beside the Desktop app, a
-`--safe-mode` session beside a normal one), the one with the module removes the
-entry and the one without puts it back, so the line below the prompt in the
-session without the module can go away until its next session start.
+once where only one has the module (an older CLI beside the Desktop app), the one
+with the module removes the entry and the one without puts it back, so the line
+below the prompt in the session without the module can go away until its next
+session start. When you disable or remove the plugin while the entry and the plugin's files are
+still there, the entry's script runs once more: it removes the entry and gives back auto memory.
 
-**Claude's own files.** The plugin reads the hook payloads Claude Code sends it, and at
-the end of a turn the `Stop` hook also reads the session's transcript file: the turn's
-messages of the main conversation, to count the [credit lines](#the-credit-line) Claude
-wrote (`COGNEE_CREDIT_LINE=off` stops that read), and in
-[coding memory](#coding-memory) the turn's tool calls and its subagents' transcripts,
-which are sent to your Cognee server. It never writes to the transcript, and it neither
-reads nor writes Claude Code's memory files.
+**Claude's own files.** The plugin reads the hook payloads Claude Code sends it, and
+transcripts of your sessions:
+
+- At the end of a turn, the `Stop` hook reads the turn's messages of the main conversation,
+  to count the [credit lines](#the-credit-line) Claude wrote (`COGNEE_CREDIT_LINE=off` stops
+  this).
+- With [coding memory](#coding-memory), **on by default in local mode**, the `Stop` and
+  `SessionEnd` hooks and the background run that learns from a turn read the transcripts of
+  the session and its subagents. They send your Cognee server what was not sent yet: your
+  prompts, Claude's final answers and the tool calls, those of subagents included
+  (`COGNEE_CODING_MEMORY=false` stops this).
+- With the edit checks or the review on (both off by default), the hooks that follow a
+  subagent can read its transcript to find its report.
+- The `cognee-report` skill reads transcripts when you ask for a report.
+
+None of the plugin's hooks writes to a transcript. The plugin also reads your Claude Code
+settings (`~/.claude/settings.json` and the project's `.claude/settings.json` and
+`.claude/settings.local.json`) and the plugin lists in `~/.claude/plugins/`, and sends none of
+them.
+
+By itself the plugin does not open Claude's auto memory files. When Claude reads or writes them
+with its file tools, those calls are captured like any other. With the edit checks on, the
+plugin opens any file just before Claude edits it, a memory file too, and keeps a copy on this
+machine until the edit is done.
+
+In coding memory the plugin also reads the project's `CLAUDE.md` files and what they import, to
+leave out lessons they already hold; it compares them on this machine and sends nothing.
+Indexing a repository from its folder does send its `CLAUDE.md`, `AGENTS.md` and README to the
+server's model, see [Lessons of an indexed repository](#lessons-of-an-indexed-repository).
 
 **Code that runs inside Claude Code.** `hooks/register.ts` is a hooks module (a
 [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview)) that draws
 the memory status row above the prompt (in a terminal and in the Desktop app),
-shows what memory is doing while it works, makes the dataset name a picker and
-serves two tools Claude can call directly. Everything it does, in full:
+shows what memory is doing while it works, makes the dataset name a picker, draws
+Claude's [credit lines](#the-credit-line), asks in cloud mode which memory to use and
+serves two tools Claude can call directly. What it reads, writes, starts and sends:
 
-- *Files it reads.* One: the plugin's own activity marker,
+- *Files it reads.* The plugin's own activity marker,
   `~/.cognee-plugin/claude-code/phase/<session>.json`, which the settings hooks
-  write. Before the first prompt it reads nothing else of yours: not your
-  transcript, not your files, not Claude Code's memory. The `remember` tool reads
+  write, and its own icon, `assets/icon-lavender.svg`. It does not read your
+  transcript, your files or Claude Code's memory. The `remember` tool reads
   the size of a file Claude asks it to store, and the script it runs uploads that
   file (see below).
+- *What it gets from Claude Code.* The list of your settings, of which it uses the theme, to
+  pick a colour that fits; the session's id; and the text of Claude's messages as they are
+  drawn, to draw the credit lines in them. Your prompts and Claude's tool calls pass through
+  its handlers; of calls to tools that are not its own, they look only at the tool's name and
+  the type of a subagent. It stores the session's id (see below) and sends nothing.
 - *Files it writes.* One, `~/.cognee-plugin/claude-code/band/<session>.json`
   (`{session_id, at, plugin}`), and only while the status row is on. It tells
   the plugin's own settings-file status line (`cognee-statusline.sh`) to print
-  nothing for that session, so the row is not drawn twice; no other program reads
-  it. The state folder is the fixed path `~/.cognee-plugin/claude-code`; `HOME`
-  (`USERPROFILE` on Windows) is the only part read at runtime. In the fix dialog,
-  on your explicit action, a value you typed is appended to `~/.cognee/.env`
-  (created `0600`) through `scripts/_env_file.py --append <NAME>`, the value on
-  stdin, never on the command line.
+  nothing for that session, so the row is not drawn twice, and session start that the
+  session needs no `statusLine` entry. That you saw the tour is kept in Claude Code's own
+  store for the plugin. When you answer the question which memory to use, the script below
+  keeps the answer in `auto-memory-choice.json` and, for "only Cognee", the earlier value of
+  the setting in `auto-memory.json`.
+  The state folder is the fixed path `~/.cognee-plugin/claude-code`; `HOME`
+  (`USERPROFILE` on Windows) is the only part read at runtime. The scripts below keep their
+  state and logs in the same folder. In the fix dialog, on your explicit action, a value you
+  typed is appended to `~/.cognee/.env`, or the file that `COGNEE_ENV_FILE` names (created
+  `0600`), through `scripts/_env_file.py --append <NAME>`, the value on stdin, never on the
+  command line.
 - *Programs it starts.* Only the plugin's own Python scripts, each named in full
   at its call site and started directly, never through a shell, a
   `-c` or heredoc script, or a script name built at runtime. The interpreter is
@@ -139,52 +258,63 @@ serves two tools Claude can call directly. Everything it does, in full:
 
   | Script | When | Network |
   |---|---|---|
-  | `scripts/cognee_statusline_render.py --json` | on the events the hooks fire, to draw the row | none |
-  | `scripts/switch-dataset.py --list --json` | once when the row is first drawn | lists your datasets on the Cognee server |
-  | `scripts/switch-dataset.py <name> --json` | you pick a dataset or run `/cognee-dataset <name>` (`pin` for the dataset in use, `auto`, or a dataset's id when it is named `pin`) | moves the session to that dataset on the Cognee server; `pin` and `auto` only set the recall mode |
+  | `scripts/cognee_statusline_render.py --json` | on the events the hooks fire, and every few seconds while a session connects or reviewers work, to draw the row | none |
+  | `scripts/switch-dataset.py --list --json` | at session start, after `/clear`, `/resume` or a switch, when the picker gets the focus, on `/cognee-dataset` without a name, and again until one listing succeeded | lists your datasets on the Cognee server |
+  | `scripts/switch-dataset.py <name> --json` | you pick a dataset or run `/cognee-dataset <name>` (`pin` for the dataset in use, `auto`, or a dataset's id when it is named `pin`) | moves the session to that dataset on the Cognee server, creates the dataset when it is new, and starts saving the session you leave; `pin` and `auto` only set the recall mode |
   | `scripts/cognee_search.py <query> <top_k> --graph\|--code [--dataset-id <id> [--user-picked]]` | Claude calls the `search` tool | `POST /api/v1/recall` on the Cognee server, plus `GET /api/v1/agents/connections/me` first when no session id is on record for this launch |
   | `scripts/recall-trim.py --query <query>` | on the search result, before Claude sees it | none |
-  | `scripts/cognee_remember.py <text>\|--file <path> --node-set <set>` | Claude calls the `remember` tool | `POST /api/v1/remember` on the Cognee server |
-  | `scripts/doctor.py` | you press **run doctor** in the fix dialog | `GET /health` on the Cognee server. Locally it also asks each candidate Python (the plugin venv's, then the `python3.x` on PATH) for its version with a fixed one-line `-c` probe |
+  | `scripts/cognee_remember.py <text>\|--file <path> --node-set <set>` | Claude calls the `remember` tool | `POST /api/v1/remember` on the Cognee server, then `GET /api/v1/datasets/status` for up to 8 seconds; in cloud mode, then the credit balance from the Cognee platform API |
+  | `scripts/doctor.py` | you press **run doctor** in the fix dialog | `GET /health` on the Cognee server; with coding memory on, also its `/openapi.json`, your user, your datasets and your delete permission. Locally it also asks each candidate Python (the plugin venv's, then the `python3.x` on PATH) for its version with a fixed one-line `-c` probe |
   | `scripts/_env_file.py --append <NAME>` | you save a value in the fix dialog | none |
+  | `scripts/_auto_memory.py --choose cognee\|both` | you answer the question which memory to use | none |
 
   "The Cognee server" is the one you configured: `http://localhost:8011` in local
-  mode, `COGNEE_BASE_URL` in cloud mode. When that server cannot be reached,
-  `cognee_search.py` and `cognee_remember.py` fall back to the local `cognee-cli`,
-  if it is installed. These are the same scripts the skills run
+  mode, `COGNEE_BASE_URL` in cloud mode. When that server cannot be reached, a memory
+  search and a text to remember fall back to `cognee-cli`, if it is installed; that program
+  uses its own local store and model provider. These are the same scripts the skills run
   (`cognee-search.sh` and `cognee-remember.sh` are one-line wrappers around them),
   with the same server traffic.
 - *What it sends, and where.* The module itself makes no network requests. What
   leaves the machine is the traffic of the scripts above: the search query, or the
   text or file Claude asked to remember, goes to the Cognee server you configured,
   authenticated with your Cognee key; the dataset listing and switch go to the same
-  server. Nothing goes anywhere else.
+  server. In cloud mode the credit balance comes from the Cognee platform API
+  (`api.aws.cognee.ai`), asked with the same key.
 - *Tool calls it answers.* Only its own two tools, which it registers:
   `mcp__cognee-memory__search` (runs `cognee_search.py`) and
   `mcp__cognee-memory__remember` (runs `cognee_remember.py`), each when Claude calls
   it. `tools: false` in the plugin options leaves both unregistered. Its catch-all
   `tool.call` hook answers nothing: it hands every other call straight on to the
-  real tool (`next(e)`) and only watches the activity marker afterwards.
-- *Environment.* It reads `HOME`, `USERPROFILE` and `COGNEE_STATUSLINE_THEME`, and
-  writes nothing. It writes no settings. `claude plugin validate` lists exactly
-  this.
+  real tool (`next(e)`) and only watches the activity marker afterwards. A second hook does
+  the same for `Agent` calls, to show that reviewers are at work.
+- *Environment and settings.* It reads `HOME`, `USERPROFILE` and
+  `COGNEE_STATUSLINE_THEME`, and sets no variable. The module writes no settings itself;
+  the script behind the button "only Cognee" sets `autoMemoryEnabled: false` in
+  `~/.claude/settings.json`. `claude plugin validate` lists the module's hooks, the calls
+  it makes and the variables it reads.
 
-**Background processes.** Detached helpers that outlive a hook: the idle watcher and
-exit watcher (session sync and status), and in local mode the cognee server and,
-when enabled, the Claude observer shim. All are scripts from this folder.
+**Background processes.** Detached helpers that outlive a hook: the idle watcher (in cloud
+mode, a cloud worker) and the exit watcher (session sync and status), short runs that save or
+sync a session, learn from a turn or post telemetry, and in local mode the cognee server and,
+when enabled, the Claude observer shim. All but the server are scripts from this folder.
 
 **Credentials it reads.** `COGNEE_API_KEY`, `COGNEE_BASE_URL` and `LLM_API_KEY` from
 `~/.cognee/.env` or the environment, plus the plugin's own key files:
 `~/.cognee-plugin/claude-code/agent_key.json` (the plugin's own identity,
 provisioned on your Cognee server) and `~/.cognee-plugin/api_key.json` (a key cached
-from an earlier mint). The order is under [Auth](#auth). The API key goes only to
-the Cognee server you configured; the LLM key only to the local server's process.
+from an earlier mint). The order is under [Auth](#auth). The API key goes to the Cognee
+server you configured and, when that server is not on this machine, to the Cognee platform API
+for the credit balance, also when you host the server yourself (`COGNEE_PLATFORM_API_URL`
+names another address). The LLM key goes to the local server's process, and from there and from
+the plugin's key check (see [Status line](#status-line)) to your LLM provider. The local server
+starts with a copy of your shell's environment, and cognee also loads a `.env` file it finds in
+`~/.cognee-plugin` or your home folder.
 
-**Your Claude subscription.** In local mode with no `LLM_API_KEY` set and the
+**Your Claude subscription.** In local mode with no LLM key or provider set and the
 `claude` CLI on PATH, the server's own LLM calls (cognify, improve) run as
 `claude -p --safe-mode` under your Claude Code login and count against your
-subscription usage. Your login is passed only to that child process, never to any
-server. Session start says so every time it is in use;
+subscription usage. The plugin does not read your login: that `claude` process finds it the way
+Claude Code always does. Session start says so every time it is in use;
 `COGNEE_LLM_OBSERVER=false` turns it off. Details under
 [Claude observer](#claude-observer-local-mode-on-your-claude-subscription).
 
@@ -346,9 +476,8 @@ your user share one memory:**
 - All tenant/role/grant calls run as your user, never as the agent — the server only
   lets the tenant owner manage roles, so an agent key cannot widen its own access.
 
-Turn it off with `"shared_agent_memory": false` in `config.json` or
-`COGNEE_SHARED_AGENT_MEMORY=false` for separated, per-plugin memory (name-addressed,
-agent-owned datasets). Opting out removes the agent from the shared role — it can no
+Turn it off with `COGNEE_SHARED_AGENT_MEMORY=false` for separated, per-plugin memory
+(name-addressed, agent-owned datasets). Opting out removes the agent from the shared role — it can no
 longer read or write your datasets — and starts it on a private dataset; it does not move
 data, so what it shared before stays in your user's dataset. Re-enabling puts the agent
 back into the same role and dataset. `cognee-doctor` shows the current state under
@@ -555,8 +684,9 @@ To add one part to the default in local mode, set `COGNEE_CODING_EDITS=true`, or
 `COGNEE_CODING_REVIEW=true`, which turns on the edits area too because the review reads its
 record. With coding memory off, nothing below applies.
 
-**Only lessons are added while the agent works.** No trace per tool call, no recall per
-prompt, no file context on `Read`, no pre-compact anchor, no session-start steer or recap, no
+**Only lessons, and the request for the credit line, are added while the agent works.** No trace
+per tool call, no recall per prompt, no file context on `Read`, no pre-compact anchor, no
+session-start steer or recap, no
 code-graph indexing and no `improve` every 150 entries; see
 [Lessons](#lessons-at-the-moments-they-matter) for what Claude does get. The one exception is
 the [reads](#reads) area (off unless `COGNEE_CODING_READS=true`), which also runs in coding memory: with
@@ -568,10 +698,14 @@ you asked the plugin to turn it off (see [Memory preference](#memory-preference)
 transcript and queues:
 
 - every tool call not sent yet, as a `trace` entry: failed calls, reads and `ls` included,
-  with the same byte caps as per-call capture. Only `COGNEE_CAPTURE_TOOLS` and the plugin's own
-  commands are filtered out, and everything is redacted. Subagent calls come from the session's `subagents/` transcripts.
+  with the same byte caps as per-call capture. Only what the
+  [capture controls](#automatic-capture-controls) exclude and the plugin's own commands are
+  left out, and everything is redacted. Subagent calls come from the session's `subagents/` transcripts.
 - one `qa` entry: the request, the final message (at most 8,000 bytes) and the context
   `{"cwd", "transcript_path", "date", "start_commit", "end_commit", "branch"}`.
+
+At session end the `SessionEnd` hook reads the transcript once more and queues what the last
+`Stop` did not send.
 
 Each entry carries the time of its event (`time`; `prompt_time` on the QA entry), and the server
 pairs calls to requests by time. Calls are remembered by id, so when the agent stops twice for
@@ -649,7 +783,8 @@ The first session that gets the lessons by default says so once, with both setti
 A lesson is a short statement about the project that Cognee learned in an earlier session, for
 example "Run the plugin tests with `ENV=test pytest`". Claude gets lessons at three moments
 (SDK-2027), each from the server's lessons request (`POST /api/v1/datasets/{id}/lessons`), and
-the user sees every lesson Claude gets:
+the user sees a line about them. The start of a conversation lists every lesson; the other
+lines quote the first lesson and count the rest:
 
 | Moment | What Claude gets | What the user sees |
 |---|---|---|
@@ -941,20 +1076,25 @@ may have clipped context, so exact `context_chars` is used where available.
 
 ## Memory preference
 
-With the plugin active, Cognee is the **preferred** memory system: relevant memory is
-auto-recalled into context on every `UserPromptSubmit` and writes are captured
-automatically, so Claude consults Cognee first when answering. To reinforce this, the
-`SessionStart` hook injects an `additionalContext` instruction telling Claude to treat
-Cognee as authoritative and prefer the Cognee tools/skills over Claude Code's built-in
-file memory (`MEMORY.md`).
+In sessions with the recall on every prompt (cloud mode, or `COGNEE_CODING_MEMORY=false`),
+relevant memory is recalled into context on each `UserPromptSubmit`, and the `SessionStart`
+hook gives Claude a short instruction that you do not see: "Use cognee-search for memory and
+cognee-remember to save it. Before searching, say 'Searching Cognee…' in progress text.", and
+while the credit line is on also "Briefly credit recalled memory only when used."
+With coding memory on, the local default, there is no such instruction. In every mode, the
+`cognee-remember` skill tells Claude that a plain "remember this" goes to Cognee and not to
+Claude's built-in memory.
 
 The plugin does not change Claude Code's auto-memory setting unless you ask. The two
 memories work side by side. In cloud mode, while both are on, a line under the status row
 asks once whether to keep both or use only Cognee; it stays until you press a button, and
 nothing changes before that. "Only Cognee" turns Claude's auto memory off from the next
 session, also when the settings file says `true`; the answer is kept in
-`~/.cognee-plugin/claude-code/auto-memory-choice.json`. Where the row is not drawn, the first
-session start says once that both memories are on. You can also turn on the plugin option "Turn off Claude's auto memory" (Claude Code asks
+`~/.cognee-plugin/claude-code/auto-memory-choice.json`. Where the hooks module does not load,
+or its row is switched off, the first session start says once that both memories are on. An app
+other than a terminal and the Desktop app can show neither; nothing is changed there, and the
+option and the variable below work.
+You can also turn on the plugin option "Turn off Claude's auto memory" (Claude Code asks
 for the plugin's options when you enable it; it is off by default) or set
 `COGNEE_DISABLE_AUTO_MEMORY=true`, which wins over the option when set. SessionStart then
 sets `autoMemoryEnabled: false` in `~/.claude/settings.json` when you have not chosen a
@@ -967,17 +1107,17 @@ restores the previous value. The same happens when the plugin next starts outsid
 mode, and for a setting that a version before 1.8.18 turned off without asking. **After
 removing the plugin** no hook runs that could restore it, so do it yourself: run `/memory`
 and switch auto memory on, or delete the `"autoMemoryEnabled": false` line from
-`~/.claude/settings.json`. A later choice of yours is always preserved, including
-removing the key. The file is edited in place: a symlinked `settings.json`, its
-permissions and its indentation are kept. `cognee-doctor.sh` reports the setting,
-whether the plugin set it, and whether you asked for it.
+`~/.claude/settings.json`. The file is edited in place: a symlinked `settings.json`, its
+permissions and its indentation are kept. It is always this file, also when `CLAUDE_CONFIG_DIR`
+names another folder. `cognee-doctor.sh` reports the setting and
+whether the plugin set it.
 See [Claude Code's auto-memory settings](https://code.claude.com/docs/en/memory#enable-or-disable-auto-memory).
 
 `COGNEE_PREFER_MEMORY=false` independently disables the memory preference instruction.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_PREFER_MEMORY` | `true` | Inject SessionStart steer asserting Cognee as the preferred memory |
+| `COGNEE_PREFER_MEMORY` | `true` | Give Claude the instruction above at session start |
 | `COGNEE_PLUGIN_CITE_MEMORY` | `on` | Mark recalled memory with the dataset it came from; say on resume whether the chat was sent to long-term memory; the credit line's default |
 | `COGNEE_CREDIT_LINE` | unset | Ask Claude for the [credit line](#the-credit-line) (`on`/`off`); unset, it follows `COGNEE_PLUGIN_CITE_MEMORY` |
 
@@ -1016,10 +1156,11 @@ start, in both modes, and again with the first text of a turn that gives Claude 
 Cognee: memory recalled for the prompt, the code graph's context of a file read first, memory
 about a search, lessons (session start, a prompt, the first read of a file), the request to
 check a change to shared code, what a review of the whole change found and a problem a change
-added to the structure of the code. It rides only on text Claude Code does not show you: a
+added to the structure of the code. It rides on text Claude Code does not show you: a
 stopped edit, a read or search answered from the code index, and a review or a check request
 that holds the end of the turn are shown under their row, so they carry no request (they start
-with the `## Cognee ·` header the request names). For a `--code` query of the `cognee-code` and
+with the `## Cognee ·` header the request names), except a refused read that brings the file's
+lessons. For a `--code` query of the `cognee-code` and
 `cognee-architecture` skills, the search script prints the request after the result, so
 `COGNEE_CREDIT_LINE=off` covers the two skills too. Until an answer of the session has credited
 Cognee, the request also asks how a lesson or memory connects to the earlier work. The plugin's
@@ -1029,7 +1170,8 @@ and the stored message keeps the block. A terminal is asked about a block while 
 streams, so there the note shows as soon as Claude has written it, in the middle of a turn too.
 The line asked for before the block, `> Cognee · …` at the end of a message, is still drawn.
 
-Only the main conversation is asked. Claude decides whether a message relied on what Cognee
+The hooks ask only the main conversation; after a `--code` query, a subagent that ran it is
+asked too. Claude decides whether a message relied on what Cognee
 gave it, so not every such turn has a line. The Stop hook counts the turn's lines and logs
 whether the turn gave Claude something from Cognee (`credit.written`, see `EVENTS.md`); the
 notes it logs are masked like any stored text (credentials, `<private>` spans).
@@ -1069,7 +1211,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (lessons only in local mode, off in cloud mode) | `true` turns all of [coding memory](#coding-memory) on, in either mode. `false` turns all of it off, **the lessons too**, and brings back the recall on every prompt. Unset, a local session gets the lessons. Coding memory is capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
-| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (`LESSONS`: on; `EDITS` and `REVIEW`: on only with `COGNEE_CODING_MEMORY=true`; `READS`: off) | `false` turns that area of coding memory off and leaves the others on. In local mode, `EDITS=true` or `REVIEW=true` adds that area to the default, and `REVIEW` brings `EDITS` with it; no area runs with `COGNEE_CODING_MEMORY=false`, except `READS`. `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two are the switches for the edits and review features as they arrive. `READS` is the exception: the [reads](#reads) area is off until `COGNEE_CODING_READS=true`, because it can refuse a tool call, and it is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (`LESSONS`: on; `EDITS` and `REVIEW`: on only with `COGNEE_CODING_MEMORY=true`; `READS`: off) | `false` turns that area of coding memory off and leaves the others on. In local mode, `EDITS=true` or `REVIEW=true` adds that area to the default, and `REVIEW` brings `EDITS` with it; no area runs with `COGNEE_CODING_MEMORY=false`, except `READS`. `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two switch the edit checks and the review. `READS` is the exception: the [reads](#reads) area is off until `COGNEE_CODING_READS=true`, because it can refuse a tool call, and it is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
 | `COGNEE_LESSON_CUTOFF` | `0.5` | Largest distance from the prompt of a project lesson given on a prompt; a value outside `0` (excluded) to `2` falls back to the default |
 | `COGNEE_LESSON_CROSS_CUTOFF` | `0.8` | The same for lessons of other projects, while the project has none; same range |
 | `COGNEE_LEARNING_GAP` | `600` | Seconds between two learning runs of one project started by turn signals; `0` or more, else the default |
@@ -1202,7 +1344,11 @@ The duration is an estimate from the number of files, not a measurement. This ho
 Cloud; the question says what each one does with the code:
 
 - **Local server**: it reads the folder in place. The code stays on the machine, and
-  the graph is re-indexed after any turn that changed the working tree.
+  the graph is re-indexed after any turn that changed the working tree. The server refuses a
+  local folder unless it runs with `ACCEPT_LOCAL_FILE_PATH=true`. The plugin sets that only
+  when you asked for coding memory; otherwise put it in `~/.cognee/.env` before the server
+  starts. With it, every client that can log in to that server can have it read any file you
+  can read.
 - **Cognee Cloud, or any remote server**: it cannot read your disk, so it is sent the
   repository's git remote as an `https` URL and clones it itself. No file is uploaded
   and no credential from your git config is sent (`git@github.com:org/repo.git`
@@ -1359,8 +1505,9 @@ logged as `file_context_skipped` with its reason.
 ### Reads
 
 The reads area handles repeated reads, answers from the code index and memory on a
-search. **It is off by default**, because it can refuse a `Read`, `Bash`, `Grep` or `Glob`
-call of Claude's (a repeat) or answer one in place of running it (from the code index).
+search. **It is off by default**, because it can refuse a repeated read of a file (`Read`, or a
+`Bash` command such as `cat`), and answer a first search, listing or large read (`Grep`, `Glob`,
+`Bash` or `Read`) from the code index in place of running it.
 Set `COGNEE_CODING_READS=true`, in the environment or `~/.cognee/.env`, to turn it on; the
 switch works with and without coding memory. With it unset, no call is refused or
 answered in its place, no read is recorded for it, and nothing below applies.
@@ -1790,7 +1937,7 @@ event. Irrelevant background recall does not require an announcement.
 > **Where it is drawn.** The row sits **above the prompt**, on every surface, with
 > the dataset name as a picker, drawn by the plugin's hooks module (Claude Code
 > 2.1.287+) from the plugin's own renderer. On a Claude Code that does not load
-> the module (older versions, `--safe-mode`, an organisation that allows only
+> the module (older versions, an organisation that allows only
 > its own mods) the same renderer draws the line below the prompt instead,
 > through a settings-file `statusLine` that session start installs there; see
 > [A line below the prompt](#a-line-below-the-prompt). One or the other, never
@@ -1964,13 +2111,13 @@ Session start writes it into your settings in a session where the hooks module
 does not draw the row, and removes it again in a session where the module does:
 Claude Code keeps a status-line row reserved under the prompt for as long as the
 entry exists, even when the command prints nothing, so an entry left over from
-before the module would show as a blank row. Only the plugin's own entry is ever
-written or removed; one you set yourself is left alone either way. The last
-session to start decides: a terminal that cannot load the module (an older
-Claude Code, `--safe-mode`) installs the line again, and the next session with
-the module removes it. `COGNEE_STATUSLINE=0` stops the plugin touching the entry
-at all. You can also add it yourself, for instance if you prefer the line below
-the prompt:
+before the module would show as a blank row. An entry whose command contains
+`cognee-statusline` counts as the plugin's own; any other status line is left alone either
+way. The last session to start decides: a terminal that cannot load the module (an older
+Claude Code) installs the line again, and the next session with
+the module removes it. `COGNEE_STATUSLINE=0` stops session start touching the entry
+at all. If you prefer the line below the prompt, switch the row above it off (`band` in
+`/config`). The next session start then installs this entry:
 
 ```json
 "statusLine": {
@@ -1986,7 +2133,8 @@ seconds while the session is idle, so a connection change shows without a prompt
 In a session where the hooks module draws the row above the prompt, this line
 prints nothing (the module marks its session, see below), so the two never show
 together. The renderer removes the entry itself when the plugin is disabled or
-uninstalled but its files linger.
+uninstalled but its files linger, and gives back Claude's auto memory if the plugin had turned
+it off.
 
 The status line reads only local state — no network calls on every refresh:
 1. Dataset: this launch's record (`sessions/<host id>.json`, written at SessionStart and by a dataset switch), otherwise `COGNEE_PLUGIN_DATASET`, otherwise `agent_sessions`
@@ -2117,8 +2265,9 @@ that this version of the tour was seen. `/cognee-tour` replays it any time. In a
 terminal, focus the band with `ctrl+x tab` to press the buttons, or click them.
 
 Four rows in `/config` switch each piece: `icon` (`wave` or `none`), `band` (off,
-no row is drawn and no session is marked, so a line you added below the prompt
-shows again), `spinner`, `tour` (a fifth, `tools`, is described below).
+no row is drawn, and the next session start installs the
+[line below the prompt](#a-line-below-the-prompt) instead), `spinner`, `tour` (a fifth,
+`tools`, is described below).
 
 The module never calls the Cognee server and runs nothing on a timer while the
 session is idle. It reads the activity marker when the hooks fire (session start,
@@ -2134,11 +2283,12 @@ settings hooks, which the built-in guard withholds from a user-installed mod for
 Team and Enterprise sign-ins.
 
 Needs Claude Code 2.1.287 in the terminal or 2.1.286 in the Desktop app. On an
-older version, with `--safe-mode`, with `disableAllHooks`, or where an organisation
-allows only its own mods, the module does not load and everything else in this
-README works unchanged: the settings hooks run the memory pipeline. The status row
-is the module's, so there it is not drawn; add the
-[line below the prompt](#a-line-below-the-prompt) yourself if you want one.
+older version, or where an organisation allows only its own mods, the module does
+not load and the settings hooks run the memory pipeline without it. The status row
+is the module's, so there session start installs the
+[line below the prompt](#a-line-below-the-prompt) instead. With `--safe-mode` or
+`disableAllHooks`, Claude Code runs none of the plugin's hooks, so nothing is
+captured or recalled automatically.
 
 ### Dataset picker and tools
 
@@ -2337,7 +2487,7 @@ configuration needed to receive them:
   marketplace auto-update)"* (the id
   names whichever marketplace you installed from, e.g. `@anthropic-plugin-directory`)
 
-A background check in the idle watcher runs **at most once per day** and fetches a
+In local mode, the idle watcher checks when it starts, **at most once an hour**. It fetches a
 single public file — the marketplace manifest on the tracked git ref, via
 `raw.githubusercontent.com` — to read the published version. It sends no data and
 no telemetry, uses a conditional (ETag) request, fails silently when offline, and
@@ -2353,6 +2503,21 @@ skips local-path (dev) installs. Turn it off with `COGNEE_UPDATE_CHECK=false`.
 ```
 /plugin uninstall cognee-memory@cognee
 ```
+
+From the next session on, no hook of the plugin runs. What can stay behind, and how to undo
+it:
+
+- **Claude's auto memory**, if you had asked the plugin to turn it off: run `/memory` and
+  switch it on, or delete the `"autoMemoryEnabled": false` line from
+  `~/.claude/settings.json`.
+- **The `statusLine` entry** in the same file, if it still runs `cognee-statusline.sh`:
+  delete it.
+- **Files on this machine**: `~/.cognee-plugin/` and `~/.cognee/`, which holds your settings
+  and, in local mode, your memory. Some of Cognee's plugins for other agents, such as the Codex
+  one, use these folders too. Also the models in `~/.cache/huggingface/`, the empty file
+  `~/.claude/.cognee-settings.lock`, and `.enola/` and `.cognee/adhoc/` in your repositories.
+
+Memory on Cognee Cloud stays until you delete it there.
 
 ## Troubleshooting
 
@@ -2500,6 +2665,7 @@ mention Cognee in a repository path, search pattern or Python import. Successful
 read-only inspections are low signal; grep/rg exit 1 with no stderr is also an
 inspection. Failures, tests/builds, changes, heredocs and compound pipelines are
 retained. Ambiguous sed/awk programs and mutating options are retained conservatively.
+With [coding memory](#coding-memory) on, the local default, inspections are kept too.
 `COGNEE_CAPTURE_DENY_TOOLS=Bash` opts out of Bash capture entirely.
 `/cognee-report` shows per-session captured, skipped-self and skipped-low-signal
 counts. Captured includes buffered writes; confirmed saves remain a separate metric.
@@ -2528,8 +2694,9 @@ matching nothing. Both variables also accept a JSON array of strings.
 Redaction is best effort. The master switch is the strict control for repositories
 where automatic content capture is inappropriate. Disabling capture does not erase
 existing memory or retained buffers; use the forget workflow to remove stored data.
-Sensitive-path exclusions inspect structured tool path arguments, not arbitrary
-shell command syntax.
+Sensitive-path exclusions look at the paths a call names, the words of a shell command
+included. They do not recognise a path that a wildcard or a variable stands for, or what a
+search of a whole folder prints.
 
 #### Private spans
 
@@ -2646,18 +2813,23 @@ criterion is measured across batches and remains a manual rollout acceptance che
 ### Telemetry
 
 The plugin sends usage telemetry, the same way the cognee SDK does: on by default, to the
-same endpoint, `https://test.prometh.ai` (a server Cognee runs; the events are posted there
-over HTTPS and nowhere else), and off with the same switch. It carries no content, and it is linked to this
-machine's Cognee install (see the ids below). The first session in which telemetry is on
-shows a notice once that says what is sent and how to turn it off. Nothing is sent before
-that notice, and nothing for the session that shows it: telemetry starts with the next
-session, so turning it off after reading the notice means no event is ever sent.
+same endpoint, `https://test.prometh.ai` (a server Cognee runs; the plugin posts its events
+there over HTTPS, and nowhere else), and off with the same switch. It carries no content, and
+it is linked to this machine's Cognee install (see the ids below). The first session in which telemetry is on
+shows a notice once that says what the plugin sends and how to turn it off. The plugin
+sends nothing before that notice, and nothing for the session that shows it: its events
+start with the next session.
+
+In local mode the cognee server the plugin starts also sends the cognee SDK's own events, from
+its first start, so also in the session that shows the notice (see **What the local server
+sends** below). To have nothing sent at all, turn telemetry off before the first session.
 
 **Turn it off:** set `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or in your shell. It is also
 off when `ENV` is `test` or `dev`. The local cognee server the plugin starts reads the same
-variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
+variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so for a server that this plugin started. Any value turns telemetry off, `0` and `false` included.
 
-**What is sent.** Two events, `Plugin Session Started` and `Plugin Session Ended`, each with:
+**What the plugin sends.** Two events, `Plugin Session Started` and `Plugin Session Ended`, each
+with its time and:
 
 - the plugin version, the plugin (`claude-code`), the operating system and the Python version;
 - the app running it: `platform` is `claude-desktop` when the Claude desktop app runs Claude
@@ -2685,7 +2857,18 @@ variable when it starts. A local server that is already running keeps sending th
   again, and because the exit watcher sends it too, for a host that did not run the
   session-end hook. To get a session's totals, take the latest end event of its session token: adding the end events up counts a session more than once.
 
-**What is never sent:** prompts, answers, tool calls, file paths, repository, dataset or
+**What the local server sends.** In local mode the server is the cognee SDK, which posts its own
+events to the same address while it works: which request or step ran and how it ended (an error
+by its type, never its message), counts, sizes and file types, the names of the providers and
+models in use, and ids (of your user and tenant on that server, of its datasets, documents and
+runs, of this machine, and one derived from your LLM key, never the key). They carry no
+prompts, answers or memory text. Dataset names and session ids are sent as hashes made without
+a secret, so a guessed name can be checked against its hash. The event of a request to store
+something also carries its tag: a category such as `user_context`, or, for a repository you index with
+[coding memory](#coding-memory) on, `project-<name>-<hash>`, which names the repository.
+`TELEMETRY_DISABLED=1` turns these events off too.
+
+**What the plugin's events never carry:** prompts, answers, tool calls, file paths, repository, dataset or
 session names, memory text, API keys. The code accepts only numbers, booleans and a fixed
 list of words as event values (`scripts/_telemetry.py`), so a new event cannot carry text
 by accident.
@@ -2693,7 +2876,8 @@ by accident.
 **How.** A hook never waits on the network: it appends the event to
 `~/.cognee-plugin/claude-code/telemetry/queue.jsonl` and starts a detached process that
 posts the queue. Events that could not be posted are tried again at the next session start
-or end; they are dropped after seven days or when the queue passes 256 KB, oldest first.
+or end; they are dropped after seven days or when the queue passes 256 KB, oldest first. Events
+that the server refuses are dropped at once.
 
 ### Evaluating memory delivery
 
