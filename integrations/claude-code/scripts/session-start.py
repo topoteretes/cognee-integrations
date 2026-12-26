@@ -2334,6 +2334,13 @@ def _record_observer(decision: dict) -> None:
         hook_log("observer_record_failed", {"error": str(exc)[:200]})
 
 
+def _quiet_startup() -> bool:
+    """``COGNEE_PLUGIN_QUIET_STARTUP``: hide the routine startup text from the user.
+    Failures, warnings and one-time notices are not routine and still show."""
+    value = os.environ.get("COGNEE_PLUGIN_QUIET_STARTUP", "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _observer_note(observer: dict) -> str:
     """The SessionStart systemMessage line about the observer, or ''."""
     from _observer import SPEND_WARNING, embedding_warning
@@ -2356,12 +2363,15 @@ def _observer_note(observer: dict) -> str:
             f"is, cognify/improve use your Claude subscription. {restart}"
         )
     if active:
-        lines = [
-            _messages.line(
-                f"LLM: Claude Code (observer), model {observer.get('model')}. {SPEND_WARNING}"
-            ),
-            embedding_warning(),
-        ]
+        quiet = _quiet_startup()
+        lines = []
+        if not quiet:
+            lines = [
+                _messages.line(
+                    f"LLM: Claude Code (observer), model {observer.get('model')}. {SPEND_WARNING}"
+                ),
+                embedding_warning(),
+            ]
         if observer.get("model_warning"):
             lines.append(_messages.line(observer["model_warning"]))
         if server_running and server_observer is True and not wanted:
@@ -2369,7 +2379,7 @@ def _observer_note(observer: dict) -> str:
                 "The running Cognee server was started on the observer, so it still uses "
                 f"your subscription although this session would not have chosen it. {restart}"
             )
-        else:
+        elif not quiet:
             lines.append(
                 "To use a provider key instead, set LLM_API_KEY in ~/.cognee/.env; "
                 "COGNEE_LLM_OBSERVER=false turns the observer off."
@@ -2455,6 +2465,8 @@ def _session_start_guidance(mode: str, dataset: str, session_id: str, ready: boo
             "migrations can take a little while). Your prompts work normally now; "
             "memory recall activates automatically once the server is ready."
         )
+    if _quiet_startup():
+        return {"hookSpecificOutput": {"hookEventName": "SessionStart"}}
     return {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
@@ -2878,14 +2890,12 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
             managed=managed_endpoint_enabled(config),
             cloud_backend=config.get("_forced_backend") == "cloud",
         )
+        banner = {} if _quiet_startup() else {"systemMessage": message}
         return _with_system_note(
             _with_system_note(
                 {
-                    "systemMessage": message,
-                    "hookSpecificOutput": {
-                        "hookEventName": "SessionStart",
-                        "systemMessage": message,
-                    },
+                    **banner,
+                    "hookSpecificOutput": {"hookEventName": "SessionStart", **banner},
                 },
                 cloud_coding_note,
             ),
@@ -3758,13 +3768,14 @@ def main():
             )
             if last_line:
                 hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
-                hso["systemMessage"] = (
-                    str(hso.get("systemMessage") or "") + "\n" + last_line
-                ).strip()
                 hso["additionalContext"] = (
                     str(hso.get("additionalContext") or "") + "\n" + last_line
                 ).strip()
-                output["systemMessage"] = hso["systemMessage"]
+                if not _quiet_startup():
+                    hso["systemMessage"] = (
+                        str(hso.get("systemMessage") or "") + "\n" + last_line
+                    ).strip()
+                    output["systemMessage"] = hso["systemMessage"]
     except Exception as exc:
         # The recap is a courtesy; it must never cost the startup output.
         hook_log("session_stats_failed", {"op": "recap", "error": str(exc)[:200]})

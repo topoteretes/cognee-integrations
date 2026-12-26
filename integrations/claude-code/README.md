@@ -1704,8 +1704,8 @@ user request.
 > **It spends your Claude usage.** With the observer on, every cognify/improve call the
 > local server makes is a real `claude -p` run billed to your Claude subscription and
 > counted against its usage limits — and building the graph is token-heavy. Session
-> start announces it every time it is in use. Set `LLM_API_KEY` to use a provider of
-> your own, or `COGNEE_LLM_OBSERVER=false` to turn it off.
+> start announces it every time it is in use, unless `COGNEE_PLUGIN_QUIET_STARTUP=true`.
+> Set `LLM_API_KEY` to use a provider of your own, or `COGNEE_LLM_OBSERVER=false` to turn it off.
 
 Local mode needs an LLM for cognify, improve and graph completion. When no
 `LLM_API_KEY` (and no `LLM_PROVIDER`) is configured, session start runs those calls
@@ -2442,6 +2442,7 @@ Keys are letters, digits, and underscores. Values are taken literally — no `$V
 |---|---|---|---|
 | `dataset` | `COGNEE_PLUGIN_DATASET` | `agent_sessions` | Dataset for writes at launch. It does not restrict recall (see `COGNEE_PLUGIN_RECALL_MODE`). `auto` is reserved: the default dataset. `/cognee-memory:cognee-switch-datasets` changes it mid-session (config value is informational-only) |
 | — | `COGNEE_PLUGIN_RECALL_MODE` | `auto` | The recall mode a session starts in: `auto` (the server picks the dataset) or `pinned` (recall restricted to the session's dataset). Any other value is `auto`. `switch-dataset.py pin` / `auto` or a switch overrides it for the session |
+| — | `COGNEE_PLUGIN_QUIET_STARTUP` | `false` | `true` hides the routine session start text from the user: the connected/connecting guidance, the Claude observer cost notice and the last-session recap. Failures, warnings and one-time notices (such as telemetry) still show, and the model's context is unchanged |
 | `session_id` | `COGNEE_SESSION_ID` | auto-generated per launch | Override to resume a named session |
 | `session_strategy` | `COGNEE_SESSION_STRATEGY` | `per-directory` | `per-directory`, `git-branch`, `static` |
 | `session_prefix` | `COGNEE_SESSION_PREFIX` | `cc` | Prefix for auto-generated session IDs |
