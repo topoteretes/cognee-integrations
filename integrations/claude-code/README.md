@@ -36,7 +36,7 @@ answers. Which tool calls are kept depends on the mode:
   cloud mode also commands that succeed without output.
 
 `COGNEE_CAPTURE_TOOLS` narrows both. Each prompt also carries the folder and the transcript's
-path; with coding memory also the branch and the commits, without it the model's name.
+path; with coding memory also the branch and the commits.
 
 Common credentials, private keys and database URLs are redacted by pattern before captured text
 is stored or uploaded; this is best effort. A tool call is not captured when its path, or a whole
@@ -118,8 +118,8 @@ nowhere else. That server passes text on to a model, to build the graph.
   to `localhost:8011`. Memory is stored on this machine, unless your settings name a database
   elsewhere. That server sends captured text to the LLM provider you configured (`LLM_API_KEY`,
   `LLM_PROVIDER`) or to Claude Code through the observer below, and to your embedding provider
-  (`EMBEDDING_PROVIDER`). **If you set an LLM key and no embedding settings, that is OpenAI, also
-  when your LLM is another one or runs on this machine.** Without an LLM key, or with the
+  (`EMBEDDING_PROVIDER`). **If you set up an LLM but no embedding settings, that is OpenAI, also
+  when your LLM is another one or runs on this machine.** With no LLM set up, or with the
   observer, it is a model on this machine.
 - *Cloud mode*: your Cognee Cloud instance, or another remote server, at `COGNEE_BASE_URL`,
   authenticated with your `COGNEE_API_KEY` or with a key of its own that the plugin makes with
@@ -128,8 +128,10 @@ nowhere else. That server passes text on to a model, to build the graph.
   (`api.aws.cognee.ai`).
 
 The knowledge graph is kept until you delete it (the `cognee-forget` skill, or deleting the
-dataset). The server drops the raw record of a session about 7 days after its last entry, unless
-it is set up otherwise (`SESSION_TTL_SECONDS`). The plugin itself expires no memory on the server.
+dataset). So are your prompts and answers in the server's search index, and its log of searches;
+both go with the dataset. The server drops the rest of a session's raw record about 7 days after
+its last entry, unless it is set up otherwise (`SESSION_TTL_SECONDS`). The plugin itself expires no
+memory on the server.
 
 **Other network calls.** Local mode installs `cognee==1.6.19` from PyPI into
 `~/.cognee-plugin/venv`, and with `uv` again when a plugin update brings another version or your
@@ -146,7 +148,7 @@ updates (`COGNEE_UPDATE_CHECK=off` stops this), and tests your `LLM_API_KEY` wit
 to your LLM provider (`COGNEE_LLM_KEY_CHECK=off`). The local server's libraries can also download
 public files: a local embedding model, or the tokenizer files of an embedder you set up, from
 `huggingface.co`, token tables from `openaipublic.blob.core.windows.net` (with OpenAI models) and
-a model price list from `raw.githubusercontent.com`. With neither an LLM key nor the observer
+a model price list from `raw.githubusercontent.com`. With no LLM set up and without the observer
 below, the server also gets PyTorch from `download.pytorch.org`, `gliner2` from PyPI and its model
 from `huggingface.co`. When you store a CSV file, the server's `dlt` library also sends usage
 events to its maker (`telemetry.scalevector.ai`; `TELEMETRY_DISABLED=1` stops these too).
@@ -221,8 +223,9 @@ transcripts of your sessions:
   `SessionEnd` hooks and the background run that learns from a turn read the transcripts of
   the session and its subagents. They send your Cognee server what was not sent yet: your
   prompts, Claude's final answers and the tool calls, those of subagents included.
-  `COGNEE_CODING_MEMORY=false` stops this reading; the hooks then send them as they happen, and
-  `COGNEE_CAPTURE=false` stops the sending.
+  `COGNEE_CODING_MEMORY=false` stops this reading; the hooks then send them as they happen.
+  `COGNEE_CAPTURE=false` stops the sending, but your prompts still go to the server as search
+  queries.
 - With the edit checks or the review on (both off by default), the hooks that follow a
   subagent can read its transcript to find its report.
 - The `cognee-report` skill reads transcripts when you ask for a report.
@@ -1252,7 +1255,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (lessons only in local mode, off in cloud mode) | `true` turns all of [coding memory](#coding-memory) on, in either mode. `false` turns all of it off, **the lessons too**, and brings back the recall on every prompt. Unset, a local session gets the lessons. Coding memory is capture once per request, and [lessons](#lessons-at-the-moments-they-matter) at session start, on each prompt and on the first read of a file |
-| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (`LESSONS`: on; `EDITS` and `REVIEW`: on only with `COGNEE_CODING_MEMORY=true`; `READS`: off) | `false` turns that area of coding memory off and leaves the others on; with `EDITS=false` the review has nothing to review either. In local mode, `EDITS=true` or `REVIEW=true` adds that area to the default, and `REVIEW` brings `EDITS` with it; no area runs with `COGNEE_CODING_MEMORY=false`, except `READS`. `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two switch the edit checks and the review. `READS` is the exception: the [reads](#reads) area is off until `COGNEE_CODING_READS=true`, because it can refuse a tool call, and it is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the lessons and edits areas use it too |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (`LESSONS`: on; `EDITS` and `REVIEW`: on only with `COGNEE_CODING_MEMORY=true`; `READS`: off) | `false` turns that area of coding memory off and leaves the others on; with `EDITS=false` the review has nothing to review either. In local mode, `EDITS=true` or `REVIEW=true` adds that area to the default, and `REVIEW` brings `EDITS` with it; no area runs with `COGNEE_CODING_MEMORY=false`, except `READS`. `LESSONS` stops every lesson moment (session start, each prompt, the first read of a file), the counting of applied lessons and the learning runs a turn starts; the other two switch the edit checks and the review. `READS` is the exception: the [reads](#reads) area is off until `COGNEE_CODING_READS=true`, because it can refuse a tool call, and it is the one area that also runs without coding memory. In coding memory it does not stop the record of what each context has read, because the edits area uses it too |
 | `COGNEE_LESSON_CUTOFF` | `0.5` | Largest distance from the prompt of a project lesson given on a prompt; a value outside `0` (excluded) to `2` falls back to the default |
 | `COGNEE_LESSON_CROSS_CUTOFF` | `0.8` | The same for lessons of other projects, while the project has none; same range |
 | `COGNEE_LEARNING_GAP` | `600` | Seconds between two learning runs of one project started by turn signals; `0` or more, else the default |
@@ -1551,8 +1554,8 @@ search. **It is off by default**, because it can refuse a repeated read of a fil
 `Bash` or `Read`) from the code index in place of running it.
 Set `COGNEE_CODING_READS=true`, in the environment or `~/.cognee/.env`, to turn it on; the
 switch works with and without coding memory. With it unset, this area refuses and answers
-nothing. In coding memory the record of reads described next is still kept, because the lessons
-and the edits area use it.
+nothing. In coding memory the record of reads described next is still kept, because the edits
+area uses it.
 
 The plugin records the paths, line ranges, sizes and change times of files returned by
 `Read`. The main conversation and each subagent have separate records. A compaction or

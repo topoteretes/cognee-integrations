@@ -70,9 +70,10 @@ Explain the paths relevant to the question:
   Stop and SessionEnd hooks and the background run that learns from a turn also read the
   transcripts of the session and its subagents, and send the Cognee server the prompts, final
   answers and tool calls not sent yet (`COGNEE_CODING_MEMORY=false` stops that reading; the
-  hooks then send them as they happen, and `COGNEE_CAPTURE=false` stops the sending). With the edit
-  checks or the review on, the hooks that follow a subagent can read its transcript too, and
-  `cognee-report` reads transcripts when asked for a report.
+  hooks then send them as they happen; `COGNEE_CAPTURE=false` stops the sending, but prompts still
+  go to the server as search queries). With the edit checks or the review on, the hooks that follow
+  a subagent can read its transcript too, and `cognee-report` reads transcripts when asked for a
+  report.
 
 Distinguish an accepted capture, a landed graph improve, and recalled context.
 Consult the installed README for background retries/cache behavior before claiming
