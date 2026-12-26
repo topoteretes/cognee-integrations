@@ -33,12 +33,15 @@ Explain the paths relevant to the question:
 - Usage telemetry goes to Cognee's telemetry endpoint, `https://test.prometh.ai`, not to
   `COGNEE_BASE_URL`: an event when a session starts, resumes, is cleared or
   compacted, and when it ends, with the plugin version, the app, the operating
-  system and Python version, local or cloud mode, feature switches, usage counts,
+  system and Python version, local or cloud mode, whether coding memory is on, usage counts,
   a random id of the user's Cognee plugins, a token for the session, and the
   cognee SDK's machine id when the SDK has created one (which links the events to
   the SDK's own telemetry); never prompts, answers, paths, names or memory text.
-  The session that shows the one-time notice sends nothing.
-  `TELEMETRY_DISABLED=1` (shell or `~/.cognee/.env`) turns it off. Events wait in
+  The plugin sends nothing for the session that shows the one-time notice.
+  In local mode the cognee server also sends the cognee SDK's own events to that
+  address, from its first start; see "Telemetry" in the README for what they carry.
+  `TELEMETRY_DISABLED=1` (shell or `~/.cognee/.env`) turns both off; a local server that is
+  already running keeps sending until it restarts. Events wait in
   `~/.cognee-plugin/claude-code/telemetry/queue.jsonl` until a background process
   posts them.
 - Recall injects selected memory into Claude's context. The injection budget drops
@@ -63,7 +66,14 @@ Explain the paths relevant to the question:
 - The read gate (refusing a repeated read, answering a search from the code index) is off
   unless `COGNEE_CODING_READS=true`.
 - The Stop hook reads the session transcript: the turn's messages to count credit lines
-  (`COGNEE_CREDIT_LINE=off` stops that), and in coding memory the turn's tool calls.
+  (`COGNEE_CREDIT_LINE=off` stops that). In coding memory, on by default in local mode, the
+  Stop and SessionEnd hooks and the background run that learns from a turn also read the
+  transcripts of the session and its subagents, and send the Cognee server the prompts, final
+  answers and tool calls not sent yet (`COGNEE_CODING_MEMORY=false` stops that reading; the
+  hooks then send them as they happen; `COGNEE_CAPTURE=false` stops the sending, but prompts still
+  go to the server as search queries). With the edit checks or the review on, the hooks that follow
+  a subagent can read its transcript too, and `cognee-report` reads transcripts when asked for a
+  report.
 
 Distinguish an accepted capture, a landed graph improve, and recalled context.
 Consult the installed README for background retries/cache behavior before claiming
