@@ -87,6 +87,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **Hooks run on Windows when `python3` is the Microsoft Store alias.** The launcher only
+  checked that `python3` was on `PATH`. The alias is, even when it is a stub that exits with
+  9009, so every Cursor hook failed. The launcher now runs `python3` once and falls back to
+  `python` if that fails.
 - **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
   everywhere.** Session start booted, waited for and registered on `localhost:8011`
   whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session
