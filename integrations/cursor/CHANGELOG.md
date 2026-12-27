@@ -87,6 +87,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   in the README.
 
 ### Fixed
+- **The recall on every prompt is filtered to the project again (#807).** With a project node
+  set (`COGNEE_PROJECT_NODE_SET`, which coding memory sets to `auto`), the graph request of the
+  prompt hook is sent without the session id, so that the session's own conversation does not
+  come back with it. The project was looked up by that id, none was found, and the request went
+  out without `node_name`: memory of other projects was added to the prompt. The hook now names
+  the session for the project apart, and the request carries `[<project>, <shared sets>]` as the
+  README says. The filter also holds while the session's project state is pending or holds an
+  error. A recall that names no session (the recap, the evidence index) still reads all projects.
 - **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
   everywhere.** Session start booted, waited for and registered on `localhost:8011`
   whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session

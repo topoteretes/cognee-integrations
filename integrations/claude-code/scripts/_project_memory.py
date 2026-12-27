@@ -289,6 +289,28 @@ def allow_retry(dataset: str, session_id: str) -> None:
     _write_json_file(path, state)
 
 
+def pinned_project(dataset: str, session_id: str) -> dict:
+    """The project a session pinned at its start, for a read that does not carry
+    the session: ``{"node_set": [...]}`` with what else names the project, or {}.
+
+    Unlike ``route`` it asks the server nothing and never raises. A state that is
+    pending, holds an error or belongs to another principal stops this session's
+    writes. The project's names stay the same, and a read without them returns the
+    memory of every project (#807).
+    """
+    if not session_id:
+        return {}
+    try:
+        from _plugin_common import _load_json_file
+
+        state = _load_json_file(_path(dataset, session_id))
+    except Exception:
+        return {}
+    if not isinstance(state, dict):
+        return {}
+    return {key: state[key] for key in ("node_set", "read_node_sets") if state.get(key)}
+
+
 # The route-triggered retry runs inside a hook, so it waits less than session start.
 ROUTE_PREPARE_TIMEOUT = 2.0
 

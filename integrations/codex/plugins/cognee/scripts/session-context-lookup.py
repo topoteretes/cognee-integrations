@@ -537,6 +537,9 @@ async def _run(prompt: str, cwd: str = "", chatgpt_app: bool = False) -> dict | 
                 recall_via_http,
                 prompt,
                 session_id=scope_session_id,
+                # The project of the session, also for the request that leaves the
+                # session out: its node sets keep other projects' memory out (#807).
+                project_session_id=session_id,
                 top_k=TOP_K,
                 scope=scope_list,
                 only_context=True,

@@ -28,6 +28,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   (`modes`, in newer cognee), and from the server pidfile when the server does not report it.
   It never restarts or stops the server.
 ### Fixed
+- **The recall on every prompt is filtered to the project again (#807).** With a project node
+  set (`COGNEE_PROJECT_NODE_SET`, which coding memory sets to `auto`), the graph request of the
+  prompt hook is sent without the session id, so that the session's own conversation does not
+  come back with it. The project was looked up by that id, none was found, and the request went
+  out without `node_name`: memory of other projects was added to the prompt. The hook now names
+  the session for the project apart, and the request carries `[<project>, <shared sets>]` as the
+  README says. The filter also holds while the session's project state is pending or holds an
+  error. A recall that names no session (the recap, the evidence index) still reads all projects.
 - **The prompt hook no longer crashes after an empty recall on a local server.** On a
   recall that found nothing, the hook started a background thread that imported cognee to
   check whether the embedding model had changed, waited two seconds, and then exited
