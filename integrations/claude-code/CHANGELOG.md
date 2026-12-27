@@ -29,7 +29,7 @@ longer tell Claude what to do or to mention Cognee.
 ### Changed
 - **Claude no longer asks whether to index a repository.** You see one line instead, once per
   repository and server, with what indexing costs, what the server would read and the skill
-  that does it. Nothing about it reaches Claude. The status row still says `not indexed`.
+  that does it, and one line after an index that failed. Nothing about it reaches Claude. The status row still says `not indexed`.
 - **The texts given with memory state facts.** Lessons are no longer introduced with "write its
   tag next to that step", nor project memory with "check it before exploring"; a structural
   problem, a late review result and an unreachable managed endpoint are reported without

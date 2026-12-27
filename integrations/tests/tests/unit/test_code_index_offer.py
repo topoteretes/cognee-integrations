@@ -107,6 +107,35 @@ def test_shown_once_per_repository_and_server(start, repo, monkeypatch):
     assert "would clone" in _shown(_open(start, repo)), "another server has its own index"
 
 
+@pytest.mark.parametrize(("base_url", "local"), [(LOCAL, True), (CLOUD, False)])
+def test_each_failed_index_is_told_once(start, repo, monkeypatch, base_url, local):
+    """The line about a repository was shown already; an index that failed since is news."""
+    import _code_graph
+
+    monkeypatch.setenv("COGNEE_BASE_URL", base_url)
+    assert "has no code index" in _shown(_open(start, repo))
+    kind = "path" if local else "url"
+    server = _code_graph.server_identity(base_url)
+    for _ in range(2):
+        _code_graph._record_index_failure(str(repo), server, kind, "the server's run errored")
+        out = _open(start, repo)
+        text = _shown(out)
+        assert text.startswith("Cognee · the last code index of this repository failed")
+        clone = "the server must be able to clone https://github.com/acme/proj without credentials"
+        assert (clone in text) is not local
+        assert "additionalContext" not in out["hookSpecificOutput"]
+        assert _open(start, repo) == {}, "the same failure is told once"
+
+
+def test_a_failure_on_another_server_is_not_this_ones(start, repo, monkeypatch):
+    import _code_graph
+
+    other = _code_graph.server_identity("https://other.cognee.example")
+    _code_graph._record_index_failure(str(repo), other, "url", "the server's run errored")
+    monkeypatch.setenv("COGNEE_BASE_URL", CLOUD)
+    assert "has no code index" in _shown(_open(start, repo))
+
+
 @pytest.mark.parametrize(
     ("local_api_url", "base_url", "clones"),
     [(CLOUD, LOCAL, False), (LOCAL, CLOUD, True), ("", CLOUD, True), (LOCAL, "", False)],

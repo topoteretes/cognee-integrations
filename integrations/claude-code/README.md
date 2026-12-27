@@ -1368,17 +1368,15 @@ cognee-index-repo.sh https://github.com/org/repo --branch dev
 
 Given a path while the server is remote, the command indexes the repository that path
 is a checkout of, by its git remote. `--server` picks the server instead of
-`COGNEE_BASE_URL`; the session-start question passes the server it named, so a yes
-indexes there, and `--expect-server local|remote` with it, so the command stops
-rather than clone a repository the question said would be read in place (or the
-other way round). The command reads `~/.cognee/.env` as the hooks do. `cognee-index-repo.sh <repo-path> --decline` records a "never" without
+`COGNEE_BASE_URL`, and `--expect-server local|remote` makes the command stop rather than
+clone a repository you expect to be read in place (or the other way round). The command reads `~/.cognee/.env` as the hooks do. `cognee-index-repo.sh <repo-path> --decline` records a "never" without
 indexing; the answers are kept per kind of server, so declining Cognee Cloud leaves a
-local server free to ask.
+local server's line unaffected.
 
 A graph belongs to the server that built it. Switching to another server (another
 Cognee tenant, Cloud after a local index, another local port) makes the repository
-count as not indexed there: the session asks again, and nothing is submitted to that
-server until it gets its own yes. Each server's graph is kept and refreshed on its
+count as not indexed there: session start shows the line for that server too, and nothing is
+submitted to it until you ask. Each server's graph is kept and refreshed on its
 own.
 
 Query it with `cognee-search.sh ... --code` (see the `cognee-code` skill for the
@@ -1428,18 +1426,18 @@ knows.
 | `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: index a new repository only when you ask for it; session start shows you one line about it, once · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: no such line, and never index new repositories (indexed ones still refresh) · `off` also turns off the answers from the code index (see Reads) |
 | `COGNEE_CODE_SERVER_SHARES_FILES` | unset | `true`: the Cognee server is not on `localhost` but mounts this machine's files at the same paths (a container, a LAN host), so a repository is indexed by its path, as on a local server, instead of being cloned from its git remote. Without it, any server that is not on `localhost` is treated as unable to read this disk |
 
-No question is asked for a directory that is not a git repository or holds no source
-files, or in a run with nobody to answer it: print mode (`claude -p`), the Agent SDK,
+No line is shown for a directory that is not a git repository or holds no source
+files, or in a run nobody reads: print mode (`claude -p`), the Agent SDK,
 the GitHub Action and scheduled triggers (`code.index_offer_skipped` in the log). There
-is no size cap: a repository you said yes to, one `always` indexes, and one you index
-yourself are indexed whatever their size (the question states the file count, or "more
-than 10000").
+is no size cap: a repository you index and one `always` indexes are indexed whatever their
+size (the line states the file count, or "more than 10000").
 
 A repository counts as indexed once the server has built its graph, not when it takes
 the request. An index whose run fails (a repository the server cannot clone, say) is
-not recorded: the question comes again in a later session, and `always` retries it
-after a backoff. Whether a run the command did not wait for succeeded is checked at the
-next session start; a refresh that failed is submitted again.
+not recorded. Session start then shows one line saying that the index failed, and `always`
+retries it after a backoff. Whether a run the command did not wait for succeeded is checked at the
+next session start, in the background, so the line about its failure can come one session
+later; a refresh that failed is submitted again.
 
 ### File context on Read
 

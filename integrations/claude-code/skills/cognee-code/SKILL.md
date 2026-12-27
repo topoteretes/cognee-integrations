@@ -62,9 +62,15 @@ accurately. Do not claim Cognee improved the answer merely because a search ran.
   see them (needs an embedding provider). Without it, code knowledge is
   reachable ONLY through code search below — conceptual questions about the
   code then rely on ingested docs/READMEs.
-- The submit returns quickly (background pipeline). `--wait 60` polls until
-  the graph is queryable. Poll manually via
-  `GET /api/v1/datasets/status?dataset=<id>&pipeline=code_graph_pipeline`.
+- The submit returns quickly (background pipeline), so an accepted submit is not a
+  finished index. Run it with `--wait 60`, which polls until the graph is queryable,
+  and tell the user the outcome from `wait_outcome` in the result:
+  - `completed`: the graph can be queried.
+  - `errored`: the server built no graph and nothing is recorded as indexed. On a
+    cloud or remote server a private repository it cannot clone is the usual cause.
+  - `timeout` or `unknown`: not confirmed; it may still be running in the background.
+  - If the result has a `note`, tell the user what it says.
+  Poll later via `GET /api/v1/datasets/status?dataset=<id>&pipeline=code_graph_pipeline`.
 
 Indexing writes enola's snapshot to `<repo>/.enola/` (untracked) — add it to
 `.gitignore` or global excludes. The plugin's change detection ignores it.
@@ -81,7 +87,7 @@ so re-running the command is always safe.
 
 A repository is never indexed on the plugin's own initiative: index only when the user
 asks. The status row shows "not indexed" for one that is not, and outside coding memory
-the first session in it shows the user one line with what indexing costs. A graph belongs
+the first session in it shows the user one line with what indexing costs (and one after an index that failed). A graph belongs
 to the server that built it: another server (another Cognee tenant, another local port)
 needs its own.
 

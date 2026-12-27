@@ -3277,8 +3277,21 @@ def _apply_recall_mode_notice(output: dict, payload: dict | None = None) -> dict
 
 def _code_index_notice(offer: dict, service_url: str = "") -> str:
     """The user's line about a repository with no code index: what indexing it costs,
-    what the server would read, and the skill that does it."""
+    what the server would read, and the skill that does it. After a failed index, that
+    it failed instead."""
     from _code_graph import rough_index_duration
+
+    if offer.get("failed_at"):
+        cause = (
+            f"the server must be able to clone {offer.get('clone_url')} without credentials"
+            if offer.get("server") == "remote"
+            else ""
+        )
+        return _messages.line(
+            "the last code index of this repository failed",
+            cause,
+            reason="/cognee-memory:cognee-code tries again",
+        )
 
     count = offer.get("source_files")
     if count is None:
@@ -3385,10 +3398,10 @@ def _apply_code_index_notice(output: dict, payload: dict | None = None) -> dict:
     Nothing is added to Claude's context: a hook must not have Claude ask the question.
     The status row says "not indexed" for as long as that holds.
 
-    Shown once per repository and server. Not on a resume or a compaction, which land
-    in the middle of a conversation, and not in a run nobody reads
-    (``_HEADLESS_ENTRYPOINTS``). The server named is the one the per-turn hooks talk to
-    (``_local_api_url``), since recall is what reads the graph.
+    Shown once per repository and server, and once more after each index that failed.
+    Not on a resume or a compaction, which land in the middle of a conversation, and not
+    in a run nobody reads (``_HEADLESS_ENTRYPOINTS``). The server named is the one the
+    per-turn hooks talk to (``_local_api_url``), since recall is what reads the graph.
     """
     if str((payload or {}).get("source") or "") in ("resume", "compact"):
         return output
@@ -3407,10 +3420,12 @@ def _apply_code_index_notice(output: dict, payload: dict | None = None) -> dict:
         if not offer:
             return output
         marker = f"code-index:{service_url}:{offer['repo_root']}"
-        if not notice_due(_plugin_common._PLUGIN_DIR, marker, 1.0):
+        # A failure later than the last line shown makes a new one due.
+        since = float(offer.get("failed_at") or 1.0)
+        if not notice_due(_plugin_common._PLUGIN_DIR, marker, since):
             return output
         message = _code_index_notice(offer, service_url)
-        mark_notice_shown(_plugin_common._PLUGIN_DIR, marker, 1.0)
+        mark_notice_shown(_plugin_common._PLUGIN_DIR, marker, since)
     except Exception as exc:
         hook_log("code_index_offer_failed", {"error": str(exc)[:200]})
         return output

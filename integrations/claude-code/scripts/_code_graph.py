@@ -1565,9 +1565,9 @@ def _record_index_failure(
 ) -> None:
     """Remember that indexing ``root`` on this server built no graph.
 
-    Only ``always`` reads it: the standing yes backs off a repository whose
-    index keeps failing (``retry_backoff_seconds``) instead of submitting it
-    at every session start. A question is still put; a person can answer it.
+    ``always`` backs off a repository whose index keeps failing
+    (``retry_backoff_seconds``) instead of submitting it at every session start, and
+    ``index_offer`` reports the failure so that session start can tell the user.
     ``branch`` is the one that was asked for, so the retry asks for it too.
     """
     record = _read_index_failure(root, server, spec_kind)
@@ -1962,7 +1962,8 @@ def index_offer(cwd, *, service_url, is_local_server=None) -> dict:
     (``_fits_in_instruction``). Otherwise ``repo_root``,
     ``source_files`` (None when git did not count them in time, ``">N"`` past
     ``_SIZE_COUNT_CAP``) and ``server`` ("local" or "remote"), plus
-    ``clone_url`` for a remote server: the one thing that would be sent.
+    ``clone_url`` for a remote server: the one thing that would be sent. ``failed_at``
+    is when an index of it on this server last failed, if one did.
 
     Makes no request, and every git call shares one budget
     (``_OFFER_DEADLINE_SECONDS``): it runs inside the SessionStart hook. An
@@ -1990,7 +1991,14 @@ def index_offer(cwd, *, service_url, is_local_server=None) -> dict:
     offer["source_files"] = _shown_count(
         _git_code_file_count(root, tracked_only=not is_local_server, deadline=deadline)
     )
-    return offer if offer["source_files"] != 0 else {}
+    if offer["source_files"] == 0:
+        return {}
+    failure = _read_index_failure(
+        root, server_identity(service_url), "path" if is_local_server else "url"
+    )
+    if failure.get("last_error_at"):
+        offer["failed_at"] = float(failure["last_error_at"])
+    return offer
 
 
 #: How long a run the server took, and has not said how it ended, still shows as
