@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   pidfile and started another server next to it. It now looks up the name of the process in
   Windows itself. Servers left over from earlier versions are not stopped: restart Windows once,
   or end the `python` processes that run `uvicorn cognee.api.client:app`.
+- **A local server that shuts down no longer waits forever for a request that never ends.** After
+  5 minutes it cancels the requests that are still running and exits.
 
 ## [1.8.18]
 

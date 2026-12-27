@@ -949,7 +949,19 @@ def _ensure_local_server_running(
         if pump is None:
             hook_log("server_console_capture_unavailable", {"path": str(console_log)})
         server_proc = subprocess.Popen(
-            [str(_VENV_PYTHON), "-m", "uvicorn", "cognee.api.client:app", "--port", str(port)],
+            [
+                str(_VENV_PYTHON),
+                "-m",
+                "uvicorn",
+                "cognee.api.client:app",
+                "--port",
+                str(port),
+                # A shutdown waits this long for running requests, then cancels them.
+                # Without a limit, one that never ends keeps the server alive with no
+                # port, and no other server is started beside it (#812).
+                "--timeout-graceful-shutdown",
+                "300",
+            ],
             # Import the installed runtime even when the host opened a Cognee checkout.
             cwd=str(_VENV_DIR),
             env=server_env,

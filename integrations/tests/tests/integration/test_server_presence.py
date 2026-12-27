@@ -199,7 +199,7 @@ def test_boot_point_proceeds_when_positively_absent(session_start, closed_port_u
 
 
 def test_spawned_server_does_not_inherit_the_worker_stdio(
-    session_start, closed_port_url, monkeypatch
+    suite, session_start, closed_port_url, monkeypatch
 ):
     """The server's console output must not land in bootstrap.log — nor vanish.
 
@@ -251,6 +251,9 @@ def test_spawned_server_does_not_inherit_the_worker_stdio(
     session_start._ensure_local_server_running({"base_url": closed_port_url}, health_timeout=2.0)
 
     assert "uvicorn" in captured["argv"]
+    if suite.name == "claude-code":
+        # A request that never ends must not keep a stopping server alive (#812).
+        assert captured["argv"][-2:] == ["--timeout-graceful-shutdown", "300"]
     # Not the worker's stdio, not /dev/null either: a pipe into the capture pump,
     # with stderr folded into it, so an early boot failure is kept.
     assert captured["stdin"] is subprocess.DEVNULL
