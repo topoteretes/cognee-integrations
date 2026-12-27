@@ -142,10 +142,20 @@ def _cached_api_key(service_url: str) -> str:
 
 def _connection_session_id(service_url: str, api_key: str, https_context) -> str:
     """The session id the server holds for this agent (GET /agents/connections/me)."""
-    query = ""
-    session_key = (os.environ.get("COGNEE_SESSION_KEY") or "").strip()
-    if session_key:
-        query = "?agent_session_name=" + urllib.parse.quote(session_key, safe="")
+    # Registration uses conn_uuid, not the host correlation key. Do not mint
+    # a new handle or ask for an unrelated connection when no launch is known.
+    try:
+        from _plugin_common import _read_map_record, get_session_key
+
+        session_key = get_session_key()
+        connection_name = (
+            str(_read_map_record(session_key).get("conn_uuid") or "").strip() if session_key else ""
+        )
+    except (ImportError, OSError, ValueError):
+        return ""
+    if not connection_name:
+        return ""
+    query = "?agent_session_name=" + urllib.parse.quote(connection_name, safe="")
     req = urllib.request.Request(
         service_url.rstrip("/") + "/api/v1/agents/connections/me" + query,
         headers={"X-Api-Key": api_key},
