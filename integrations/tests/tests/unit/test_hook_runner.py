@@ -40,6 +40,7 @@ from utils.hooklog import hook_events
 from utils.suites import ALL_SUITES, state_dir
 
 _RUNNER = hl.RUNNER
+_CODEX_LAUNCHER = "run-codex-hook.cmd"
 
 
 @pytest.fixture
@@ -426,23 +427,18 @@ def test_an_unwritable_log_never_fails_the_hook(host, temp_home, tmp_path):
 
 def test_every_hook_goes_through_the_runner(host):
     pattern = hl.script_pattern(host)
-    keys = ("command", "commandWindows") if host.name == "codex" else ("command",)
     for event, hook in hl.all_hook_entries(host):
-        for key in keys:
-            command = hook.get(key, "")
-            assert command, f"{event}: no {key}"
-            scripts = pattern.findall(command)
-            assert scripts and scripts[0] == _RUNNER, (
-                f"{event} {key} bypasses the runner: {command}"
-            )
-            assert len(scripts) >= 2 and scripts[1] != _RUNNER, (
-                f"{event} {key}: runner without a hook"
-            )
-        if "commandWindows" in keys:
-            # Both variants must launch the same script with the same arguments.
-            posix_tail = hook["command"].split(" || ")[0].split(" ", 1)[1]
-            windows_tail = hook["commandWindows"].split(" || ")[0].split(" ", 2)[2]
-            assert posix_tail == windows_tail, event
+        command = hook.get("command", "")
+        assert command, f"{event}: no command"
+        scripts = pattern.findall(command)
+        assert scripts and scripts[0] == _RUNNER, f"{event} bypasses the runner: {command}"
+        assert len(scripts) >= 2 and scripts[1] != _RUNNER, f"{event}: runner without a hook"
+        if host.name == "codex":
+            # The Windows launcher must start the same script with the same arguments.
+            args = command.split(" || ")[0].rsplit('"', 1)[1]
+            assert hook.get("commandWindows") == (
+                f'cmd /c call "${{PLUGIN_ROOT}}\\scripts\\{_CODEX_LAUNCHER}" {scripts[1]}{args}'
+            ), event
 
 
 _STUB = (
@@ -462,6 +458,8 @@ def _stub_plugin_root(suite, tmp_path: Path) -> tuple[Path, Path]:
     scripts = root / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy2(suite.scripts_dir / _RUNNER, scripts / _RUNNER)
+    if suite.name == "codex":
+        shutil.copy2(suite.scripts_dir / _CODEX_LAUNCHER, scripts / _CODEX_LAUNCHER)
     calls = tmp_path / "calls"
     calls.mkdir()
     pattern = hl.script_pattern(suite)
@@ -530,8 +528,8 @@ def test_hooks_json_command_survives_a_crashing_hook(host_shell, temp_home, tmp_
 # (present, Store aliases, interpreter cmd.exe picks, interpreter a POSIX/Git
 # Bash shell picks). None means no hook can start: the host must see a failure
 # with the reason on stderr rather than a silent success. cmd.exe is Codex on
-# Windows (`py -3 … || python …`); the POSIX shell is Codex elsewhere and Claude
-# Code everywhere (`python3 … || python …`).
+# Windows (`py -3 … || python …`, in run-codex-hook.cmd); the POSIX shell is
+# Codex elsewhere and Claude Code everywhere (`python3 … || python …`).
 _INTERPRETER_SETUPS = {
     "python.org": (("py", "python"), ("python3",), "py", "python"),
     "python-only": (("python",), (), "python", "python"),
@@ -577,6 +575,43 @@ def test_each_python_setup_starts_the_hook_once_or_fails_loudly(
         return
     assert result.returncode == 0, f"{setup}: {stderr}"
     assert [r["interpreter"] for r in records] == [expected], f"{setup}: {records}"
+
+
+# --- Codex on Windows, in the user's shell -------------------------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="commandWindows is only used on Windows")
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
+@pytest.mark.parametrize("present", ["py", "python"])
+def test_codex_hooks_run_under_powershell(suite, temp_home, tmp_path, shell, present):
+    """Codex runs hooks with the session's shell, which is PowerShell by default."""
+    if suite.name != "codex":
+        pytest.skip(f"{suite.name}: no commandWindows")
+    powershell = shutil.which(shell)
+    if not powershell:
+        pytest.skip(f"{shell} is not installed")
+    root, calls = _stub_plugin_root(suite, tmp_path)
+    shims = hl.make_shims(tmp_path / "bin", present=(present,))
+    env = _env(temp_home, STUB_CALLS=str(calls), **hl.shim_path_env(shims))
+
+    for event, hook in hl.all_hook_entries(suite):
+        for stale in calls.iterdir():
+            stale.unlink()
+        command = hook["commandWindows"].replace(hl.PLACEHOLDERS["codex"], str(root))
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-Command", command],
+            input=b'{"prompt": "hi"}',
+            env=env,
+            capture_output=True,
+            timeout=60,
+        )
+        stderr = result.stderr.decode("utf-8", "replace")
+        assert result.returncode == 0, f"{event}: {stderr}"
+        [record] = _records(calls)
+        assert record["interpreter"] == present, event
+        assert record["script"] == hl.script_pattern(suite).findall(hook["command"])[1], event
+        assert record["args"] == hook["command"].split(" || ")[0].rsplit('"', 1)[1].split(), event
+        assert json.loads(record["stdin"]) == {"prompt": "hi"}, event
 
 
 # --- Claude Code on Windows without Git Bash ----------------------------------

@@ -446,8 +446,13 @@ def test_runtime_copy_tracks_the_codex_runtime(plugin_root):
     # hooks never call it, so the copy does not carry it. Nor the project
     # identity (SDK-2022): Cursor keeps its own tags. The message module is
     # carried for the shared _api_key_guard.py; Cursor's own lines keep their
-    # wording.
-    codex_only = {"_coding_memory.py", "send-unit.py", "_project_identity.py"}
+    # wording. Cursor has its own launcher, run-cursor-hook.cmd.
+    codex_only = {
+        "_coding_memory.py",
+        "send-unit.py",
+        "_project_identity.py",
+        "run-codex-hook.cmd",
+    }
     missing = [
         p.name
         for p in CODEX_SCRIPTS.iterdir()

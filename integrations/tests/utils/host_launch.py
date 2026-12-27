@@ -7,7 +7,8 @@ difference is where users break:
 * **Codex** substitutes ``${PLUGIN_ROOT}`` into the command text and runs it as
   ``%COMSPEC% /C "<command>"`` on Windows (``commandWindows`` when present) and
   ``$SHELL -lc "<command>"`` elsewhere (codex-rs/hooks, command_runner.rs and
-  discovery.rs). The environment is the session's, plus PLUGIN_ROOT,
+  discovery.rs). A session with a known shell uses that one instead, usually
+  PowerShell on Windows. The environment is the session's, plus PLUGIN_ROOT,
   CLAUDE_PLUGIN_ROOT, PLUGIN_DATA and CLAUDE_PLUGIN_DATA.
 * **Claude Code** substitutes ``${CLAUDE_PLUGIN_ROOT}`` (forward slashes on
   Windows) and runs the command with bash: Git Bash on Windows, PowerShell only
