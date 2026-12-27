@@ -1556,9 +1556,16 @@ def _reexec_into_venv() -> None:
     except OSError:
         pass
     os.environ["COGNEE_PLUGIN_IN_VENV"] = "1"
+    cmd = [str(vpy), *sys.argv]
     try:
+        if sys.platform == "win32":
+            # Windows' C runtime _execv does not quote spaces in argv and
+            # returns immediately to the parent. subprocess.call quotes argv
+            # via CreateProcessW and waits so stdio and exit code stay intact.
+            rc = subprocess.call(cmd)
+            sys.exit(rc)
         # execv inherits os.environ (incl. the loop guard just set above).
-        os.execv(str(vpy), [str(vpy), *sys.argv])
+        os.execv(str(vpy), cmd)
     except OSError as exc:
         # Better to run degraded under the host interpreter than to die.
         hook_log("venv_reexec_failed", {"error": str(exc)[:200]})
