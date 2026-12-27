@@ -10,6 +10,19 @@ Code only offers an update when that string changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **On Windows, a local server that stopped listening no longer leaves a new server behind each
+  session (#812).** A failed accept makes the server close its port and keep running, where it
+  holds the graph store and can never be reached. The plugin read a process's command line with
+  `ps -o`, which Git Bash's `ps` does not have, so it took the running server for something else,
+  deleted its pidfile and started another one next to it. The command line is now read from
+  Windows itself. A server of the plugin's that is past its startup time
+  (`COGNEE_SERVER_BOOT_DEADLINE`, 10 minutes) and has no listener is stopped, with the processes
+  it started, before a new one starts; this applies on every system. On Windows, session start
+  also stops the servers earlier sessions left behind for the same port, before it starts one.
+
 ## [1.8.18]
 
 The new local default, the changes the Anthropic Directory review of 1.8.17 asked for
@@ -65,15 +78,6 @@ The new local default, the changes the Anthropic Directory review of 1.8.17 aske
   for the credit line in context the user does not see.
 
 ### Fixed
-- **On Windows, a local server that stopped listening no longer leaves a new server behind each
-  session (#812).** A failed accept makes the server close its port and keep running, where it
-  holds the graph store and can never be reached. The plugin read a process's command line with
-  `ps -o`, which Git Bash's `ps` does not have, so it took the running server for something else,
-  deleted its pidfile and started another one next to it. The command line is now read from
-  Windows itself. A server of the plugin's that is past its startup time
-  (`COGNEE_SERVER_BOOT_DEADLINE`, 10 minutes) and has no listener is stopped, with the processes
-  it started, before a new one starts; this applies on every system. On Windows, session start
-  also stops the servers earlier sessions left behind for the same port, before it starts one.
 - **A default session is no longer set up for the review, which is off for it.** Session start
   created `.cognee/adhoc/` in the repository, added it to `.git/info/exclude`, and said how
   reviewers ask to run their check scripts. It does so now only with the edits area or the
