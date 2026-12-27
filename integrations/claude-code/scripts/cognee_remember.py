@@ -7,6 +7,8 @@ Usage:
 
 --node-set: node set for categorization (default: user_context)
             user_context | project_docs | agent_actions
+            In a session with a project node set (COGNEE_PROJECT_NODE_SET)
+            the memory is also saved under the project's tag.
 --dataset:  dataset name (default: this launch's active dataset); under
             shared memory it resolves to the user's canonical copy, as a
             dataset switch does. "auto" is reserved for auto recall and refused.
@@ -52,6 +54,7 @@ def _runtime() -> dict:
     api_key = (os.environ.get("COGNEE_API_KEY") or "").strip() or _cached_api_key(service_url)
     dataset = _configured_dataset()
     dataset_id = ""
+    session_id = ""
     # The launch record wins (dataset chosen with switch-dataset.py, its
     # canonical UUID under shared memory, the plugin-agent key the hooks use).
     # The opt-out keeps _plugin_common from re-execing this write into the
@@ -65,6 +68,7 @@ def _runtime() -> dict:
         dataset = rt["dataset"] or dataset
         dataset_id = rt["dataset_id"]
         api_key = rt["api_key"] or api_key
+        session_id = rt.get("session_id") or ""
     except Exception:
         pass
     finally:
@@ -77,6 +81,9 @@ def _runtime() -> dict:
         "api_key": api_key,
         "dataset": dataset or _configured_dataset() or "agent_sessions",
         "dataset_id": dataset_id,
+        # The launch's own session: its project is what a project or agent
+        # memory is also saved under (_remember_http.project_node_sets).
+        "session_id": session_id,
     }
 
 
@@ -165,6 +172,10 @@ def main(argv: list[str]) -> int:
             node_set,
             file_path=file_path or None,
             dataset_id=dataset_id,
+            # By the launch's dataset, also when --dataset names another one.
+            extra_node_sets=_remember_http.project_node_sets(
+                node_set, rt["dataset"], rt["session_id"]
+            ),
             timeout=_remember_http._remember_timeout(),
         )
     except Exception as exc:

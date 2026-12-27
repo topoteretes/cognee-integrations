@@ -5,12 +5,18 @@ COGNEE_RECALL_PROJECT_NODE_SET filters the graph lane with
 ``node_name=[project, *shared]`` (OR). Session and trace scopes stay unfiltered,
 COGNEE_RECALL_PROJECT_SCOPE=false disables the filter, and a session that names
 no project recalls exactly as before.
+
+The recall on every prompt leaves the session id out of its graph request, so
+the session's conversation is not added to it. It names the session apart
+(``project_session_id``) and is filtered the same way (#807).
 """
 
+import importlib
 import json
 import subprocess
 
 import pytest
+from utils.recall import drive_recall
 
 OPENAPI = {
     "components": {
@@ -288,3 +294,118 @@ def test_lessons_from_before_are_read_when_the_session_state_cannot_be_used(
     with pytest.raises(RuntimeError):
         pm.route("primary", "s")
     assert coding.project_read_scopes("primary", "s", str(repo)) == [[new], [old]]
+
+
+# --- The recall on every prompt: a graph request without the session (#807) -----
+
+
+def _prompt_recall(common, **kwargs):
+    """The graph request as the prompt hook sends it: no session, the project's session apart."""
+    return common.recall_via_http(
+        "q",
+        dataset="primary",
+        session_id="",
+        project_session_id="s",
+        top_k=3,
+        scope=["graph"],
+        **kwargs,
+    )
+
+
+def test_prompt_recall_is_filtered_to_the_project_without_the_session(
+    suite, isolated_modules, monkeypatch, tmp_path
+):
+    """The bug: with the session id left out, no project was found for the
+    request, no filter was sent, and memory of other projects came back."""
+    common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "project-fixed")
+    _prompt_recall(common)
+    payload = calls[-1][1]
+    assert payload["node_name"] == ["project-fixed", "global", "user_context"]
+    assert payload["node_name_filter_operator"] == "OR"
+    # Still no session: its history must not come back with the context.
+    assert "session_id" not in payload
+    assert payload["datasets"] == ["primary"]
+
+
+def test_a_graph_recall_that_names_no_session_at_all_stays_unfiltered(
+    suite, isolated_modules, monkeypatch, tmp_path
+):
+    """The recap and the evidence index read across projects on purpose."""
+    common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "project-fixed")
+    common.recall_via_http("q", dataset="primary", session_id="", top_k=3, scope=["graph"])
+    assert "node_name" not in calls[-1][1]
+
+
+def test_prompt_recall_without_a_project_is_sent_as_before(
+    suite, isolated_modules, monkeypatch, tmp_path
+):
+    common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "")
+    _prompt_recall(common, auto_route=True)
+    payload = calls[-1][1]
+    assert "node_name" not in payload
+    # Auto recall still lets the server route a request that names no project.
+    assert "datasets" not in payload and "dataset_ids" not in payload
+
+
+def test_prompt_recall_of_a_project_names_its_dataset_under_auto_recall(
+    suite, isolated_modules, monkeypatch, tmp_path
+):
+    """A session with a project keeps its explicit scope (``recall_via_http``)."""
+    common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "project-fixed")
+    _prompt_recall(common, auto_route=True)
+    payload = calls[-1][1]
+    assert payload["datasets"] == ["primary"]
+    assert payload["node_name"][0] == "project-fixed"
+
+
+@pytest.mark.parametrize("broken", ["pending", "another_user", "error"])
+def test_prompt_recall_stays_filtered_when_the_session_state_stops_writes(
+    suite, isolated_modules, monkeypatch, tmp_path, broken
+):
+    """``route`` raises in these states, which is right for a write. The read
+    neither fails nor loses its filter: the project is still the same one."""
+    common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "project-fixed")
+    pm = importlib.import_module("_project_memory")
+    path = pm._path("primary", "s")
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state.update(
+        {
+            "pending": {"pending": True},
+            "another_user": {"identity": "someone-else"},
+            "error": {"error": "project memory setup failed"},
+        }[broken]
+    )
+    path.write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        pm.route("primary", "s")
+    before = len(calls)
+    _prompt_recall(common)
+    assert len(calls) == before + 1, "the read asks the server nothing but the recall"
+    assert calls[-1][1]["node_name"] == ["project-fixed", "global", "user_context"]
+
+
+def test_prompt_recall_reads_the_primary_dataset_of_a_companion_session(
+    suite, isolated_modules, monkeypatch, tmp_path
+):
+    """Only the project's names are taken from the session: the request goes to
+    the dataset the hook named, as it did before, and not to the companion too."""
+    common, calls = _env(suite, isolated_modules, monkeypatch, tmp_path, "project-fixed")
+    pm = importlib.import_module("_project_memory")
+    path = pm._path("primary", "s")
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["write"] = "primary-agent_sessions"
+    path.write_text(json.dumps(state), encoding="utf-8")
+    before = len(calls)
+    _prompt_recall(common)
+    assert len(calls) == before + 1
+    assert calls[-1][1]["datasets"] == ["primary"]
+
+
+def test_the_prompt_hook_names_the_session_for_the_project(suite, hook_module, monkeypatch):
+    """The hook's side of it: the graph request has no session id, and says
+    which session's project it belongs to."""
+    lookup = hook_module(suite, "session-context-lookup.py")
+    run = drive_recall(lookup, monkeypatch, recall={"graph": []})
+    sent = run.kwargs["graph"]
+    assert sent["session_id"] == ""
+    assert sent["project_session_id"] == "sid"

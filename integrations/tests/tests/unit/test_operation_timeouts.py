@@ -58,7 +58,13 @@ def test_remember_main_passes_the_timeout_and_keeps_its_arguments(remember, monk
     remember.main(["http://x", "key", "content", "ds", "ns", "/tmp/f.py", "ds-id"])
 
     assert captured["args"] == ("http://x", "key", "content", "ds", "ns")
-    assert captured["kwargs"] == {"file_path": "/tmp/f.py", "dataset_id": "ds-id", "timeout": 7.0}
+    # No session is named (arguments 8 and 9), so no project's node sets are added.
+    assert captured["kwargs"] == {
+        "file_path": "/tmp/f.py",
+        "dataset_id": "ds-id",
+        "extra_node_sets": (),
+        "timeout": 7.0,
+    }
 
 
 def _capture_register_timeout(pc, monkeypatch, **kwargs) -> float:

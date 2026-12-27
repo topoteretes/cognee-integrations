@@ -7,6 +7,33 @@ package version.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **The recall on every prompt is filtered to the project again (#807).** This concerns a session
+  that has a project node set (`COGNEE_PROJECT_NODE_SET`) and gets the recall on every prompt. Its
+  graph request is sent without the session id, so that the session's own conversation does not
+  come back with it. The project was looked up by that id, none was found, and the request went
+  out without `node_name`: memory of other projects was added to the prompt. The hook now names
+  the session for the project apart, and the request carries `[<project>, <shared sets>]` as the
+  README says. The filter also holds while the session's project state is pending or holds an
+  error. This is the recall over HTTP; in local SDK mode the recall on every prompt is still
+  unfiltered.
+- **A saved memory is tagged with the session's project (#807).** In a session with a project node
+  set, a memory saved with the remember skill now also gets the project's tag as a second node
+  set, whatever it is saved under. A project or agent memory (`project_docs`, `agent_actions`)
+  then comes back in the project that saved it; with its one node set alone it was in neither the
+  project nor the shared sets, and came back in no project. A memory under `user_context` is still
+  read in every project. What a save is tagged with does not depend on
+  `COGNEE_RECALL_SHARED_NODE_SETS`.
+- **Memory saved before this version is not tagged afterwards.** What was saved under
+  `project_docs` or `agent_actions` before has no project tag, and memory with no node set has
+  none either. In a session with a project, the recall on every prompt does not return them.
+  `COGNEE_RECALL_SHARED_NODE_SETS=global,user_context,project_docs,agent_actions` brings the first
+  two back, in every project; new memory under those node sets is then read in every project too,
+  for as long as they are listed. `COGNEE_RECALL_PROJECT_SCOPE=false` turns the filter off and
+  keeps the tags on what a session captures.
+
 ## [1.6.10]
 
 ### Added
