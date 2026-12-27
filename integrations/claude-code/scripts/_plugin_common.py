@@ -5330,6 +5330,7 @@ def recall_via_http(
     evidence_mode: str | None = None,
     auto_route: bool = False,
     include_references: bool = False,
+    project_session_id: str = "",
 ) -> list:
     payload = {
         "query": query,
@@ -5363,6 +5364,14 @@ def recall_via_http(
     from _project_memory import route
 
     target = route(dataset, session_id) if dataset and not code_query else {"write": dataset}
+    # The per-prompt graph recall carries no session, so the line above finds no
+    # project for it. It still belongs to the session's project: without the
+    # project's node sets the read returns every project's memory (#807). Only
+    # the names are taken, the dataset stays the one the caller named.
+    if project_session_id and not session_id and dataset and not code_query:
+        from _project_memory import pinned_project
+
+        target = {**target, **pinned_project(dataset, project_session_id)}
     write_dataset = target["write"]
     # Three sources of scope, in precedence order:
     #   1. COGNEE_PLUGIN_READ_DATASET_IDS on a graph-only recall: the user's own

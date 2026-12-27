@@ -235,6 +235,8 @@ class MockCogneeServer:
                 entry["json"] = req.get_json(silent=True)
             elif "multipart/form-data" in ctype:
                 entry["form"] = dict(req.form)
+                # Every value of a repeated field (node_set), in the order sent.
+                entry["form_lists"] = req.form.to_dict(flat=False)
                 entry["files"] = list(req.files.keys())
                 entry["filenames"] = [f.filename for f in req.files.values()]
             elif "application/x-www-form-urlencoded" in ctype:
@@ -533,24 +535,23 @@ class MockCogneeServer:
                     }
                 }
             }
-        return _json(
-            200,
-            {
-                "paths": paths,
-                "components": {
-                    "schemas": {
-                        "RememberEntryPayload": {
-                            "properties": {
-                                "dataset_id": {},
-                                "dataset_name": {},
-                                "entry": {},
-                                "session_id": {},
-                            }
-                        }
-                    }
-                },
-            },
-        )
+        schemas: dict[str, Any] = {
+            "RememberEntryPayload": {
+                "properties": {
+                    "dataset_id": {},
+                    "dataset_name": {},
+                    "entry": {},
+                    "session_id": {},
+                }
+            }
+        }
+        if getattr(self, "typed_entry_node_sets", False):
+            # A server that stores a node set on typed entries, which is what a
+            # project node set needs (``_project_memory.prepare``). Off unless a
+            # test sets the attribute, so every other test sees the old schema.
+            for name in ("QAEntry", "TraceEntry"):
+                schemas[name] = {"properties": {"node_set": {}}}
+        return _json(200, {"paths": paths, "components": {"schemas": schemas}})
 
     def _plugin_keys_list(self, req: Request) -> Response:
         self._record(req)

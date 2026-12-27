@@ -7,6 +7,8 @@
 #
 # --node-set: node set for categorization (default: user_context)
 #             user_context | project_docs | agent_actions
+#             In a session with a project node set (COGNEE_PROJECT_NODE_SET)
+#             the memory is also saved under the project's tag.
 # --dataset:  dataset name (default: this launch's active dataset); under
 #             shared memory it resolves to the user's canonical copy, as a
 #             dataset switch does
@@ -71,6 +73,7 @@ try:
 except Exception:
     dataset = "" if dataset.lower() == "auto" else dataset
 dataset_id = ""
+session_id = ""
 # The launch record wins (dataset chosen with switch-dataset.py, its canonical
 # UUID under shared memory, the plugin-agent key the hooks use).
 try:
@@ -79,10 +82,11 @@ try:
     dataset = _rt["dataset"] or dataset
     dataset_id = _rt["dataset_id"]
     api_key = _rt["api_key"] or api_key
+    session_id = _rt.get("session_id") or ""
 except Exception:
     pass
 
-print(json.dumps({"service_url": service_url, "api_key": api_key, "dataset": dataset, "dataset_id": dataset_id}))
+print(json.dumps({"service_url": service_url, "api_key": api_key, "dataset": dataset, "dataset_id": dataset_id, "session_id": session_id}))
 PY
 )"
 DATASET_ID="$(python3 - <<'PY' "${runtime_json}" 2>/dev/null || true
@@ -118,10 +122,22 @@ except Exception:
     pass
 PY
 )"
+# The launch's own session and dataset: its project is what a project or agent
+# memory is also saved under (_remember_http.project_node_sets), also when
+# --dataset names another dataset below.
+SESSION_ID="$(python3 - <<'PY' "${runtime_json}" 2>/dev/null || true
+import json, sys
+try:
+    print((json.loads(sys.argv[1] or "{}").get("session_id") or "").strip())
+except Exception:
+    pass
+PY
+)"
 
 [ -z "$SERVICE_URL" ] && SERVICE_URL="${COGNEE_BASE_URL:-${COGNEE_LOCAL_API_URL:-http://localhost:8011}}"
 [ -z "$API_KEY" ] && API_KEY="${COGNEE_API_KEY:-}"
 [ -z "$DATASET" ] && DATASET="${COGNEE_PLUGIN_DATASET:-agent_sessions}"
+LAUNCH_DATASET="$DATASET"
 
 # Parse arguments: content is first positional (unless --file leads); flags follow
 CONTENT=""
@@ -194,7 +210,7 @@ fi
 # Server-first: POST to /api/v1/remember via _remember_http.py.
 # UNREACHABLE → fall back to cognee-cli and warn.
 # Any other result (ok or error) → authoritative; do not fall back.
-RESULT="$(python3 "${SELF_DIR}/_remember_http.py" "$SERVICE_URL" "$API_KEY" "$CONTENT" "$DATASET" "$NODE_SET" "$FILE_PATH" "$DATASET_ID" || true)"
+RESULT="$(python3 "${SELF_DIR}/_remember_http.py" "$SERVICE_URL" "$API_KEY" "$CONTENT" "$DATASET" "$NODE_SET" "$FILE_PATH" "$DATASET_ID" "$SESSION_ID" "$LAUNCH_DATASET" || true)"
 
 if [ -n "$RESULT" ] && [ "$RESULT" != "UNREACHABLE" ]; then
     # A save the server accepted gets the receipt instruction as its first line:
