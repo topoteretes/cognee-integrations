@@ -58,7 +58,3 @@ Cite fact names, files, and lines when explaining findings. Separate structural
 facts from your interpretation of risk. Render `diagram.source` in a Mermaid block
 when requested; if the result has no diagram, say so. Ask for an exact candidate
 when a seed is ambiguous. Verify important claims against source before editing.
-
-A query may end with a line that starts with `Crediting Cognee:`. Follow it when a
-message of yours relies on these facts. When the query prints no such line
-(`COGNEE_CREDIT_LINE=off`), add no credit.

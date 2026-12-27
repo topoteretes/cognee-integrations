@@ -73,6 +73,11 @@ TWO_RESULTS = {
 }
 
 
+def _counts_credits(rt) -> None:
+    if not hasattr(rt, "check_credits"):
+        pytest.skip("Claude Code neither asks for a credit nor counts one")
+
+
 @pytest.fixture
 def rt(suite, isolated_modules):
     return isolated_modules(suite, "_recall_text")
@@ -229,24 +234,15 @@ def test_codex_counts_the_credit(suite, rt, ending, credited):
     ],
 )
 def test_check_credits(suite, rt, answer, credited):
+    _counts_credits(rt)
     if suite.name == "cursor":
         pytest.skip("cursor: the credit line carries the logo")
     assert rt.check_credits(answer, True) == {"injected": True, "credited": credited}
     assert rt.check_credits(answer, False) == {"injected": False, "credited": credited}
 
 
-def test_claude_code_counts_its_credit_line(suite, rt):
-    if suite.name != "claude-code":
-        pytest.skip("Claude Code asks for the ``> Cognee · …`` credit line")
-    answer = "done.\n> Cognee · you chose the server, from the ds1 dataset"
-    assert rt.check_credits(answer, True) == {"injected": True, "credited": True}
-    # Every plugin line starts with "Cognee ·": an answer that ends with one of them,
-    # not quoted as the credit line is, did not credit memory.
-    other = "done.\nCognee · recall skipped (server unreachable)"
-    assert rt.check_credits(other, True) == {"injected": True, "credited": False}
-
-
 def test_credit_state_round_trip(rt, tmp_path):
+    _counts_credits(rt)
     assert not rt.has_credited(tmp_path, SESSION_KEY)
     rt.record_credit(tmp_path, SESSION_KEY, {"injected": True, "credited": False})
     assert not rt.has_credited(tmp_path, SESSION_KEY)
@@ -259,6 +255,7 @@ def test_credit_state_round_trip(rt, tmp_path):
 
 
 def test_an_injected_turn_lasts_until_the_next_prompt(rt, tmp_path):
+    _counts_credits(rt)
     assert not rt.injected_this_turn(tmp_path, SESSION_KEY)
     rt.begin_turn(tmp_path, SESSION_KEY)
     assert not rt.injected_this_turn(tmp_path, SESSION_KEY)
@@ -419,6 +416,7 @@ def test_cursor_strip_credit_deep(suite, rt):
 
 @pytest.mark.parametrize("key", ["../escape", "..", "", "a/b"])
 def test_unsafe_session_keys_write_nothing(rt, tmp_path, key):
+    _counts_credits(rt)
     state = tmp_path / "state"
     rt.begin_turn(state, key)
     rt.mark_injected(state, key)
@@ -456,6 +454,8 @@ def _state_dir(lookup):
 
 
 def _injected(rt, lookup) -> bool:
+    if not hasattr(rt, "injected_this_turn"):
+        return False  # Claude Code keeps no credit state: it asks for no credit
     return rt.injected_this_turn(_state_dir(lookup), SESSION_KEY)
 
 

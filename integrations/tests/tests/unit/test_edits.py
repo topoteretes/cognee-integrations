@@ -1706,7 +1706,7 @@ def test_a_cycle_an_edit_added_is_given_to_claude_once_the_index_has_the_edit(
         == "## Cognee · this change added a problem to the structure of the code"
     )
     assert "Cyclic dependency detected (2 modules): The following modules form a" in context
-    assert context.splitlines()[-1] == "Fix it, or say in your answer why it stays."
+    assert "Fix it" not in context, "the finding is a fact, not an order"
     asked = [c["json"] for c in session.server.calls if c["json"].get("tool") == "diff_snapshot"]
     assert [call["arguments"] for call in asked] == [
         {"baseline": "previous", "output_mode": "compact"}

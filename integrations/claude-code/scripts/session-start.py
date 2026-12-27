@@ -2605,50 +2605,6 @@ def _evict_own_statusline(reason: str) -> None:
         hook_log("statusline_setup_failed", {"error": str(exc)[:200]})
 
 
-_MEMORY_PREFERENCE_STEER = (
-    "Use cognee-search for memory and cognee-remember to save it. "
-    "Before searching, say 'Searching Cognee…' in progress text."
-)
-#: Added to the steer only while the credit line is on (``_credit.is_on``).
-_MEMORY_CREDIT_STEER = " Briefly credit recalled memory only when used."
-
-
-def _memory_preference_steer() -> str:
-    try:
-        import _credit
-
-        credit = _credit.is_on()
-    except Exception:
-        credit = False
-    return _MEMORY_PREFERENCE_STEER + (_MEMORY_CREDIT_STEER if credit else "")
-
-
-def _apply_memory_preference(output: dict) -> dict:
-    """Steer Claude to treat Cognee as the preferred memory over native auto-memory.
-
-    Claude Code's built-in auto memory (MEMORY.md) can't be reliably disabled by a
-    plugin, so instead we assert Cognee as the authoritative memory via a SessionStart
-    ``additionalContext`` instruction (injected into the model's context, not shown to
-    the user). Applied across all SessionStart branches. Opt out with
-    ``COGNEE_PREFER_MEMORY=false``.
-    """
-    try:
-        val = load_config().get("prefer_cognee_memory", True)
-    except Exception:
-        val = True
-    if str(val).strip().lower() in {"0", "false", "no", "off"}:
-        return output
-
-    result = dict(output or {})
-    hso = dict(result.get("hookSpecificOutput") or {})
-    hso.setdefault("hookEventName", "SessionStart")
-    existing = str(hso.get("additionalContext") or "").strip()
-    steer = _memory_preference_steer()
-    hso["additionalContext"] = f"{existing}\n\n{steer}" if existing else steer
-    result["hookSpecificOutput"] = hso
-    return result
-
-
 def _apply_update_nudge(output: dict) -> dict:
     """Append a one-time 'update available' systemMessage (once per new version).
 
@@ -2957,16 +2913,14 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         write_connection_state("unreachable", target_url)
         phase_end("connecting", session_key=session_key, ok=False)
         # A lasting state, so the status line shows it (``✕ (unreachable)``) and
-        # chat does not (SDK-2022); Claude is told, and tells the user when it matters.
+        # chat does not (SDK-2022); Claude is told that nothing is recalled.
         return {
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": (
                     "Cognee memory is OFFLINE for this session: the managed endpoint "
                     f"{target_url} is unreachable and local fallback is disabled by "
-                    "COGNEE_MANAGED_ENDPOINT. Nothing is being recalled or captured. "
-                    "If durable memory matters for the current task, remind the user "
-                    "that the Cognee stack is down before proceeding."
+                    "COGNEE_MANAGED_ENDPOINT. Nothing is being recalled or captured."
                 ),
             },
         }
@@ -3321,89 +3275,30 @@ def _apply_recall_mode_notice(output: dict, payload: dict | None = None) -> dict
     return result
 
 
-_CODE_INDEX_QUESTION = "Index this repository in Cognee's code graph?"
-
-
-def _code_index_offer_text(offer: dict, service_url: str = "") -> str:
-    """The instruction that has the agent ask the user about indexing ``offer``.
-
-    The plugin never answers for the user: a hook cannot put a question, so the
-    agent puts it, and each answer maps to one command (or to nothing).
-    """
-    import shlex
-
+def _code_index_notice(offer: dict, service_url: str = "") -> str:
+    """The user's line about a repository with no code index: what indexing it costs,
+    what the server would read, and the skill that does it."""
     from _code_graph import rough_index_duration
 
-    root = str(offer.get("repo_root") or "")
-    server = "remote" if offer.get("server") == "remote" else "local"
-    script = Path(__file__).resolve().parent / "cognee-index-repo.sh"
-    # Quoted: the plugin root can contain a space (topoteretes/cognee#5154).
-    # --server names the server this question describes, so a yes indexes there
-    # and nowhere else, whatever the shell the command runs in would resolve.
-    # --expect-server carries how the question says that server reads the repo
-    # (in place, or by cloning), so the command stops rather than do the other.
-    command = (
-        f'"{script}" {shlex.quote(root)} --server {shlex.quote(service_url)} '
-        f"--expect-server {server}"
-    )
-    host = urllib.parse.urlparse(service_url).hostname or "the Cognee server"
-    if server == "remote":
-        where = (
-            f"the Cognee server ({host}) cannot read this folder, so it would clone "
-            f"{offer.get('clone_url')} itself: only commits pushed to the default branch are "
-            "indexed, no local file is uploaded, and the server must be able to clone the "
-            "repository without credentials (a private repository fails)"
-        )
-        after = (
-            "If the result has `wait_outcome` `errored`, the server could not clone or "
-            "parse the repository: say so, and that a private repository is the usual "
-            "cause. The graph follows later pushes; if the result has a `note`, tell the "
-            "user what it says. If the user names a branch to index, add `--branch <name>` "
-            "to the command."
-        )
-    elif service_url_is_local(service_url):
-        where = "Cognee's local server reads the folder in place and the code stays on this machine"
-        after = "The graph follows later edits on its own."
-    else:
-        # COGNEE_CODE_SERVER_SHARES_FILES: a server elsewhere that mounts this disk.
-        where = (
-            f"the Cognee server ({host}) is set up as sharing this filesystem, so it reads "
-            "the folder in place and no file is uploaded"
-        )
-        after = "The graph follows later edits on its own."
     count = offer.get("source_files")
     if count is None:
-        files = "size unknown: git did not count its files in time"
-    elif isinstance(count, str):
-        # Counting stops past a limit; the offer says so as ">N".
-        files = f"more than {count.lstrip('>')} source files"
+        cost = ""
     else:
-        files = "1 source file" if count == 1 else f"{count} source files"
-    # What indexing costs (SDK-2022): the size, and roughly how long it takes.
-    duration = rough_index_duration(count)
-    cost = f"{files}, {duration} to index" if duration else files
-    # The path is a value, not prose: quoted, so nothing in a directory name reads
-    # as part of the instruction.
-    shown = json.dumps(root, ensure_ascii=False)
-    return (
-        f"{_messages.header('code index')}\n"
-        f"This session opened in a code repository that is not indexed "
-        f"on this Cognee server yet: {shown} ({cost}). Whether to index it is the "
-        "user's decision, so ask them once: at the start of your reply to their first "
-        "message, with AskUserQuestion (single select), then carry on with what they "
-        "asked, whatever the answer. With no AskUserQuestion tool, or nobody to answer "
-        "(a run with no person at the keyboard), do not ask, and do not mention it.\n"
-        f'Question: "{_CODE_INDEX_QUESTION}" Say in it what indexing costs ({cost}), and '
-        f"that {where}.\n"
-        "Options, and what each one means for you:\n"
-        f'- "Index it": run `{command} --wait 60` and tell the user in one line whether it '
-        f"worked (`wait_outcome` `timeout` means it is still indexing in the background; an "
-        f"`error` saying the server is not the one described means nothing was sent). "
-        f"{after}\n"
-        '- "Not now": do nothing. A later session asks again.\n'
-        f'- "Never for this repository": run `{command} --decline`. It is not asked again; '
-        "asking you to index the repository still works.\n"
-        "Never index it without a yes, and do not ask twice in one session."
+        # Counting stops past a limit; the offer says so as ">N".
+        files = f"more than {count.lstrip('>')}" if isinstance(count, str) else str(count)
+        cost = f"{files} source file{'' if count == 1 else 's'}"
+        duration = rough_index_duration(count)
+        cost += f", {duration} to index" if duration else ""
+    if offer.get("server") == "remote":
+        host = urllib.parse.urlparse(service_url).hostname or "the Cognee server"
+        reads = f"{host} would clone {offer.get('clone_url')}"
+    else:
+        reads = "the server would read the folder in place"
+    return _messages.line(
+        "this repository has no code index",
+        cost,
+        reads,
+        reason="/cognee-memory:cognee-code indexes it",
     )
 
 
@@ -3482,20 +3377,18 @@ _HEADLESS_ENTRYPOINTS = frozenset(
 )
 
 
-def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
-    """Have the agent ask whether to index the repository this session opened in.
+def _apply_code_index_notice(output: dict, payload: dict | None = None) -> dict:
+    """Tell the user, once, that the repository this session opened in can be indexed.
 
-    Indexing a new repository is the user's decision (``_code_graph.index_offer``
-    says when there is one to ask about), on a local server and on Cognee Cloud
-    alike. Asked when a conversation starts, not on a resume or a compaction,
-    which land in the middle of one, and not in a run with nobody to answer
-    (``_HEADLESS_ENTRYPOINTS``): the question would land in its output, and
-    the next run would get it again. The instruction leads the context, so it
-    survives the host cutting an oversized SessionStart output down to its head.
+    Indexing a repository is the user's decision (``_code_graph.index_offer`` says when
+    there is one to make), so this is a line for the user only (``systemMessage``).
+    Nothing is added to Claude's context: a hook must not have Claude ask the question.
+    The status row says "not indexed" for as long as that holds.
 
-    The server asked about is the one the per-turn hooks talk to
-    (``_local_api_url``), since recall is what reads the graph; the question
-    names it, and the command it gives indexes there and nowhere else.
+    Shown once per repository and server. Not on a resume or a compaction, which land
+    in the middle of a conversation, and not in a run nobody reads
+    (``_HEADLESS_ENTRYPOINTS``). The server named is the one the per-turn hooks talk to
+    (``_local_api_url``), since recall is what reads the graph.
     """
     if str((payload or {}).get("source") or "") in ("resume", "compact"):
         return output
@@ -3504,14 +3397,20 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
         hook_log("code_index_offer_skipped", {"reason": "headless", "entrypoint": entrypoint})
         return output
     try:
+        import _plugin_common
         from _code_graph import index_offer
+        from _recall_text import mark_notice_shown, notice_due
 
         cwd = str((payload or {}).get("cwd") or os.environ.get("CLAUDE_CWD") or os.getcwd())
         service_url = _normalize_service_url(_local_api_url())
         offer = index_offer(cwd, service_url=service_url)
         if not offer:
             return output
-        text = _code_index_offer_text(offer, service_url)
+        marker = f"code-index:{service_url}:{offer['repo_root']}"
+        if not notice_due(_plugin_common._PLUGIN_DIR, marker, 1.0):
+            return output
+        message = _code_index_notice(offer, service_url)
+        mark_notice_shown(_plugin_common._PLUGIN_DIR, marker, 1.0)
     except Exception as exc:
         hook_log("code_index_offer_failed", {"error": str(exc)[:200]})
         return output
@@ -3522,9 +3421,12 @@ def _apply_code_index_offer(output: dict, payload: dict | None = None) -> dict:
     result = dict(output or {})
     hso = dict(result.get("hookSpecificOutput") or {})
     hso.setdefault("hookEventName", "SessionStart")
-    existing = str(hso.get("additionalContext") or "").strip()
-    hso["additionalContext"] = f"{text}\n\n{existing}" if existing else text
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
     result["hookSpecificOutput"] = hso
+    # Claude Code shows the top-level systemMessage.
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
     return result
 
 
@@ -3768,8 +3670,6 @@ def main():
     except Exception as exc:
         # The recap is a courtesy; it must never cost the startup output.
         hook_log("session_stats_failed", {"op": "recap", "error": str(exc)[:200]})
-    if not coding:
-        output = _apply_memory_preference(output)
     if payload.get("source") != "resume" and not coding:
         try:
             from _cloud_worker import enabled as cloud_enabled
@@ -3784,7 +3684,7 @@ def main():
             )
             if digest:
                 # Lead with the digest, keeping what is already there (the
-                # last-session line, and the steer when the user has not opted out).
+                # last-session line).
                 hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
                 existing = str(hso.get("additionalContext") or "").strip()
                 hso["additionalContext"] = f"{digest}\n\n{existing}" if existing else digest
@@ -3800,38 +3700,18 @@ def main():
         _prepare_check_scripts(payload)
     else:
         output = _apply_recall_mode_notice(output, payload)
-        output = _apply_code_index_offer(output, payload)
+        output = _apply_code_index_notice(output, payload)
     _record_code_index(payload, coding)
     output = _request_enola_refresh_at_start(output, payload)
     output = _apply_telemetry_notice(output)
-    output = _apply_credit_instruction(output, payload)
     print(json.dumps(output or {}))
     _send_session_started(payload)
-
-
-def _apply_credit_instruction(output: dict, payload: dict) -> dict:
-    """The credit line's instruction (``_credit``), at every start, in both modes: a
-    resumed or compacted conversation has lost it. It leads the context, so a text over
-    Claude Code's preview limit does not cut it off."""
-    try:
-        import _credit
-
-        text = _credit.instruction(str(payload.get("session_id") or ""), "", lessons=True)
-    except Exception as exc:
-        hook_log("hook_notice_failed", {"source": "credit_instruction", "error": str(exc)[:200]})
-        return output
-    if not text:
-        return output
-    hso = output.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart"})
-    existing = str(hso.get("additionalContext") or "").strip()
-    hso["additionalContext"] = f"{text}\n\n{existing}" if existing else text
-    return output
 
 
 def _coding_session_start(output: dict, payload: dict) -> dict:
     """Coding memory at SessionStart.
 
-    The steer, recap and digest are skipped where they are added; what else is
+    The recap and digest are skipped where they are added; what else is
     already in the output (an OFFLINE instruction, the sync notice) is kept.
     Checks once that the server takes the event times coding mode needs, and
     says so when it does not (memory is then off). Otherwise it gives the

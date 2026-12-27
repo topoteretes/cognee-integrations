@@ -484,7 +484,7 @@ down. `improve` runs at session end (after the queue is drained) and once a day 
 compaction, gets a block of about 2,000 characters:
 
 ```
-Project memory (Cognee), learned from 4 earlier sessions in the agent_sessions dataset. Check it before exploring: …
+Project memory (Cognee), learned from 4 earlier sessions in the agent_sessions dataset. Lessons describe the code as of the session and commit they cite …
 Lessons:
 - All 212 unit tests pass; run them with `uv run pytest -q`. (session 2026-11-03, commit 1a2b3c4)
 - Edit on an unchanged string fails with "No changes to make" → use: rewrite the file with a script. (seen in 2 sessions) (session 2026-11-02, commit 9f8e7d6; app.py changed since)

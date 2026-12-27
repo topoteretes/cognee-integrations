@@ -1665,8 +1665,7 @@ def late_context(payload: dict) -> str:
     _log("late_problems_given", problems=len(waiting))
     lines = [
         _messages.header("review finished after the turn ended"),
-        "A reviewer proved each of these with a test after you had answered. "
-        "Fix each one, or tell the user why not:",
+        "A reviewer proved each of these with a test after the last answer:",
     ]
     for item in waiting:
         files = ", ".join(str(name) for name in item.get("files") or [])
@@ -1677,10 +1676,7 @@ def late_context(payload: dict) -> str:
                 " (changed files: {})".format(files) if files else "",
             )
         )
-    import _credit
-
-    prompt_id = str(payload.get("prompt_id") or "")
-    return _credit.add_instruction("\n".join(lines), session_id, prompt_id)
+    return "\n".join(lines)
 
 
 # -- PreToolUse for reviewers -------------------------------------------------------------------

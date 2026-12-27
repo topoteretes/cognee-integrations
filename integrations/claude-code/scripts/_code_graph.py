@@ -38,9 +38,9 @@ Four responsibilities, all shared by the wrapper CLI and the hooks:
 
 4. **Session-start indexing** (``index_offer`` / ``autoindex_on_session_start``):
    a repo that was indexed is refreshed when it moved. A NEW repo is the user's
-   call: ``index_offer`` describes it so SessionStart can have the agent ask,
-   and the index runs only on a yes (see ``autoindex_mode``). A "never" is
-   recorded per repo and per kind of server, and never asked again.
+   call: ``index_offer`` describes it so SessionStart can show the user one line,
+   and the index runs only when they ask for it (see ``autoindex_mode``). A "never"
+   is recorded per repo and per kind of server, and the line is not shown again.
 
 State lives under ``~/.cognee-plugin/<integration>/code-graph/``, one file per
 indexed repo and server (``<slug>@<server digest>.json``). A repo has a state
@@ -1740,9 +1740,9 @@ _OFFER_WALK_TIMEOUT_SECONDS = 1.0
 def autoindex_mode() -> str:
     """How session start treats an unindexed repo: "ask" | "off" | "always".
 
-    - ``ask`` (default): the user decides. The session asks once whether to
-      index the repository, and nothing is submitted without a yes. A "never"
-      is remembered per repo, so it is not asked again.
+    - ``ask`` (default): the user decides. Session start shows them one line, once,
+      that the repository can be indexed, and nothing is submitted until they ask.
+      A "never" is remembered per repo, so the line is not shown for it.
     - ``always``: index a new repo without asking, on a local or a remote
       server, whatever its size. Setting it is the standing yes.
     - ``off``: never ask and never index; only refresh repos indexed explicitly.
@@ -1933,7 +1933,7 @@ _NAME_FORMAT_CHARACTERS = frozenset("\u200c\u200d\u00ad")
 
 
 def _fits_in_instruction(text: str) -> bool:
-    """Whether ``text`` can be shown in the session-start instruction as it is.
+    """Whether ``text`` can be shown as it is.
 
     Not when it holds a line or paragraph break or any other control
     character, a character that reorders or hides text, or a backtick, which
@@ -1953,12 +1953,12 @@ def _fits_in_instruction(text: str) -> bool:
 
 
 def index_offer(cwd, *, service_url, is_local_server=None) -> dict:
-    """The repository a session should ask about indexing on ``service_url``, or {}.
+    """The repository a session can offer to index on ``service_url``, or {}.
 
-    {} whenever there is nothing to ask: not a git repo, no code in it, already
+    {} whenever there is nothing to offer: not a git repo, no code in it, already
     indexed on this server, declined before on this kind of server,
     ``COGNEE_CODE_AUTOINDEX`` not on ``ask``, a remote server with no git remote
-    it could clone, or a path that cannot be put in the instruction as it is
+    it could clone, or a path that cannot be shown as it is
     (``_fits_in_instruction``). Otherwise ``repo_root``,
     ``source_files`` (None when git did not count them in time, ``">N"`` past
     ``_SIZE_COUNT_CAP``) and ``server`` ("local" or "remote"), plus
@@ -2143,8 +2143,8 @@ def autoindex_on_session_start(
         when the server clones). A graph on another server is not this one's:
         the repo counts as new here;
       * the repo is NEW -> the user decides. In the default ``ask`` mode nothing
-        is submitted here: SessionStart puts the question (``index_offer``) and
-        a yes runs the index command. Only ``always`` indexes from here, and
+        is submitted here: SessionStart tells the user (``index_offer``), who
+        runs the index command. Only ``always`` indexes from here, and
         whatever the repository's size, as a yes does.
 
     The settings are read from the environment. The long-lived cloud worker

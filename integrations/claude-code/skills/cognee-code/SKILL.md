@@ -77,29 +77,19 @@ there, so run the index command again after changes before you rely on its answe
 Re-indexing an unchanged repo is skipped server-side (content hashes),
 so re-running the command is always safe.
 
-## Indexing at session start: the user decides
+## The user decides what is indexed
 
-A repository is never indexed on the plugin's own initiative. In coding memory, the
-default in local mode, there is no question either: index only when the user asks. When a
-session with the recall
-opens inside a git repository that holds code and is not indexed yet, the
-session-start context tells you to ask the user once, with their first message
-(AskUserQuestion), and gives the command for each answer. A run with nobody to
-answer (`claude -p`, the Agent SDK, CI) gets no question; without an
-AskUserQuestion tool, do not ask and do not mention it. Follow it as written:
+A repository is never indexed on the plugin's own initiative: index only when the user
+asks. The status row shows "not indexed" for one that is not, and outside coding memory
+the first session in it shows the user one line with what indexing costs. A graph belongs
+to the server that built it: another server (another Cognee tenant, another local port)
+needs its own.
 
-| Answer | What you do |
-|--------|-------------|
-| Index it | Run the index command the context gives (`cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --wait 60`) and report the outcome in one line. `wait_outcome` `errored` means the server built no graph, so nothing is recorded and a later session asks again |
-| Not now | Nothing. A later session asks again |
-| Never for this repository | Run `cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --decline`. It is not asked again; "index this repo" still works |
+When the user says never to offer a repository, run
+`cognee-index-repo.sh <repo> --decline`: that line is not shown for it, and the status row
+says "code index off". "Index this repo" still works.
 
-Never index without a yes, and do not ask twice in one session. Keep the
-`--server` and `--expect-server` the context gives: the yes covers the server
-the question named, read the way the question said, and nothing else; the
-command stops with an error instead of doing anything else. A graph belongs to the server that built it, so on another server
-(another Cognee tenant, another local port) the repository is asked about
-again. What the yes means depends on the server, and the question says so:
+Before indexing on a cloud or remote server, tell the user what it will clone:
 
 | Situation | Behavior |
 |-----------|----------|
@@ -174,12 +164,6 @@ returns empty (not an error): the graph simply has no such symbol.
 
 Treat results as a map, not ground truth — verify important claims against
 the actual files before editing.
-
-## Credit the code graph
-
-A `--code` query may end with a line that starts with `Crediting Cognee:`. Follow it
-when a message of yours relies on what the query returned. When the query prints no
-such line (`COGNEE_CREDIT_LINE=off`), add no credit.
 
 ## Per-file ingestion (no repo index)
 

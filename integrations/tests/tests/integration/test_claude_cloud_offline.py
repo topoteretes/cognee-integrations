@@ -139,19 +139,10 @@ def _offline_start_capture_and_end_are_local(suite, run_hook, temp_home, env, ur
     )
     assert "transaction safety" not in resumed.stdout
 
-    # The digest leads the startup context without replacing it, and honours the opt-out.
-    steer = "Use cognee-search for memory and cognee-remember to save it."
+    # The digest leads the startup context, and no instruction comes with it.
     context = json.loads(warm.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert context.startswith("Cognee project memory") and steer in context
-    opted_out = run_hook(
-        suite,
-        "session-start.py",
-        service_url=url,
-        env={**env, "COGNEE_PREFER_MEMORY": "false"},
-        stdin={**payload, "session_id": "warm-opt-out"},
-    )
-    context = json.loads(opted_out.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert "transaction safety" in context and steer not in context
+    assert context.startswith("Cognee project memory")
+    assert "cognee-search" not in context and "Searching Cognee" not in context
 
     # A malformed cache costs the digest, never the rest of the startup output.
     cache.write_text(json.dumps({**json.loads(cache.read_text()), "built_at": "yesterday"}))
@@ -163,8 +154,8 @@ def _offline_start_capture_and_end_are_local(suite, run_hook, temp_home, env, ur
         stdin={**payload, "session_id": "warm-broken"},
     )
     assert broken.returncode == 0, broken.stderr
-    context = json.loads(broken.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert "transaction safety" not in context and steer in context
+    assert "transaction safety" not in broken.stdout
+    assert json.loads(broken.stdout)["systemMessage"]
 
 
 def test_busy_ledger_on_compact_never_blocks_startup(suite, run_hook, temp_home, isolated_modules):

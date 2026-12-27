@@ -22,31 +22,16 @@ import time
 HOOK_SECONDS = 4.0
 
 
-def build_hook_output(lines: list, contexts: list, event: str = "PostToolUse", payload=None):
+def build_hook_output(lines: list, contexts: list, event: str = "PostToolUse"):
     """The output of a hook that shows ``lines`` to the user and adds ``contexts`` for
     Claude; None when both are empty. Claude Code shows only a top-level
     ``systemMessage``.
-
-    With the hook's ``payload``, the contexts carry the credit line's instruction when
-    the turn has not had it (``_credit``). It goes here, where Claude Code keeps the text
-    from the user, and not with the texts themselves: the same check request is a Stop
-    hook's block at ``_edit_handover.at_stop``, which is shown.
     """
     shown = [line for line in lines if line]
     added = [context for context in contexts if context]
     output = {}
     if added:
-        context = "\n\n".join(added)
-        if payload:
-            import _credit
-
-            context = _credit.add_instruction(
-                context,
-                str(payload.get("session_id") or ""),
-                str(payload.get("prompt_id") or ""),
-                str(payload.get("agent_id") or ""),
-            )
-        specific = {"hookEventName": event, "additionalContext": context}
+        specific = {"hookEventName": event, "additionalContext": "\n\n".join(added)}
         output["hookSpecificOutput"] = specific
     if shown:
         output["systemMessage"] = "\n".join(shown)
@@ -63,7 +48,7 @@ def _run_after_tool(payload: dict, record_change, build_request):
     finding = _edit_structure.collect_structure_finding(payload, waited, hook_end)
     request = build_request(payload)
     lines = [finding.line if finding else "", line]
-    return build_hook_output(lines, [finding.context if finding else "", request], payload=payload)
+    return build_hook_output(lines, [finding.context if finding else "", request])
 
 
 def collect_structure_finding_now(payload: dict):
