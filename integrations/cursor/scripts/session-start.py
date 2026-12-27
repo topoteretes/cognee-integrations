@@ -842,14 +842,16 @@ def _wait_or_boot_once_absent(config: dict, service_url: str, deadline_seconds: 
     health_url = _health_url(service_url)
     deadline = time.monotonic() + deadline_seconds
     while not _health_ok(health_url):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if time.monotonic() >= deadline:
             return False
         if server_presence(service_url, confirm_absent=False)[0] == PRESENCE_ABSENT:
             with _bootstrap_singleflight() as acquired:
                 if acquired:
                     try:
-                        _ensure_local_server_running(config, health_timeout=remaining)
+                        # The full time: a server given up on while it starts stays idle.
+                        _ensure_local_server_running(
+                            config, health_timeout=_SERVER_BOOT_DEADLINE_SECONDS
+                        )
                     except ServerPresentError:
                         pass  # another one appeared: keep waiting
                     except Exception as exc:

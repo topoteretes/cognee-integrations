@@ -488,3 +488,25 @@ def test_a_boot_that_fails_after_the_wait_is_not_repeated(
 
     assert session_start._wait_or_boot_once_absent({}, closed_port_url, 0.3) is False
     assert boots == [1]
+
+
+def test_a_boot_refused_again_after_the_wait_is_tried_again_with_the_full_time(
+    session_start, closed_port_url, monkeypatch
+):
+    timeouts = []
+
+    def boot(config, health_timeout):
+        assert session_start._BOOTSTRAP_LOCK.exists(), "started without the single-flight lock"
+        timeouts.append(health_timeout)
+        if len(timeouts) == 1:
+            raise session_start.ServerPresentError("another server appeared")
+
+    monkeypatch.setattr(session_start, "_HEALTH_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(
+        session_start, "server_presence", lambda *a, **k: (session_start.PRESENCE_ABSENT, {})
+    )
+    monkeypatch.setattr(session_start, "_health_ok", lambda *a, **k: len(timeouts) == 2)
+    monkeypatch.setattr(session_start, "_ensure_local_server_running", boot)
+
+    assert session_start._wait_or_boot_once_absent({}, closed_port_url, 5.0) is True
+    assert timeouts == [session_start._SERVER_BOOT_DEADLINE_SECONDS] * 2
