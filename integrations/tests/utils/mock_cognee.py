@@ -235,6 +235,8 @@ class MockCogneeServer:
                 entry["json"] = req.get_json(silent=True)
             elif "multipart/form-data" in ctype:
                 entry["form"] = dict(req.form)
+                # Every value of a repeated field (node_set), in the order sent.
+                entry["form_lists"] = req.form.to_dict(flat=False)
                 entry["files"] = list(req.files.keys())
                 entry["filenames"] = [f.filename for f in req.files.values()]
             elif "application/x-www-form-urlencoded" in ctype:

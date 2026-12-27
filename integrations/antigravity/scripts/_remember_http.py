@@ -38,11 +38,13 @@ UNREACHABLE = "UNREACHABLE"
 def _multipart_body(fields, files):
     boundary = f"----cogneeRemember{uuid.uuid4().hex}"
     chunks = []
-    for name, value in fields.items():
-        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
-        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
-        chunks.append(str(value).encode("utf-8"))
-        chunks.append(b"\r\n")
+    for name, values in fields.items():
+        # A list is sent as one part per value, which the server reads as a list.
+        for value in values if isinstance(values, (list, tuple)) else [values]:
+            chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+            chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+            chunks.append(str(value).encode("utf-8"))
+            chunks.append(b"\r\n")
     for field_name, filename, content in files:
         chunks.append(f"--{boundary}\r\n".encode("utf-8"))
         chunks.append(
@@ -66,6 +68,25 @@ def text_upload_name(node_set, content):
     """
     data = content.encode("utf-8") if isinstance(content, str) else content
     return f"{node_set or 'content'}-{hashlib.sha256(data).hexdigest()[:32]}.txt"
+
+
+def project_node_sets(node_set, dataset, session_id):
+    """The node sets of the session's project that a memory under ``node_set``
+    is also saved with, or [].
+
+    The recall on every prompt reads ``[<project>, <shared sets>]``. A memory
+    saved under ``project_docs`` or ``agent_actions`` alone is in neither, so it
+    came back in no project, also not in the one that saved it (#807). With the
+    project's tag as a second node set it comes back there and nowhere else.
+    ``dataset`` and ``session_id`` are the launch's own: the project is pinned
+    under them at session start.
+    """
+    try:
+        from _project_memory import remember_node_sets
+
+        return list(remember_node_sets(node_set, dataset, session_id))
+    except Exception:
+        return []
 
 
 def _error(status, message):
@@ -198,6 +219,7 @@ def do_remember(
     *,
     file_path=None,
     dataset_id="",
+    extra_node_sets=(),
     opener=urllib.request.urlopen,
     timeout=120.0,
 ):
@@ -207,6 +229,9 @@ def do_remember(
     the endpoint accepts in place of ``datasetName``). Under shared agent
     memory that is the canonical parent-owned dataset; by name, an agent would
     silently create and write its own empty copy instead.
+
+    ``extra_node_sets`` are sent after ``node_set`` (``project_node_sets``): the
+    memory then belongs to all of them. The upload's name keeps ``node_set`` alone.
 
     Inline text is uploaded as ``{node_set}-{sha256[:32]}.txt``. cognee >= 1.6.0
     treats an upload's filename as its identity within the dataset and refuses
@@ -248,7 +273,11 @@ def do_remember(
     # The explicit UUID (shared memory's canonical dataset) wins; otherwise a
     # UUID-shaped dataset is sent as datasetId and a name as datasetName.
     ident = str(dataset_id or "").strip() or parse_dataset_id(dataset)
-    fields = {"node_set": node_set, "run_in_background": _background_flag()}
+    extras = [str(t) for t in extra_node_sets or () if str(t) and str(t) != str(node_set)]
+    fields = {
+        "node_set": [node_set, *extras] if extras else node_set,
+        "run_in_background": _background_flag(),
+    }
     if ident:
         fields["datasetId"] = ident
     else:
@@ -339,11 +368,15 @@ def do_remember(
 
 
 def main(argv):
-    # argv: service_url, api_key, content, dataset, node_set[, file_path[, dataset_id]]
+    # argv: service_url, api_key, content, dataset, node_set[, file_path[, dataset_id
+    #       [, session_id[, launch_dataset]]]]
     # With file_path set (arg 6), content (arg 3) is ignored: the file's bytes
     # are uploaded under their real basename so code files route as code.
     # dataset_id (arg 7) addresses the dataset by UUID instead of the name.
-    a = list(argv) + [""] * 7
+    # session_id and launch_dataset (args 8 and 9) name the launch whose project
+    # the memory belongs to (project_node_sets); the dataset written to may be
+    # another one, named with --dataset.
+    a = list(argv) + [""] * 9
     # COGNEE_CAPTURE_REDACT(_PATTERNS) may live in ~/.cognee/.env, as for the hooks.
     from _env_file import load_env_file
 
@@ -356,6 +389,7 @@ def main(argv):
         a[4],
         file_path=a[5] or None,
         dataset_id=a[6],
+        extra_node_sets=project_node_sets(a[4], a[8] or a[3], a[7]) if a[7] else (),
         timeout=_remember_timeout(),
     )
     report(result)

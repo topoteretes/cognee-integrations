@@ -88,3 +88,99 @@ def test_file_upload_stays_byte_identical(rh, tmp_path):
         "http://x", "", "", "ds", "project_docs", file_path=str(path), opener=_capturing(bodies)
     )
     assert raw in bodies[0]
+
+
+# --- A project or agent memory is also saved under the session's project (#807) ---
+
+
+class _Captured:
+    """An opener that keeps the request and answers 200."""
+
+    def __init__(self):
+        self.body = b""
+
+    def __call__(self, req, timeout=None):
+        self.body = req.data
+        return io.BytesIO(b'{"status": "ok"}')
+
+
+def _node_sets(body: bytes) -> list[str]:
+    parts = body.decode("utf-8", "replace").split('name="node_set"\r\n\r\n')[1:]
+    return [part.split("\r\n", 1)[0] for part in parts]
+
+
+def test_extra_node_sets_follow_the_category_as_one_list(rh, monkeypatch):
+    monkeypatch.setenv("COGNEE_REMEMBER_WAIT_SECONDS", "0")
+    sent = _Captured()
+    rh.do_remember(
+        "http://x",
+        "",
+        "we deploy from the release branch",
+        "ds",
+        "project_docs",
+        extra_node_sets=["project-fixed", "project_docs", ""],
+        opener=sent,
+    )
+    assert _node_sets(sent.body) == ["project_docs", "project-fixed"]
+    # The upload keeps the name of its category: the same text saved again is
+    # still the same upload to the server.
+    assert b'filename="project_docs-' in sent.body
+
+
+def test_a_memory_without_extras_is_sent_with_one_node_set(rh, monkeypatch):
+    monkeypatch.setenv("COGNEE_REMEMBER_WAIT_SECONDS", "0")
+    sent = _Captured()
+    rh.do_remember("http://x", "", "c", "ds", "user_context", opener=sent)
+    assert _node_sets(sent.body) == ["user_context"]
+
+
+@pytest.fixture
+def pinned(suite, isolated_modules, monkeypatch, tmp_path):
+    """A session ("primary", "s") that pinned the project "project-fixed" at its start."""
+    pm = isolated_modules(suite, "_project_memory")
+    common = isolated_modules(suite, "_plugin_common")
+    rh = isolated_modules(suite, "_remember_http")
+    monkeypatch.setattr(common, "resolved_http_endpoint_auth", lambda: ("https://tenant", "key"))
+    monkeypatch.setattr(common, "_PLUGIN_DIR", tmp_path)
+    monkeypatch.setenv("COGNEE_PROJECT_NODE_SET", "project-fixed")
+    pm.begin("primary", "s", str(tmp_path))
+    return rh
+
+
+@pytest.mark.parametrize(
+    "node_set, expected",
+    [
+        ("project_docs", ["project-fixed"]),
+        ("agent_actions", ["project-fixed"]),
+        # What is saved about the user is read in every project, so it stays shared.
+        ("user_context", []),
+        ("global", []),
+        ("project-fixed", []),
+    ],
+)
+def test_only_memory_outside_the_shared_sets_gets_the_project(pinned, node_set, expected):
+    assert pinned.project_node_sets(node_set, "primary", "s") == expected
+
+
+def test_the_shared_sets_setting_decides_what_stays_shared(pinned, monkeypatch):
+    monkeypatch.setenv("COGNEE_RECALL_SHARED_NODE_SETS", "global,user_context,project_docs")
+    assert pinned.project_node_sets("project_docs", "primary", "s") == []
+    assert pinned.project_node_sets("agent_actions", "primary", "s") == ["project-fixed"]
+
+
+def test_a_session_without_a_project_adds_nothing(pinned):
+    assert pinned.project_node_sets("project_docs", "primary", "another-session") == []
+    assert pinned.project_node_sets("project_docs", "other-dataset", "s") == []
+    assert pinned.project_node_sets("project_docs", "primary", "") == []
+
+
+def test_the_script_entry_point_names_the_launch_for_the_project(pinned, monkeypatch):
+    """The shell scripts hand the launch's session and dataset over as the last
+    two arguments; the dataset written to (--dataset) may be another one."""
+    seen = {}
+    monkeypatch.setattr(pinned, "do_remember", lambda *a, **k: seen.update(k) or {"ok": True})
+    monkeypatch.setattr(pinned, "report", lambda result: None)
+    pinned.main(["http://x", "", "note", "elsewhere", "project_docs", "", "", "s", "primary"])
+    assert seen["extra_node_sets"] == ["project-fixed"]
+    pinned.main(["http://x", "", "note", "elsewhere", "project_docs", "", ""])
+    assert not seen["extra_node_sets"]
