@@ -374,6 +374,7 @@ def test_a_first_index_whose_run_errored_is_asked_about_again(
     assert cg.load_repo_states() == []
     offer = cg.index_offer(str(git_repo), service_url=mock_server.url)
     assert offer["repo_root"] == str(git_repo.resolve())
+    assert offer["failed_at"], "session start tells the user the index failed"
 
     monkeypatch.setenv("COGNEE_CODE_AUTOINDEX", "always")
     outcome = cg.autoindex_on_session_start(

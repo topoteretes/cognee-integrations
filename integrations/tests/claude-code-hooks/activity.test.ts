@@ -135,8 +135,7 @@ test('a prompt shows recalling while the recall hook runs, then what it recalled
   expect(await ui.find({ type: 'Text', text: /2 memories used/ })).toBeDefined()
   await ui.unmount()
 
-  // The answer's text is the agent's own (its credit line comes from the recall
-  // hook's instruction); the module adds nothing under it.
+  // The answer's text is the agent's own ; the module adds nothing under it.
   const done = await $.turn.complete({ turnId: 't1', answer: 'We kept the cache.', durationMs: 1200, isAborted: false, reason: 'answer' })
   expect(done.text ?? '').toBe('')
 })
@@ -402,124 +401,5 @@ test('the spinner only gains a suffix in a terminal for the async phases', async
 
   const ui = await $.ui.mount({ plugin: 'cognee-memory', surface: 'terminal', ...SPINNER })
   expect(JSON.stringify(await ui.drawn())).toContain('saving…')
-  await ui.unmount()
-})
-
-const CREDIT_ANSWER = {
-  component: 'AssistantMessage' as const,
-  props: {
-    text: 'The lister asks the tenant first.\n\n> 🧠 Cognee memory [m4, m5]: the July notes on /users/me returning 404 on tenants.',
-    isFirstOfReply: true,
-  },
-}
-
-test('on the desktop the credit line under an answer carries the wave mark instead of the brain', async ($, on) => {
-  const state = { marker: '' }
-  wire(on, state)
-  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
-
-  const ui = await $.ui.mount({ plugin: 'cognee-memory', surface: 'desktop', ...CREDIT_ANSWER })
-  expect(await ui.find({ type: 'Svg' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^The July notes on \/users\/me/ })).toBeDefined()
-  // The label and the tags stay in the stored line only.
-  expect(await ui.find({ type: 'Text', text: /Cognee memory|\[m4, m5\]/ })).toBeUndefined()
-  // The brain is gone from what is drawn; the reply's own text is still the engine's.
-  expect(await ui.find({ type: 'Text', text: /🧠/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('in a terminal the credit line under an answer carries the display logotype instead of the brain', async ($, on) => {
-  const state = { marker: '' }
-  wire(on, state)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-
-  const ui = await $.ui.mount({ plugin: 'cognee-memory', surface: 'terminal', ...CREDIT_ANSWER })
-  // Two rows of braille, the first opening the "c".
-  expect(await ui.find({ type: 'Text', text: /^⡏⠁⡏⡇/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^⠉⠁⠉⠁/ })).toBeDefined()
-  // Centred on a note longer than the mark.
-  const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn).toContain('"alignSelf":"center"')
-  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^The July notes on \/users\/me/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Cognee memory|\[m4, m5\]|🧠/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('the credit line the recall hook asks for is drawn under the answer', async ($, on) => {
-  const state = { marker: '' }
-  wire(on, state)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-
-  const ui = await $.ui.mount({
-    plugin: 'cognee-memory',
-    surface: 'terminal',
-    component: 'AssistantMessage',
-    props: { text: 'Maya kept EU 40.\n\n> Cognee · her orders, from the demo dataset', isFirstOfReply: true },
-  })
-  expect(await ui.find({ type: 'Text', text: /^⡏⠁⡏⡇/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Her orders, from the demo dataset/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Cognee ·/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('an answer that ends with another Cognee line is not drawn as a credit', async ($, on) => {
-  const state = { marker: '' }
-  wire(on, state)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-
-  const ui = await $.ui.mount({
-    plugin: 'cognee-memory',
-    surface: 'terminal',
-    component: 'AssistantMessage',
-    props: { text: 'Memory was off.\n\nCognee · recall skipped (server unreachable)', isFirstOfReply: true },
-  })
-  expect(await ui.find({ type: 'Text', text: /^⡏⠁⡏⡇/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('an older untagged credit line without the brain (auto recall) is drawn under the answer too', async ($, on) => {
-  const state = { marker: '' }
-  wire(on, state)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-
-  const ui = await $.ui.mount({
-    plugin: 'cognee-memory',
-    surface: 'terminal',
-    component: 'AssistantMessage',
-    props: {
-      text: 'Maya kept EU 40.\n\n> Cognee memory: her orders, from maya-7f3a in the live_context_support_agent_demo dataset',
-      isFirstOfReply: true,
-    },
-  })
-  expect(await ui.find({ type: 'Text', text: /^⡏⠁⡏⡇/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Her orders, from maya-7f3a in the live_context_support_agent_demo dataset/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Cognee memory|🧠/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('an answer without a credit line is left to the engine', async ($, on) => {
-  const state = { marker: '' }
-  wire(on, state)
-  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
-
-  const ui = await $.ui.mount({
-    plugin: 'cognee-memory',
-    surface: 'desktop',
-    component: 'AssistantMessage',
-    props: { text: 'Plain answer, no memory used.', isFirstOfReply: true },
-  })
-  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('the mobile app keeps the credit line as the model wrote it', async ($, on) => {
-  const state = { marker: '' }
-  wire(on, state)
-  await $.session.start({ cwd: '/work', surface: 'mobile', isInteractive: true })
-
-  const ui = await $.ui.mount({ plugin: 'cognee-memory', surface: 'mobile', ...CREDIT_ANSWER })
-  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^the July notes/ })).toBeUndefined()
   await ui.unmount()
 })

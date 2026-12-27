@@ -238,7 +238,6 @@ def _build_finding(payload: dict, files: list, regressions: list) -> Finding:
             _messages.header("this change added a problem to the structure of the code"),
             "The code index compared the code before and after {}:".format(edit),
             *listed,
-            "Fix it, or say in your answer why it stays.",
         ]
     )
     shown = _turn_lines.admit_chat_line(

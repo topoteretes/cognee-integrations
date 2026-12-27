@@ -386,50 +386,22 @@ def format_code_facts(facts: list) -> str:
 # Every recalled item the hook injects is marked with where it came from: a
 # graph item with the dataset the server says it came from, ``[dataset
 # <name>]`` (SDK-1393), any other item (or a graph item from a server that
-# names no dataset) with its origin, ``[agent trace, …]``. An instruction above
-# the memory asks the agent to end an answer that used memory with one
-# ``> Cognee · …`` line. The recall hook records the turn it injected
-# memory on; the Stop hook counts a credit when the answer on that turn ends
-# with the credit line.
+# names no dataset) with its origin, ``[agent trace, …]``.
 
 ENV_CITE_MEMORY = "COGNEE_PLUGIN_CITE_MEMORY"
 
 #: Directory (under the suite's state dir) with one folder per session, shared
-#: with the rest of the plugin's per-session state: its credit state
-#: (``credit.json``) and running stored-item count (``stored.log``). The state
-#: sweep removes folders idle for a week.
+#: with the rest of the plugin's per-session state, such as its running
+#: stored-item count (``stored.log``). The state sweep removes folders idle for a week.
 SESSION_STATE_DIRNAME = "sessions"
-CREDIT_FILE = "credit.json"
 
 _LEARNING_DATE_RE = re.compile(r"^# Session learning\W+(\d{4}-\d{2}-\d{2})", re.M)
-#: The credit line, "> Cognee · …", as the answer's last line (the older
-#: "Cognee memory:" label, and the 🧠 older answers put before it, still count).
-#: The ">" is required with "Cognee ·": every plugin line starts with those words,
-#: and an answer that ends by quoting one of them has not credited memory.
-_UNTAGGED_CREDIT_RE = re.compile(r"^\s*(?:(?:>\s*)?(?:🧠\s*)?Cognee memory:|>\s*Cognee\s*·)\s*\S")
 _AGENTS = {
     "claude": "Claude Code",
     "codex": "Codex",
     "cursor": "Cursor",
     "antigravity": "Antigravity",
 }
-
-#: Every graph item is marked with its dataset (SDK-1393); the credit line
-#: names the datasets used.
-CREDIT_INSTRUCTION = (
-    "Crediting Cognee memory: Cognee found {found} for this prompt, each tagged below "
-    "with the dataset it came from, as [dataset <name>]. If your answer uses "
-    "information from a tagged item, end the answer with one line:\n"
-    "> Cognee · <what you remembered>, from the <dataset> dataset\n"
-    "Name each dataset you used once, and for an item tagged with no dataset say where "
-    "it came from as its tag says. Never credit Cognee for what you know from project "
-    "instruction files, your own memory files, the code, or this conversation. If no "
-    "tagged item was used, do not mention memory."
-)
-FIRST_CREDIT_ADDENDUM = (
-    "This would be the first Cognee credit in this session, so in that line also say in "
-    "a few words how it connects to the earlier work."
-)
 
 
 def credit_enabled(default: bool = True) -> bool:
@@ -500,83 +472,6 @@ def _write_json(path, data: dict) -> None:
         os.replace(tmp, path)
     except OSError:
         pass
-
-
-def _update_credit_state(state_dir, session_key: str, change) -> None:
-    folder = session_state_dir(state_dir, session_key)
-    if folder:
-        path = folder / CREDIT_FILE
-        state = _read_json(path)
-        change(state)
-        _write_json(path, state)
-
-
-def _turn(state: dict) -> int:
-    try:
-        return int(state.get("turn", 0) or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def begin_turn(state_dir, session_key: str) -> None:
-    """Start a new turn before anything can fail: nothing is injected on it yet.
-
-    The recall hook calls this first, so a prompt whose recall returned early
-    (server down, no session, a timeout) is not an injected turn, and the Stop
-    hook cannot take the previous turn's memory for this one's.
-    """
-    _update_credit_state(state_dir, session_key, lambda s: s.update(turn=_turn(s) + 1))
-
-
-def mark_injected(state_dir, session_key: str) -> None:
-    """Record that this turn injected memory with the credit instruction."""
-    _update_credit_state(state_dir, session_key, lambda s: s.update(injected_turn=_turn(s)))
-
-
-def injected_this_turn(state_dir, session_key: str) -> bool:
-    """Whether the current turn injected memory (``mark_injected``)."""
-    folder = session_state_dir(state_dir, session_key)
-    if not folder:
-        return False
-    state = _read_json(folder / CREDIT_FILE)
-    return "injected_turn" in state and state.get("injected_turn") == _turn(state)
-
-
-def credit_instruction(first_in_session: bool, found: int = 0) -> str:
-    noun = "1 memory" if found == 1 else f"{found} memories"
-    text = CREDIT_INSTRUCTION.format(found=noun)
-    if first_in_session:
-        return f"{text} {FIRST_CREDIT_ADDENDUM}"
-    return text
-
-
-def has_credited(state_dir, session_key: str) -> bool:
-    """Whether an answer in this session has already credited memory."""
-    folder = session_state_dir(state_dir, session_key)
-    return bool(folder and _read_json(folder / CREDIT_FILE).get("credited_turns"))
-
-
-def check_credits(answer: str, injected: bool) -> dict:
-    """Whether the answer ends with the credit line.
-
-    Returns ``{"injected", "credited"}``: ``injected`` is whether this turn
-    injected memory, ``credited`` whether the answer's last line is the credit
-    line. A credit on a turn that injected nothing is reported but not counted.
-    """
-    last = (answer or "").rstrip().rsplit("\n", 1)[-1]
-    return {"injected": bool(injected), "credited": bool(_UNTAGGED_CREDIT_RE.match(last))}
-
-
-def record_credit(state_dir, session_key: str, result: dict, ts: str = "") -> None:
-    """Count a turn whose answer credited the memory it was given."""
-    folder = session_state_dir(state_dir, session_key)
-    if not (folder and result.get("injected") and result.get("credited")):
-        return
-    path = folder / CREDIT_FILE
-    state = _read_json(path)
-    state["credited_turns"] = int(state.get("credited_turns", 0) or 0) + 1
-    state.setdefault("first_credit_ts", ts)
-    _write_json(path, state)
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,34 @@ Code only offers an update when that string changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.8.19]
+
+What the Anthropic Directory review of 1.8.18 asked for: the hooks add plain context and no
+longer tell Claude what to do or to mention Cognee.
+
+### Removed
+- **The credit line.** Claude is no longer asked to close a message with a note that names
+  Cognee, at session start, in a turn or after a `--code` query. The hooks module no longer
+  reads or redraws Claude's messages, so a credit in an older chat shows as it was written.
+  The `Stop` hook no longer reads the transcript to count credits. `COGNEE_CREDIT_LINE` and the
+  `credit.*` events are gone. What was recalled is still on the status row.
+- **The memory preference instruction** at session start ("Use cognee-search for memory…", "say
+  'Searching Cognee…'"), with `COGNEE_PREFER_MEMORY`.
+- **The `/cognee-report` hint** on prompts about how Cognee performs, with `COGNEE_REPORT_HINT`.
+  The skill is unchanged.
+
+### Changed
+- **Claude no longer asks whether to index a repository.** You see one line instead, once per
+  repository and server, with what indexing costs, what the server would read and the skill
+  that does it, and one line after an index that failed. Nothing about it reaches Claude. The status row still says `not indexed`.
+- **The texts given with memory state facts.** Lessons are no longer introduced with "write its
+  tag next to that step", nor project memory with "check it before exploring"; a structural
+  problem, a late review result and an unreachable managed endpoint are reported without
+  telling Claude what to do about them.
+- **Fewer lessons count as applied.** A lesson counts when an answer cites its tag, and Claude
+  is no longer asked to cite it. The `applied` lines and the use counts that order the start
+  list cover only the lessons Claude cites by itself.
+
 ## [1.8.18]
 
 The new local default, the changes the Anthropic Directory review of 1.8.17 asked for

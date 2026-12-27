@@ -79,11 +79,8 @@ SUPPORT_TTL_SECONDS = 3600.0
 
 FRAMING = (
     "Project memory (Cognee), learned from {sessions} in the {dataset} dataset. "
-    "Check it before exploring: if a lesson answers your question, use it instead of "
-    "searching. Lessons describe the code as of the session and commit they cite and "
-    "name files changed since; confirm such a lesson with one cheap command (e.g. a "
-    'single grep or the test run) rather than re-exploring. Pitfalls ("→ use:") are '
-    "errors already hit and the remedy that worked."
+    "Lessons describe the code as of the session and commit they cite and name files "
+    'changed since. Pitfalls ("→ use:") are errors already hit and the remedy that worked.'
 )
 
 _TITLE_RE = re.compile(r"^#\s*Session learning \(session ([^)]*)\)\s*$")

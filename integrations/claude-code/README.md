@@ -57,19 +57,9 @@ recall also get a line about the last session, in an indexed repository what the
 about a file before it is read, and before a compaction the recalled memory or, when there is
 none, the last turns.
 
-**What Claude is asked.** Mostly in context you do not see, the plugin asks Claude to:
-
-- write a short [credit line](#the-credit-line) under a message that used something from
-  Cognee (`COGNEE_CREDIT_LINE=off` stops this);
-- write a lesson's tag, such as `[L-3f2a1c]`, next to the step that follows the lesson, and
-  check the code first when a lesson may be out of date (`COGNEE_CODING_LESSONS=false` turns
-  the lessons off);
-- in sessions with the recall on every prompt: search and save memory with Cognee's skills, and
-  say "Searching Cognee…" before a search (`COGNEE_PREFER_MEMORY=false` stops this); ask you
-  whether to index a new repository (`COGNEE_CODE_AUTOINDEX=off`); use `/cognee-report` when you
-  ask how Cognee performs (`COGNEE_REPORT_HINT=false`);
-- with `COGNEE_MANAGED_ENDPOINT` set for a server on this machine, and that server down at
-  session start, remind you of it when your task needs memory.
+**What Claude is asked.** By default nothing: the hooks add plain context (recalled memory,
+lessons, facts from the code index) under a `## Cognee ·` header, and no instruction to act,
+to prefer Cognee or to mention it. They do not rewrite your prompts or Claude's answers.
 
 The text of the skills applies in every mode. The one of `cognee-remember` says that a plain
 "remember this" goes to Cognee, not to Claude's built-in memory. The edit checks and the review
@@ -218,9 +208,6 @@ removes the entry and gives back auto memory.
 **Claude's own files.** The plugin reads the hook payloads Claude Code sends it, and
 transcripts of your sessions:
 
-- At the end of a turn, the `Stop` hook reads the turn's messages of the main conversation,
-  to count the [credit lines](#the-credit-line) Claude wrote (`COGNEE_CREDIT_LINE=off` stops
-  this).
 - With [coding memory](#coding-memory), **on by default in local mode**, the `Stop` and
   `SessionEnd` hooks and the background run that learns from a turn read the transcripts of
   the session and its subagents. They send your Cognee server what was not sent yet: your
@@ -250,8 +237,7 @@ server's model, see [Lessons of an indexed repository](#lessons-of-an-indexed-re
 **Code that runs inside Claude Code.** `hooks/register.ts` is a hooks module (a
 [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview)) that draws
 the memory status row above the prompt (in a terminal and in the Desktop app),
-shows what memory is doing while it works, makes the dataset name a picker, draws
-Claude's [credit lines](#the-credit-line), asks in cloud mode which memory to use and
+shows what memory is doing while it works, makes the dataset name a picker, asks in cloud mode which memory to use and
 serves two tools Claude can call directly. What it reads, writes, starts and sends:
 
 - *Files it reads.* The plugin's own activity marker,
@@ -261,8 +247,8 @@ serves two tools Claude can call directly. What it reads, writes, starts and sen
   the size of a file Claude asks it to store, and the script it runs uploads that
   file (see below).
 - *What it gets from Claude Code.* The list of your settings, of which it uses the theme, to
-  pick a colour that fits; the session's id; and the text of Claude's messages as they are
-  drawn, to draw the credit lines in them. Your prompts and Claude's tool calls pass through
+  pick a colour that fits, and the session's id. It does not read or change Claude's
+  messages. Your prompts and Claude's tool calls pass through
   its handlers; of calls to tools that are not its own, they look only at the tool's name and
   the type of a subagent. It stores the session's id, hands it to `switch-dataset.py` (both
   below) and sends nothing itself.
@@ -727,9 +713,8 @@ To add one part to the default in local mode, set `COGNEE_CODING_EDITS=true`, or
 `COGNEE_CODING_REVIEW=true`, which turns on the edits area too because the review reads its
 record. With coding memory off, nothing below applies.
 
-**By default, only lessons, open to-do items and the request for the credit line are added while
-the agent works.** No trace per tool call, no recall per prompt, no file context on `Read`, no
-pre-compact anchor, no session-start steer or recap, no
+**By default, only lessons and open to-do items are added while the agent works.** No trace per tool call, no recall per prompt, no file context on `Read`, no
+pre-compact anchor, no session-start recap, no
 code-graph indexing and no `improve` every 150 entries; see
 [Lessons](#lessons-at-the-moments-they-matter) for what Claude does get. The edits area and the
 review add requests of their own while they are on, and so does
@@ -860,8 +845,8 @@ lines quote the first lesson and count the rest:
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their
   project: `Cognee · 1 lesson from cognee: "…"`.
-- **Applied lessons.** Every lesson carries a tag, `[L-3f2a1c]` (the start of its id), and
-  Claude is asked to write the tag where it follows the lesson. When a turn ends, a lesson counts
+- **Applied lessons.** Every lesson carries a tag, `[L-3f2a1c]` (the start of its id). Claude
+  is not asked to write it, so this counts only the lessons it cites by itself. When a turn ends, a lesson counts
   as used when the turn's text (Claude's or a subagent's) cites its tag in brackets. A bare
   `L-3f2a1c` does not count, and neither does running a command the lesson quotes. A turn that a
   task notification or a message from another session started reads only what came after the
@@ -1121,12 +1106,8 @@ may have clipped context, so exact `context_chars` is used where available.
 ## Memory preference
 
 In sessions with the recall on every prompt (cloud mode, or `COGNEE_CODING_MEMORY=false`),
-relevant memory is recalled into context on each `UserPromptSubmit`, and the `SessionStart`
-hook gives Claude a short instruction that you do not see: "Use cognee-search for memory and
-cognee-remember to save it. Before searching, say 'Searching Cognee…' in progress text.", and
-while the credit line is on also "Briefly credit recalled memory only when used."
-With coding memory on, the local default, there is no such instruction. In every mode, the
-`cognee-remember` skill tells Claude that a plain "remember this" goes to Cognee and not to
+relevant memory is recalled into context on each `UserPromptSubmit`. No hook tells Claude to
+prefer Cognee over its own memory. The `cognee-remember` skill tells Claude that a plain "remember this" goes to Cognee and not to
 Claude's built-in memory.
 
 The plugin does not change Claude Code's auto-memory setting unless you ask. The two
@@ -1159,72 +1140,19 @@ names another folder. `cognee-doctor.sh` reports the setting and
 whether the plugin set it.
 See [Claude Code's auto-memory settings](https://code.claude.com/docs/en/memory#enable-or-disable-auto-memory).
 
-`COGNEE_PREFER_MEMORY=false` independently disables the memory preference instruction.
-
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_PREFER_MEMORY` | `true` | Give Claude the instruction above at session start |
-| `COGNEE_PLUGIN_CITE_MEMORY` | `on` | Mark recalled memory with the dataset it came from; say on resume whether the chat was sent to long-term memory; the credit line's default |
-| `COGNEE_CREDIT_LINE` | unset | Ask Claude for the [credit line](#the-credit-line) (`on`/`off`); unset, it follows `COGNEE_PLUGIN_CITE_MEMORY` |
+| `COGNEE_PLUGIN_CITE_MEMORY` | `on` | Mark recalled memory with the dataset it came from; say on resume whether the chat was sent to long-term memory |
 
 ### Where recalled memory came from
 
-The recall hook no longer asks the agent to end its answer with a credit line (`> Cognee
-memory: …`, SDK-2027) in its own words; the [credit line](#the-credit-line) asks for one
-when a message uses what Cognee gave. What stays here:
-
-- The recall hook marks every injected graph item with the dataset it came from:
+The recall hook marks every injected graph item with the dataset it came from:
   `[dataset live_context_support_agent_demo]`. With recall set to auto the server
   picks the dataset, and this mark is the only place the answer can learn which one.
   An item from a server that names no dataset, and every other item, says where it
   came from instead, e.g. `[agent trace, …]` or `[code graph]`.
-- A credit line in an older answer is still drawn with the Cognee mark when the chat is shown
-  again.
 
-### The credit line
-
-Claude is asked to close a message that used something Cognee gave it in the conversation
-with a block whose language is `cognee`, at the end of the message or right before the
-question the message ends with. It holds one short sentence, at most 20 words, that names
-Cognee and the source that helped (a lesson, memory, the code graph, a check, a review), then
-what it changed in the answer. The plugin's own lines already say what Cognee did, so the note
-names it in a few words and does not retell it:
-
-````
-```cognee
-Cognee's code graph found three callers of process_payment, so I kept its signature.
-```
-````
-
-A message is any block of a reply, the text between two tool calls too, so a turn can hold
-several such lines; the plugin draws at most four a turn. The request comes at every session
-start, in both modes, and again with the first text of a turn that gives Claude something from
-Cognee: memory recalled for the prompt, the code graph's context of a file read first, memory
-about a search, lessons (session start, a prompt, the first read of a file), the request to
-check a change to shared code, what a review of the whole change found and a problem a change
-added to the structure of the code. It rides on text Claude Code does not show you: a
-stopped edit, a read or search answered from the code index, and a review or a check request
-that holds the end of the turn are shown under their row, so they carry no request (they start
-with the `## Cognee ·` header the request names), except a refused read that brings the file's
-lessons. For a `--code` query of the `cognee-code` and
-`cognee-architecture` skills, the search script prints the request after the result, so
-`COGNEE_CREDIT_LINE=off` covers the two skills too. Until an answer of the session has credited
-Cognee, the request also asks how a lesson or memory connects to the earlier work. The plugin's
-in-process module draws each block in its place, set off from the reply, with the Cognee
-logotype in a terminal and the wave mark on the desktop; past four in a turn it draws nothing,
-and the stored message keeps the block. A terminal is asked about a block while the reply still
-streams, so there the note shows as soon as Claude has written it, in the middle of a turn too.
-The line asked for before the block, `> Cognee · …` at the end of a message, is still drawn.
-
-The hooks ask only the main conversation; after a `--code` query, a subagent that ran it is
-asked too. Claude decides whether a message relied on what Cognee
-gave it, so not every such turn has a line. The Stop hook counts the turn's lines and logs
-whether the turn gave Claude something from Cognee (`credit.written`, see `EVENTS.md`); the
-notes it logs are masked like any stored text (credentials, `<private>` spans).
-`COGNEE_CREDIT_LINE=off` turns it off and `on` keeps it on; unset, it follows
-`COGNEE_PLUGIN_CITE_MEMORY`. Off means off everywhere: no request at session start or in a
-turn, none after a `--code` query, no "credit recalled memory" in the session-start steer,
-and no read of the transcript to count the lines.
+The plugin does not ask Claude to credit Cognee. What was recalled is on the status row.
 
 **When you reopen a chat.** The session-end sync runs after the chat is closed, so its
 outcome is shown when you resume the same chat:
@@ -1239,8 +1167,7 @@ chat, `/clear` or a compaction shows nothing. It says "sent", not "saved": the s
 runs in the background, and a sync the server skipped because another improve held the
 dataset lock can't be told apart until the server fix for that lands (COG-6828).
 
-`COGNEE_PLUGIN_CITE_MEMORY=off` turns off the dataset marks, this notice and, unless
-`COGNEE_CREDIT_LINE` is set, the credit line.
+`COGNEE_PLUGIN_CITE_MEMORY=off` turns off the dataset marks and this notice.
 
 ## Session sync and watchers
 
@@ -1374,20 +1301,20 @@ indexing a folder also writes [first lessons](#lessons-of-an-indexed-repository)
 use the server's model. Requires a cognee server >= 1.5.3.
 
 **With [coding memory](#coding-memory) on, which is the default in local mode, the plugin
-neither asks whether to index a repository nor refreshes one that is indexed.** Ask Claude to
+neither says that a repository can be indexed nor refreshes one that is indexed.** Ask Claude to
 index it, or run `cognee-index-repo.sh` yourself, and again after changes: until then,
 code searches answer from the graph as it was. The rest of this section describes the
-question and the refresh of sessions with the recall: cloud mode, or
+notice and the refresh of sessions with the recall: cloud mode, or
 `COGNEE_CODING_MEMORY=false`.
 
 **You decide whether a repository is indexed.** When a session opens inside a git
-repository that holds code and is not indexed yet, Claude asks once, with your first
-message: index it, not now, or never for this repository. Nothing is submitted without
-a yes. "Not now" asks again in a later session; "never" is remembered for that
-repository and is not asked again. The question says what indexing costs: the number
+repository that holds code and is not indexed yet, the plugin shows you one line, once per
+repository and server. Claude is not told and does not ask. Run `/cognee-memory:cognee-code`,
+or ask Claude to index the repository, when you want it; nothing is submitted before that. The
+status row says `not indexed` until then. The line says what indexing costs: the number
 of source files and a rough duration ("1240 source files, about 2 minutes to index").
-The duration is an estimate from the number of files, not a measurement. This holds on a local server and on Cognee
-Cloud; the question says what each one does with the code:
+The duration is an estimate from the number of files, not a measurement. The line also says
+what the server would read:
 
 - **Local server**: it reads the folder in place. The code stays on the machine, and
   the graph is re-indexed after any turn that changed the working tree. The server refuses a
@@ -1410,8 +1337,8 @@ Cloud; the question says what each one does with the code:
   (`code.reingest_skipped`, `no_default_branch`) until the default branch is fetched
   and `git remote set-head origin --auto` is run in it.
 
-Index one yourself — this repository, a different one, a git URL, or one you answered
-"never" for — with:
+Index one yourself — this repository, a different one, a git URL, or one you
+declined with `--decline` — with:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/cognee-index-repo.sh" <repo-path-or-git-url> [--branch <name>] [--server <url>] [--dataset <name>] [--index-vectors] [--wait <seconds>]
@@ -1441,17 +1368,15 @@ cognee-index-repo.sh https://github.com/org/repo --branch dev
 
 Given a path while the server is remote, the command indexes the repository that path
 is a checkout of, by its git remote. `--server` picks the server instead of
-`COGNEE_BASE_URL`; the session-start question passes the server it named, so a yes
-indexes there, and `--expect-server local|remote` with it, so the command stops
-rather than clone a repository the question said would be read in place (or the
-other way round). The command reads `~/.cognee/.env` as the hooks do. `cognee-index-repo.sh <repo-path> --decline` records a "never" without
+`COGNEE_BASE_URL`, and `--expect-server local|remote` makes the command stop rather than
+clone a repository you expect to be read in place (or the other way round). The command reads `~/.cognee/.env` as the hooks do. `cognee-index-repo.sh <repo-path> --decline` records a "never" without
 indexing; the answers are kept per kind of server, so declining Cognee Cloud leaves a
-local server free to ask.
+local server's line unaffected.
 
 A graph belongs to the server that built it. Switching to another server (another
 Cognee tenant, Cloud after a local index, another local port) makes the repository
-count as not indexed there: the session asks again, and nothing is submitted to that
-server until it gets its own yes. Each server's graph is kept and refreshed on its
+count as not indexed there: session start shows the line for that server too, and nothing is
+submitted to it until you ask. Each server's graph is kept and refreshed on its
 own.
 
 Query it with `cognee-search.sh ... --code` (see the `cognee-code` skill for the
@@ -1498,21 +1423,21 @@ knows.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: ask before indexing a new repository, on a local or a remote server · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: never ask and never index new repositories (indexed ones still refresh) · `off` also turns off the answers from the code index (see Reads) |
+| `COGNEE_CODE_AUTOINDEX` | `ask` | `ask`: index a new repository only when you ask for it; session start shows you one line about it, once · `always`: index new repositories without asking, on a local or a remote server (not one answered "never") · `off`: no such line, and never index new repositories (indexed ones still refresh) · `off` also turns off the answers from the code index (see Reads) |
 | `COGNEE_CODE_SERVER_SHARES_FILES` | unset | `true`: the Cognee server is not on `localhost` but mounts this machine's files at the same paths (a container, a LAN host), so a repository is indexed by its path, as on a local server, instead of being cloned from its git remote. Without it, any server that is not on `localhost` is treated as unable to read this disk |
 
-No question is asked for a directory that is not a git repository or holds no source
-files, or in a run with nobody to answer it: print mode (`claude -p`), the Agent SDK,
+No line is shown for a directory that is not a git repository or holds no source
+files, or in a run nobody reads: print mode (`claude -p`), the Agent SDK,
 the GitHub Action and scheduled triggers (`code.index_offer_skipped` in the log). There
-is no size cap: a repository you said yes to, one `always` indexes, and one you index
-yourself are indexed whatever their size (the question states the file count, or "more
-than 10000").
+is no size cap: a repository you index and one `always` indexes are indexed whatever their
+size (the line states the file count, or "more than 10000").
 
 A repository counts as indexed once the server has built its graph, not when it takes
 the request. An index whose run fails (a repository the server cannot clone, say) is
-not recorded: the question comes again in a later session, and `always` retries it
-after a backoff. Whether a run the command did not wait for succeeded is checked at the
-next session start; a refresh that failed is submitted again.
+not recorded. Session start then shows one line saying that the index failed, and `always`
+retries it after a backoff. Whether a run the command did not wait for succeeded is checked at the
+next session start, in the background, so the line about its failure can come one session
+later; a refresh that failed is submitted again.
 
 ### File context on Read
 
@@ -2209,8 +2134,7 @@ On the desktop the row leads with cognee's waveform mark, the official icon
 itself (an inline SVG from `assets/icon-lavender.svg`, read once at session
 start), then the wordmark in the brand lavender. A terminal gets the wordmark
 alone: no character looks like the mark, so none stands in for it, there or
-after the spinner or in toasts (the credit line under an answer is the one
-place a terminal draws the display logotype). The `icon` row in `/config`
+after the spinner or in toasts. The `icon` row in `/config`
 (`wave` or `none`) switches both off; the text line has no mark either, only the
 glyph and the wordmark. The module runs the plugin's own
 renderer in `--json` mode and lays the result
@@ -2270,11 +2194,6 @@ The module also adds, on both surfaces:
   On the desktop for every phase; in a terminal only for the phases whose hooks run
   in the background (saving, learning from the session, indexing, session sync), because the
   recall and compaction hooks already show their own status message there.
-
-A credit line inside an older answer (`> Cognee · …`) is the agent's own; the recall hook no
-longer asks for one (see [Where recalled memory came from](#where-recalled-memory-came-from)).
-The module only redraws that line: the wave mark on the desktop, the display
-logotype in a terminal (see [Dataset picker and tools](#dataset-picker-and-tools)).
 
 **A `see fix` button beside every red ✕.** When the row shows a failure, a small
 `[ see fix ]` button right after `✕ (<reason>)` opens a dialog above the prompt
@@ -2375,19 +2294,6 @@ does not load mods and for the judgement the skill text carries.
 |---|---|---|---|
 | `search` | `query` (required), `top_k` (1–50, default 10), `scope` (`graph` default, or `code` for the indexed repository), `dataset_id` (read another readable dataset by UUID; the session stays on the active one), `user_picked` (the person chose that dataset; required for another dataset while recall is restricted) | `cognee_search.py "<query>" <top_k> --graph\|--code [--dataset-id <id> [--user-picked]]`, its output trimmed by `recall-trim.py` the way the prompt hook trims a graph hit | `Cognee · found N results in memory` (`in the active dataset` once recall is restricted to it) then each hit as `### n. <source>` (`### n. <source> · dataset <name>` when the server names the hit's dataset) and its text. An empty list from a reachable server is the line alone, `Cognee · found 0 results in memory`; an unreachable server is an error result, never an empty answer. |
 | `remember` | `content` (the text, up to 16,000 characters) or `file` (a path, stored under its real name so code rides the code path, up to 64,000 bytes), `category` (`user` default, `project`, `agent`) mapped to the node set the skill documents. Past either cap, or past the session's allowance of 5 calls and 64,000 bytes in all, the call is refused with a pointer to the `cognee-remember` skill, which has neither: each call runs a cognify on your key. The description tells Claude to store only what you asked to remember, never its own working notes | `cognee_remember.py "<content>" --node-set <set>` or `--file <path> --node-set <set>` | One `Cognee · …` line: stored and already in the graph, stored and still being built, or an error (the server unreachable, the write rejected, the cognify failed). |
-
-The credit line the model writes under an answer that used memory
-(`> Cognee · …`) is drawn as the mark and the note alone, the
-label left to the stored line: the engine still draws the reply,
-with the line taken off its text, and the mod draws the row under it. The mark
-is the wave on the desktop; a terminal draws no vector image, so there it is
-the display logotype from the brand resources, which is built on a grid of
-squares, in two rows of braille (11 columns, one dot a square), bold in the
-darker brand purple so the thin dots read on light and dark backgrounds, the
-letters in the logotype's own proportions. Other surfaces keep the line as
-written. The stored message is
-never changed, so ctrl+o shows the original. The `icon` row in `/config` turns the mark off
-here as in the band.
 
 While a tool runs the spinner says `· searching memory…` or `· remembering…`
 on both surfaces, as it says `· switching dataset…` during a switch. The
@@ -2937,9 +2843,7 @@ that the server refuses are dropped at once.
 
 Ask “evaluate Cognee”, “how is Cognee performing”, “is Cognee worth it” or
 “did the update help” to use `/cognee-report`. Standup and digest requests retain
-their activity-summary skills. Matching evaluation prompts receive one short
-report hint within the existing injection budget; `COGNEE_REPORT_HINT=false`
-disables it.
+their activity-summary skills.
 
 The report leads with **What Cognee did for you**, per-session delivery evidence,
 quality bars for reliability, usefulness, cost and hygiene, the measured scorecard,

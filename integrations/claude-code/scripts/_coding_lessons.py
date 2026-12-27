@@ -95,11 +95,12 @@ STATEMENT_CAP = 400
 BLOCK_CAP = 6000
 QUERY_CAP = 2000
 
-INSTRUCTION = (
-    "Cognee learned these in earlier sessions. Each has a tag such as [L-3f2a1c]: when "
-    "you follow a lesson, write its tag next to that step in your answer. A lesson marked "
-    "(code changed), (code may have changed), (moved to ...), (code removed) or (several "
-    "matches) may be out of date, so check the code it names first."
+#: What the lessons are. It says so and asks for nothing: a hook's text must not tell
+#: Claude what to do or what to write.
+INTRO = (
+    "Cognee learned these in earlier sessions. Each has a tag such as [L-3f2a1c]. A lesson "
+    "marked (code changed), (code may have changed), (moved to ...), (code removed) or "
+    "(several matches) may be out of date."
 )
 
 _STATUS_NOTES = {
@@ -110,7 +111,7 @@ _STATUS_NOTES = {
     "removed": "(code removed)",
     "several_matches": "(several matches)",
 }
-#: A cited tag: the bracketed form the block asks for. A bare ``L-xxxxxx`` is not a
+#: A cited tag: the bracketed form the block shows. A bare ``L-xxxxxx`` is not a
 #: citation ("I will not follow L-3f2a1c here").
 _TAG_RE = re.compile(r"\[L-([0-9a-f]{6})\]")
 _PROJECT_TAG_RE = re.compile(r"^project-(.+)-[0-9a-f]{16}$")
@@ -638,7 +639,7 @@ def _fit(lessons: list, *, other: bool = False) -> tuple[list, list]:
 
 
 def _block(title: str, lines: list, extra: list | None = None) -> str:
-    return "\n".join([_messages.header(title), INSTRUCTION, *lines, *(extra or [])])
+    return "\n".join([_messages.header(title), INTRO, *lines, *(extra or [])])
 
 
 def _count(number: int, one: str) -> str:
@@ -945,13 +946,6 @@ def for_prompt(
         )
     if notice:
         lines.append(_turn_lines.admit_chat_line(session_id, prompt_id, "problem", notice))
-    if blocks:
-        import _credit
-
-        # First, not after the lessons: Claude Code puts a hook's text over 10,000
-        # characters in a file and shows a preview, which would cut off the end.
-        credit = _credit.instruction(session_id, prompt_id, lessons=True)
-        blocks = [credit, *blocks] if credit else blocks
     return "\n\n".join(blocks), "\n".join(line for line in lines if line)
 
 
@@ -1066,10 +1060,7 @@ def for_file(
         count=len(new),
         agent_id=agent_id,
     )
-    import _credit
-
-    block = _block(f"lessons for {name}", lines)
-    return _credit.add_instruction(block, session_id, prompt_id, agent_id, lessons=True), line
+    return _block(f"lessons for {name}", lines), line
 
 
 # -- The end of a turn ---------------------------------------------------------------------

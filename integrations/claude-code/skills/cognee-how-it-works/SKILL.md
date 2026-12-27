@@ -65,8 +65,7 @@ Explain the paths relevant to the question:
   that line from the settings file) turns auto memory back on.
 - The read gate (refusing a repeated read, answering a search from the code index) is off
   unless `COGNEE_CODING_READS=true`.
-- The Stop hook reads the session transcript: the turn's messages to count credit lines
-  (`COGNEE_CREDIT_LINE=off` stops that). In coding memory, on by default in local mode, the
+- In coding memory, on by default in local mode, the
   Stop and SessionEnd hooks and the background run that learns from a turn also read the
   transcripts of the session and its subagents, and send the Cognee server the prompts, final
   answers and tool calls not sent yet (`COGNEE_CODING_MEMORY=false` stops that reading; the

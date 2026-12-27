@@ -280,7 +280,7 @@ def test_a_record_from_an_older_build_indexes_nothing_new(claude, temp_home, rep
 
 def test_a_deferred_pass_indexes_nothing_new(claude, temp_home, repo, cloud):
     """Session A starts with ``always`` while Cloud refuses its registration.
-    The user then removes ``always`` (session B is asked). When Cloud is back,
+    The user then removes ``always`` (session B is told it can be indexed). When Cloud is back,
     A's deferred pass must not index on the yes it was started with."""
     _write_env_file(temp_home, cloud.remote_url, COGNEE_CODE_AUTOINDEX="always")
     _session_start(claude, temp_home, repo, cloud.remote_url, session_id="session-a")
@@ -291,7 +291,7 @@ def test_a_deferred_pass_indexes_nothing_new(claude, temp_home, repo, cloud):
 
     _write_env_file(temp_home, cloud.remote_url)
     hook_b = _session_start(claude, temp_home, repo, cloud.remote_url, session_id="session-b")
-    assert "Index this repository in Cognee's code graph?" in hook_b.stdout
+    assert "this repository has no code index" in hook_b.stdout
 
     cloud.clear_forced()
     _edit_record(temp_home, next_attempt=0)

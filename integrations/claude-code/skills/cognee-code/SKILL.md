@@ -62,9 +62,15 @@ accurately. Do not claim Cognee improved the answer merely because a search ran.
   see them (needs an embedding provider). Without it, code knowledge is
   reachable ONLY through code search below — conceptual questions about the
   code then rely on ingested docs/READMEs.
-- The submit returns quickly (background pipeline). `--wait 60` polls until
-  the graph is queryable. Poll manually via
-  `GET /api/v1/datasets/status?dataset=<id>&pipeline=code_graph_pipeline`.
+- The submit returns quickly (background pipeline), so an accepted submit is not a
+  finished index. Run it with `--wait 60`, which polls until the graph is queryable,
+  and tell the user the outcome from `wait_outcome` in the result:
+  - `completed`: the graph can be queried.
+  - `errored`: the server built no graph and nothing is recorded as indexed. On a
+    cloud or remote server a private repository it cannot clone is the usual cause.
+  - `timeout` or `unknown`: not confirmed; it may still be running in the background.
+  - If the result has a `note`, tell the user what it says.
+  Poll later via `GET /api/v1/datasets/status?dataset=<id>&pipeline=code_graph_pipeline`.
 
 Indexing writes enola's snapshot to `<repo>/.enola/` (untracked) — add it to
 `.gitignore` or global excludes. The plugin's change detection ignores it.
@@ -77,29 +83,19 @@ there, so run the index command again after changes before you rely on its answe
 Re-indexing an unchanged repo is skipped server-side (content hashes),
 so re-running the command is always safe.
 
-## Indexing at session start: the user decides
+## The user decides what is indexed
 
-A repository is never indexed on the plugin's own initiative. In coding memory, the
-default in local mode, there is no question either: index only when the user asks. When a
-session with the recall
-opens inside a git repository that holds code and is not indexed yet, the
-session-start context tells you to ask the user once, with their first message
-(AskUserQuestion), and gives the command for each answer. A run with nobody to
-answer (`claude -p`, the Agent SDK, CI) gets no question; without an
-AskUserQuestion tool, do not ask and do not mention it. Follow it as written:
+A repository is never indexed on the plugin's own initiative: index only when the user
+asks. The status row shows "not indexed" for one that is not, and outside coding memory
+the first session in it shows the user one line with what indexing costs (and one after an index that failed). A graph belongs
+to the server that built it: another server (another Cognee tenant, another local port)
+needs its own.
 
-| Answer | What you do |
-|--------|-------------|
-| Index it | Run the index command the context gives (`cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --wait 60`) and report the outcome in one line. `wait_outcome` `errored` means the server built no graph, so nothing is recorded and a later session asks again |
-| Not now | Nothing. A later session asks again |
-| Never for this repository | Run `cognee-index-repo.sh <repo> --server <url> --expect-server <local\|remote> --decline`. It is not asked again; "index this repo" still works |
+When the user says never to offer a repository, run
+`cognee-index-repo.sh <repo> --decline`: that line is not shown for it, and the status row
+says "code index off". "Index this repo" still works.
 
-Never index without a yes, and do not ask twice in one session. Keep the
-`--server` and `--expect-server` the context gives: the yes covers the server
-the question named, read the way the question said, and nothing else; the
-command stops with an error instead of doing anything else. A graph belongs to the server that built it, so on another server
-(another Cognee tenant, another local port) the repository is asked about
-again. What the yes means depends on the server, and the question says so:
+Before indexing on a cloud or remote server, tell the user what it will clone:
 
 | Situation | Behavior |
 |-----------|----------|
@@ -174,12 +170,6 @@ returns empty (not an error): the graph simply has no such symbol.
 
 Treat results as a map, not ground truth — verify important claims against
 the actual files before editing.
-
-## Credit the code graph
-
-A `--code` query may end with a line that starts with `Crediting Cognee:`. Follow it
-when a message of yours relies on what the query returned. When the query prints no
-such line (`COGNEE_CREDIT_LINE=off`), add no credit.
 
 ## Per-file ingestion (no repo index)
 

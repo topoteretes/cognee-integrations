@@ -64,9 +64,6 @@ _DEFAULTS = {
     # Local mode
     "llm_api_key": "",
     "llm_model": "",
-    # Memory steering: assert Cognee as the preferred memory over Claude Code's
-    # built-in auto memory (MEMORY.md). Opt out with COGNEE_PREFER_MEMORY=false.
-    "prefer_cognee_memory": True,
     # Plugin identity: a dedicated agent sub-user + API key for this plugin
     # (POST /api/v1/integrations/plugins/claude-code/provision) so cognee attributes
     # its traffic per plugin. "auto" (default) provisions one only in service of
@@ -129,7 +126,6 @@ _ENV_MAP = {
     "COGNEE_USER_PASSWORD": "user_password",
     "LLM_API_KEY": "llm_api_key",
     "LLM_MODEL": "llm_model",
-    "COGNEE_PREFER_MEMORY": "prefer_cognee_memory",
     "COGNEE_PLUGIN_IDENTITY": "plugin_identity",
     "COGNEE_SHARED_AGENT_MEMORY": "shared_agent_memory",
     # Coding memory mode (SDK-1336): capture once per request, and lessons at
