@@ -3684,7 +3684,18 @@ def _pid_looks_like_server(pid: int) -> bool:
     cognee server (guards against OS pid reuse). When the command line cannot
     be inspected (no ``ps``, permission trouble) err toward presence: pidfile
     evidence is veto-only, so the cost of a wrong True is a delayed boot, and
-    it self-heals when the reused pid exits (``pid_alive`` gates before this)."""
+    it self-heals when the reused pid exits (``pid_alive`` gates before this).
+
+    Windows is asked directly. Hooks run in Git Bash there, whose ``ps`` has no
+    ``-o``: it printed nothing, which read as "not a server", so the pidfile of
+    a running server was deleted and another server was started beside it
+    (#812)."""
+    if _proc._IS_WINDOWS:
+        command = _proc.command_line_windows(pid)
+        if command is None:
+            return True
+        command = command.lower()
+        return "uvicorn" in command or "cognee" in command
     try:
         out = subprocess.run(
             ["ps", "-p", str(int(pid)), "-o", "command="],

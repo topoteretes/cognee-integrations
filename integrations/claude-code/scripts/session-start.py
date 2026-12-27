@@ -44,6 +44,7 @@ from _plugin_common import (
     _VENV_PYTHON,
     _VENV_READY_MARKER,
     PRESENCE_ABSENT,
+    PRESENCE_BUSY,
     PRESENCE_READY,
     _https_context,
     _is_loopback_host,
@@ -75,6 +76,7 @@ from _plugin_common import (
 )
 from _proc import find_host_ancestor_windows
 from _proc import pid_alive as _pid_alive
+from _server_stop import stop_orphan_servers, stop_unbound_server
 from config import (
     _cloud_http_request,
     _user_id_via_api,
@@ -834,7 +836,15 @@ def _ensure_local_server_running(
     def _require_absent(stage: str) -> bool:
         """True when the server turned out to be serving (caller returns);
         raises unless it is positively absent."""
-        verdict, evidence = server_presence(service_url, confirm_absent=(stage == "pre_install"))
+        confirm = stage == "pre_install"
+        verdict, evidence = server_presence(service_url, confirm_absent=confirm)
+        if verdict == PRESENCE_BUSY and evidence.get("pid") and evidence.get("tcp") == "refused":
+            # A process of ours without a listener. Past its startup it can
+            # never serve again (#812): stop it, then look once more.
+            stopped = stop_unbound_server(service_url)
+            if stopped.get("stopped"):
+                verdict, evidence = server_presence(service_url, confirm_absent=confirm)
+            evidence["unbound_server"] = stopped
         if verdict == PRESENCE_READY:
             return True
         if verdict != PRESENCE_ABSENT:
@@ -948,6 +958,9 @@ def _ensure_local_server_running(
         pump = _start_console_capture(console_log)
         if pump is None:
             hook_log("server_console_capture_unavailable", {"path": str(console_log)})
+        # Windows: servers of earlier sessions that lost their port still hold
+        # the graph store, and this one would fail its health check (#812).
+        stop_orphan_servers(port)
         server_proc = subprocess.Popen(
             [str(_VENV_PYTHON), "-m", "uvicorn", "cognee.api.client:app", "--port", str(port)],
             # Import the installed runtime even when the host opened a Cognee checkout.

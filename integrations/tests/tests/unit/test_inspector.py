@@ -1668,7 +1668,8 @@ REVIEWED_INFO_EVENTS = frozenset(
     recall_skipped_not_ready retire runtime_state_connection_lookup_failed
     runtime_state_users_me_failed server_bootstrap_lock_acquired
     server_bootstrap_lock_released server_bootstrap_lock_stale_reaped
-    server_bootstrap_warning server_console_capture_unavailable session_bridge_done
+    server_bootstrap_warning server_console_capture_unavailable server_orphans_stopped
+    server_unbound session_bridge_done
     session_resolved session_start_cloud_check shared_memory_opted_out
     shared_memory_refreshed
     shared_memory_resolved shared_memory_skipped shared_memory_wired signal
