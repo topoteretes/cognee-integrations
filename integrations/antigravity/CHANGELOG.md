@@ -7,6 +7,19 @@ package version.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
+  command line with `ps -o`, which Git Bash's `ps` does not have, so it could delete the server's
+  pidfile and start another server next to it. It now looks up the name of the process in
+  Windows itself.
+- **A local server that shuts down no longer waits forever for a request that never ends.** After
+  5 minutes it cancels the requests that are still running and exits.
+- **A session that starts while the local server shuts down gets memory.** The plugin does not
+  start a server next to one that is still running. It now starts one as soon as the old one
+  has exited, instead of giving up until the next session.
+
 ## [1.6.10]
 
 ### Added

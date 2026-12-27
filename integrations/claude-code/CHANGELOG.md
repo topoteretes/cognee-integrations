@@ -20,6 +20,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   or end the `python` processes that run `uvicorn cognee.api.client:app`.
 - **A local server that shuts down no longer waits forever for a request that never ends.** After
   5 minutes it cancels the requests that are still running and exits.
+- **A session that starts while the local server shuts down gets memory.** The plugin does not
+  start a server next to one that is still running. It now starts one as soon as the old one
+  has exited, instead of giving up until the next session.
 
 ## [1.8.18]
 

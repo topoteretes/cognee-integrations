@@ -807,6 +807,36 @@ def _wait_for_health(deadline_seconds: float, health_url: str = "") -> bool:
         time.sleep(_HEALTH_POLL_SECONDS)
 
 
+class ServerPresentError(RuntimeError):
+    """A server exists but does not serve, so none was installed or started over it."""
+
+
+def _wait_or_boot_once_absent(config: dict, service_url: str, deadline_seconds: float) -> bool:
+    """``_wait_for_health`` for a worker whose boot was refused over a live server.
+
+    That server may be shutting down. Nobody else starts one when it is gone, so
+    this does. A boot that fails for another reason is not repeated.
+    """
+    health_url = _health_url(service_url)
+    deadline = time.monotonic() + deadline_seconds
+    while not _health_ok(health_url):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if server_presence(service_url, confirm_absent=False)[0] == PRESENCE_ABSENT:
+            with _bootstrap_singleflight() as acquired:
+                if acquired:
+                    try:
+                        _ensure_local_server_running(config, health_timeout=remaining)
+                    except ServerPresentError:
+                        pass  # another one appeared: keep waiting
+                    except Exception as exc:
+                        hook_log("server_bootstrap_warning", {"error": str(exc)[:200]})
+                        return _wait_for_health(deadline - time.monotonic(), health_url)
+        time.sleep(_HEALTH_POLL_SECONDS)
+    return True
+
+
 def _ensure_local_server_running(
     config: dict, health_timeout: float = _HEALTH_TIMEOUT_SECONDS
 ) -> None:
@@ -842,7 +872,7 @@ def _ensure_local_server_running(
                 "boot_refused_server_present",
                 {"stage": stage, "verdict": verdict, **evidence},
             )
-            raise RuntimeError(
+            raise ServerPresentError(
                 f"server at {service_url} is present but not serving "
                 f"(verdict={verdict}, stage={stage}); refusing to install or boot over it"
             )
@@ -2181,6 +2211,7 @@ async def _bootstrap_session(bootstrap: dict) -> None:
         # 1. Ensure the server is up. Only the single-flight winner spawns uvicorn;
         #    everyone else waits for /health (the winner may still be migrating).
         if not _health_ok(health_url):
+            refused = False
             with _bootstrap_singleflight() as acquired:
                 if acquired:
                     try:
@@ -2189,9 +2220,16 @@ async def _bootstrap_session(bootstrap: dict) -> None:
                         )
                     except Exception as exc:
                         hook_log("server_bootstrap_warning", {"error": str(exc)[:200]})
+                        refused = isinstance(exc, ServerPresentError)
                 else:
                     hook_log("bootstrap_waiting_for_peer", {"session_id": session_id})
-            if not _wait_for_health(_SERVER_BOOT_DEADLINE_SECONDS, health_url):
+            if refused:
+                healthy = _wait_or_boot_once_absent(
+                    config, service_url, _SERVER_BOOT_DEADLINE_SECONDS
+                )
+            else:
+                healthy = _wait_for_health(_SERVER_BOOT_DEADLINE_SECONDS, health_url)
+            if not healthy:
                 hook_log("bootstrap_server_unhealthy", {"session_id": session_id})
                 _stop_heartbeat()
                 phase_end("setting_up", session_key=session_key, ok=False)

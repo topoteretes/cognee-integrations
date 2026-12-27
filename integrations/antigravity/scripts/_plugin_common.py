@@ -3242,7 +3242,17 @@ def _pid_looks_like_server(pid: int) -> bool:
     cognee server (guards against OS pid reuse). When the command line cannot
     be inspected (no ``ps``, permission trouble) err toward presence: pidfile
     evidence is veto-only, so the cost of a wrong True is a delayed boot, and
-    it self-heals when the reused pid exits (``pid_alive`` gates before this)."""
+    it self-heals when the reused pid exits (``pid_alive`` gates before this).
+
+    On Windows the executable's name has to do: hooks may run in Git Bash, whose
+    ``ps`` has no ``-o`` and printed nothing, so a running server read as gone
+    and another was started beside it (#812)."""
+    if _proc._IS_WINDOWS:
+        try:
+            table = _proc._process_table_windows()
+        except Exception:
+            table = {}
+        return not table or table.get(pid, (0, ""))[1].lower().startswith("python")
     try:
         out = subprocess.run(
             ["ps", "-p", str(int(pid)), "-o", "command="],

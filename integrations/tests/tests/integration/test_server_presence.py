@@ -11,6 +11,7 @@ a non-200 answer, a live spawned pid — vetoes installing or booting.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -143,10 +144,8 @@ def test_reused_pid_running_something_else_is_ignored(pc, closed_port_url, monke
         ({}, True),  # the table could not be read: err toward presence
     ],
 )
-def test_windows_recognises_the_server_without_ps(suite, pc, monkeypatch, table, is_server):
+def test_windows_recognises_the_server_without_ps(pc, monkeypatch, table, is_server):
     """Git Bash's ``ps`` has no ``-o``; its empty answer read as "not a server" (#812)."""
-    if suite.name != "claude-code":
-        pytest.skip("The fix is in the Claude Code plugin")
 
     def no_ps(*args, **kwargs):
         raise AssertionError("ps must not run on Windows")
@@ -155,6 +154,21 @@ def test_windows_recognises_the_server_without_ps(suite, pc, monkeypatch, table,
     monkeypatch.setattr(pc._proc, "_process_table_windows", lambda: table)
     monkeypatch.setattr(pc.subprocess, "run", no_ps)
     assert pc._pid_looks_like_server(4120) is is_server
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the real Windows process table")
+@pytest.mark.parametrize(
+    "argv, is_server",
+    [([sys.executable, "-c", "input()"], True), (["cmd.exe", "/d", "/k"], False)],
+)
+def test_windows_reads_the_real_process_table(pc, argv, is_server):
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        assert pc._proc._process_table_windows(), "the table could not be read"
+        assert pc._pid_looks_like_server(proc.pid) is is_server
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 # --- The boot point itself ----------------------------------------------------
@@ -199,7 +213,7 @@ def test_boot_point_proceeds_when_positively_absent(session_start, closed_port_u
 
 
 def test_spawned_server_does_not_inherit_the_worker_stdio(
-    suite, session_start, closed_port_url, monkeypatch
+    session_start, closed_port_url, monkeypatch
 ):
     """The server's console output must not land in bootstrap.log — nor vanish.
 
@@ -251,9 +265,8 @@ def test_spawned_server_does_not_inherit_the_worker_stdio(
     session_start._ensure_local_server_running({"base_url": closed_port_url}, health_timeout=2.0)
 
     assert "uvicorn" in captured["argv"]
-    if suite.name == "claude-code":
-        # A request that never ends must not keep a stopping server alive (#812).
-        assert captured["argv"][-2:] == ["--timeout-graceful-shutdown", "300"]
+    # A request that never ends must not keep a stopping server alive (#812).
+    assert captured["argv"][-2:] == ["--timeout-graceful-shutdown", "300"]
     # Not the worker's stdio, not /dev/null either: a pipe into the capture pump,
     # with stderr folded into it, so an early boot failure is kept.
     assert captured["stdin"] is subprocess.DEVNULL
@@ -415,3 +428,63 @@ def test_boot_failure_message_carries_the_console_tail(session_start, closed_por
         session_start._ensure_local_server_running(
             {"base_url": closed_port_url}, health_timeout=2.0
         )
+
+
+def test_a_server_is_started_once_the_one_shutting_down_is_gone(
+    session_start, pc, closed_port_url, monkeypatch
+):
+    """The worker was refused once, then waited for a server that nobody started.
+
+    Runs the real worker and presence check against a real process that exits.
+    """
+    old = subprocess.Popen([sys.executable, "-c", "input()  # uvicorn"], stdin=subprocess.PIPE)
+    pc.write_server_pidfile(_port_of(closed_port_url), old.pid)
+    events = []
+
+    def install():
+        assert old.poll() is not None, "installed over a running server"
+        events.append("boot")
+        return False  # far enough: the server "comes up" without being spawned
+
+    def log(event, *args, **kwargs):
+        if event == "boot_refused_server_present":
+            events.append("refused")
+            old.communicate(b"\n")  # the old server finishes its shutdown
+
+    async def register(*args, **kwargs):
+        events.append("registered")
+        return "", "", True
+
+    monkeypatch.setattr(session_start, "hook_log", log)
+    monkeypatch.setattr(session_start, "_HEALTH_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(session_start, "_SERVER_BOOT_DEADLINE_SECONDS", 20.0)
+    monkeypatch.setattr(session_start, "_health_ok", lambda *a, **k: "boot" in events)
+    monkeypatch.setattr(session_start, "ensure_cognee_installed", install)
+    monkeypatch.setattr(session_start, "_run_heavy", register)
+    try:
+        asyncio.run(session_start._run_bootstrap({"session_id": "s", "base_url": closed_port_url}))
+    finally:
+        old.kill()
+        old.wait()
+
+    assert events == ["refused", "boot", "registered"]
+
+
+def test_a_boot_that_fails_after_the_wait_is_not_repeated(
+    session_start, closed_port_url, monkeypatch
+):
+    boots = []
+
+    def failing_boot(*args, **kwargs):
+        boots.append(1)
+        raise RuntimeError("server process exited")
+
+    monkeypatch.setattr(session_start, "_HEALTH_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(
+        session_start, "server_presence", lambda *a, **k: (session_start.PRESENCE_ABSENT, {})
+    )
+    monkeypatch.setattr(session_start, "_health_ok", lambda *a, **k: False)
+    monkeypatch.setattr(session_start, "_ensure_local_server_running", failing_boot)
+
+    assert session_start._wait_or_boot_once_absent({}, closed_port_url, 0.3) is False
+    assert boots == [1]
