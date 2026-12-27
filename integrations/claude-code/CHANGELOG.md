@@ -13,15 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
-- **On Windows, a local server that stopped listening no longer leaves a new server behind each
-  session (#812).** A failed accept makes the server close its port and keep running, where it
-  holds the graph store and can never be reached. The plugin read a process's command line with
-  `ps -o`, which Git Bash's `ps` does not have, so it took the running server for something else,
-  deleted its pidfile and started another one next to it. The command line is now read from
-  Windows itself. A server of the plugin's that is past its startup time
-  (`COGNEE_SERVER_BOOT_DEADLINE`, 10 minutes) and has no listener is stopped, with the processes
-  it started, before a new one starts; this applies on every system. On Windows, session start
-  also stops the servers earlier sessions left behind for the same port, before it starts one.
+- **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
+  command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
+  pidfile and started another server next to it. It now looks up the name of the process in
+  Windows itself. Servers left over from earlier versions are not stopped: restart Windows once,
+  or end the `python` processes that run `uvicorn cognee.api.client:app`.
 
 ## [1.8.18]
 

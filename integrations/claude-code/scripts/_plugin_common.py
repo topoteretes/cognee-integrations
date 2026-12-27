@@ -3686,16 +3686,15 @@ def _pid_looks_like_server(pid: int) -> bool:
     evidence is veto-only, so the cost of a wrong True is a delayed boot, and
     it self-heals when the reused pid exits (``pid_alive`` gates before this).
 
-    Windows is asked directly. Hooks run in Git Bash there, whose ``ps`` has no
-    ``-o``: it printed nothing, which read as "not a server", so the pidfile of
-    a running server was deleted and another server was started beside it
-    (#812)."""
+    On Windows the executable's name has to do: hooks run in Git Bash, whose
+    ``ps`` has no ``-o`` and printed nothing, so a running server read as gone
+    and another was started beside it (#812)."""
     if _proc._IS_WINDOWS:
-        command = _proc.command_line_windows(pid)
-        if command is None:
-            return True
-        command = command.lower()
-        return "uvicorn" in command or "cognee" in command
+        try:
+            table = _proc._process_table_windows()
+        except Exception:
+            table = {}
+        return not table or table.get(pid, (0, ""))[1].lower().startswith("python")
     try:
         out = subprocess.run(
             ["ps", "-p", str(int(pid)), "-o", "command="],

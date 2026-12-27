@@ -133,6 +133,30 @@ def test_reused_pid_running_something_else_is_ignored(pc, closed_port_url, monke
     assert not pc._server_pidfile(port).exists()
 
 
+@pytest.mark.parametrize(
+    "table, is_server",
+    [
+        ({4120: (1, "python.exe")}, True),
+        ({4120: (1, "Python3.12.exe")}, True),
+        ({4120: (1, "notepad.exe")}, False),
+        ({1: (0, "python.exe")}, False),
+        ({}, True),  # the table could not be read: err toward presence
+    ],
+)
+def test_windows_recognises_the_server_without_ps(suite, pc, monkeypatch, table, is_server):
+    """Git Bash's ``ps`` has no ``-o``; its empty answer read as "not a server" (#812)."""
+    if suite.name != "claude-code":
+        pytest.skip("The fix is in the Claude Code plugin")
+
+    def no_ps(*args, **kwargs):
+        raise AssertionError("ps must not run on Windows")
+
+    monkeypatch.setattr(pc._proc, "_IS_WINDOWS", True)
+    monkeypatch.setattr(pc._proc, "_process_table_windows", lambda: table)
+    monkeypatch.setattr(pc.subprocess, "run", no_ps)
+    assert pc._pid_looks_like_server(4120) is is_server
+
+
 # --- The boot point itself ----------------------------------------------------
 
 
