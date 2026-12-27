@@ -97,5 +97,10 @@ def test_a_project_memory_is_saved_under_its_category_and_the_project(session):
     ]
 
 
-def test_a_memory_about_the_user_stays_shared(session):
-    assert _remember(session, "I prefer tabs over spaces", "user_context") == ["user_context"]
+def test_a_memory_about_the_user_gets_the_project_too(session):
+    """It is read in every project through ``user_context``; the project's tag
+    keeps it findable here whatever the recall is set to read."""
+    assert _remember(session, "I prefer tabs over spaces", "user_context") == [
+        "user_context",
+        PROJECT,
+    ]

@@ -314,14 +314,12 @@ def pinned_project(dataset: str, session_id: str) -> dict:
 def remember_node_sets(node_set: str, dataset: str, session_id: str) -> list:
     """The project's node sets a memory saved under ``node_set`` also gets, or [].
 
-    None for a node set every project reads (``COGNEE_RECALL_SHARED_NODE_SETS``,
-    default "global,user_context"): what is saved about the user stays shared.
-    Any other memory of a session with a project gets the project's tag as well,
-    so the recall on every prompt returns it in that project and in no other.
+    Every memory of a session with a project gets the project's tag, whatever
+    it is saved under. Which node sets all projects read is a setting of the
+    recall (``COGNEE_RECALL_SHARED_NODE_SETS``); a save does not depend on it,
+    so a memory is still found in its project when that setting changes. The
+    extra tag hides nothing: the recall matches any one of the node sets.
     """
-    shared = os.environ.get("COGNEE_RECALL_SHARED_NODE_SETS", "global,user_context")
-    if str(node_set or "").strip() in {tag.strip() for tag in shared.split(",")}:
-        return []
     tags = pinned_project(dataset, session_id).get("node_set") or []
     return [str(tag) for tag in tags if str(tag).strip() and str(tag) != str(node_set)]
 

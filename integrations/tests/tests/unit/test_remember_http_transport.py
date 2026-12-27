@@ -152,20 +152,27 @@ def pinned(suite, isolated_modules, monkeypatch, tmp_path):
     [
         ("project_docs", ["project-fixed"]),
         ("agent_actions", ["project-fixed"]),
-        # What is saved about the user is read in every project, so it stays shared.
-        ("user_context", []),
-        ("global", []),
+        # Also what is saved about the user: it is still read in every project
+        # through its own node set, and found in this one whatever the recall reads.
+        ("user_context", ["project-fixed"]),
+        ("global", ["project-fixed"]),
         ("project-fixed", []),
     ],
 )
-def test_only_memory_outside_the_shared_sets_gets_the_project(pinned, node_set, expected):
+def test_every_memory_of_a_session_with_a_project_gets_its_tag(pinned, node_set, expected):
     assert pinned.project_node_sets(node_set, "primary", "s") == expected
 
 
-def test_the_shared_sets_setting_decides_what_stays_shared(pinned, monkeypatch):
-    monkeypatch.setenv("COGNEE_RECALL_SHARED_NODE_SETS", "global,user_context,project_docs")
-    assert pinned.project_node_sets("project_docs", "primary", "s") == []
-    assert pinned.project_node_sets("agent_actions", "primary", "s") == ["project-fixed"]
+def test_what_the_recall_reads_does_not_decide_what_a_save_is_tagged_with(pinned, monkeypatch):
+    """The setting that brings back memory saved before lists ``project_docs``
+    as shared. Were a save to follow it, every new project memory would lose
+    its tag, and be hidden again the day the setting is removed."""
+    monkeypatch.setenv(
+        "COGNEE_RECALL_SHARED_NODE_SETS", "global,user_context,project_docs,agent_actions"
+    )
+    assert pinned.project_node_sets("project_docs", "primary", "s") == ["project-fixed"]
+    monkeypatch.setenv("COGNEE_RECALL_SHARED_NODE_SETS", "global")
+    assert pinned.project_node_sets("user_context", "primary", "s") == ["project-fixed"]
 
 
 def test_a_session_without_a_project_adds_nothing(pinned):

@@ -79,7 +79,8 @@ def project_node_sets(node_set, dataset, session_id):
     The recall on every prompt reads ``[<project>, <shared sets>]``. A memory
     saved under ``project_docs`` or ``agent_actions`` alone is in neither, so it
     came back in no project, also not in the one that saved it (#807). With the
-    project's tag as a second node set it comes back there and nowhere else.
+    project's tag as a second node set it comes back there. Every memory gets
+    the tag, also one under a shared node set such as ``user_context``.
     ``dataset`` and ``session_id`` are the launch's own: the project is pinned
     under them at session start.
     """
