@@ -65,6 +65,9 @@ The new local default, the changes the Anthropic Directory review of 1.8.17 aske
   for the credit line in context the user does not see.
 
 ### Fixed
+- **The pre-compact anchor is about the session again.** Its memory query was built from the last
+  rows of the session, which after three tool calls were all tool traces, so it searched for
+  "bash bash succeeded". It is now built from what you asked in the recent turns, newest first.
 - **A default session is no longer set up for the review, which is off for it.** Session start
   created `.cognee/adhoc/` in the repository, added it to `.git/info/exclude`, and said how
   reviewers ask to run their check scripts. It does so now only with the edits area or the

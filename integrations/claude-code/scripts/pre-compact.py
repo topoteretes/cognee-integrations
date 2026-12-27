@@ -40,6 +40,7 @@ from _plugin_common import (
     server_usable,
     set_session_key,
 )
+from _recall_prompt import recall_user_prompt
 from config import coding_memory_enabled, get_dataset, get_session_id, load_config
 
 _MIN_WORD_LEN = 3
@@ -60,22 +61,26 @@ def _load_resolved_fields() -> tuple[str, str]:
     return session_id, dataset
 
 
-def _extract_query_words(entries: list, max_words: int = 20) -> str:
-    """Pull keyword-dense query from recent entries for graph-context search."""
-    words: list[str] = []
-    for entry in entries[-3:]:
-        if not isinstance(entry, dict):
-            continue
-        blob = " ".join(
-            str(entry.get(f, ""))
-            for f in ("question", "answer", "origin_function", "session_feedback")
-        )
-        for w in re.findall(r"\b\w+\b", blob.lower()):
-            if len(w) >= _MIN_WORD_LEN:
-                words.append(w)
-                if len(words) >= max_words:
-                    return " ".join(words)
-    return " ".join(words)
+def _extract_query_words(turns: list, max_words: int = 20) -> str:
+    """Build the memory query from the recent turns, newest first.
+
+    What the user asked says what the session is about, so the answers are used
+    only when no turn has a question. Tool traces are left out: a successful one
+    is just "Bash succeeded.", which says nothing about the task (#810).
+    """
+    turns = [t for t in reversed(turns) if isinstance(t, dict)]
+    questions = [recall_user_prompt({"prompt": str(t.get("question") or "")}) for t in turns]
+    answers = [str(t.get("answer") or "") for t in turns]
+    for texts in (questions, answers):
+        words = [
+            w
+            for text in texts
+            for w in re.findall(r"\b\w+\b", text.lower())
+            if len(w) >= _MIN_WORD_LEN
+        ]
+        if words:
+            return " ".join(words[:max_words])
+    return ""
 
 
 def _recall(session_id: str, dataset: str, query: str, scope: list[str], top_k: int) -> list:
@@ -201,12 +206,13 @@ async def _run():
     # Seed: the session's recent activity, since there is no user question at
     # compact time. The session detail endpoint returns the recent rows without
     # a query (``/recall`` matches nothing on an empty string), and the query
-    # for the memory recall is built from them.
+    # for the memory recall is built from the turns. A session that has only
+    # traces gets no recall; its recent rows below are the anchor.
     session_entries, trace_entries = _recent_entries(session_id)
     session_entries = session_entries[-_SESSION_TOP_K:]
     trace_entries = trace_entries[-_TRACE_TOP_K:]
 
-    query = _extract_query_words(session_entries + trace_entries)
+    query = _extract_query_words(session_entries)
 
     # One recall for memory. The only_context item already carries the
     # conversation history and the guidance block next to the retrieved
