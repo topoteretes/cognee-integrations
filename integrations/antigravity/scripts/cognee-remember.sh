@@ -7,6 +7,8 @@
 #
 # --node-set: node set for categorization (default: user_context)
 #             user_context | project_docs | agent_actions
+#             In a session with a project node set (COGNEE_PROJECT_NODE_SET)
+#             the memory is also saved under the project's tag.
 # --dataset:  dataset name (default: this launch's active dataset); under
 #             shared memory it resolves to the user's canonical copy, as a
 #             dataset switch does

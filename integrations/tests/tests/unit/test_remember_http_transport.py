@@ -191,3 +191,34 @@ def test_the_script_entry_point_names_the_launch_for_the_project(pinned, monkeyp
     assert seen["extra_node_sets"] == ["project-fixed"]
     pinned.main(["http://x", "", "note", "elsewhere", "project_docs", "", ""])
     assert not seen["extra_node_sets"]
+
+
+def test_looking_up_the_project_does_not_restart_the_script_in_the_venv(
+    suite, isolated_modules, monkeypatch, temp_home, tmp_path
+):
+    """``_plugin_common`` re-executes a script under the plugin venv when it is
+    loaded. The upload script is started by a shell that waits for its output,
+    and never loaded that module before it looked up the project."""
+    import os
+    import sys
+
+    rh = isolated_modules(suite, "_remember_http")
+    for name in ("_plugin_common", "_project_memory"):
+        sys.modules.pop(name, None)
+    venv_python = (
+        temp_home / ".cognee-plugin" / "venv" / ("Scripts" if os.name == "nt" else "bin")
+    ) / ("python.exe" if os.name == "nt" else "python")
+    venv_python.parent.mkdir(parents=True, exist_ok=True)
+    venv_python.write_text("")
+    script = tmp_path / "_remember_http.py"
+    script.write_text("")
+    monkeypatch.setattr(sys, "argv", [str(script)])
+    monkeypatch.delenv("COGNEE_PLUGIN_IN_VENV", raising=False)
+    restarted = []
+    monkeypatch.setattr(os, "execv", lambda *a: restarted.append(a))
+    monkeypatch.setattr(os, "execve", lambda *a: restarted.append(a))
+    monkeypatch.setattr("subprocess.call", lambda *a, **k: restarted.append(a) or 0)
+
+    assert rh.project_node_sets("project_docs", "primary", "s") == []
+    assert not restarted
+    assert "_plugin_common" in sys.modules, "the lookup must have loaded the module for real"

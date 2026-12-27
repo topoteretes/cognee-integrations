@@ -34,7 +34,7 @@ memory.
 ${CODEX_PLUGIN_ROOT}/scripts/cognee-remember.sh "<text>" --node-set user_context
 ```
 
-Use `--node-set project_docs` for project/code content, `--node-set agent_actions` for agent notes.
+Use `--node-set project_docs` for project/code content, `--node-set agent_actions` for agent notes. In a session with a project node set (`COGNEE_PROJECT_NODE_SET`), a saved memory is also tagged with the project, and the recall on every prompt returns project and agent memory in that project only; user memory is read in every project.
 
 To store a **file** under its real filename (so code files ride the zero-LLM code path instead of being ingested as prose), pass `--file`:
 

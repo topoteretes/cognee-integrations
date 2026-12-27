@@ -84,6 +84,11 @@ def project_node_sets(node_set, dataset, session_id):
     ``dataset`` and ``session_id`` are the launch's own: the project is pinned
     under them at session start.
     """
+    # _project_memory loads _plugin_common, which at import starts the running
+    # script again under the plugin venv's Python. That is for hooks: this
+    # script needs only the standard library, and the shell that started it is
+    # waiting for the output of this very process.
+    os.environ.setdefault("COGNEE_PLUGIN_IN_VENV", "1")
     try:
         from _project_memory import remember_node_sets
 

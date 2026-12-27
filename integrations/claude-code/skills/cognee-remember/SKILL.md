@@ -47,6 +47,10 @@ Cognee organizes knowledge into three categories via `node_set` tagging:
 | **project** | `project_docs` | Repository docs, code context, architecture decisions, company data |
 | **agent** | `agent_actions` | Tool call logs, reasoning traces, generated artifacts (auto-captured by hooks) |
 
+In a session with a project node set (`COGNEE_PROJECT_NODE_SET`), a saved memory is also
+tagged with the project. The recall on every prompt then returns project and agent memory
+in that project only; user memory is read in every project.
+
 ## Instructions
 
 Determine the category from the user's intent, then run:
