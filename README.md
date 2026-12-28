@@ -166,6 +166,7 @@ LangGraph builds its tools per user: `get_sessionized_cognee_tools("user-1")`.
 | n8n | `n8n-nodes-cognee` | n8n community nodes |
 | Dify (Cloud) | `cognee` | Dify marketplace |
 | Dify (self-hosted) | `cognee-sdk` | Dify marketplace |
+| [RocketRide](https://github.com/rocketride-org/rocketride-server/tree/develop/nodes/src/nodes/tool_cognee) (community) | n/a | [node docs](https://docs.rocketride.ai/nodes/tool_cognee/) |
 
 ## Chat bots and apps
 
