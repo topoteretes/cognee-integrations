@@ -80,33 +80,19 @@ def test_a_handed_off_boot_leaves_the_verdict_to_the_worker(
     assert all(phase != "connecting" for phase, _ in seen["end"])
 
 
-def test_windows_setup_instructions_are_visible_before_the_worker_returns(
+def test_windows_setup_instructions_wait_for_the_installer(
     session_start, payloads, closed_port_url, monkeypatch
 ):
+    # The hook's own Python is too old, but a newer one may sit behind py or uv:
+    # only the installer's search can tell, so nothing is shown before it refuses.
     ss = session_start
     monkeypatch.setattr(ss, "_WINDOWS", True)
     monkeypatch.setattr(ss, "_cognee_supports", lambda version: False)
     output = _run_start(ss, payloads, closed_port_url, monkeypatch, verdict=ss.PRESENCE_ABSENT)
-    assert not ss._HOST_PYTHON_MARKER.exists()
-    url = "https://www.python.org/downloads/release/python-31411/"
-    assert url in output["systemMessage"]
-    # The worker can also finish between the handoff and the final output.
+    assert ss._WINDOWS_PYTHON_HELP not in output.get("systemMessage", "")
     ss._refuse_fallback_venv()
+    url = "https://www.python.org/downloads/release/python-31411/"
     assert ss._apply_host_python_warning(output)["systemMessage"].count(url) == 1
-
-
-def test_windows_setup_instructions_skip_a_running_server_and_an_existing_venv(
-    session_start, payloads, closed_port_url, monkeypatch
-):
-    ss = session_start
-    monkeypatch.setattr(ss, "_WINDOWS", True)
-    monkeypatch.setattr(ss, "_cognee_supports", lambda version: False)
-    output = _run_start(ss, payloads, closed_port_url, monkeypatch, verdict=ss.PRESENCE_READY)
-    assert ss._WINDOWS_PYTHON_HELP not in output.get("systemMessage", "")
-    ss._VENV_PYTHON.parent.mkdir(parents=True, exist_ok=True)
-    ss._VENV_PYTHON.touch()
-    output = _run_start(ss, payloads, closed_port_url, monkeypatch, verdict=ss.PRESENCE_ABSENT)
-    assert ss._WINDOWS_PYTHON_HELP not in output.get("systemMessage", "")
 
 
 def test_a_failed_inline_connect_retried_by_a_worker_leaves_the_verdict_too(

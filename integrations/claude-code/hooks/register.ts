@@ -198,6 +198,8 @@ let adoptUntil = 0
 let phasePath = ''
 let bandPath = ''
 let rendererPython: string | null = null
+// Set by runPython: true only when every interpreter name came back "not found".
+let pythonMissing = false
 let missingWindowsPython = false
 let rendererFailures = 0
 // When the renderer last failed for the third time: the cutoff below expires
@@ -970,6 +972,7 @@ async function runPython($: any, args: string[], init: { stdin?: string; timeout
   // fallback for when it can no longer be spawned (a venv gone, a PATH change).
   const defaults = ['python3', 'python', 'py']
   const candidates = rendererPython ? [rendererPython, ...defaults.filter(c => c !== rendererPython)] : defaults
+  pythonMissing = false
   for (const python of candidates) {
     try {
       const ran = (await $.process.run([python, ...args], init)) as Ran
@@ -985,6 +988,7 @@ async function runPython($: any, args: string[], init: { stdin?: string; timeout
       // the next candidate
     }
   }
+  pythonMissing = true
   return null
 }
 
@@ -1021,7 +1025,9 @@ async function refreshSnapshot($: any, sessionStart = false): Promise<void> {
     const stdin = JSON.stringify({ session_id: sessionId })
     const ran = await runPython($, [script, '--json'], { stdin, timeoutMs: RENDERER_TIMEOUT_MS })
     // Even if the launcher (py) works, hooks.json needs python or python3.
-    const noHookPython = ran === null || rendererPython === 'py'
+    // Any other failure to start Python is not a missing Python: the row keeps
+    // its last state and the next refresh tries again.
+    const noHookPython = (ran === null && pythonMissing) || rendererPython === 'py'
     missingWindowsPython = noHookPython && !!(await $.env.get('USERPROFILE'))
     if (sessionStart && noHookPython) {
       $.ui.toast(missingWindowsPython

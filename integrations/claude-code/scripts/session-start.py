@@ -3151,17 +3151,10 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         hook_log("bootstrap_owns_ready", {"session_id": session_id, "ready_now": bool(ready)})
     else:
         phase_end("connecting", session_key=session_key, ok=bool(ready))
+    # The Windows Python requirement is not guessed here from the hook's own
+    # interpreter: the detached installer searches PATH, py and uv, and only its
+    # refusal (the host-python marker) reports a missing Python.
     guidance = _session_start_guidance(mode, dataset, session_id, ready)
-    # The detached installer can discover a missing Python after this hook returns.
-    # Show the requirement during first setup without waiting for it or probing PATH.
-    if (
-        _WINDOWS
-        and worker_owns_ready
-        and presence_verdict == PRESENCE_ABSENT
-        and not _VENV_PYTHON.is_file()
-        and not _cognee_supports(tuple(sys.version_info[:3]))
-    ):
-        guidance = _with_system_note(guidance, _WINDOWS_PYTHON_HELP)
     return _with_system_note(
         _with_system_note(
             _with_observer_note(guidance, observer),

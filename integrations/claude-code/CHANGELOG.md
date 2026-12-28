@@ -19,8 +19,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   Python 3.14 is also found through the `py` launcher when it is not on PATH.
   This prevents a dropped connection from disabling the server. The plugin switches
   automatically after the running server exits. Without a compatible Python the next
-  local start is blocked. Claude Code shows the requirement during setup and offers
-  installation steps under **see fix** if startup fails. Cloud users are unaffected.
+  local start is blocked. If setup finds no compatible Python, Claude Code shows a
+  notification and installation steps under **see fix**. Cloud users are unaffected.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

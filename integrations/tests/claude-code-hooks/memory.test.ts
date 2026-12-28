@@ -1294,6 +1294,24 @@ test('Claude Code offers Windows setup even when Python cannot run', async ($, o
   await band.unmount()
 })
 
+test('a Python that fails to start for another reason is not reported as missing', async ($, on) => {
+  // A security tool blocking the process is not a missing interpreter: no Windows setup steps.
+  const clock = wire(on, [], {
+    'cognee_statusline_render.py': () => ({ deny: 'blocked by an endpoint security policy' }),
+  })
+  const alerts: string[] = []
+  on('ui.toast', ($, e) => {
+    alerts.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 11; i += 1) await clock.advance(1000)
+  expect(alerts.filter(t => t.includes('needs Python'))).toEqual([])
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await band.find({ type: 'Text', text: /needs Python/ })).toBeUndefined()
+  await band.unmount()
+})
+
 test('a remember call cut off by its timeout is reported as outcome unknown, never as not stored', async ($, on) => {
   const calls: Call[] = []
   wire(on, calls, {
