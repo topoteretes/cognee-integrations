@@ -1153,7 +1153,7 @@ test('a late Windows Python failure alerts once and offers installation steps', 
   for (let i = 0; i < 11; i += 1) await clock.advance(1000)
   expect(alerts.filter(t => t.includes('3.14.11') && t.includes('see fix'))).toHaveLength(1)
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
-  expect(await band.find({ type: 'Text', text: /Python setup needed/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /needs Python 3\.14\.11\+/ })).toBeDefined()
   await $.ui.press({ plugin: PLUGIN, key: 'fix' })
   await band.unmount()
   for (const surface of ['terminal', 'desktop'] as const) {

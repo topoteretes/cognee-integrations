@@ -332,7 +332,7 @@ const FIX_GUIDES: Record<string, FixGuide> = {
   },
   [WINDOWS_PYTHON_REASON]: {
     title: 'Set up Python for Cognee',
-    what: 'Local memory on Windows needs Python 3.14.11 or a later 3.14 patch.',
+    what: 'Local memory on Windows needs Python 3.14.11 or a newer 3.14 release. Python 3.15 is not supported yet.',
     steps: [
       'Under **Files**, select **Windows installer (64-bit)** for most PCs.',
       'Open the downloaded file. Check **Add python.exe to PATH** and click **Install Now**. If you see **Upgrade Now**, click it instead.',
@@ -1858,7 +1858,7 @@ export const register: Register = (on, options) => {
       // The verdict stays red text: a button's text takes the surface's own
       // colour on the desktop, whatever is put inside it. The small button
       // right after it is the press that opens the fix dialog.
-      const label = failure === WINDOWS_PYTHON_REASON ? 'Python setup needed' : failure
+      const label = failure === WINDOWS_PYTHON_REASON ? 'needs Python 3.14.11+' : failure
       badge.push(Text({ color: 'red', bold: true, children: [`✕ (${label})`] }))
       badge.push(Text({ children: [' '] }))
       badge.push(Button({ key: 'fix', label: 'see fix', variant: 'secondary', onPress: () => void openFix($, failure) }))

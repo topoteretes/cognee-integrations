@@ -2295,7 +2295,7 @@ reason the row can show:
 | `incorrect_cognee_api_key` | the server rejected the plugin's key; cloud: paste the key from your account (saved to `~/.cognee/.env`); local: delete `~/.cognee-plugin/api_key.json` and start a new session |
 | `incorrect_llm_api_key` | the local server cannot reach its LLM; paste a provider key, or remove `LLM_API_KEY` to run on your Claude subscription |
 | `missing_cognee_base_url` | cloud is forced but no URL is set; paste the URL, or `unset COGNEE_BACKEND` |
-| Python setup needed (`cognee_needs_python_3_14_11`) | follow the [Windows installation steps](#install) and restart Claude Code |
+| needs Python 3.14.11+ (`cognee_needs_python_3_14_11`) | follow the [Windows installation steps](#install) and restart Claude Code |
 | `cognee_needs_python_3_10` | install a Python 3.10–3.14 and start a new session, or use Cognee Cloud |
 | `unreachable` | local: a new session restarts the server, `hook.log` says why it died; cloud: check the URL and the network |
 | `server_error` | the server answers 5xx; restart locally, retry on cloud |
