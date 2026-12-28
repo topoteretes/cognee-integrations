@@ -497,7 +497,8 @@ def test_shared_venv_path_is_resolved_outside_private_state(monkeypatch, tmp_pat
     with _isolated_plugin_scripts(monkeypatch, tmp_path) as home:
         common = _load_script_module("_plugin_common", "_plugin_common.py")
 
-        expected_venv = home / ".cognee-plugin" / "venv"
+        folder = "venv-win314" if sys.platform == "win32" else "venv"
+        expected_venv = home / ".cognee-plugin" / folder
         assert common.venv_python().parent.parent == expected_venv
         assert not str(common.venv_python()).startswith(
             str(home / ".cognee-plugin" / "antigravity")

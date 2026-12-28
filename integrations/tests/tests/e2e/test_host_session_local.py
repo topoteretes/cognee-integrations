@@ -2,7 +2,7 @@
 
 Local mode is what a user gets with no ``COGNEE_BASE_URL``: the plugin targets
 ``http://localhost:8011``, logs in as the default user to mint its own API key,
-and installs cognee into ``~/.cognee-plugin/venv`` and boots a server there only
+and installs cognee into the shared plugin venv and boots a server there only
 when nothing answers. Once that venv exists, every hook re-execs into it on
 import (``_plugin_common._reexec_into_venv``).
 
@@ -126,7 +126,7 @@ if os.environ.get("COGNEE_PLUGIN_IN_VENV") == "1":
 
 def _make_plugin_venv(home: Path) -> Path:
     """A real venv at the plugin's venv path, logging every interpreter start."""
-    venv = home / ".cognee-plugin" / "venv"
+    venv = home / ".cognee-plugin" / ("venv-win314" if sys.platform == "win32" else "venv")
     subprocess.run(
         [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=300
     )

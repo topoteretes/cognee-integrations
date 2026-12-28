@@ -3905,12 +3905,15 @@ def llm_key_owner(config: dict | None = None) -> str:
     A loopback URL alone does not make the server ours: a docker or systemd
     cognee published on 127.0.0.1 reads its key from its own environment, and
     checking ours put a false ✕ (incorrect_llm_api_key) on the bar (#371, #377).
+      "managed_endpoint" — COGNEE_MANAGED_ENDPOINT says the deployment is not ours
       "unowned_server"   — a server answers on the port with no plugin pidfile.
                            The pidfile is written at spawn, before the server
                            binds, so a server the plugin started always has one.
     Nothing answering (our server still booting, or down) returns "": the
     plugin is the one that will start it, so the check stays valid.
     """
+    if managed_endpoint_enabled(config):
+        return "managed_endpoint"
     base = _normalize_service_url(str((config or {}).get("base_url") or "") or _local_api_url())
     if not base:
         return ""
