@@ -177,8 +177,6 @@ def test_windows_reads_the_real_process_table(pc, argv, is_server):
 @pytest.fixture
 def session_start(suite, hook_module, monkeypatch):
     module = hook_module(suite, "session-start.py")
-    # The simulated pre-installed Cognee releases below run on a supported Python.
-    monkeypatch.setattr(module._windows_runtime, "version", lambda python: (3, 14, 11))
     monkeypatch.setattr(module, "hook_log", lambda *a, **k: None)
     monkeypatch.setenv("COGNEE_PRESENCE_REPROBE_DELAY", "0.05")
     return module

@@ -242,11 +242,10 @@ def _python_version_of(python: str) -> tuple:
 
 
 def _resolve_runtime_python() -> str:
-    """Report the plugin interpreter or what the next local server start needs."""
+    """Report the local server interpreter or the platform requirement before setup."""
     import shutil
 
-    import _windows_runtime
-    from _plugin_common import _SHARED_PLUGIN_ROOT, _VENV_PYTHON, managed_endpoint_enabled
+    from _plugin_common import _SHARED_PLUGIN_ROOT, _VENV_PYTHON, _WINDOWS, managed_endpoint_enabled
     from config import load_config
 
     if _resolve_mode() == "Cloud":
@@ -255,19 +254,16 @@ def _resolve_runtime_python() -> str:
         return "Not needed (managed server)"
     if _VENV_PYTHON.exists():
         version = _python_version_of(str(_VENV_PYTHON))
-        if not _windows_runtime.WINDOWS or _windows_runtime.fixed(version):
-            label = ".".join(str(part) for part in version) if version else "unknown version"
-            return f"{label} (plugin venv)"
-    if _windows_runtime.WINDOWS:
-        private_uv = _SHARED_PLUGIN_ROOT / "uv" / "uv.exe"
-        uv = str(private_uv) if private_uv.is_file() else shutil.which("uv") or ""
-        candidate = _windows_runtime.find_installed(uv)
-        if not candidate:
-            return f"MISSING - {_windows_runtime.requirement()}"
-        label = ".".join(map(str, _windows_runtime.version(pathlib.Path(candidate))))
-        return f"{label} ({candidate}, next local server start)"
+        if _WINDOWS and not (3, 14, 11) <= version < (3, 15):
+            return "MISSING - Windows requires Python 3.14.11 or a later 3.14 patch"
+        label = ".".join(str(part) for part in version) if version else "unknown version"
+        return f"{label} (plugin venv)"
     need = "Cognee needs Python {}.{}-{}.{}".format(*_RUNTIME_PYTHON_MIN, *_RUNTIME_PYTHON_MAX)
     marker = _SHARED_PLUGIN_ROOT / "host-python-unsupported.json"
+    if _WINDOWS:
+        if marker.exists():
+            return "MISSING - run uv python install 3.14.11 and start a new session"
+        return "Windows requires Python 3.14.11 or a later 3.14 patch (venv not built yet)"
     if marker.exists():
         return f"MISSING - {need}; none found at last session start (install one, then restart)"
     seen = set()

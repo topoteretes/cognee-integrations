@@ -22,7 +22,7 @@ _MARKER_NAME = "host-python-unsupported.json"
 def ss(suite, hook_module, monkeypatch):
     module = hook_module(suite, "session-start.py")
     # Exercise the non-Windows 3.10–3.14 path on every runner. See test_windows_runtime.
-    monkeypatch.setattr(module._windows_runtime, "WINDOWS", False)
+    monkeypatch.setattr(module, "_WINDOWS", False)
     monkeypatch.setattr(module, "_find_uv", lambda: "")
     monkeypatch.setattr(module.shutil, "which", lambda name, *a, **k: None)
     return module
@@ -60,14 +60,17 @@ def test_statusline_shows_python_reason_in_local_mode(statusline, temp_home):
     _write_marker(temp_home)
     prefix = statusline._status_prefix("sess-1")
     assert "✕" in prefix
-    assert "cognee_needs_python_3_10" in prefix
+    expected = (
+        "cognee_needs_python_3_14_11" if sys.platform == "win32" else "cognee_needs_python_3_10"
+    )
+    assert expected in prefix
 
 
 def test_statusline_python_reason_clears_with_the_marker(statusline, temp_home):
     marker = _write_marker(temp_home)
-    assert "cognee_needs_python_3_10" in statusline._status_prefix("sess-1")
+    assert statusline._PYTHON_REQUIRED_REASON in statusline._status_prefix("sess-1")
     marker.unlink()  # what _write_venv_ready does once a venv exists
-    assert "cognee_needs_python_3_10" not in statusline._status_prefix("sess-1")
+    assert statusline._PYTHON_REQUIRED_REASON not in statusline._status_prefix("sess-1")
 
 
 def test_statusline_python_reason_not_shown_in_cloud_mode(statusline, temp_home, monkeypatch):
@@ -75,7 +78,7 @@ def test_statusline_python_reason_not_shown_in_cloud_mode(statusline, temp_home,
     _write_marker(temp_home)
     monkeypatch.setenv("COGNEE_BASE_URL", "https://api.cognee.ai")
     assert statusline._active_mode() == "cloud"
-    assert "cognee_needs_python_3_10" not in statusline._status_prefix("sess-1")
+    assert statusline._PYTHON_REQUIRED_REASON not in statusline._status_prefix("sess-1")
 
 
 def test_statusline_missing_url_still_wins_over_python(statusline, temp_home, monkeypatch):
@@ -83,7 +86,7 @@ def test_statusline_missing_url_still_wins_over_python(statusline, temp_home, mo
     monkeypatch.setenv("COGNEE_BACKEND", "cloud")
     prefix = statusline._status_prefix("sess-1")
     assert "missing_cognee_base_url" in prefix
-    assert "cognee_needs_python_3_10" not in prefix
+    assert statusline._PYTHON_REQUIRED_REASON not in prefix
 
 
 # --- 3. doctor: a Runtime Python row that says MISSING and why ---------------------
@@ -92,9 +95,9 @@ def test_statusline_missing_url_still_wins_over_python(statusline, temp_home, mo
 @pytest.fixture
 def doctor(suite, isolated_modules, monkeypatch):
     module = isolated_modules(suite, "doctor")
-    import _windows_runtime
+    import _plugin_common
 
-    monkeypatch.setattr(_windows_runtime, "WINDOWS", False)
+    monkeypatch.setattr(_plugin_common, "_WINDOWS", False)
     return module
 
 

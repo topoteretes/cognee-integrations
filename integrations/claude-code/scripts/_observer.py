@@ -50,8 +50,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import _windows_runtime
-
 SETTING_ENV = "COGNEE_LLM_OBSERVER"
 #: Set by the shim in every ``claude`` child it spawns; every hook script exits
 #: at once when it sees this, so an observer call can never re-enter the plugin.
@@ -85,7 +83,9 @@ LOG_FILE = _STATE_DIR / "observer.log"
 TOKEN_FILE = _STATE_DIR / "token"
 _SCRIPT = Path(__file__).resolve().parent / "claude-observer.py"
 #: The venv the local server runs from (``_plugin_common._VENV_DIR``).
-_SERVER_VENV = _windows_runtime.active_dir(Path.home() / ".cognee-plugin")
+_SERVER_VENV = (
+    Path.home() / ".cognee-plugin" / ("venv-win314" if sys.platform == "win32" else "venv")
+)
 
 _FALSE = {"0", "false", "no", "off"}
 _TRUE = {"1", "true", "yes", "on"}

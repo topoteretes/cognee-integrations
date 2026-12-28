@@ -77,7 +77,8 @@ to fresh installs and existing users after updating the plugin. The patch
 [keeps the listener open when a caller drops its connection](https://github.com/python/cpython/issues/93821).
 
 1. Install a compatible Python from python.org or run `uv python install 3.14.11`.
-   If you set `COGNEE_PLUGIN_PYTHON` to an older interpreter, update or unset it.
+   Without uv, make sure the interpreter is on PATH. On Windows the plugin uses the
+   required Python range and ignores `COGNEE_PLUGIN_PYTHON`.
 2. Let active work finish. After the server stops, start a new session.
    The plugin switches automatically. Check **Runtime Python** in the doctor report.
 
@@ -88,11 +89,14 @@ previous compatible plugin release or use a remote server. All four plugins
 share one local server, so a newer plugin can enforce this requirement when it
 starts that server.
 
-The plugin never stops a running process. If the old server has already lost its
-port, let active work finish before stopping it. When switching an existing
-environment, the plugin verifies `~/.cognee-plugin/venv-win314` beside the
-original before selecting it. If setup fails, the original environment and
-`~/.cognee` data stay in place and the server does not start on the older Python.
+The first Windows start after updating builds a fresh environment at
+`~/.cognee-plugin/venv-win314`, even if the old environment already uses a
+patched Python. This is a one-time install. The installer reads the previous
+Cognee version to avoid downgrading a migrated database. The old
+`~/.cognee-plugin/venv` remains on disk and data stays under `~/.cognee`.
+
+The plugin never stops a running process. If the old server has already lost
+its port, check for active work before stopping it.
 
 ## Extraction models and authentication
 

@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Optional
 
 import _proc
-import _windows_runtime
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
 from _env_file import coding_mode_requested, load_env_file
@@ -133,7 +132,8 @@ _DEFAULT_LOCAL_SERVICE_URL = "http://localhost:8011"
 # local cognee server, and the data store are shared with existing plugins so
 # cognee is installed once and a single server serves every host. Only per-plugin
 # state (logs, buffers) stays under _PLUGIN_DIR; the runtime lives at the root.
-_VENV_DIR = _windows_runtime.active_dir(_SHARED_PLUGIN_ROOT)
+_WINDOWS = sys.platform == "win32"
+_VENV_DIR = _SHARED_PLUGIN_ROOT / ("venv-win314" if _WINDOWS else "venv")
 _VENV_PYTHON = _VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 _VENV_READY_MARKER = _SHARED_PLUGIN_ROOT / "venv-ready.json"
 

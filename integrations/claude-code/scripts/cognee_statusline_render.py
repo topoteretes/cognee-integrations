@@ -344,6 +344,9 @@ _MISSING_URL_REASON = "missing_cognee_base_url"
 # clears it once a runtime venv exists; like the missing-URL case it is proven
 # from local state, not inferred from a failed connection — so it is shown at
 # once, and named for the fix rather than the symptom (``unreachable``).
+_PYTHON_REQUIRED_REASON = (
+    "cognee_needs_python_3_14_11" if sys.platform == "win32" else "cognee_needs_python_3_10"
+)
 _HOST_PYTHON_MARKER = _SHARED_ROOT / "host-python-unsupported.json"
 _REASON_LABELS = {"auth_failed": _COGNEE_KEY_REASON}
 
@@ -1098,21 +1101,17 @@ def _forced_cloud_unconfigured() -> bool:
     return not os.environ.get("COGNEE_BASE_URL", "").strip()
 
 
-def _runtime_python_reason() -> str:
-    """Use the installer's recorded minimum without probing Python on each refresh."""
+def _runtime_python_missing() -> bool:
+    """Local mode, and SessionStart recorded that no Python 3.10+ exists for the
+    Cognee server. Marker-only (no probing): the hook that tried is the authority."""
     if _active_mode() != "local":
-        return ""
-    if os.getenv("COGNEE_MANAGED_ENDPOINT", "").strip().lower() in ("1", "true", "yes", "on"):
-        return ""
+        return False
     try:
-        if not _HOST_PYTHON_MARKER.is_file():
-            return ""
-        marker = json.loads(_HOST_PYTHON_MARKER.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    if isinstance(marker, dict) and marker.get("required") == "3.14.11":
-        return "cognee_needs_python_3_14_11"
-    return "cognee_needs_python_3_10"
+        return _HOST_PYTHON_MARKER.is_file() and os.getenv(
+            "COGNEE_MANAGED_ENDPOINT", ""
+        ).strip().lower() not in ("1", "true", "yes", "on")
+    except OSError:
+        return False
 
 
 def _items_segment(session_id: str) -> str:
@@ -1139,9 +1138,8 @@ def _status_prefix(session_id: str = "") -> str:
     """
     if _forced_cloud_unconfigured():
         return _fail_glyph(_MISSING_URL_REASON)
-    python_reason = _runtime_python_reason()
-    if python_reason:
-        return _fail_glyph(python_reason)
+    if _runtime_python_missing():
+        return _fail_glyph(_PYTHON_REQUIRED_REASON)
     server = _health_prefix(session_id)
     # Membership, not startswith: the glyph is now preceded by its colour escape.
     if "✕" in server:
