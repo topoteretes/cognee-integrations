@@ -44,9 +44,9 @@ def test_scripts_contain_no_remote_installer(suite):
 @pytest.fixture
 def ss(suite, hook_module, monkeypatch):
     module = hook_module(suite, "session-start.py")
+    # Exercise the non-Windows 3.10–3.14 path on every runner. See test_windows_runtime.
+    monkeypatch.setattr(module._windows_runtime, "WINDOWS", False)
     monkeypatch.setattr(module, "hook_log", lambda *a, **k: None)
-    # These tests exercise the generic paths when no patched Windows Python is installed.
-    monkeypatch.setattr(module._windows_runtime, "preferred", lambda uv: "")
     return module
 
 

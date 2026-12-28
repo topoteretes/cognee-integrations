@@ -43,7 +43,15 @@ Every adapter path fails open: on any error it prints the hook's neutral reply (
 
 ## Install
 
-**Requirements.** Python 3.9+ as `python3` (or `python`) on PATH — the hooks are stdlib-only HTTP clients. In local mode the plugin builds its own uv-managed Python 3.12 venv for the Cognee server under `~/.cognee-plugin/`; cloud mode builds nothing. See [`CONFIGURATION.md`](../CONFIGURATION.md#python-version-requirements).
+**Requirements.** The hooks need Python 3.9+ as `python3` or `python` on PATH.
+Cloud mode needs only the hooks. The plugin builds its local server environment
+from an installed interpreter using uv or stdlib venv and pip.
+
+- **Windows** requires Python 3.14.11 or a later 3.14 patch, including after a plugin
+  update. Install it from python.org or run `uv python install 3.14.11`. The plugin
+  switches automatically when it next starts the local server. See
+  [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
+- **macOS and Linux** support Python 3.10–3.14 for the local server.
 
 ### Option A — from a marketplace (default)
 

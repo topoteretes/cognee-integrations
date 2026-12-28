@@ -1452,6 +1452,12 @@ async def resolve_user(user_id: str):
     return await get_default_user()
 
 
+def managed_endpoint_enabled(config: dict | None = None) -> bool:
+    """An externally managed loopback endpoint needs no plugin server environment."""
+    value = os.getenv("COGNEE_MANAGED_ENDPOINT") or (config or {}).get("managed_endpoint", "")
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def service_url_is_local(url: str = "") -> bool:
     """True when the resolved service URL points at this machine (loopback)."""
     host = (urllib.parse.urlparse(url or _local_api_url()).hostname or "").lower()

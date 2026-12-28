@@ -21,6 +21,8 @@ _MARKER_NAME = "host-python-unsupported.json"
 @pytest.fixture
 def ss(suite, hook_module, monkeypatch):
     module = hook_module(suite, "session-start.py")
+    # Exercise the non-Windows 3.10–3.14 path on every runner. See test_windows_runtime.
+    monkeypatch.setattr(module._windows_runtime, "WINDOWS", False)
     monkeypatch.setattr(module, "_find_uv", lambda: "")
     monkeypatch.setattr(module.shutil, "which", lambda name, *a, **k: None)
     return module
@@ -88,8 +90,12 @@ def test_statusline_missing_url_still_wins_over_python(statusline, temp_home, mo
 
 
 @pytest.fixture
-def doctor(suite, isolated_modules):
-    return isolated_modules(suite, "doctor")
+def doctor(suite, isolated_modules, monkeypatch):
+    module = isolated_modules(suite, "doctor")
+    import _windows_runtime
+
+    monkeypatch.setattr(_windows_runtime, "WINDOWS", False)
+    return module
 
 
 def test_doctor_reports_missing_runtime_after_refusal(doctor, temp_home):

@@ -40,7 +40,7 @@ def test_uv_finds_installed_python_without_downloading(ss, monkeypatch, tmp_path
         return subprocess.CompletedProcess(cmd, 0, result)
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert win.preferred("uv") == str(python)
+    assert win.find_installed("uv") == str(python)
     assert calls[0] == ["uv", "python", "find", "--system", ">=3.14.11,<3.15"]
     assert calls[1][0] == str(python)
 
@@ -56,16 +56,99 @@ def test_launcher_lists_installed_runtimes_and_checks_patch(ss, monkeypatch):
         return " -V:3.15 * C:\\Python315\\python.exe\n -V:3.14    " + fixed
 
     monkeypatch.setattr(win, "_output", listed)
-    assert win.preferred("") == fixed
+    assert win.find_installed("") == fixed
 
 
-def test_explicit_older_selection_is_respected(ss, monkeypatch):
+def test_explicit_older_selection_does_not_select_another_interpreter(ss, monkeypatch):
     win = ss._windows_runtime
     monkeypatch.setenv("COGNEE_PLUGIN_PYTHON", "3.12")
     monkeypatch.setattr(win, "_output", lambda cmd: "chosen" if cmd[-1] == "3.12" else "other")
     monkeypatch.setattr(win.shutil, "which", lambda name: None)
     monkeypatch.setattr(win, "version", lambda p: (3, 12, 9) if str(p) == "chosen" else (3, 14, 11))
-    assert win.preferred("uv") == ""
+    assert win.find_installed("uv") == ""
+
+
+@pytest.mark.parametrize("uv", ["uv", ""])
+@pytest.mark.parametrize("version", [(3, 12, 10), (3, 14, 10), (3, 15, 0), ()])
+def test_first_install_requires_a_patched_interpreter(ss, monkeypatch, capsys, uv, version):
+    win = ss._windows_runtime
+    monkeypatch.setattr(ss, "_find_uv", lambda: uv)
+    monkeypatch.setattr(win, "_output", lambda cmd: "")
+    monkeypatch.setattr(win.shutil, "which", lambda name: None)
+    monkeypatch.setattr(win, "version", lambda p: version)
+    monkeypatch.setattr(ss, "_find_host_python", lambda: pytest.fail("generic fallback"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected install"))
+    assert not ss.ensure_cognee_installed()
+    assert not ss._VENV_READY_MARKER.exists()
+    assert not ss._server_python().exists()
+    refusal = json.loads(ss._HOST_PYTHON_MARKER.read_text())
+    assert refusal["required"] == "3.14.11"
+    assert "uv python install 3.14.11" in capsys.readouterr().err
+    assert refusal["message"] in ss._apply_host_python_warning({})["systemMessage"]
+    monkeypatch.setattr(ss, "load_config", lambda: {"base_url": "https://api.cognee.ai"})
+    assert ss._apply_host_python_warning({}) == {}
+    monkeypatch.setattr(ss, "load_config", lambda: {"managed_endpoint": True})
+    assert ss._apply_host_python_warning({}) == {}
+
+
+def test_override_cannot_bypass_requirement_even_with_an_empty_venv(ss, monkeypatch):
+    win = ss._windows_runtime
+    original = ss._server_python()
+    original.parent.mkdir(parents=True)
+    original.touch()
+    monkeypatch.setenv("COGNEE_PLUGIN_PYTHON", "3.12")
+    monkeypatch.setattr(ss, "_find_uv", lambda: "uv")
+    monkeypatch.setattr(win, "_output", lambda cmd: str(original))
+    monkeypatch.setattr(win.shutil, "which", lambda name: None)
+    monkeypatch.setattr(win, "version", lambda p: (3, 12, 10) if p == original else (3, 14, 11))
+    monkeypatch.setattr(ss, "_venv_cognee_version", lambda: "")
+    monkeypatch.setattr(ss, "_venv_missing_extras", lambda extras: extras)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected install"))
+    assert not ss.ensure_cognee_installed()
+    assert "COGNEE_PLUGIN_PYTHON" in ss._apply_host_python_warning({})["systemMessage"]
+
+
+@pytest.mark.parametrize("uv", ["uv", ""])
+def test_check_actual_venv_before_installing_cognee(ss, monkeypatch, uv):
+    win = ss._windows_runtime
+    python = ss._server_python()
+    monkeypatch.setattr(ss, "_find_uv", lambda: uv)
+    monkeypatch.setattr(win, "find_installed", lambda uv: "fixed.exe")
+    monkeypatch.setattr(win, "version", lambda p: (3, 14, 10) if python.exists() else ())
+
+    def wrong_venv(cmd, **kw):
+        if "venv" not in cmd:
+            pytest.fail("Cognee cannot be installed on an unpatched runtime")
+        python.parent.mkdir(parents=True)
+        python.touch()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", wrong_venv)
+    assert not ss.ensure_cognee_installed()
+    assert python.exists()
+    assert not ss._VENV_READY_MARKER.exists()
+
+
+def test_new_windows_setup_in_doctor(suite, isolated_modules, monkeypatch):
+    doctor = isolated_modules(suite, "doctor")
+    import _windows_runtime as win
+
+    monkeypatch.setattr(win, "WINDOWS", True)
+    monkeypatch.setattr(win, "find_installed", lambda uv: "")
+    msg = doctor._resolve_runtime_python()
+    assert msg.startswith("MISSING") and "3.14.11" in msg
+    monkeypatch.setattr(win, "find_installed", lambda uv: "fixed.exe")
+    monkeypatch.setattr(win, "version", lambda p: (3, 14, 12))
+    assert doctor._resolve_runtime_python().startswith("3.14.12")
+    monkeypatch.setenv("COGNEE_MANAGED_ENDPOINT", "true")
+    assert "Not needed" in doctor._resolve_runtime_python()
+
+
+def test_status_line_shows_the_recorded_windows_minimum(statusline):
+    marker = statusline._HOST_PYTHON_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"required": "3.14.11"}))
+    assert "cognee_needs_python_3_14_11" in statusline._status_prefix("sess-1")
 
 
 @pytest.mark.parametrize("uv", ["uv", ""])
@@ -80,8 +163,10 @@ def test_patch_used_for_new_and_existing_servers(ss, monkeypatch, uv, old):
     target = ss._GLOBAL_STATE_DIR / win.UPGRADE_DIR / "Scripts" / "python.exe" if old else original
     version = current or ss._PINNED_COGNEE_VERSION
     monkeypatch.setattr(ss, "_find_uv", lambda: uv)
-    monkeypatch.setattr(win, "preferred", lambda uv: "fixed.exe")
-    monkeypatch.setattr(win, "version", lambda p: (3, 14, 11) if p == target else (3, 12, 1))
+    monkeypatch.setattr(win, "find_installed", lambda uv: "fixed.exe")
+    monkeypatch.setattr(
+        win, "version", lambda p: (3, 14, 11) if p == target and p.exists() else (3, 12, 1)
+    )
     cmds = []
 
     def run(cmd, **kwargs):
@@ -109,8 +194,12 @@ def test_patch_used_for_new_and_existing_servers(ss, monkeypatch, uv, old):
             output = version
         return subprocess.CompletedProcess(cmd, 0, output, "")
 
+    if not old:
+        ss._refuse_fallback_venv()
+        assert ss._HOST_PYTHON_MARKER.exists()
     monkeypatch.setattr(subprocess, "run", run)
     assert ss.ensure_cognee_installed()
+    assert not ss._HOST_PYTHON_MARKER.exists()
     assert len(cmds) == 2
     assert ss._server_python() == target
     if old:
@@ -121,14 +210,16 @@ def test_patch_used_for_new_and_existing_servers(ss, monkeypatch, uv, old):
 
 
 @pytest.mark.parametrize("failure", ["install", "probe", "missing", "publish"])
-def test_upgrade_failure_keeps_original(ss, monkeypatch, failure):
+def test_upgrade_failure_preserves_original_but_blocks_launch(ss, monkeypatch, failure):
     original = ss._server_python()
     original.parent.mkdir(parents=True)
     original.touch()
     win = ss._windows_runtime
     candidate = ss._GLOBAL_STATE_DIR / win.UPGRADE_DIR / "Scripts" / "python.exe"
     monkeypatch.setattr(ss, "_find_uv", lambda: "uv")
-    monkeypatch.setattr(win, "preferred", lambda uv: "" if failure == "missing" else "fixed.exe")
+    monkeypatch.setattr(
+        win, "find_installed", lambda uv: "" if failure == "missing" else "fixed.exe"
+    )
     monkeypatch.setattr(win, "version", lambda p: (3, 14, 11) if p == candidate else (3, 14, 10))
     monkeypatch.setattr(ss, "_venv_cognee_version", lambda: ss._PINNED_COGNEE_VERSION)
     monkeypatch.setattr(ss, "_venv_missing_extras", lambda extras: [])
@@ -149,31 +240,37 @@ def test_upgrade_failure_keeps_original(ss, monkeypatch, failure):
         return subprocess.CompletedProcess(cmd, 0, ss._PINNED_COGNEE_VERSION, "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert ss.ensure_cognee_installed()
+    monkeypatch.setattr(ss, "_health_ok", lambda *a: False)
+    monkeypatch.setattr(ss, "server_presence", lambda *a, **k: (ss.PRESENCE_ABSENT, {}))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("unpatched server launch"))
+    with pytest.raises(RuntimeError, match="runtime unavailable"):
+        ss._ensure_local_server_running({})
+    if failure == "missing":
+        assert "3.14.11" in ss._apply_host_python_warning({})["systemMessage"]
     assert candidate.exists() == (failure != "missing")
     assert ss._server_python() == original
     assert json.loads(ss._VENV_READY_MARKER.read_text())["python"] == str(original)
 
 
-def test_session_warning_only_for_older_local_windows_runtime(ss, monkeypatch):
-    venv = ss._server_python().parent.parent
-    venv.mkdir(parents=True)
-    cfg = venv / "pyvenv.cfg"
-    cfg.write_text("version_info = 3.14.10\n")
-    monkeypatch.setattr(ss, "load_config", lambda: {})
-    warning = ss._apply_host_python_warning({"systemMessage": "previous"})["systemMessage"]
-    assert "previous" in warning and "3.14.11" in warning
-    cfg.write_text("version = 3.14.11\n")
-    assert ss._apply_host_python_warning({}) == {}
-    cfg.write_text("version = 3.12.15\n")
-    monkeypatch.setenv("COGNEE_MANAGED_ENDPOINT", "true")
-    assert ss._apply_host_python_warning({}) == {}
-    monkeypatch.delenv("COGNEE_MANAGED_ENDPOINT")
-    monkeypatch.setattr(ss, "load_config", lambda: {"base_url": "https://api.cognee.ai"})
-    assert ss._apply_host_python_warning({}) == {}
-    monkeypatch.setattr(ss, "load_config", lambda: {})
-    monkeypatch.setattr(ss._windows_runtime, "WINDOWS", False)
-    assert ss._apply_host_python_warning({}) == {}
+def test_existing_newer_cognee_cannot_bypass_requirement(ss, monkeypatch):
+    python = ss._server_python()
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(ss, "_venv_cognee_version", lambda: "1.7.0")
+    monkeypatch.setattr(ss, "_venv_missing_extras", lambda extras: [])
+    monkeypatch.setattr(ss._windows_runtime, "version", lambda p: (3, 14, 10))
+    monkeypatch.setattr(ss._windows_runtime, "find_installed", lambda uv: "")
+    assert not ss.ensure_cognee_installed()
+    message = ss._apply_host_python_warning({"systemMessage": "previous"})["systemMessage"]
+    assert "previous" in message and "3.14.11" in message
+
+
+def test_managed_endpoint_never_checks_the_local_interpreter(ss, monkeypatch):
+    monkeypatch.setattr(ss, "_health_ok", lambda *a: False)
+    monkeypatch.setattr(ss, "server_presence", lambda *a, **k: (ss.PRESENCE_ABSENT, {}))
+    monkeypatch.setattr(ss, "ensure_cognee_installed", lambda: pytest.fail("local installer"))
+    with pytest.raises(RuntimeError, match="unreachable"):
+        ss._ensure_local_server_running({"managed_endpoint": True})
 
 
 def test_healthy_or_busy_servers_are_never_rebuilt(ss, monkeypatch):
@@ -202,6 +299,9 @@ def test_worker_launches_the_newly_published_runtime(ss, monkeypatch):
     new.parent.mkdir(parents=True)
     new.touch()
     assert ss._server_python() == original
+    monkeypatch.setattr(
+        ss._windows_runtime, "version", lambda p: (3, 14, 11) if p == new else (3, 12, 10)
+    )
 
     def install():
         ss._write_venv_ready(ss._PINNED_COGNEE_VERSION, new)
@@ -218,6 +318,31 @@ def test_worker_launches_the_newly_published_runtime(ss, monkeypatch):
     monkeypatch.setattr(ss, "_start_console_capture", lambda *a: None)
     monkeypatch.setattr(subprocess, "Popen", launch)
     with pytest.raises(RuntimeError, match="intercepted server launch"):
+        ss._ensure_local_server_running({})
+
+
+def test_old_plugin_cannot_switch_back_while_waiting_for_boot_lock(ss, monkeypatch):
+    original = ss._server_python()
+    original.parent.mkdir(parents=True)
+    original.touch()
+    win = ss._windows_runtime
+    patched = ss._GLOBAL_STATE_DIR / win.UPGRADE_DIR / "Scripts" / "python.exe"
+    patched.parent.mkdir(parents=True)
+    patched.touch()
+    ss._write_venv_ready(ss._PINNED_COGNEE_VERSION, patched)
+    assert ss._server_python() == patched
+
+    def presence(*args, **kwargs):
+        if ss._SERVER_BOOT_LOCK.exists():
+            ss._write_venv_ready(ss._PINNED_COGNEE_VERSION, original)
+        return ss.PRESENCE_ABSENT, {}
+
+    monkeypatch.setattr(ss, "_health_ok", lambda *a: False)
+    monkeypatch.setattr(ss, "server_presence", presence)
+    monkeypatch.setattr(ss, "ensure_cognee_installed", lambda: True)
+    monkeypatch.setattr(win, "version", lambda p: (3, 14, 11) if p == patched else (3, 12, 10))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("unpatched server launch"))
+    with pytest.raises(RuntimeError, match="changed during startup"):
         ss._ensure_local_server_running({})
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
 FIXED = (3, 14, 11)
-PREFERRED = ">=3.14.11,<3.15"
+REQUIRED = ">=3.14.11,<3.15"
 UPGRADE_DIR = "venv-win314"
 
 
@@ -64,11 +64,16 @@ def version(python: Path) -> tuple:
     return tuple(map(int, raw.split("."))) if re.fullmatch(r"\d+\.\d+\.\d+", raw) else ()
 
 
+def compatible(python: Path) -> bool:
+    """Check the actual Python executable, including its patch version."""
+    return fixed(version(python))
+
+
 def _candidates(uv: str, override: str):
     if uv:
         # Search the user's uv installations too. Setup normally points uv at
         # the plugin's old private Python directory. Discovery must not install.
-        yield _output([uv, "python", "find", "--system", override or PREFERRED])
+        yield _output([uv, "python", "find", "--system", override or REQUIRED])
     if override:
         yield shutil.which(override) or ""
         return
@@ -85,20 +90,31 @@ def _candidates(uv: str, override: str):
                 yield match[1]
 
 
-def preferred(uv: str) -> str:
-    """An installed patched interpreter, or leave the supported range in effect."""
+def find_installed(uv: str) -> str:
+    """Find an installed patched interpreter, honoring explicit selection."""
     seen = set()
     for candidate in _candidates(uv, os.getenv("COGNEE_PLUGIN_PYTHON", "")):
         if candidate and candidate not in seen:
             seen.add(candidate)
-            if fixed(version(Path(candidate))):
+            if compatible(Path(candidate)):
                 return candidate
     return ""
 
 
+def requirement() -> str:
+    """Explain how to start the local server without changing the hook interpreter."""
+    override = " Update or unset COGNEE_PLUGIN_PYTHON." if os.getenv("COGNEE_PLUGIN_PYTHON") else ""
+    return (
+        "The local Cognee server on Windows requires Python 3.14.11 or a later 3.14 "
+        "release to prevent dropped connections from disabling the server. "
+        "Install it from python.org or run `uv python install 3.14.11`."
+        f"{override} Then start a new session. Cloud mode does not require a local server."
+    )
+
+
 def verified(python: Path, cognee: str, drivers: list[str]) -> bool:
     """Before publishing, require the patch, the chosen release and its configured drivers."""
-    if not fixed(version(python)):
+    if not compatible(python):
         return False
     probe = (
         "import sys, uvicorn\n"
@@ -107,27 +123,3 @@ def verified(python: Path, cognee: str, drivers: list[str]) -> bool:
         "print(version('cognee'))"
     )
     return _output([str(python), "-I", "-c", probe, *drivers]) == cognee
-
-
-def warning(venv: Path) -> str:
-    """SessionStart must not wait for an interpreter probe or the boot worker."""
-    if Path(sys.prefix) == venv:
-        current = tuple(sys.version_info[:3])
-    else:
-        try:
-            cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            return ""
-        match = re.search(r"^version(?:_info)?\s*=\s*(\d+)\.(\d+)\.(\d+)", cfg, re.MULTILINE)
-        if not match:
-            return ""
-        current = tuple(map(int, match.groups()))
-    if fixed(current):
-        return ""
-    override = " Check COGNEE_PLUGIN_PYTHON." if os.getenv("COGNEE_PLUGIN_PYTHON") else ""
-    return (
-        f"Cognee's local server uses Python {'.'.join(map(str, current))}. "
-        "On Windows a dropped connection can leave it unreachable. "
-        "Install Python 3.14.11 or a later 3.14 release when possible. "
-        f"After the server stops, start a new session.{override}"
-    )

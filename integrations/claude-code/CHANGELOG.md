@@ -13,9 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
-- **Windows local servers prefer Python 3.14.11 or a newer 3.14 patch (#812).** This fixes
-  a dropped connection leaving the server unreachable. Earlier supported Pythons still work
-  with an upgrade notice. The plugin uses installed interpreters only.
+- **Windows requirement for every local server start (#812).** Install Python 3.14.11
+  or a later 3.14 patch before updating. Run `uv python install 3.14.11` or use python.org.
+  This prevents a dropped connection from disabling the server. The plugin switches
+  automatically after the running server exits. Without a compatible Python the next
+  local start is blocked. Cloud users are unaffected.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

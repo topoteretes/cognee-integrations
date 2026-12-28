@@ -284,7 +284,6 @@ _MISSING_URL_REASON = "missing_cognee_base_url"
 # clears it once a runtime venv exists; like the missing-URL case it is proven
 # from local state, not inferred from a failed connection — so it is shown at
 # once, and named for the fix rather than the symptom (``unreachable``).
-_PYTHON_REQUIRED_REASON = "cognee_needs_python_3_10"
 _HOST_PYTHON_MARKER = _SHARED_ROOT / "host-python-unsupported.json"
 _REASON_LABELS = {"auth_failed": _COGNEE_KEY_REASON}
 
@@ -469,15 +468,21 @@ def _forced_cloud_unconfigured() -> bool:
     return not os.environ.get("COGNEE_BASE_URL", "").strip()
 
 
-def _runtime_python_missing() -> bool:
-    """Local mode, and SessionStart recorded that no Python 3.10+ exists for the
-    Cognee server. Marker-only (no probing): the hook that tried is the authority."""
+def _runtime_python_reason() -> str:
+    """Use the installer's recorded minimum without probing Python on each refresh."""
     if _active_mode() != "local":
-        return False
+        return ""
+    if os.getenv("COGNEE_MANAGED_ENDPOINT", "").strip().lower() in ("1", "true", "yes", "on"):
+        return ""
     try:
-        return _HOST_PYTHON_MARKER.is_file()
-    except OSError:
-        return False
+        if not _HOST_PYTHON_MARKER.is_file():
+            return ""
+        marker = json.loads(_HOST_PYTHON_MARKER.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if isinstance(marker, dict) and marker.get("required") == "3.14.11":
+        return "cognee_needs_python_3_14_11"
+    return "cognee_needs_python_3_10"
 
 
 def _status_prefix(session_id: str = "") -> str:
@@ -497,8 +502,9 @@ def _status_prefix(session_id: str = "") -> str:
     """
     if _forced_cloud_unconfigured():
         return f"✕ ({_MISSING_URL_REASON}) "
-    if _runtime_python_missing():
-        return f"✕ ({_PYTHON_REQUIRED_REASON}) "
+    python_reason = _runtime_python_reason()
+    if python_reason:
+        return f"✕ ({python_reason}) "
     server = _health_prefix(session_id)
     if server.startswith("✕"):
         return server
