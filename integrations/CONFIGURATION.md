@@ -51,7 +51,7 @@ integration depends on whether it imports cognee in-process or only talks to a s
 
 | Integration | Host Python floor | Why |
 |---|---|---|
-| Claude Code / Codex / Antigravity plugins | **3.9+** for the hooks; a **3.10–3.14** interpreter installed on the machine for local mode | Hooks are stdlib HTTP clients. In local mode the plugin builds the Cognee server's venv from a Python already installed — through uv if present (interpreter downloads disabled), else the stdlib `venv` with the newest `python3.x` on PATH — and installs the exact pinned `cognee` release. It downloads no installers or interpreters (plugin-directory policy). With no 3.10+ Python it refuses with `host_python_too_old_for_venv` in `hook.log` and a session-start message. |
+| Claude Code / Codex / Cursor / Antigravity plugins | **3.9+** for the hooks; a **3.10–3.14** interpreter installed on the machine for local mode | Hooks are stdlib HTTP clients. In local mode the plugin builds the Cognee server's venv from a Python already installed — through uv if present (interpreter downloads disabled), else the stdlib `venv` with the newest `python3.x` on PATH — and installs the exact pinned `cognee` release. It downloads no installers or interpreters (plugin-directory policy). With no 3.10+ Python it refuses with `host_python_too_old_for_venv` in `hook.log` and a session-start message. |
 | OpenClaw | **3.9+** for the bootstrap script; **3.10+** only for the uv-less fallback | Same runtime scheme, driven from TypeScript. A refused fallback is recorded in `~/.cognee-plugin/.venv-error.json` and quoted in the gateway's "server did not become ready" warning. |
 | Hermes, LangGraph, CrewAI, Strands, Google ADK, Aider, Obsidian, chat-memory, Slack, Telegram, second-brain, web-widget | **3.10+** | `requires-python = ">=3.10"`; `pip`/`uv` refuse to install on 3.9. |
 | Dify, Dify SDK | **3.12+** | Dify plugin runtime requirement. |
@@ -68,6 +68,25 @@ that begins *"Cognee requires Python 3.10 or newer"*, the status line shows
 `✕ (cognee_needs_python_3_10)`, and `doctor.py`'s `Runtime Python` row says
 `MISSING`; all three clear on the first session after an interpreter is installed.
 The SDK packages need the 3.10+ interpreter for the same reason.
+
+### Local servers on Windows
+
+For Claude Code, Codex, Cursor and Antigravity, install **Python 3.14.11 or a later
+3.14 patch** when possible. It [fixes a Windows connection reset](https://github.com/python/cpython/issues/93821)
+that can leave the local server running without a listening socket. Earlier supported
+interpreters still work. The plugin never downloads Python. Install it yourself
+from python.org or with an up-to-date `uv python install 3.14.11`.
+
+Let active jobs finish, close sessions using the local server, then start a new
+session after the server stops. The plugin checks installed interpreters only when
+it needs to start the server. An explicit `COGNEE_PLUGIN_PYTHON` takes precedence.
+For an existing installation, the plugin builds `~/.cognee-plugin/venv-win314`
+beside the original environment and verifies it before switching. The data in
+`~/.cognee` stays in place. Check **Runtime Python** in the plugin's doctor report.
+
+If the old process has already lost its port, installing Python cannot repair that
+process. Check for active work before stopping it. The plugin will not start a
+second server over a busy one. Remote servers use their own Python installation.
 
 ## Extraction models and authentication
 

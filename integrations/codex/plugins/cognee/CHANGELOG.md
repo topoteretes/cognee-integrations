@@ -13,6 +13,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **Windows local servers prefer Python 3.14.11 or a newer 3.14 patch (#812).** This fixes
+  a dropped connection leaving the server unreachable. Earlier supported Pythons still work
+  with an upgrade notice. The plugin uses installed interpreters only.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it could delete the server's
   pidfile and start another server next to it. It now looks up the name of the process in

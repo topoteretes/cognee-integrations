@@ -28,6 +28,7 @@ from typing import Optional
 
 import _messages
 import _proc
+import _windows_runtime
 from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
 from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
@@ -135,10 +136,10 @@ IMPROVE_SUBMIT_TIMEOUT_DEFAULT_SECONDS = 420.0
 _DEFAULT_LOCAL_SERVICE_URL = "http://localhost:8011"
 
 # --- Self-managed cognee runtime ---------------------------------------------
-# The plugin owns an isolated virtualenv for cognee under ~/.cognee-plugin/venv
+# The plugin owns an isolated virtualenv for cognee under ~/.cognee-plugin
 # (disposable: rebuilt/upgraded freely), while all persistent data lives under
 # ~/.cognee (the "safe space" that survives venv rebuilds and cognee upgrades).
-_VENV_DIR = _SHARED_PLUGIN_ROOT / "venv"
+_VENV_DIR = _windows_runtime.active_dir(_SHARED_PLUGIN_ROOT)
 _VENV_PYTHON = _VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 _VENV_READY_MARKER = _SHARED_PLUGIN_ROOT / "venv-ready.json"
 

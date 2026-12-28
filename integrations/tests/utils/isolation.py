@@ -34,6 +34,7 @@ ISOLATED_MODULES = (
     "_api_key_guard",
     "config",
     "_plugin_common",
+    "_windows_runtime",
     "_update_check",
     "_state_sweep",
     "_credits",

@@ -113,14 +113,14 @@ def test_no_required_extras_means_nothing_missing_and_no_probe(ss, monkeypatch):
 
 
 def test_absent_venv_reports_all_required_extras_missing(ss, monkeypatch):
-    monkeypatch.setattr(ss, "_VENV_PYTHON", Path("/nonexistent/python"))
+    monkeypatch.setattr(ss, "_server_python", lambda: Path("/nonexistent/python"))
     assert ss._venv_missing_extras(["neo4j", "fastembed"]) == ["neo4j", "fastembed"]
 
 
 def test_probe_separates_present_from_missing(ss, monkeypatch):
     # The running test interpreter is a real "venv": pytest's metadata is
     # visible to it, a made-up distribution's is not.
-    monkeypatch.setattr(ss, "_VENV_PYTHON", Path(sys.executable))
+    monkeypatch.setattr(ss, "_server_python", lambda: Path(sys.executable))
     monkeypatch.setattr(
         ss,
         "_EXTRA_SENTINEL_DISTS",
@@ -132,7 +132,7 @@ def test_probe_separates_present_from_missing(ss, monkeypatch):
 def test_probe_failure_fails_soft(ss, monkeypatch):
     """A broken probe must not force an install loop: a venv broken enough to
     fail it also fails the version probe, which the install path handles."""
-    monkeypatch.setattr(ss, "_VENV_PYTHON", Path(sys.executable))
+    monkeypatch.setattr(ss, "_server_python", lambda: Path(sys.executable))
 
     def _boom(*args, **kwargs):
         raise OSError("probe blew up")

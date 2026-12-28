@@ -32,7 +32,7 @@ if _SCRIPTS_DIR not in sys.path:
 def _resolve_local_cognee_version() -> str:
     """Cognee version installed in the plugin's managed venv.
 
-    The plugin installs cognee into ~/.cognee-plugin/venv at session start;
+    The plugin manages the local server environment at session start;
     probe that interpreter directly. Returns "Not installed" when the venv is
     absent and "Unknown" if the probe fails.
     """
@@ -260,6 +260,10 @@ def _resolve_runtime_python() -> str:
     if _VENV_PYTHON.exists():
         version = _python_version_of(str(_VENV_PYTHON))
         label = ".".join(str(part) for part in version) if version else "unknown version"
+        import _windows_runtime
+
+        if _windows_runtime.WINDOWS and version and not _windows_runtime.fixed(version):
+            return f"{label} (plugin venv) - Python 3.14.11 or later in 3.14 recommended on Windows"
         return f"{label} (plugin venv)"
     need = "Cognee needs Python {}.{}-{}.{}".format(*_RUNTIME_PYTHON_MIN, *_RUNTIME_PYTHON_MAX)
     marker = _SHARED_PLUGIN_ROOT / "host-python-unsupported.json"

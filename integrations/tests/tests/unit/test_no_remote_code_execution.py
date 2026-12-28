@@ -45,6 +45,8 @@ def test_scripts_contain_no_remote_installer(suite):
 def ss(suite, hook_module, monkeypatch):
     module = hook_module(suite, "session-start.py")
     monkeypatch.setattr(module, "hook_log", lambda *a, **k: None)
+    # These tests exercise the generic paths when no patched Windows Python is installed.
+    monkeypatch.setattr(module._windows_runtime, "preferred", lambda uv: "")
     return module
 
 
