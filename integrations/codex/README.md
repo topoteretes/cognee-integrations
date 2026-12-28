@@ -25,13 +25,13 @@ The integration:
 ## Install
 
 **Requirements.** The hooks need Python 3.9+ as `python3` or `python` on PATH.
-Cloud mode needs only the hooks. The plugin builds its local server environment
-from an installed interpreter using uv or stdlib venv and pip.
+Cloud mode needs only the hooks. For local memory, the plugin sets up its own server.
 
-- **Windows** requires Python 3.14.11 or a later 3.14 patch, including after a plugin
-  update. Install it from python.org or run `uv python install 3.14.11`. The plugin
-  switches automatically when it next starts the local server. See
-  [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
+- **Windows** requires Python 3.14.11 or a later 3.14 patch. On the
+  [Python 3.14.11 download page](https://www.python.org/downloads/release/python-31411/#files),
+  choose **Windows installer (64-bit)**. Open the download, check **Add python.exe to PATH**
+  and click **Install Now**, or click **Upgrade Now** if shown. Fully close and reopen
+  Codex and any terminal you used to start it. [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
 - **macOS and Linux** support Python 3.10–3.14 for the local server.
 
 **If local mode refuses to start on macOS or Linux.** A session that opens with *"Cognee requires Python 3.10 or newer (up to 3.14), and no such interpreter is installed on this machine"* means exactly that: the hooks ran (they only need 3.9), but the Cognee server has nothing to run on, and the plugin will not download an interpreter. The status line shows `✕ (cognee_needs_python_3_10)` and `doctor.py` reports `Runtime Python: MISSING` until you install one (`brew install python@3.12`, python.org, pyenv, or `uv python install 3.12`) and start a new session — nothing else to configure. Cloud mode has no such requirement.
@@ -993,7 +993,7 @@ Each operation has its own client timeout, tunable independently (all in seconds
 - Codex may still be running a cached Git marketplace copy. Confirm installed marketplace/plugin source, then reinstall from the intended source.
 
 **Windows shows `cognee_needs_python_3_14_11`**
-- Run `uv python install 3.14.11` or install a later 3.14 patch, then start a new session.
+- Follow the [Windows installation steps](#install) and restart Codex.
 
 **On macOS or Linux, session start says "Cognee requires Python 3.10 or newer" / status shows `✕ (cognee_needs_python_3_10)`**
 - Local mode only. The hooks run on any Python 3.9+, but the Cognee server needs 3.10–3.14 and the plugin never downloads an interpreter — it builds its venv from one already installed (`python3.14` … `python3.10`, then `python3`, on PATH; or whatever uv can find if you have uv).

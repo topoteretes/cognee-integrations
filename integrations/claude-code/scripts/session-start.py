@@ -158,9 +158,12 @@ _HOST_PYTHON_CANDIDATES = (
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
 _WINDOWS_PYTHON_HELP = (
-    "Local Cognee memory on Windows requires Python 3.14.11 or a later 3.14 patch. "
-    "If needed, run `uv python install 3.14.11` or install it from python.org and add it "
-    "to PATH, then start a new session."
+    "Local Cognee memory on Windows needs Python 3.14.11 or a later 3.14 patch.\n"
+    "1. If needed, choose Windows installer (64-bit) at "
+    "https://www.python.org/downloads/release/python-31411/#files\n"
+    "2. Open the download. Select Add python.exe to PATH, then Install Now, "
+    "or choose Upgrade Now if shown.\n"
+    "3. Fully close and reopen Claude Code and any terminal you used to start it."
 )
 _PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)

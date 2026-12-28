@@ -70,7 +70,7 @@ function wire(
   currentId: () => string = () => SESSION,
 ) {
   const clock = mock.clock(on, { now: 1_700_000_000_000 })
-  mock.env(on, { HOME })
+  mock.env(on, { HOME, USERPROFILE: HOME })
   // The engine's own session start, where the settings hooks (SessionStart)
   // run: it leaves a mark among the calls so a test can tell what ran before
   // it and what after.
@@ -1151,14 +1151,19 @@ test('a late Windows Python failure alerts once and offers installation steps', 
   expect(alerts).toEqual([])
   failed = true
   for (let i = 0; i < 11; i += 1) await clock.advance(1000)
-  expect(alerts.filter(t => t.includes('uv python install 3.14.11'))).toHaveLength(1)
+  expect(alerts.filter(t => t.includes('3.14.11') && t.includes('see fix'))).toHaveLength(1)
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await band.find({ type: 'Text', text: /Python setup needed/ })).toBeDefined()
   await $.ui.press({ plugin: PLUGIN, key: 'fix' })
   await band.unmount()
   for (const surface of ['terminal', 'desktop'] as const) {
     const pane = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'cognee-fix', props: FIX_PROPS })
-    expect(await pane.find({ type: 'Markdown', text: /uv python install 3\.14\.11/ })).toBeDefined()
-    expect(await pane.find({ type: 'Markdown', text: /Start a new Claude Code session/ })).toBeDefined()
+    const link = await pane.find({ type: 'Link' })
+    expect(link!.props.href).toBe('https://www.python.org/downloads/release/python-31411/#files')
+    expect(await pane.find({ type: 'Markdown', text: /Windows installer .*64-bit/ })).toBeDefined()
+    expect(await pane.find({ type: 'Markdown', text: /Add python.exe to PATH/ })).toBeDefined()
+    expect(await pane.find({ type: 'Markdown', text: /Close and reopen Claude Code/ })).toBeDefined()
+    expect(await pane.find({ type: 'Markdown', text: /uv python/ })).toBeUndefined()
     await pane.unmount()
   }
 })
@@ -1270,7 +1275,7 @@ test('a Store alias for python3 does not hide a working python on PATH', async (
   expect(interpreters.slice(0, 2)).toEqual(['python3', 'python'])
 })
 
-test('Claude Code can show the PATH requirement even when Python cannot run', async ($, on) => {
+test('Claude Code offers Windows setup even when Python cannot run', async ($, on) => {
   const clock = wire(on, [], {
     'cognee_statusline_render.py': argv => argv[0] === 'py' ? { deny: 'spawn py ENOENT' } : STORE_ALIAS,
   })
@@ -1281,7 +1286,10 @@ test('Claude Code can show the PATH requirement even when Python cannot run', as
   })
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   for (let i = 0; i < 11; i += 1) await clock.advance(1000)
-  expect(alerts.filter(t => t.includes('PATH') && t.includes('3.14.11'))).toHaveLength(1)
+  expect(alerts.filter(t => t.includes('see fix'))).toHaveLength(1)
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', ...BAND })
+  expect(await band.find({ type: 'Button', key: 'fix' })).toBeDefined()
+  await band.unmount()
 })
 
 test('a remember call cut off by its timeout is reported as outcome unknown, never as not stored', async ($, on) => {

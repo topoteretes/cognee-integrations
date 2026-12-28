@@ -10,8 +10,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
-- **Windows requirement for every local server start (#812).** Install Python 3.14.11
-  or a later 3.14 patch before updating. Run `uv python install 3.14.11` or use python.org.
+- **Windows requirement for every local server start (#812).** Install
+  [Python 3.14.11](https://www.python.org/downloads/release/python-31411/#files)
+  or a later 3.14 patch before updating.
   This prevents a dropped connection from disabling the server. The plugin switches
   automatically after the running server exits. Without a compatible Python the next
   local start is blocked. Cloud users are unaffected.

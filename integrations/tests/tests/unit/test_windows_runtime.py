@@ -97,7 +97,10 @@ def test_missing_python_blocks_new_and_existing_users(ss, monkeypatch):
             old.write_text("in use")
         assert not ss.ensure_cognee_installed()
         message = ss._apply_host_python_warning({})["systemMessage"]
-        assert "uv python install 3.14.11" in message
+        assert "https://www.python.org/downloads/release/python-31411/" in message
+        assert "Add python.exe to PATH" in message
+        assert "Install Now" in message and "Upgrade Now" in message
+        assert "uv python" not in message
         assert not ss._VENV_PYTHON.exists()
     assert old.read_text() == "in use"
     monkeypatch.setattr(ss, "load_config", lambda: {"base_url": "https://api.cognee.ai"})
@@ -167,6 +170,6 @@ def test_doctor_and_status_report_the_windows_requirement(ss, monkeypatch):
     monkeypatch.setattr(doctor, "_resolve_mode", lambda: "Local")
     ss._refuse_fallback_venv()
     assert "cognee_needs_python_3_14_11" in status._status_prefix("session")
-    assert "uv python install 3.14.11" in doctor._resolve_runtime_python()
+    assert "python.org/downloads/release/python-31411/" in doctor._resolve_runtime_python()
     monkeypatch.setattr(doctor, "_resolve_mode", lambda: "Cloud")
     assert "Not needed" in doctor._resolve_runtime_python()

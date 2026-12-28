@@ -198,6 +198,7 @@ let adoptUntil = 0
 let phasePath = ''
 let bandPath = ''
 let rendererPython: string | null = null
+let missingWindowsPython = false
 let rendererFailures = 0
 // When the renderer last failed for the third time: the cutoff below expires
 // after RENDERER_RETRY_MS, so a slow start does not freeze the row for good.
@@ -294,6 +295,8 @@ let memoryAnswered = false
 // guide is plain words first, then steps; `field` names the env-file variable
 // the pane takes a value for, when one value is the fix.
 const FIX_PANE = 'cognee-fix'
+const WINDOWS_PYTHON_URL = 'https://www.python.org/downloads/release/python-31411/#files'
+const WINDOWS_PYTHON_REASON = 'cognee_needs_python_3_14_11'
 const DOCTOR_TIMEOUT_MS = 30_000
 type FixGuide = { title: string; what: string; steps: string[]; field?: { name: string; placeholder: string } }
 const FIX_GUIDES: Record<string, FixGuide> = {
@@ -327,12 +330,13 @@ const FIX_GUIDES: Record<string, FixGuide> = {
     ],
     field: { name: 'COGNEE_BASE_URL', placeholder: 'https://your-instance.cognee.ai' },
   },
-  cognee_needs_python_3_14_11: {
-    title: 'Cognee local memory is offline',
-    what: 'On Windows the local server requires Python 3.14.11 or a later 3.14 patch.',
+  [WINDOWS_PYTHON_REASON]: {
+    title: 'Set up Python for Cognee',
+    what: 'Local memory on Windows needs Python 3.14.11 or a later 3.14 patch.',
     steps: [
-      'Run `uv python install 3.14.11` or install Python from python.org and add it to PATH.',
-      'Start a new Claude Code session.',
+      'Under **Files**, select **Windows installer (64-bit)** for most PCs.',
+      'Open the downloaded file. Check **Add python.exe to PATH** and click **Install Now**. If you see **Upgrade Now**, click it instead.',
+      'Close and reopen Claude Code and any terminal you used to start it.',
     ],
   },
   cognee_needs_python_3_10: {
@@ -836,7 +840,7 @@ function redraw($: any): void {
 // being bound (at most ADOPT_MS, the adopt watch's window): the snapshot was
 // dropped with the ended session and the new one's warm-up has not started.
 function awaitingConnection(now: number): boolean {
-  if (active) return false
+  if (active || missingWindowsPython) return false
   if (snapshot?.state === 'ok' || snapshot?.state === 'fail') return false
   if (now < warmupUntil) return true
   if (!sessionId && now < adoptUntil) return true
@@ -1015,9 +1019,13 @@ async function refreshSnapshot($: any, sessionStart = false): Promise<void> {
     const script = `${$.plugin.root}/scripts/cognee_statusline_render.py`
     const stdin = JSON.stringify({ session_id: sessionId })
     const ran = await runPython($, [script, '--json'], { stdin, timeoutMs: RENDERER_TIMEOUT_MS })
-    if (sessionStart && (ran === null || rendererPython === 'py')) {
-      // The hooks in hooks.json need python or python3 even if the renderer can use py.
-      $.ui.toast('Cognee needs python or python3 on PATH. Local Windows servers require Python 3.14.11 or a later 3.14 patch. Restart Claude Code after installing.')
+    // Even if the launcher (py) works, hooks.json needs python or python3.
+    const noHookPython = ran === null || rendererPython === 'py'
+    missingWindowsPython = noHookPython && !!(await $.env.get('USERPROFILE'))
+    if (sessionStart && noHookPython) {
+      $.ui.toast(missingWindowsPython
+        ? `Cognee needs Python. ${bandOn ? 'Select “see fix” for installation steps.' : WINDOWS_PYTHON_URL}`
+        : 'Cognee could not start Python. Install Python 3.9 or newer and restart Claude Code.')
     }
     if (ran && ran !== 'timeout' && ran.exitCode === 0 && ran.stdout.trim()) {
       try {
@@ -1027,8 +1035,8 @@ async function refreshSnapshot($: any, sessionStart = false): Promise<void> {
         snapshot = JSON.parse(ran.stdout) as Snapshot
         rendererFailures = 0
         // A detached install can fail after SessionStart has already returned.
-        if (!sessionStart && snapshot?.reason === 'cognee_needs_python_3_14_11' && previousReason !== snapshot.reason) {
-          $.ui.toast('Cognee local memory is offline. Run uv python install 3.14.11 or install from python.org, then start a new session.')
+        if (!sessionStart && snapshot?.reason === WINDOWS_PYTHON_REASON && previousReason !== snapshot.reason) {
+          $.ui.toast(`Cognee local memory needs Python 3.14.11. ${bandOn ? 'Select “see fix” for installation steps.' : WINDOWS_PYTHON_URL}`)
         }
         // The session moved to another dataset without the picker (the
         // cognee-switch-datasets skill runs the switch script from a shell):
@@ -1653,11 +1661,15 @@ export const register: Register = (on, options) => {
   // The fix dialog: the reason in plain words, the steps, the doctor's report
   // on request, and a field for the one value that fixes a key or URL problem.
   on('ui.render', { component: 'Pane', requestId: FIX_PANE }, async ($, e) => {
-    const { Box, Text, Markdown, Button, Input, Code } = $.ui.resolve(e) as any
+    const { Box, Text, Markdown, Button, Input, Code, Link } = $.ui.resolve(e) as any
     const guide = fixGuide(fixReason)
     const rows: RenderElement[] = []
     rows.push(Text({ bold: true, color: 'red', children: [`✕ ${guide.title}`] }))
-    rows.push(Text({ dimColor: true, children: [`reason: ${fixReason || 'unknown'}`] }))
+    if (fixReason === WINDOWS_PYTHON_REASON) {
+      rows.push(Link ? Link({ href: WINDOWS_PYTHON_URL, label: 'Open Python 3.14.11 downloads on python.org' }) : Text({ children: [WINDOWS_PYTHON_URL] }))
+    } else {
+      rows.push(Text({ dimColor: true, children: [`reason: ${fixReason || 'unknown'}`] }))
+    }
     rows.push(Markdown({ text: `${guide.what}\n\n${guide.steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}` }))
     if (guide.field && Input) {
       rows.push(Text({ children: [''] }))
@@ -1836,20 +1848,22 @@ export const register: Register = (on, options) => {
     const connecting = awaitingConnection(await $.clock.now())
     if (e.surface === 'terminal') terminalBand = true
     if (connecting) startSpin($)
+    const failure = missingWindowsPython ? WINDOWS_PYTHON_REASON : snap?.state === 'fail' ? snap.reason : ''
     if (active || connecting) {
       const glyph = e.surface === 'desktop' ? '◌' : (FRAMES[frame % FRAMES.length] ?? '⠋')
       badge.push(Text({ color: 'yellow', children: [`${glyph} `] }))
-    } else if (snap?.state === 'ok') {
+    } else if (snap?.state === 'ok' && !missingWindowsPython) {
       badge.push(Text({ color: 'green', bold: true, children: ['● '] }))
-    } else if (snap?.state === 'fail') {
+    } else if (failure) {
       // The verdict stays red text: a button's text takes the surface's own
       // colour on the desktop, whatever is put inside it. The small button
       // right after it is the press that opens the fix dialog.
-      badge.push(Text({ color: 'red', bold: true, children: [`✕ (${snap.reason})`] }))
+      const label = failure === WINDOWS_PYTHON_REASON ? 'Python setup needed' : failure
+      badge.push(Text({ color: 'red', bold: true, children: [`✕ (${label})`] }))
       badge.push(Text({ children: [' '] }))
-      badge.push(Button({ key: 'fix', label: 'see fix', variant: 'secondary', onPress: () => void openFix($, snap.reason) }))
+      badge.push(Button({ key: 'fix', label: 'see fix', variant: 'secondary', onPress: () => void openFix($, failure) }))
       badge.push(Text({ children: [' '] }))
-      badgeWidth = 4 + snap.reason.length + 11
+      badgeWidth = 4 + label.length + 11
     } else {
       badge.push(Text({ dimColor: true, children: ['○ '] }))
     }

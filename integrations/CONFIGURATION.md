@@ -76,14 +76,19 @@ or a later 3.14 patch** whenever they start a local Windows server. This applies
 to fresh installs and existing users after updating the plugin. The patch
 [keeps the listener open when a caller drops its connection](https://github.com/python/cpython/issues/93821).
 
-1. Install a compatible Python from python.org or run `uv python install 3.14.11`.
-   Without uv, make sure the interpreter is on PATH. On Windows the plugin uses the
-   required Python range and ignores `COGNEE_PLUGIN_PYTHON`.
-2. Let active work finish. After the server stops, start a new session.
-   The plugin switches automatically. Check **Runtime Python** in the doctor report.
+1. Open the [Python 3.14.11 downloads](https://www.python.org/downloads/release/python-31411/#files).
+   Under **Files**, choose **Windows installer (64-bit)** for most PCs.
+2. Open the downloaded file. Select **Add python.exe to PATH** and click
+   **Install Now**. If you see **Upgrade Now**, click it instead.
+3. Save your work. Close and reopen the app and any terminal you used to launch it.
+   Cognee picks up the new version the next time it starts its local server.
+   You can check **Runtime Python** in the doctor report.
+
+If you already use uv, you can install Python with `uv python install 3.14.11`.
+On Windows the plugin uses the required range and ignores `COGNEE_PLUGIN_PYTHON`.
 
 Without a compatible interpreter the local server stays offline. Session start
-reports the installation command and the status line shows
+shows installation instructions and the status line shows
 `cognee_needs_python_3_14_11`. If you must keep an older Python, stay on a
 previous compatible plugin release or use a remote server. All four plugins
 share one local server, so a newer plugin can enforce this requirement when it

@@ -262,7 +262,10 @@ def _resolve_runtime_python() -> str:
     marker = _SHARED_PLUGIN_ROOT / "host-python-unsupported.json"
     if _WINDOWS:
         if marker.exists():
-            return "MISSING - run uv python install 3.14.11 and start a new session"
+            return (
+                "MISSING - choose Windows installer (64-bit) at "
+                "https://www.python.org/downloads/release/python-31411/#files"
+            )
         return "Windows requires Python 3.14.11 or a later 3.14 patch (venv not built yet)"
     if marker.exists():
         return f"MISSING - {need}; none found at last session start (install one, then restart)"

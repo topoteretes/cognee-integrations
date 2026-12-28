@@ -88,11 +88,11 @@ def test_windows_setup_instructions_are_visible_before_the_worker_returns(
     monkeypatch.setattr(ss, "_cognee_supports", lambda version: False)
     output = _run_start(ss, payloads, closed_port_url, monkeypatch, verdict=ss.PRESENCE_ABSENT)
     assert not ss._HOST_PYTHON_MARKER.exists()
-    command = "uv python install 3.14.11"
-    assert command in output["systemMessage"]
+    url = "https://www.python.org/downloads/release/python-31411/"
+    assert url in output["systemMessage"]
     # The worker can also finish between the handoff and the final output.
     ss._refuse_fallback_venv()
-    assert ss._apply_host_python_warning(output)["systemMessage"].count(command) == 1
+    assert ss._apply_host_python_warning(output)["systemMessage"].count(url) == 1
 
 
 def test_windows_setup_instructions_skip_a_running_server_and_an_existing_venv(
@@ -102,11 +102,11 @@ def test_windows_setup_instructions_skip_a_running_server_and_an_existing_venv(
     monkeypatch.setattr(ss, "_WINDOWS", True)
     monkeypatch.setattr(ss, "_cognee_supports", lambda version: False)
     output = _run_start(ss, payloads, closed_port_url, monkeypatch, verdict=ss.PRESENCE_READY)
-    assert "uv python install" not in output.get("systemMessage", "")
+    assert ss._WINDOWS_PYTHON_HELP not in output.get("systemMessage", "")
     ss._VENV_PYTHON.parent.mkdir(parents=True, exist_ok=True)
     ss._VENV_PYTHON.touch()
     output = _run_start(ss, payloads, closed_port_url, monkeypatch, verdict=ss.PRESENCE_ABSENT)
-    assert "uv python install" not in output.get("systemMessage", "")
+    assert ss._WINDOWS_PYTHON_HELP not in output.get("systemMessage", "")
 
 
 def test_a_failed_inline_connect_retried_by_a_worker_leaves_the_verdict_too(

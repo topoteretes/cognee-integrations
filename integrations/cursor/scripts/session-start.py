@@ -144,6 +144,14 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
+_WINDOWS_PYTHON_HELP = (
+    "Local Cognee memory on Windows needs Python 3.14.11 or a later 3.14 patch.\n"
+    "1. If needed, choose Windows installer (64-bit) at "
+    "https://www.python.org/downloads/release/python-31411/#files\n"
+    "2. Open the download. Select Add python.exe to PATH, then Install Now, "
+    "or choose Upgrade Now if shown.\n"
+    "3. Fully close and reopen Cursor and any terminal you used to start it."
+)
 _PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
@@ -291,11 +299,7 @@ def _refuse_fallback_venv() -> None:
         "such requirement.".format(_host_python_label(), "/".join(_HOST_PYTHON_CANDIDATES[:5]))
     )
     if _WINDOWS:
-        message = (
-            "The local Cognee server on Windows requires Python 3.14.11 or a later 3.14 patch. "
-            "Install it from python.org or run `uv python install 3.14.11`, then start a new "
-            "session. Cloud mode does not require a local server."
-        )
+        message = _WINDOWS_PYTHON_HELP
     detail = {
         "python": sys.executable,
         "version": "{}.{}.{}".format(*sys.version_info[:3]),
@@ -435,6 +439,8 @@ def _apply_host_python_warning(output: dict) -> dict:
     except Exception as exc:
         hook_log("host_python_marker_read_failed", {"error": str(exc)[:200]})
         return output
+    if _WINDOWS:
+        message = _WINDOWS_PYTHON_HELP
     if not message:
         return output
     result = dict(output or {})

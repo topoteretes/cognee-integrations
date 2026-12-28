@@ -362,13 +362,13 @@ login: that `claude` process finds it the way Claude Code always does. Session s
 ## Install
 
 **Requirements.** The hooks need Python 3.9+ as `python3` or `python` on PATH.
-Cloud mode needs only the hooks. The plugin builds its local server environment
-from an installed interpreter using uv or stdlib venv and pip.
+Cloud mode needs only the hooks. For local memory, the plugin sets up its own server.
 
-- **Windows** requires Python 3.14.11 or a later 3.14 patch, including after a plugin
-  update. Install it from python.org or run `uv python install 3.14.11`. The plugin
-  switches automatically when it next starts the local server. See
-  [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
+- **Windows** requires Python 3.14.11 or a later 3.14 patch. On the
+  [Python 3.14.11 download page](https://www.python.org/downloads/release/python-31411/#files),
+  choose **Windows installer (64-bit)**. Open the download, check **Add python.exe to PATH**
+  and click **Install Now**, or click **Upgrade Now** if shown. Fully close and reopen
+  Claude Code and any terminal you used to start it. [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
 - **macOS and Linux** support Python 3.10–3.14 for the local server.
 
 **Claude Code:** the memory pipeline (hooks, skills, recall, sync) runs on any Claude Code that reads plugin `userConfig`; the live status row, spinner text and the two memory tools come from the hooks module and need Claude Code 2.1.287 or newer (2.1.286 in the Desktop app), see [Status line](#status-line).
@@ -2295,7 +2295,7 @@ reason the row can show:
 | `incorrect_cognee_api_key` | the server rejected the plugin's key; cloud: paste the key from your account (saved to `~/.cognee/.env`); local: delete `~/.cognee-plugin/api_key.json` and start a new session |
 | `incorrect_llm_api_key` | the local server cannot reach its LLM; paste a provider key, or remove `LLM_API_KEY` to run on your Claude subscription |
 | `missing_cognee_base_url` | cloud is forced but no URL is set; paste the URL, or `unset COGNEE_BACKEND` |
-| `cognee_needs_python_3_14_11` | on Windows, run `uv python install 3.14.11` and start a new session |
+| Python setup needed (`cognee_needs_python_3_14_11`) | follow the [Windows installation steps](#install) and restart Claude Code |
 | `cognee_needs_python_3_10` | install a Python 3.10–3.14 and start a new session, or use Cognee Cloud |
 | `unreachable` | local: a new session restarts the server, `hook.log` says why it died; cloud: check the URL and the network |
 | `server_error` | the server answers 5xx; restart locally, retry on cloud |
