@@ -1162,7 +1162,9 @@ test('a late Windows Python failure alerts once and offers installation steps', 
     expect(link!.props.href).toBe('https://www.python.org/downloads/release/python-31411/#files')
     expect(await pane.find({ type: 'Markdown', text: /Windows installer .*64-bit/ })).toBeDefined()
     expect(await pane.find({ type: 'Markdown', text: /Add python.exe to PATH/ })).toBeDefined()
-    expect(await pane.find({ type: 'Markdown', text: /Close and reopen Claude Code/ })).toBeDefined()
+    expect(await pane.find({ type: 'Markdown', text: /Restart your computer/ })).toBeDefined()
+    expect(await pane.find({ type: 'Markdown', text: /py -3\.14/ })).toBeDefined()
+    expect(await pane.find({ type: 'Markdown', text: /takes a few minutes/ })).toBeDefined()
     expect(await pane.find({ type: 'Markdown', text: /uv python/ })).toBeUndefined()
     await pane.unmount()
   }

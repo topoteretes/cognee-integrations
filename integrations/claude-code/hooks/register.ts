@@ -298,7 +298,7 @@ const FIX_PANE = 'cognee-fix'
 const WINDOWS_PYTHON_URL = 'https://www.python.org/downloads/release/python-31411/#files'
 const WINDOWS_PYTHON_REASON = 'cognee_needs_python_3_14_11'
 const DOCTOR_TIMEOUT_MS = 30_000
-type FixGuide = { title: string; what: string; steps: string[]; field?: { name: string; placeholder: string } }
+type FixGuide = { title: string; what: string; steps: string[]; after?: string; field?: { name: string; placeholder: string } }
 const FIX_GUIDES: Record<string, FixGuide> = {
   incorrect_cognee_api_key: {
     title: 'The memory server rejected the plugin\'s API key',
@@ -332,12 +332,13 @@ const FIX_GUIDES: Record<string, FixGuide> = {
   },
   [WINDOWS_PYTHON_REASON]: {
     title: 'Set up Python for Cognee',
-    what: 'Local memory on Windows needs Python 3.14.11 or a newer 3.14 release. Python 3.15 is not supported yet.',
+    what: "Older Python versions on Windows can leave Cognee's local server running but unreachable. Local memory needs Python 3.14.11 or a newer 3.14 release (3.15 is not supported yet). Your saved memory is kept.",
     steps: [
       'Under **Files**, select **Windows installer (64-bit)** for most PCs.',
       'Open the downloaded file. Check **Add python.exe to PATH** and click **Install Now**. If you see **Upgrade Now**, click it instead.',
-      'Close and reopen Claude Code and any terminal you used to start it.',
+      'Restart your computer.',
     ],
+    after: 'Already manage Python another way (winget, the Microsoft Store, pyenv-win, uv)? Any of them works, as long as `python`, `python3`, `python3.14` or `py -3.14` in a new terminal starts Python 3.14.11 or a newer 3.14 release.\n\nThe first start after this takes a few minutes while Cognee sets itself up.',
   },
   cognee_needs_python_3_10: {
     title: 'Local mode needs a Python the server can run on',
@@ -1670,7 +1671,7 @@ export const register: Register = (on, options) => {
     } else {
       rows.push(Text({ dimColor: true, children: [`reason: ${fixReason || 'unknown'}`] }))
     }
-    rows.push(Markdown({ text: `${guide.what}\n\n${guide.steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}` }))
+    rows.push(Markdown({ text: `${guide.what}\n\n${guide.steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}${guide.after ? `\n\n${guide.after}` : ''}` }))
     if (guide.field && Input) {
       rows.push(Text({ children: [''] }))
       rows.push(

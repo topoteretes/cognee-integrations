@@ -40,6 +40,22 @@ def test_python_requirement_and_real_probe(ss, monkeypatch):
         assert ss._find_host_python() == "python.exe"
 
 
+def test_py_launcher_finds_a_python_left_off_path(ss, monkeypatch):
+    monkeypatch.setattr(ss.sys, "version_info", (3, 12, 10, "final", 0))
+    on_path = {"python": "python312.exe", "py": "py.exe"}
+    monkeypatch.setattr(ss.shutil, "which", on_path.get)
+    launched = {"py.exe": r"C:\Python314\python.exe"}
+    monkeypatch.setattr(ss, "_py_launcher_python", lambda launcher: launched.get(launcher, ""))
+    versions = {"python312.exe": (3, 12, 10), r"C:\Python314\python.exe": (3, 14, 11)}
+    monkeypatch.setattr(ss, "_host_python_version", lambda path: versions.get(path, ()))
+    assert ss._find_host_python() == r"C:\Python314\python.exe"
+    versions[r"C:\Python314\python.exe"] = (3, 14, 10)
+    assert not ss._find_host_python()
+    del on_path["py"]
+    versions[r"C:\Python314\python.exe"] = (3, 14, 11)
+    assert not ss._find_host_python()
+
+
 @pytest.mark.parametrize("uv", ["uv", ""])
 @pytest.mark.parametrize("legacy", ["", "1.6.18", "1.7.0"])
 def test_create_once_and_preserve_newer_release(ss, monkeypatch, legacy, uv):

@@ -147,12 +147,18 @@ _HOST_PYTHON_CANDIDATES = (
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
 _WINDOWS_PYTHON_HELP = (
-    "Local Cognee memory on Windows needs Python 3.14.11 or a later 3.14 patch.\n"
-    "1. If needed, choose Windows installer (64-bit) at "
+    "Older Python versions on Windows can leave Cognee's local server running but "
+    "unreachable. Local memory needs Python 3.14.11 or a newer 3.14 release "
+    "(3.15 is not supported yet). Your saved memory is kept.\n"
+    "1. Choose Windows installer (64-bit) at "
     "https://www.python.org/downloads/release/python-31411/#files\n"
     "2. Open the download. Select Add python.exe to PATH, then Install Now, "
     "or choose Upgrade Now if shown.\n"
-    "3. Fully close and reopen Codex and any terminal you used to start it."
+    "3. Restart your computer.\n"
+    "Already manage Python another way (winget, the Microsoft Store, pyenv-win, uv)? "
+    "Any of them works, as long as python, python3, python3.14 or py -3.14 in a new "
+    "terminal starts Python 3.14.11 or a newer 3.14 release.\n"
+    "The first start after this takes a few minutes while Cognee sets itself up."
 )
 _PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
@@ -277,7 +283,29 @@ def _find_host_python() -> str:
         seen.add(found)
         if _cognee_supports(_host_python_version(found)):
             return found
+    # The python.org installer leaves Python off PATH unless asked to, but its
+    # ``py`` launcher always knows it.
+    launcher = shutil.which("py") if _WINDOWS else None
+    if launcher:
+        found = _py_launcher_python(launcher)
+        if found and found not in seen and _cognee_supports(_host_python_version(found)):
+            return found
     return ""
+
+
+def _py_launcher_python(launcher: str) -> str:
+    """The interpreter the Windows ``py`` launcher starts for 3.14, or "" if none."""
+    try:
+        return subprocess.run(
+            [launcher, "-3.14", "-I", "-c", "import sys; print(sys.executable)"],
+            env={**os.environ, "PYTHON_MANAGER_AUTOMATIC_INSTALL": "false"},
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        ).stdout.strip()
+    except Exception:
+        return ""
 
 
 def _host_python_label() -> str:
