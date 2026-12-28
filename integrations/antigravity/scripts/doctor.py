@@ -32,7 +32,7 @@ if _SCRIPTS_DIR not in sys.path:
 def _resolve_local_cognee_version() -> str:
     """Cognee version installed in the plugin's managed venv.
 
-    The plugin installs cognee into ~/.cognee-plugin/venv at session start;
+    The plugin manages the local server environment at session start;
     probe that interpreter directly. Returns "Not installed" when the venv is
     absent and "Unknown" if the probe fails.
     """
@@ -242,27 +242,31 @@ def _python_version_of(python: str) -> tuple:
 
 
 def _resolve_runtime_python() -> str:
-    """The Python the local Cognee server runs on — or why there is none.
-
-    Cognee requires 3.10-3.14 and the plugin builds its runtime venv only from an
-    interpreter already installed (it downloads none), so this is the first thing
-    to check when local mode will not start. Reports the venv's interpreter once
-    built; before that, the SessionStart refusal marker if one was recorded,
-    otherwise the newest suitable ``python3.x`` on PATH (the one the next session
-    start will use). Read-only: probes versions, builds nothing.
-    """
+    """Report the local server interpreter or the platform requirement before setup."""
     import shutil
 
-    from _plugin_common import _SHARED_PLUGIN_ROOT, _VENV_PYTHON
+    from _plugin_common import _SHARED_PLUGIN_ROOT, _VENV_PYTHON, _WINDOWS, managed_endpoint_enabled
+    from config import load_config
 
     if _resolve_mode() == "Cloud":
         return "Not needed (remote server)"
+    if managed_endpoint_enabled(load_config()):
+        return "Not needed (managed server)"
     if _VENV_PYTHON.exists():
         version = _python_version_of(str(_VENV_PYTHON))
+        if _WINDOWS and not (3, 14, 11) <= version < (3, 15):
+            return "MISSING - Windows requires Python 3.14.11 or a newer 3.14 release"
         label = ".".join(str(part) for part in version) if version else "unknown version"
         return f"{label} (plugin venv)"
     need = "Cognee needs Python {}.{}-{}.{}".format(*_RUNTIME_PYTHON_MIN, *_RUNTIME_PYTHON_MAX)
     marker = _SHARED_PLUGIN_ROOT / "host-python-unsupported.json"
+    if _WINDOWS:
+        if marker.exists():
+            return (
+                "MISSING - choose Windows installer (64-bit) at "
+                "https://www.python.org/downloads/release/python-31411/#files"
+            )
+        return "Windows requires Python 3.14.11 or a newer 3.14 release (venv not built yet)"
     if marker.exists():
         return f"MISSING - {need}; none found at last session start (install one, then restart)"
     seen = set()

@@ -24,9 +24,17 @@ The integration:
 
 ## Install
 
-**Requirements.** Any Python 3.9 or newer available as `python3` (or `python`) on PATH runs the hooks — they are stdlib-only HTTP clients and never import cognee, so the Python 3.9.6 that ships with macOS's Xcode Command Line Tools is enough for them. **Local mode additionally needs a Python 3.10–3.14 installed on the machine** (python.org, Homebrew, pyenv, or `uv python install 3.12`): the plugin builds its own virtualenv for the Cognee server under `~/.cognee-plugin/venv` from an interpreter it finds, and installs exactly `cognee==<pinned version>` into it. The plugin never downloads installers or interpreters — it uses [uv](https://docs.astral.sh/uv/) if you already have it (with interpreter downloads disabled), otherwise the stdlib `venv` + pip with the newest `python3.x` it finds on PATH. If no 3.10+ interpreter exists it refuses, logs `host_python_too_old_for_venv` to `hook.log`, and every session start says so until one is installed. Cloud mode never builds a runtime. (SDK-based integrations such as LangGraph or CrewAI import cognee in-process and need Python 3.10+; see [`CONFIGURATION.md`](../CONFIGURATION.md#python-version-requirements).)
+**Requirements.** The hooks need Python 3.9+ as `python3` or `python` on PATH.
+Cloud mode needs only the hooks. For local memory, the plugin sets up its own server.
 
-**If local mode refuses to start.** A session that opens with *"Cognee requires Python 3.10 or newer (up to 3.14), and no such interpreter is installed on this machine"* means exactly that: the hooks ran (they only need 3.9), but the Cognee server has nothing to run on, and the plugin will not download an interpreter. The status line shows `✕ (cognee_needs_python_3_10)` and `doctor.py` reports `Runtime Python: MISSING` until you install one (`brew install python@3.12`, python.org, pyenv, or `uv python install 3.12`) and start a new session — nothing else to configure. Cloud mode has no such requirement.
+- **Windows** requires Python 3.14.11 or a newer 3.14 release. On the
+  [Python 3.14.11 download page](https://www.python.org/downloads/release/python-31411/#files),
+  choose **Windows installer (64-bit)**. Open the download, check **Add python.exe to PATH**
+  and click **Install Now**, or click **Upgrade Now** if shown. Then restart your
+  computer. [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
+- **macOS and Linux** support Python 3.10–3.14 for the local server.
+
+**If local mode refuses to start on macOS or Linux.** A session that opens with *"Cognee requires Python 3.10 or newer (up to 3.14), and no such interpreter is installed on this machine"* means exactly that: the hooks ran (they only need 3.9), but the Cognee server has nothing to run on, and the plugin will not download an interpreter. The status line shows `✕ (cognee_needs_python_3_10)` and `doctor.py` reports `Runtime Python: MISSING` until you install one (`brew install python@3.12`, python.org, pyenv, or `uv python install 3.12`) and start a new session — nothing else to configure. Cloud mode has no such requirement.
 
 Install via the Codex marketplace. First enable hooks, then run the install commands in your terminal or directly inside a Codex session.
 
@@ -984,7 +992,10 @@ Each operation has its own client timeout, tunable independently (all in seconds
 **No new behavior after local edits**
 - Codex may still be running a cached Git marketplace copy. Confirm installed marketplace/plugin source, then reinstall from the intended source.
 
-**Session start says "Cognee requires Python 3.10 or newer" / status shows `✕ (cognee_needs_python_3_10)`**
+**Windows shows `cognee_needs_python_3_14_11`**
+- Follow the [Windows installation steps](#install) and restart Codex.
+
+**On macOS or Linux, session start says "Cognee requires Python 3.10 or newer" / status shows `✕ (cognee_needs_python_3_10)`**
 - Local mode only. The hooks run on any Python 3.9+, but the Cognee server needs 3.10–3.14 and the plugin never downloads an interpreter — it builds its venv from one already installed (`python3.14` … `python3.10`, then `python3`, on PATH; or whatever uv can find if you have uv).
 - Install one (`brew install python@3.12`, python.org, pyenv, or `uv python install 3.12`) and start a new session; nothing to configure. `doctor.py` → `Runtime Python` shows which interpreter the plugin sees.
 - Relevant logs: `host_python_too_old_for_venv` (what was checked), then `cognee_install_ready` once a venv is built.

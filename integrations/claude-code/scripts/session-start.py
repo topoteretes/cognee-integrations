@@ -43,6 +43,7 @@ from _plugin_common import (
     _VENV_DIR,
     _VENV_PYTHON,
     _VENV_READY_MARKER,
+    _WINDOWS,
     PRESENCE_ABSENT,
     PRESENCE_READY,
     _https_context,
@@ -135,16 +136,10 @@ _UV_BIN = _UV_DIR / ("uv.exe" if os.name == "nt" else "uv")
 # handed to uv as a *discovery* location so a machine that already has one keeps
 # using it; downloads themselves are disabled (UV_PYTHON_DOWNLOADS=never).
 _UV_PYTHON_DIR = _GLOBAL_STATE_DIR / "python"
-# The interpreter range cognee itself supports (its ``requires-python``): both
-# the uv request and the stdlib fallback are bounded by it, so a too-new Python
-# (which cognee's wheels would refuse) is skipped the same as a too-old one.
-_FALLBACK_VENV_MIN_PYTHON = (3, 10)
-_FALLBACK_VENV_MAX_PYTHON = (3, 14)
-# A version *range*, not a single minor: lets uv pick whichever cognee-compatible
-# interpreter is already installed instead of insisting on one it would have to
-# fetch. COGNEE_PLUGIN_PYTHON overrides it (a version, a name, or a path).
-_PINNED_PYTHON = os.environ.get("COGNEE_PLUGIN_PYTHON", "") or ">={}.{},<{}.{}".format(
-    *_FALLBACK_VENV_MIN_PYTHON, _FALLBACK_VENV_MAX_PYTHON[0], _FALLBACK_VENV_MAX_PYTHON[1] + 1
+# Windows needs the asyncio listener fix for WinError 64 (CPython #93821).
+# Keep this floor even when COGNEE_PLUGIN_PYTHON requests an older Python.
+_PINNED_PYTHON = (
+    ">=3.14.11,<3.15" if _WINDOWS else os.environ.get("COGNEE_PLUGIN_PYTHON") or ">=3.10,<3.15"
 )
 # Interpreter names probed on PATH for that fallback, newest first, when the
 # python3 that launched the hook is itself too old: macOS ships 3.9 as
@@ -162,6 +157,20 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
+_WINDOWS_PYTHON_HELP = (
+    "Older Python versions on Windows can leave Cognee's local server running but "
+    "unreachable. Local memory needs Python 3.14.11 or a newer 3.14 release "
+    "(3.15 is not supported yet). Your saved memory is kept.\n"
+    "1. Choose Windows installer (64-bit) at "
+    "https://www.python.org/downloads/release/python-31411/#files\n"
+    "2. Open the download. Select Add python.exe to PATH, then Install Now, "
+    "or choose Upgrade Now if shown.\n"
+    "3. Restart your computer.\n"
+    "Already manage Python another way (winget, the Microsoft Store, pyenv-win, uv)? "
+    "Any of them works, as long as python, python3, python3.14 or py -3.14 in a new "
+    "terminal starts Python 3.14.11 or a newer 3.14 release.\n"
+    "The first start after this takes a few minutes while Cognee sets itself up."
+)
 _PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
@@ -248,37 +257,34 @@ def _find_uv() -> str:
 
 
 def _host_python_version(python: str) -> tuple:
-    """``(major, minor)`` of an interpreter on disk, or ``()`` if it cannot run."""
+    """Read the full version so the Windows check includes the patch level."""
     try:
         out = subprocess.run(
-            [python, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+            [python, "-I", "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
+            env={**os.environ, "PYTHON_MANAGER_AUTOMATIC_INSTALL": "false"},
             capture_output=True,
             text=True,
             timeout=15,
             check=True,
         ).stdout.strip()
-        major, minor = out.split(".")
-        return (int(major), int(minor))
+        return tuple(map(int, out.split(".")))
     except Exception:
         return ()
 
 
 def _cognee_supports(version: tuple) -> bool:
-    """Whether a ``(major, minor)`` falls inside cognee's supported range."""
-    if not version:
-        return False
-    return _FALLBACK_VENV_MIN_PYTHON <= tuple(version[:2]) <= _FALLBACK_VENV_MAX_PYTHON
+    minimum = (3, 14, 11) if _WINDOWS else (3, 10)
+    return minimum <= version < (3, 15)
 
 
 def _find_host_python() -> str:
-    """A Python inside cognee's supported range (3.10-3.14) already installed on
-    this machine, or '' when there is none.
+    """Find an installed Python compatible with the local server on this platform.
 
     Used by the stdlib ``venv`` fallback. The interpreter running this hook is
     tried first (no subprocess), then the versioned names on PATH, newest first.
     Nothing is downloaded: a miss is reported by ``_refuse_fallback_venv``.
     """
-    if _cognee_supports(tuple(sys.version_info[:2])):
+    if _cognee_supports(tuple(sys.version_info[:3])):
         return sys.executable
     seen = {sys.executable}
     for name in _HOST_PYTHON_CANDIDATES:
@@ -288,7 +294,29 @@ def _find_host_python() -> str:
         seen.add(found)
         if _cognee_supports(_host_python_version(found)):
             return found
+    # The python.org installer leaves Python off PATH unless asked to, but its
+    # ``py`` launcher always knows it.
+    launcher = shutil.which("py") if _WINDOWS else None
+    if launcher:
+        found = _py_launcher_python(launcher)
+        if found and found not in seen and _cognee_supports(_host_python_version(found)):
+            return found
     return ""
+
+
+def _py_launcher_python(launcher: str) -> str:
+    """The interpreter the Windows ``py`` launcher starts for 3.14, or "" if none."""
+    try:
+        return subprocess.run(
+            [launcher, "-3.14", "-I", "-c", "import sys; print(sys.executable)"],
+            env={**os.environ, "PYTHON_MANAGER_AUTOMATIC_INSTALL": "false"},
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        ).stdout.strip()
+    except Exception:
+        return ""
 
 
 def _host_python_label() -> str:
@@ -297,7 +325,7 @@ def _host_python_label() -> str:
 
 
 def _refuse_fallback_venv() -> None:
-    """Record why no runtime venv could be built: no Python 3.10+ on the machine.
+    """Record why no compatible runtime could be built.
 
     Three readers: hook.log (forensics), this process's stderr (the bootstrap
     log when detached, the terminal when not), and the marker the next
@@ -311,11 +339,13 @@ def _refuse_fallback_venv() -> None:
         "3.12` if you use uv), then start a new session. Cloud mode (COGNEE_BASE_URL) has no "
         "such requirement.".format(_host_python_label(), "/".join(_HOST_PYTHON_CANDIDATES[:5]))
     )
+    if _WINDOWS:
+        message = _WINDOWS_PYTHON_HELP
     detail = {
         "python": sys.executable,
         "version": "{}.{}.{}".format(*sys.version_info[:3]),
-        "required": "{}.{}".format(*_FALLBACK_VENV_MIN_PYTHON),
-        "supported": "{}.{}-{}.{}".format(*_FALLBACK_VENV_MIN_PYTHON, *_FALLBACK_VENV_MAX_PYTHON),
+        "required": "3.14.11" if _WINDOWS else "3.10",
+        "supported": ">=3.14.11,<3.15" if _WINDOWS else "3.10-3.14",
     }
     hook_log("host_python_too_old_for_venv", detail)
     print(message, file=sys.stderr)
@@ -403,25 +433,24 @@ def _apply_host_python_warning(output: dict) -> dict:
     try:
         if not _HOST_PYTHON_MARKER.exists():
             return output
+        config = load_config()
+        url = config.get("base_url") or ""
+        if managed_endpoint_enabled(config) or (
+            is_cloud_mode(config) and not (url and _is_local_url(url))
+        ):
+            return output
         message = str(
             json.loads(_HOST_PYTHON_MARKER.read_text(encoding="utf-8")).get("message") or ""
         )
     except Exception as exc:
         hook_log("host_python_marker_read_failed", {"error": str(exc)[:200]})
         return output
-    if not message:
+    if _WINDOWS:
+        # An older plugin may have left instructions to install Python 3.12.
+        message = _WINDOWS_PYTHON_HELP
+    if message in str(output.get("systemMessage") or ""):
         return output
-    result = dict(output or {})
-    hso = dict(result.get("hookSpecificOutput") or {})
-    hso.setdefault("hookEventName", "SessionStart")
-    existing = str(hso.get("systemMessage") or "").strip()
-    hso["systemMessage"] = "{}\n\n{}".format(existing, message) if existing else message
-    result["hookSpecificOutput"] = hso
-    # Also at the top level: that is where Claude Code documents the universal
-    # ``systemMessage`` field, and where the Antigravity adapter reads it.
-    top = str(result.get("systemMessage") or "").strip()
-    result["systemMessage"] = "{}\n\n{}".format(top, message) if top else message
-    return result
+    return _with_system_note(output, message)
 
 
 def _install_failure(via: str, exc: BaseException) -> dict:
@@ -551,9 +580,8 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
     kept, never downgraded (_newer_than_pin): the database may be migrated past
     what the pin knows.
 
-    Fails soft: if the install can't run (e.g. offline) but a usable cognee is
-    already present, returns True with whatever version is there. Returns False
-    only when no importable cognee venv exists afterwards.
+    Reuse a working installation offline. On Windows the separate environment
+    must also support the database version used by the previous plugin.
     """
     apply_cognee_env()
     for directory in (_COGNEE_SYSTEM_DIR, _COGNEE_DATA_DIR, _COGNEE_CACHE_DIR):
@@ -600,14 +628,27 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 # must satisfy our extras too: the other installer may be an
                 # extras-unaware plugin doing a bare install, in which case we
                 # keep waiting for the lock and add the drivers ourselves.
-                waited = _venv_cognee_version()
-                if (
-                    waited == _PINNED_COGNEE_VERSION or _newer_than_pin(waited)
-                ) and not _venv_missing_extras(_detect_required_extras()):
-                    return True
+                # On Windows compare both environments under the same lock before reuse.
+                if not _WINDOWS:
+                    waited = _venv_cognee_version()
+                    if (
+                        waited == _PINNED_COGNEE_VERSION or _newer_than_pin(waited)
+                    ) and not _venv_missing_extras(_detect_required_extras()):
+                        return True
                 if time.monotonic() >= deadline:
-                    return bool(_venv_cognee_version())
+                    return not _WINDOWS and bool(_venv_cognee_version())
                 time.sleep(_VENV_INSTALL_POLL_SECONDS)
+
+        install_version = _PINNED_COGNEE_VERSION
+        if _WINDOWS:
+            # The previous server may already have migrated the shared database.
+            # Read its metadata even if that old Python has since been removed.
+            from importlib.metadata import distributions
+
+            site = _GLOBAL_STATE_DIR / "venv" / "Lib" / "site-packages"
+            for dist in distributions(name="cognee", path=[str(site)]):
+                if _release(dist.version) > _release(install_version):
+                    install_version = dist.version
 
         # Already at the pin AND holding the configured providers' drivers:
         # there is nothing to install, so do not touch the venv. The install
@@ -622,7 +663,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
         current = _venv_cognee_version()
         required_extras = _detect_required_extras()
         missing_extras = _venv_missing_extras(required_extras)
-        if current == _PINNED_COGNEE_VERSION:
+        if current == install_version:
             if not missing_extras:
                 _write_venv_ready(current)
                 hook_log(
@@ -636,8 +677,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
         # may already have migrated the database past what the pin knows. Keep
         # it (adding only missing drivers, at that version) rather than going
         # back to the pin, which would leave the server unable to start.
-        install_version = _PINNED_COGNEE_VERSION
-        if _newer_than_pin(current):
+        if _release(current) > _release(install_version):
             if not missing_extras:
                 _write_venv_ready(current)
                 hook_log(
@@ -662,7 +702,9 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
             # dir is passed only so an interpreter an earlier plugin version put
             # there is still discovered.
             env["UV_PYTHON_DOWNLOADS"] = "never"
-            env.setdefault("UV_PYTHON_INSTALL_DIR", str(_UV_PYTHON_DIR))
+            # Windows must see the interpreter installed by "uv python install".
+            if not _WINDOWS:
+                env.setdefault("UV_PYTHON_INSTALL_DIR", str(_UV_PYTHON_DIR))
             try:
                 if not venv_present:
                     subprocess.run(
@@ -695,25 +737,21 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
             except Exception as exc:
                 hook_log("cognee_install_failed", _install_failure("uv", exc))
 
-        if not installed_via_uv and not _VENV_PYTHON.exists():
-            # Fallback: stdlib venv + pip, from a Python 3.10+ already on the
-            # machine. Reached when there is no uv, or when uv could not find a
-            # suitable interpreter (it is not allowed to download one). The venv
-            # inherits the host interpreter, so cognee's floor (3.10-3.14) must
-            # hold for it; the hooks run on any 3.9+, so probe explicitly rather
-            # than build a venv cognee could never install into.
-            host_python = _find_host_python()
-            if not host_python:
-                _refuse_fallback_venv()
-                return False
+        if not installed_via_uv and (not _VENV_PYTHON.exists() or (_WINDOWS and not uv)):
+            # With no uv, retry pip in an existing Windows venv after a failed install.
             try:
-                subprocess.run(
-                    [host_python, "-m", "venv", str(_VENV_DIR)],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                )
+                if not venv_present:
+                    host_python = _find_host_python()
+                    if not host_python:
+                        _refuse_fallback_venv()
+                        return False
+                    subprocess.run(
+                        [host_python, "-m", "venv", str(_VENV_DIR)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                    )
                 subprocess.run(
                     [
                         str(_VENV_PYTHON),
@@ -732,7 +770,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 hook_log("cognee_install_failed", _install_failure("venv_pip", exc))
 
         version = _venv_cognee_version()
-        if not version:
+        if not version or (_WINDOWS and _release(version) < _release(install_version)):
             hook_log("cognee_venv_unusable", {"venv_python": str(_VENV_PYTHON)})
             return False
         _write_venv_ready(version)
@@ -952,6 +990,15 @@ def _ensure_local_server_running(
         if _require_absent("in_lock"):
             _ready()
             return
+
+        # Check the actual venv too, including a pre-existing or manually replaced one.
+        if (
+            _WINDOWS
+            and _VENV_PYTHON.is_file()
+            and not _cognee_supports(_host_python_version(str(_VENV_PYTHON)))
+        ):
+            _refuse_fallback_venv()
+            raise RuntimeError("Unsupported Python for the local Windows server")
 
         server_env = os.environ.copy()
         # Data-dir pins + CACHING are already in os.environ via apply_cognee_env(),
@@ -3104,11 +3151,13 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         hook_log("bootstrap_owns_ready", {"session_id": session_id, "ready_now": bool(ready)})
     else:
         phase_end("connecting", session_key=session_key, ok=bool(ready))
+    # The Windows Python requirement is not guessed here from the hook's own
+    # interpreter: the detached installer searches PATH, py and uv, and only its
+    # refusal (the host-python marker) reports a missing Python.
+    guidance = _session_start_guidance(mode, dataset, session_id, ready)
     return _with_system_note(
         _with_system_note(
-            _with_observer_note(
-                _session_start_guidance(mode, dataset, session_id, ready), observer
-            ),
+            _with_observer_note(guidance, observer),
             coding_note,
         ),
         _project_memory_note(dataset, session_id),

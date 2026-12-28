@@ -51,7 +51,7 @@ integration depends on whether it imports cognee in-process or only talks to a s
 
 | Integration | Host Python floor | Why |
 |---|---|---|
-| Claude Code / Codex / Antigravity plugins | **3.9+** for the hooks; a **3.10–3.14** interpreter installed on the machine for local mode | Hooks are stdlib HTTP clients. In local mode the plugin builds the Cognee server's venv from a Python already installed — through uv if present (interpreter downloads disabled), else the stdlib `venv` with the newest `python3.x` on PATH — and installs the exact pinned `cognee` release. It downloads no installers or interpreters (plugin-directory policy). With no 3.10+ Python it refuses with `host_python_too_old_for_venv` in `hook.log` and a session-start message. |
+| Claude Code / Codex / Cursor / Antigravity plugins | **3.9+** for the hooks. Local server on Windows **>=3.14.11,<3.15**, on macOS and Linux **3.10–3.14** | The plugin uses an installed interpreter to build a server environment with uv or stdlib venv and pip. It never downloads Python. See [Local servers on Windows](#local-servers-on-windows). |
 | OpenClaw | **3.9+** for the bootstrap script; **3.10+** only for the uv-less fallback | Same runtime scheme, driven from TypeScript. A refused fallback is recorded in `~/.cognee-plugin/.venv-error.json` and quoted in the gateway's "server did not become ready" warning. |
 | Hermes, LangGraph, CrewAI, Strands, Google ADK, Aider, Obsidian, chat-memory, Slack, Telegram, second-brain, web-widget | **3.10+** | `requires-python = ">=3.10"`; `pip`/`uv` refuse to install on 3.9. |
 | Dify, Dify SDK | **3.12+** | Dify plugin runtime requirement. |
@@ -59,7 +59,7 @@ integration depends on whether it imports cognee in-process or only talks to a s
 
 macOS's Xcode Command Line Tools install Python 3.9.6 as `/usr/bin/python3`. That is
 enough to *run the hooks* of the Claude Code / Codex / Antigravity plugins and OpenClaw's
-bootstrap, and enough for **cloud mode** outright. **Local mode needs a 3.10–3.14
+bootstrap, and enough for **cloud mode** outright. **Local mode on macOS and Linux needs a 3.10–3.14
 interpreter installed as well**, because that is what Cognee itself requires and the
 plugins no longer download one: install it with Homebrew, python.org, pyenv or
 `uv python install 3.12` (any name on PATH works — the plugins look for `python3.14` …
@@ -68,6 +68,45 @@ that begins *"Cognee requires Python 3.10 or newer"*, the status line shows
 `✕ (cognee_needs_python_3_10)`, and `doctor.py`'s `Runtime Python` row says
 `MISSING`; all three clear on the first session after an interpreter is installed.
 The SDK packages need the 3.10+ interpreter for the same reason.
+
+### Local servers on Windows
+
+The Claude Code, Codex, Cursor and Antigravity plugins require **Python 3.14.11
+or a newer 3.14 release** whenever they start a local Windows server. This applies
+to fresh installs and existing users after updating the plugin. The patch
+[keeps the listener open when a caller drops its connection](https://github.com/python/cpython/issues/93821).
+
+1. Open the [Python 3.14.11 downloads](https://www.python.org/downloads/release/python-31411/#files).
+   Under **Files**, choose **Windows installer (64-bit)** for most PCs.
+2. Open the downloaded file. Select **Add python.exe to PATH** and click
+   **Install Now**. If you see **Upgrade Now**, click it instead.
+3. Save your work and restart your computer. This also ends a local server left
+   running by the old Python, which would otherwise keep the new one from starting.
+   The first start afterwards takes a few minutes while Cognee sets itself up.
+   You can check **Runtime Python** in the doctor report.
+
+Any other way of installing Python works too (winget, the Microsoft Store,
+pyenv-win, uv), as long as `python`, `python3`, `python3.14` or `py -3.14` in a
+new terminal starts Python 3.14.11 or a newer 3.14 release. Python 3.15 is not
+supported yet. If you already use uv, you can install Python with
+`uv python install 3.14.11`.
+On Windows the plugin uses the required range and ignores `COGNEE_PLUGIN_PYTHON`.
+
+Without a compatible interpreter the local server stays offline. Session start
+shows installation instructions and the status line shows
+`cognee_needs_python_3_14_11`. If you must keep an older Python, stay on a
+previous compatible plugin release or use a remote server. All four plugins
+share one local server, so a newer plugin can enforce this requirement when it
+starts that server.
+
+The first Windows start after updating builds a fresh environment at
+`~/.cognee-plugin/venv-win314`, even if the old environment already uses a
+patched Python. This is a one-time install. The installer reads the previous
+Cognee version to avoid downgrading a migrated database. The old
+`~/.cognee-plugin/venv` remains on disk and data stays under `~/.cognee`.
+
+The plugin never stops a running process. If the old server has already lost
+its port, check for active work before stopping it.
 
 ## Extraction models and authentication
 

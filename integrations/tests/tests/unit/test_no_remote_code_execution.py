@@ -44,6 +44,8 @@ def test_scripts_contain_no_remote_installer(suite):
 @pytest.fixture
 def ss(suite, hook_module, monkeypatch):
     module = hook_module(suite, "session-start.py")
+    # Exercise the non-Windows 3.10–3.14 path on every runner. See test_windows_runtime.
+    monkeypatch.setattr(module, "_WINDOWS", False)
     monkeypatch.setattr(module, "hook_log", lambda *a, **k: None)
     return module
 
@@ -134,7 +136,7 @@ def test_fallback_refuses_when_only_a_too_new_python_exists(suite, ss, temp_home
     )
     assert ss.ensure_cognee_installed() is False
     assert ss._HOST_PYTHON_MARKER.exists()
-    assert ss._PINNED_PYTHON == ">=3.10,<3.15"  # uv is held to the same range
+    assert ss._PINNED_PYTHON == (">=3.14.11,<3.15" if sys.platform == "win32" else ">=3.10,<3.15")
 
 
 def test_fallback_runs_when_uv_cannot_find_an_interpreter(suite, ss, monkeypatch):

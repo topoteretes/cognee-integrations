@@ -136,7 +136,8 @@ _DEFAULT_LOCAL_SERVICE_URL = "http://localhost:8011"
 # cognee server, and the data store are shared with the Claude Code plugin so
 # cognee is installed once and a single server serves both. Only per-plugin
 # state (logs, buffers) stays under _PLUGIN_DIR; the runtime lives at the root.
-_VENV_DIR = _SHARED_PLUGIN_ROOT / "venv"
+_WINDOWS = sys.platform == "win32"
+_VENV_DIR = _SHARED_PLUGIN_ROOT / ("venv-win314" if _WINDOWS else "venv")
 _VENV_PYTHON = _VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 _VENV_READY_MARKER = _SHARED_PLUGIN_ROOT / "venv-ready.json"
 

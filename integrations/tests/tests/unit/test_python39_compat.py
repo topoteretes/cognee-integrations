@@ -75,6 +75,8 @@ def test_every_script_parses_on_39_and_defers_annotations(suite):
 @pytest.fixture
 def ss(suite, hook_module, monkeypatch):
     module = hook_module(suite, "session-start.py")
+    # Exercise the non-Windows 3.10–3.14 path on every runner. See test_windows_runtime.
+    monkeypatch.setattr(module, "_WINDOWS", False)
     # No uv anywhere (the plugin never fetches one): the only remaining install
     # path is the stdlib venv built from a host interpreter.
     monkeypatch.setattr(module, "_find_uv", lambda: "")

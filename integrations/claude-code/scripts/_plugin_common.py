@@ -135,10 +135,11 @@ IMPROVE_SUBMIT_TIMEOUT_DEFAULT_SECONDS = 420.0
 _DEFAULT_LOCAL_SERVICE_URL = "http://localhost:8011"
 
 # --- Self-managed cognee runtime ---------------------------------------------
-# The plugin owns an isolated virtualenv for cognee under ~/.cognee-plugin/venv
+# The plugin owns an isolated virtualenv for cognee under ~/.cognee-plugin
 # (disposable: rebuilt/upgraded freely), while all persistent data lives under
 # ~/.cognee (the "safe space" that survives venv rebuilds and cognee upgrades).
-_VENV_DIR = _SHARED_PLUGIN_ROOT / "venv"
+_WINDOWS = sys.platform == "win32"
+_VENV_DIR = _SHARED_PLUGIN_ROOT / ("venv-win314" if _WINDOWS else "venv")
 _VENV_PYTHON = _VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 _VENV_READY_MARKER = _SHARED_PLUGIN_ROOT / "venv-ready.json"
 

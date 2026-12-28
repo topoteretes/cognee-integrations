@@ -325,7 +325,9 @@ _MISSING_URL_REASON = "missing_cognee_base_url"
 # clears it once a runtime venv exists; like the missing-URL case it is proven
 # from local state, not inferred from a failed connection — so it is shown at
 # once, and named for the fix rather than the symptom (``unreachable``).
-_PYTHON_REQUIRED_REASON = "cognee_needs_python_3_10"
+_PYTHON_REQUIRED_REASON = (
+    "cognee_needs_python_3_14_11" if sys.platform == "win32" else "cognee_needs_python_3_10"
+)
 _HOST_PYTHON_MARKER = _SHARED_ROOT / "host-python-unsupported.json"
 _REASON_LABELS = {"auth_failed": _COGNEE_KEY_REASON}
 
@@ -694,7 +696,9 @@ def _runtime_python_missing() -> bool:
     if _active_mode() != "local":
         return False
     try:
-        return _HOST_PYTHON_MARKER.is_file()
+        return _HOST_PYTHON_MARKER.is_file() and os.getenv(
+            "COGNEE_MANAGED_ENDPOINT", ""
+        ).strip().lower() not in ("1", "true", "yes", "on")
     except OSError:
         return False
 

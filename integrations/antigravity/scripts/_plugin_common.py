@@ -132,7 +132,8 @@ _DEFAULT_LOCAL_SERVICE_URL = "http://localhost:8011"
 # local cognee server, and the data store are shared with existing plugins so
 # cognee is installed once and a single server serves every host. Only per-plugin
 # state (logs, buffers) stays under _PLUGIN_DIR; the runtime lives at the root.
-_VENV_DIR = _SHARED_PLUGIN_ROOT / "venv"
+_WINDOWS = sys.platform == "win32"
+_VENV_DIR = _SHARED_PLUGIN_ROOT / ("venv-win314" if _WINDOWS else "venv")
 _VENV_PYTHON = _VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 _VENV_READY_MARKER = _SHARED_PLUGIN_ROOT / "venv-ready.json"
 
@@ -1449,6 +1450,12 @@ async def resolve_user(user_id: str):
     from cognee.modules.users.methods import get_default_user
 
     return await get_default_user()
+
+
+def managed_endpoint_enabled(config: dict | None = None) -> bool:
+    """An externally managed loopback endpoint needs no plugin server environment."""
+    value = os.getenv("COGNEE_MANAGED_ENDPOINT") or (config or {}).get("managed_endpoint", "")
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def service_url_is_local(url: str = "") -> bool:
@@ -3898,12 +3905,15 @@ def llm_key_owner(config: dict | None = None) -> str:
     A loopback URL alone does not make the server ours: a docker or systemd
     cognee published on 127.0.0.1 reads its key from its own environment, and
     checking ours put a false ✕ (incorrect_llm_api_key) on the bar (#371, #377).
+      "managed_endpoint" — COGNEE_MANAGED_ENDPOINT says the deployment is not ours
       "unowned_server"   — a server answers on the port with no plugin pidfile.
                            The pidfile is written at spawn, before the server
                            binds, so a server the plugin started always has one.
     Nothing answering (our server still booting, or down) returns "": the
     plugin is the one that will start it, so the check stays valid.
     """
+    if managed_endpoint_enabled(config):
+        return "managed_endpoint"
     base = _normalize_service_url(str((config or {}).get("base_url") or "") or _local_api_url())
     if not base:
         return ""
