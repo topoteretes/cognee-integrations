@@ -364,11 +364,11 @@ login: that `claude` process finds it the way Claude Code always does. Session s
 **Requirements.** The hooks need Python 3.9+ as `python3` or `python` on PATH.
 Cloud mode needs only the hooks. For local memory, the plugin sets up its own server.
 
-- **Windows** requires Python 3.14.11 or a later 3.14 patch. On the
+- **Windows** requires Python 3.14.11 or a newer 3.14 release. On the
   [Python 3.14.11 download page](https://www.python.org/downloads/release/python-31411/#files),
   choose **Windows installer (64-bit)**. Open the download, check **Add python.exe to PATH**
-  and click **Install Now**, or click **Upgrade Now** if shown. Fully close and reopen
-  Claude Code and any terminal you used to start it. [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
+  and click **Install Now**, or click **Upgrade Now** if shown. Then restart your
+  computer. [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
 - **macOS and Linux** support Python 3.10–3.14 for the local server.
 
 **Claude Code:** the memory pipeline (hooks, skills, recall, sync) runs on any Claude Code that reads plugin `userConfig`; the live status row, spinner text and the two memory tools come from the hooks module and need Claude Code 2.1.287 or newer (2.1.286 in the Desktop app), see [Status line](#status-line).

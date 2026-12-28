@@ -255,7 +255,7 @@ def _resolve_runtime_python() -> str:
     if _VENV_PYTHON.exists():
         version = _python_version_of(str(_VENV_PYTHON))
         if _WINDOWS and not (3, 14, 11) <= version < (3, 15):
-            return "MISSING - Windows requires Python 3.14.11 or a later 3.14 patch"
+            return "MISSING - Windows requires Python 3.14.11 or a newer 3.14 release"
         label = ".".join(str(part) for part in version) if version else "unknown version"
         return f"{label} (plugin venv)"
     need = "Cognee needs Python {}.{}-{}.{}".format(*_RUNTIME_PYTHON_MIN, *_RUNTIME_PYTHON_MAX)
@@ -266,7 +266,7 @@ def _resolve_runtime_python() -> str:
                 "MISSING - choose Windows installer (64-bit) at "
                 "https://www.python.org/downloads/release/python-31411/#files"
             )
-        return "Windows requires Python 3.14.11 or a later 3.14 patch (venv not built yet)"
+        return "Windows requires Python 3.14.11 or a newer 3.14 release (venv not built yet)"
     if marker.exists():
         return f"MISSING - {need}; none found at last session start (install one, then restart)"
     seen = set()

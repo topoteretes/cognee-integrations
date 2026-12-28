@@ -117,7 +117,7 @@ set; `export COGNEE_BACKEND=local` (or `=cloud`) picks one for a single terminal
 
 - The hooks need Python 3.9 or newer as `python3` on PATH.
 - For local servers, the Claude Code, Codex, Cursor and Antigravity plugins require
-  **Python 3.14.11 or a later 3.14 patch on Windows**, including on the first restart
+  **Python 3.14.11 or a newer 3.14 release on Windows**, including on the first restart
   after an update. On macOS and Linux they support Python 3.10–3.14. The plugin
   builds its own environment from an installed interpreter. Cloud mode needs only the hooks.
 

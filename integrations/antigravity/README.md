@@ -9,11 +9,11 @@ completed turns for later retrieval.
 **Requirements.** The hooks need Python 3.9+ as `python3` or `python` on PATH.
 Cloud mode needs only the hooks. For local memory, the plugin sets up its own server.
 
-- **Windows** requires Python 3.14.11 or a later 3.14 patch. On the
+- **Windows** requires Python 3.14.11 or a newer 3.14 release. On the
   [Python 3.14.11 download page](https://www.python.org/downloads/release/python-31411/#files),
   choose **Windows installer (64-bit)**. Open the download, check **Add python.exe to PATH**
-  and click **Install Now**, or click **Upgrade Now** if shown. Fully close and reopen
-  Antigravity and any terminal you used to start it. [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
+  and click **Install Now**, or click **Upgrade Now** if shown. Then restart your
+  computer. [Windows setup](../CONFIGURATION.md#local-servers-on-windows).
 - **macOS and Linux** support Python 3.10–3.14 for the local server.
 
 **If local mode refuses to start on macOS or Linux.** A session that opens with *"Cognee requires Python 3.10 or newer (up to 3.14), and no such interpreter is installed on this machine"* means exactly that: the hooks ran (they only need 3.9), but the Cognee server has nothing to run on, and the plugin will not download an interpreter. The status line shows `✕ (cognee_needs_python_3_10)` and `doctor.py` reports `Runtime Python: MISSING` until you install one (`brew install python@3.12`, python.org, pyenv, or `uv python install 3.12`) and start a new session — nothing else to configure. Cloud mode has no such requirement.

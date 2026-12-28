@@ -72,7 +72,7 @@ The SDK packages need the 3.10+ interpreter for the same reason.
 ### Local servers on Windows
 
 The Claude Code, Codex, Cursor and Antigravity plugins require **Python 3.14.11
-or a later 3.14 patch** whenever they start a local Windows server. This applies
+or a newer 3.14 release** whenever they start a local Windows server. This applies
 to fresh installs and existing users after updating the plugin. The patch
 [keeps the listener open when a caller drops its connection](https://github.com/python/cpython/issues/93821).
 
@@ -80,11 +80,16 @@ to fresh installs and existing users after updating the plugin. The patch
    Under **Files**, choose **Windows installer (64-bit)** for most PCs.
 2. Open the downloaded file. Select **Add python.exe to PATH** and click
    **Install Now**. If you see **Upgrade Now**, click it instead.
-3. Save your work. Close and reopen the app and any terminal you used to launch it.
-   Cognee picks up the new version the next time it starts its local server.
+3. Save your work and restart your computer. This also ends a local server left
+   running by the old Python, which would otherwise keep the new one from starting.
+   The first start afterwards takes a few minutes while Cognee sets itself up.
    You can check **Runtime Python** in the doctor report.
 
-If you already use uv, you can install Python with `uv python install 3.14.11`.
+Any other way of installing Python works too (winget, the Microsoft Store,
+pyenv-win, uv), as long as `python`, `python3`, `python3.14` or `py -3.14` in a
+new terminal starts Python 3.14.11 or a newer 3.14 release. Python 3.15 is not
+supported yet. If you already use uv, you can install Python with
+`uv python install 3.14.11`.
 On Windows the plugin uses the required range and ignores `COGNEE_PLUGIN_PYTHON`.
 
 Without a compatible interpreter the local server stays offline. Session start

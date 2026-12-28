@@ -15,7 +15,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - **Windows requirement for every local server start (#812).** Install
   [Python 3.14.11](https://www.python.org/downloads/release/python-31411/#files)
-  or a later 3.14 patch before updating.
+  or a newer 3.14 release before updating, then restart your computer.
+  Python 3.14 is also found through the `py` launcher when it is not on PATH.
   This prevents a dropped connection from disabling the server. The plugin switches
   automatically after the running server exits. Without a compatible Python the next
   local start is blocked. Cloud users are unaffected.
