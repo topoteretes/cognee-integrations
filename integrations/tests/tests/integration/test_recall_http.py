@@ -81,16 +81,40 @@ def test_http_500_is_error_envelope(rh, mock_server):
     assert out != rh.UNREACHABLE
 
 
-def test_http_404_is_an_authoritative_empty(rh, mock_server):
-    """cognee >= 1.6.0 answers a dataset with no graph yet, or an unresolvable
-    dataset name, with 404 instead of an empty list. Nothing is there to find:
-    an empty result, not an error envelope, and not a local-CLI fallback."""
+@pytest.mark.parametrize("dataset", ["", "agent_sessions"])
+@pytest.mark.parametrize("prefix", ["No datasets found.", "A long dataset hint. " * 40])
+def test_missing_default_dataset_is_authoritative_empty(rh, mock_server, dataset, prefix):
+    mock_server.force_response("POST", RECALL, 404, {"detail": prefix + " [DatasetNotFoundError]"})
+    assert _recall(rh, mock_server.url, dataset=dataset) == []
+
+
+@pytest.mark.parametrize("dataset", ["my_typo", "00000000-0000-0000-0000-000000000001"])
+def test_missing_explicit_dataset_is_reported(rh, mock_server, dataset):
     mock_server.force_response(
-        "POST", RECALL, 404, {"detail": {"message": "No datasets found. [DatasetNotFoundError]"}}
+        "POST",
+        RECALL,
+        404,
+        {"detail": "Dataset not found. Available dataset names: 'project'. [DatasetNotFoundError]"},
     )
-    out = _recall(rh, mock_server.url)
-    assert out == []
-    assert out != rh.UNREACHABLE
+    out = _recall(rh, mock_server.url, dataset=dataset)
+    assert out["status"] == 404
+    assert out["authoritative"] is False
+    assert "Available dataset names: 'project'" in out["error"]
+
+
+@pytest.mark.parametrize("detail", ["Not Found", "Entity missing [EntityNotFoundError]"])
+def test_unrelated_404_is_reported(rh, mock_server, detail):
+    mock_server.force_response("POST", RECALL, 404, {"detail": detail})
+    out = _recall(rh, mock_server.url, dataset="agent_sessions")
+    assert out["status"] == 404
+    assert detail in out["error"]
+
+
+def test_legacy_empty_graph_is_still_empty(rh, mock_server):
+    mock_server.force_response(
+        "POST", RECALL, 404, {"detail": "No searchable memory [NoDataError]"}
+    )
+    assert _recall(rh, mock_server.url, dataset="custom") == []
 
 
 @pytest.mark.parametrize("code", [401, 403])

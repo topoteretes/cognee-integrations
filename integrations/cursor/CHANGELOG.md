@@ -8,6 +8,151 @@ The version here matches the `version` field in `.cursor-plugin/plugin.json` and
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.5]
+
+### Added
+- **`COGNEE_CODING_MEMORY=true` starts the shared local server in coding mode.** Set it in
+  `~/.cognee/.env` or your shell, and the local Cognee server this plugin starts gets
+  `DISTILLATION_MODE=coding`, `AUTO_FEEDBACK=false` and `ACCEPT_LOCAL_FILE_PATH=true`, as
+  the Claude Code and Codex plugins' coding memory does. A value you set yourself for any of
+  the three still wins. Unset or any other value changes nothing: unlike Claude Code, this
+  plugin never turns coding mode on by default. The server pidfile now records whether the
+  server was started in coding mode (`coding_memory`).
+- **A session start says when the shared server runs in coding mode.** In local mode, when
+  the shared server runs in coding mode (a Claude Code session started it, where coding mode
+  is the default, or a Codex session with `COGNEE_CODING_MEMORY=true`) and this plugin did
+  not ask for it, the session start shows one line: Cursor's memory learns less
+  while that server runs. It does not learn from feedback on its answers (unless the server
+  reports that `AUTO_FEEDBACK` is on), and it adds new lessons only when a session ends. The
+  line says how to change that: set `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` and close
+  every session that uses Cognee. The plugin reads the mode from the server's `GET /health`
+  (`modes`, in newer cognee), and from the server pidfile when the server does not report it.
+  It never restarts or stops the server.
+- **`hook.log` records every hook run (SDK-2022).** `hook_runner.py` appends one
+  `hook_run` line per run: the hook, when it started (to the millisecond) and how long
+  it took, how it ended, the line shown and the text added for the model (cut at
+  64 KiB), with `<private>` spans removed and secrets masked. Never the prompt or the tool input; it stays in the local log. Same runner
+  as Claude Code.
+
+### Changed
+- **Claude Code now starts the shared local server in coding mode by default.** This
+  plugin and Codex still start it in normal mode. With default settings, whichever session starts
+  the server sets its mode for every plugin, and when it is coding mode, Cursor session start
+  says that its memory learns less. `COGNEE_CODING_MEMORY=false` in `~/.cognee/.env` puts every
+  plugin back in normal mode (the previous behaviour), and `COGNEE_CODING_MEMORY=true` puts every
+  plugin in coding mode; see the README.
+- **Bundled cognee is 1.6.19** (was 1.6.13; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store).
+  No route was removed from the server's API, and the `postgres-binary`, `neo4j`,
+  `fastembed` and `ollama` extras the plugin probes for are unchanged. The Claude Code, Codex, Antigravity
+  and OpenClaw plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which
+  shares the database, needs 1.6.17 or later: 1.6.19 adds no migration to it.
+  **Update every Cognee plugin on the machine together.**
+  Since 1.6.17 the server splits remembered text at 2048 tokens (4096 before) when a request
+  names no size, so a longer text can take more LLM calls; `DEFAULT_CHUNK_SIZE` in the
+  server's environment sets another size.
+- **Bundled cognee is 1.6.13** (was 1.6.6; `_PINNED_COGNEE_VERSION`). The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
+  migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
+  tokens, and who revoked an integration credential). No endpoint the plugin calls was
+  removed and no request field it sends was dropped or newly required; the
+  `postgres-binary`, `neo4j`, `fastembed` and `ollama` extras the plugin probes for are
+  unchanged. The Claude Code, Codex and Antigravity plugins move to 1.6.13 at the same time. **Update every Cognee
+  plugin on the machine together.** A Cognee plugin still on an older release (OpenClaw
+  moves to 1.6.13 in its own change) can put 1.6.6 back into the shared venv when it
+  starts the server. 1.6.6 cannot start on a database that 1.6.13 has migrated (Alembic
+  reports `Can't locate revision`), so that plugin's local memory stays off until it is
+  updated too.
+- **The shared venv is never downgraded.** When `~/.cognee-plugin/venv` already holds a
+  cognee newer than this plugin's pin, the install step keeps it instead of going back to
+  the pin, and adds any drivers the configured providers need at that newer version. The
+  events are `cognee.install_skipped_newer` and `cognee.extras_missing_at_newer`.
+- This plugin still names a project by the path of its folder. The Claude Code and Codex
+  plugins now name it by its git remote (SDK-2022) and still read the folder's tag, so
+  they read what this plugin stores in the same folder; this plugin does not read what
+  they store under the new tag.
+- The telemetry notice and the line shown when a hook fails start with `Cognee · `, as
+  in the Claude Code and Codex plugins (SDK-2022).
+- **The plugin now sends usage telemetry, on by default (SDK-1798).** Earlier
+  versions sent none, and the README said "Nothing is sent anywhere else". `Plugin Session Started` is sent when a session starts, resumes, is
+  cleared or compacted, and `Plugin Session Ended` when it ends. They carry the plugin
+  version, the app running it, the operating system and Python version, local or cloud
+  mode, feature switches, a random id of your Cognee plugins, a token for the session, and
+  the cognee SDK's machine id when the SDK has created one, which links these events to
+  the SDK's own telemetry; never a prompt, an answer, a path, a name or memory text. The
+  first session gives a notice once, through the agent's context because Cursor cannot
+  show a hook message to the user; nothing is sent before it or for that session. Turn
+  it off with `TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell. See "Telemetry"
+  in the README.
+
+### Fixed
+- **Session start follows `COGNEE_LOCAL_API_URL`, and `COGNEE_BASE_URL` wins over it
+  everywhere.** Session start booted, waited for and registered on `localhost:8011`
+  whatever `COGNEE_LOCAL_API_URL` said, while the hooks followed it, so the session
+  identity lived on one server and the hooks called another. Session start now falls back
+  to `COGNEE_LOCAL_API_URL` before the default, and the hooks and the status line check
+  `COGNEE_BASE_URL` first, as session start does: with both set, both halves use
+  `COGNEE_BASE_URL`.
+  **If you set both to different servers, the hooks now use the other one:** prompts and tool
+  calls that went to the server in `COGNEE_LOCAL_API_URL` go to the one in `COGNEE_BASE_URL`.
+  To stay on the local server, unset `COGNEE_BASE_URL` or set `COGNEE_BACKEND=local`.
+- **A refused git URL is no longer reported as a credentials problem (SDK-2153).** cognee
+  1.6.13 answers a git URL with HTTP 403 unless the server runs with
+  `ALLOW_HTTP_REQUESTS=true`. Indexing reported that 403 as "unauthorized — check
+  COGNEE_API_KEY"; it now quotes the server, which names the setting. The plugin still sets
+  neither `ALLOW_HTTP_REQUESTS` nor `ACCEPT_LOCAL_FILE_PATH` on the server it starts.
+- **Log lines are stamped to the millisecond (SDK-2022).** Every `ts` in the plugin's logs
+  comes from one helper, `_logfiles.log_stamp` (`2026-12-09T10:43:15.482+00:00`), so lines
+  written in the same second keep their order.
+- **Two hooks that open a new lock file at once no longer fail on Windows (SDK-2025).** On
+  Windows, `_file_lock.py` writes one byte into a new lock file and then locks that byte. When
+  two processes opened the new file at the same time, Windows refused the second write,
+  because the first process had already locked the byte, and Python raised `PermissionError`.
+  The second process now skips the write and waits for the lock.
+
+## [0.1.4]
+
+### Fixed
+
+- **A key the workspace refuses is paused for 24 hours (CLO-1938).** When Cognee Cloud
+  answers 401 with `WWW-Authenticate: ApiKey error="api_key_rejected"`, the plugin records
+  that this workspace refuses that key (a hash under `~/.cognee-plugin/rejected-api-keys/`,
+  never the key) and sends nothing more with it for 24 hours: recall, saves and code-graph
+  calls all stop, and the writes that were buffered stay buffered. Requests resume at once
+  when the key resolved from your configuration changes; otherwise the key is tried once
+  more after 24 hours, and another refusal starts a new day. Captures queued while the key
+  is refused wait up to 30 days for it; those of a key you replace are not sent with the new
+  one, which may belong to another account, and are dropped after 7 days. A plain 401 without the marker behaves as before. A refused key of
+  your own is reported once per host, at session start and on the next prompt; a refused
+  per-machine agent key is replaced with your key at session start, with no message. On a
+  Cognee Cloud address the plugin never tries a password login.
+- **The dataset list is asked for at the address each server answers.** Cognee Cloud routes
+  `/api/v1/datasets/` and the open-source server `/api/v1/datasets`, and each answers the
+  other spelling with a redirect, a second request. The spelling now follows the server.
+
+## [0.1.3]
+
+### Fixed
+- **Host notifications no longer trigger automatic recall (CLO-1866).** Prompts the host
+  sends on its own (`<task-notification>`, `<system-reminder>`, `<scheduled-task>`,
+  `<cross-session-message>`, slash-command metadata, an interrupted request, a "suggest the
+  next message" request, a Codex file list with no request) were sent to recall as the
+  question: each cost a recall and added unrelated passages to the context, and in coding
+  memory mode used up the turn. The prompt hook now strips these envelopes from the start of
+  the prompt and recalls only on what the user typed (slash-command arguments count), or
+  skips recall when nothing is left and logs `recall.lookup_machine_prompt_skipped` with the
+  tag name only. Explicit searches, session-start recall and prompt capture are unchanged.
+- **`cognee-forget.sh sync` flushes the live session (#559).** Run from the agent's
+  shell the sync gets no hook payload, so it did not know which session it belonged to:
+  it synced a new, empty session and left the live one unflushed, and a forget could not
+  find what was said in the current conversation. It now finds the launch the way a
+  dataset switch does (the host's session id where one is exported, then the process and
+  the working directory).
+- **A graph recall without a session no longer sends an empty session id (CLO-1780).** The
+  server took the empty string as a session, rejected it and logged a warning on every
+  prompt; the key is now left out when there is no session.
+
 ## [0.1.2]
 
 ### Added

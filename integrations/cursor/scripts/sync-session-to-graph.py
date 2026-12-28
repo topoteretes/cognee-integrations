@@ -421,10 +421,24 @@ def _payload_keys(payload_raw: str) -> list:
     return sorted(str(key) for key in payload)[:20] if isinstance(payload, dict) else []
 
 
+def _send_session_ended() -> None:
+    """``Plugin Session Ended`` (``_telemetry``) for this session. A failure,
+    the import of the module included, never reaches the hook: the sync that
+    follows must run."""
+    try:
+        import _telemetry
+        from _plugin_common import get_session_key
+
+        _telemetry.session_ended(get_session_key())
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
+
+
 def main():
     detached_final = _DETACHED_ARG in sys.argv
     forced_session_end = _SESSION_END_ARG in sys.argv
     payload_raw = "" if detached_final else sys.stdin.read()
+    session_key_candidate = ""
     if not detached_final and payload_raw.strip():
         try:
             payload = json.loads(payload_raw)
@@ -434,6 +448,18 @@ def main():
         if session_key_candidate:
             set_session_key(session_key_candidate)
         hook_log("sync_session_key", {"source": session_key_source, "value": session_key_candidate})
+    # Imported here: main() imports get_session_key locally further down,
+    # which makes the name local to the whole function.
+    from _plugin_common import get_session_key, resolve_host_key_outside_hook
+
+    if not detached_final and not payload_raw.strip() and not get_session_key():
+        # Run by hand (the sync skill): no hook payload names the session, so
+        # find this launch the way the other skills do, or the sync mints a
+        # fresh ``<agent>_<dirname>_<token>`` id and bridges an empty session.
+        host_key, host_key_source = resolve_host_key_outside_hook()
+        if host_key:
+            set_session_key(host_key)
+        hook_log("sync_session_key", {"source": host_key_source, "value": host_key})
     is_session_end = forced_session_end or _is_session_end_payload(payload_raw)
     hook_log(
         "sync_payload",
@@ -446,6 +472,8 @@ def main():
             "payload_bytes": len(payload_raw.encode("utf-8", "replace")),
         },
     )
+    if is_session_end and not detached_final:
+        _send_session_ended()
 
     if detached_final:
         delay_raw = os.environ.get("COGNEE_SYNC_START_DELAY", "")

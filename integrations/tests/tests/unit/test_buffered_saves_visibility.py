@@ -276,18 +276,18 @@ def test_segments_name_buffered_writes_and_the_backlog(pc):
     ]
 
 
-def test_outage_header_names_the_failure_and_uses_the_hosts_joiner(pc):
+def test_outage_header_names_the_failure_and_uses_the_hosts_joiner(suite, pc):
+    head = _head(suite)
     saves = {"prompt": 1, "trace": 0, "answer": 0, "trace_buffered": 6, "answer_buffered": 1}
     backlog = {"pending": 7, "oldest_age_seconds": 20 * 86400}
     assert pc.outage_header("unreachable", saves, backlog, "; ") == (
-        "Cognee memory: recall skipped (server unreachable)"
+        f"{head}recall skipped (server unreachable)"
         "; saved last turn 1 prompt / 0 trace / 0 answer"
         "; buffered last turn 6 trace / 1 answer (not saved yet)"
         "; 7 awaiting replay, oldest 20d"
     )
     assert pc.outage_header("server_error", {}, None, " · ") == (
-        "Cognee memory: recall skipped (server error)"
-        " · saved last turn 0 prompt / 0 trace / 0 answer"
+        f"{head}recall skipped (server error) · saved last turn 0 prompt / 0 trace / 0 answer"
     )
     assert [pc.describe_connection_failure(s) for s in pc.DEFINITIVE_FAILURE_STATES] == [
         "auth failed",
@@ -321,10 +321,14 @@ def _joiner(suite) -> str:
     return "; " if suite.name == "claude-code" else " · "
 
 
+def _head(suite) -> str:
+    return "Cognee · " if suite.has_message_module else "Cognee memory: "
+
+
 def _header(suite, run) -> str:
-    """The ``Cognee memory: …`` line of the terminal message."""
+    """The ``Cognee · …`` (``Cognee memory: …``) line of the terminal message."""
     message = run.message()
-    return next(line for line in message.splitlines() if line.startswith("Cognee memory:"))
+    return next(line for line in message.splitlines() if line.startswith(_head(suite)))
 
 
 def test_header_shows_buffered_writes_and_the_backlog(suite, lookup, monkeypatch):
@@ -366,7 +370,7 @@ def test_skipped_recall_still_reports_the_outage(suite, lookup, monkeypatch):
 
     j = _joiner(suite)
     assert _header(suite, run) == (
-        f"Cognee memory: recall skipped (server unreachable)"
+        f"{_head(suite)}recall skipped (server unreachable)"
         f"{j}saved last turn 1 prompt / 0 trace / 0 answer"
         f"{j}buffered last turn 6 trace / 1 answer (not saved yet)"
         f"{j}7 awaiting replay, oldest 20d"
@@ -388,4 +392,4 @@ def test_inconclusive_probe_names_the_recorded_failure(suite, lookup, monkeypatc
         recall=HIT,
         prior_state={"state": "server_error", "base_url": URL},
     )
-    assert _header(suite, run).startswith("Cognee memory: recall skipped (server error)")
+    assert _header(suite, run).startswith(f"{_head(suite)}recall skipped (server error)")

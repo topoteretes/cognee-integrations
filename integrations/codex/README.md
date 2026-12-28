@@ -237,7 +237,7 @@ At startup (`SessionStart`):
 
 A forced-local switch also scrubs `COGNEE_BASE_URL`/`COGNEE_API_KEY` from the process environment, so the per-prompt recall/remember calls and every spawned worker resolve the same local endpoint — not just `SessionStart`. A forced-cloud switch with no URL configured never boots the local server; the connection attempt fails visibly instead (status + doctor).
 
-**Self-hosted deployments on loopback:** when the configured URL is a loopback address (`127.0.0.1`, `localhost`) and the server is down at session start, the plugin normally boots its embedded local server on that port. If the URL actually belongs to an externally managed deployment (docker compose stack, systemd service), set `COGNEE_MANAGED_ENDPOINT=true`: an outage then makes `SessionStart` report **Cognee Memory OFFLINE** loudly instead of silently booting an unrelated fallback instance over the deployment's port.
+**Self-hosted deployments on loopback:** when the configured URL is a loopback address (`127.0.0.1`, `localhost`) and the server is down at session start, the plugin normally boots its embedded local server on that port. If the URL actually belongs to an externally managed deployment (docker compose stack, systemd service), set `COGNEE_MANAGED_ENDPOINT=true`: an outage then makes `SessionStart` report in chat that the managed endpoint is unreachable and memory is offline, instead of silently booting an unrelated fallback instance over the deployment's port.
 
 At hook runtime:
 - hooks resolve the endpoint from env, with localhost as the default
@@ -427,6 +427,38 @@ identity is one stderr line and exit 1, pointing at `scripts/doctor.py --json`.
 mode built for the server's coding distillation (`DISTILLATION_MODE=coding`, cognee PR #6568).
 With the setting unset, nothing below applies.
 
+A server that the plugin starts in coding mode gets `ACCEPT_LOCAL_FILE_PATH=true` (unless you set
+the variable), so it can judge lessons against the checkout. Every client that can log in to that
+server can then have it read any file you can read. Session start reads the running server's mode from its `/health`
+(`modes.distillation`, cognee PR #7204), else from the plugin's record of the server, and says
+how to restart the server when the mode differs from this session's setting.
+
+**Next to Claude Code.** Every Cognee plugin on this machine (Claude Code, Codex, Cursor,
+Antigravity, Hermes) uses one local server, on `localhost:8011`, and the server keeps the mode it
+started in: whichever session starts it sets the mode for all of them, until every session that
+uses it has closed. The Claude Code plugin starts it in coding mode by default in local mode; this
+plugin, Cursor, Antigravity and Hermes start it in normal mode. So with default settings:
+
+- **A Claude Code session started it (coding mode).** Codex session start says that the server
+  runs coding distillation without per-call feedback, so this session's normal distillation and
+  feedback won't apply until it restarts. Cursor and Antigravity say the same in their own
+  words.
+- **Codex or another plugin started it (normal mode).** A Claude Code session with nothing
+  set then uses the recall on every prompt, as before; one with `COGNEE_CODING_MEMORY=true` says
+  that the server won't make coding lessons until it restarts.
+
+To have every plugin use one mode again, set `COGNEE_CODING_MEMORY` in `~/.cognee/.env`, which
+Claude Code, Codex, Cursor and Antigravity all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before Claude Code made coding memory its default | `COGNEE_CODING_MEMORY=false` |
+| Every plugin in coding mode, except Hermes, which does not read the setting | `COGNEE_CODING_MEMORY=true` |
+
+The running server keeps its mode until it restarts. Close every session that uses Cognee (the
+server stops on its own when the last one closes) and start a new one, or run the `kill <pid>`
+that the session-start note names.
+
 **Nothing happens while the agent works.** No trace per tool call, no recall per prompt,
 no pre-compact anchor, no
 code-graph indexing and no `improve` every 150 entries.
@@ -471,7 +503,7 @@ session start. A session without lessons gets no block.
 
 **Server.** Coding mode needs a cognee server with PR #6568. On an older one (no event-time
 fields in `/openapi.json`), memory is off: nothing is captured or injected, and session start
-says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository root) when it is not
+says so. Coding mode sets `COGNEE_PROJECT_NODE_SET=auto` (the repository, by its git remote) when it is not
 already set: a plugin setting, applied in every hook, that tags the plugin's own writes on any
 server. When the plugin starts the local server it also sets `DISTILLATION_MODE=coding` and
 `AUTO_FEEDBACK=false`, each only when not already set; a local server shared with other plugins
@@ -500,7 +532,7 @@ delays the send, never the session. Events are logged as `coding.*` (see `EVENTS
 
 | Hook | Behavior |
 |---|---|
-| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; also matches `compact`, which only [coding memory](#coding-memory-opt-in) uses (otherwise a no-op) |
+| `SessionStart` | mode select, identity setup, dataset readiness, watcher bootstrap; also matches `compact`, which only [coding memory](#coding-memory-opt-in) uses (otherwise it only sends the [telemetry](#telemetry) start event) |
 | `UserPromptSubmit` | context lookup + async prompt staging |
 | `PostToolUse` | async trace write |
 | `Stop` | assistant answer write; in [coding memory](#coding-memory-opt-in), `send-unit.py` sends the request instead |
@@ -522,6 +554,7 @@ A **failed** attempt arms the same window as a **backoff**: if the submit timed 
 | `COGNEE_IDLE_POLL` | `10` | Poll interval in seconds |
 | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session; persisted per session |
 | `COGNEE_CODING_MEMORY` | unset (off) | `true` switches to [coding memory](#coding-memory-opt-in): capture once per request, one lesson block per session |
+| `COGNEE_CODING_LESSONS`, `COGNEE_CODING_READS`, `COGNEE_CODING_EDITS`, `COGNEE_CODING_REVIEW` | unset (on) | `false` turns that area of coding memory off and leaves the others on. `LESSONS` stops the lesson block and its warm-up at session start; the other three are the switches for the reads, edits and review features as they arrive |
 | `COGNEE_AUTO_IMPROVE_EVERY` | `150` | Stored tool calls/stops between automatic improves (`0` disables) |
 | `COGNEE_IMPROVE_SUBMIT_TIMEOUT` | `420` | Read timeout for the improve POST (agent-context extraction and distillation run inside the request) |
 
@@ -732,7 +765,9 @@ where a boot that failed before the server could open its own log explains itsel
 
 At every SessionStart the plugin also sweeps its own state directory: per-session
 files whose session is over (status markers, bridge caches and pending buffers
-untouched for a week; launch records a week after their host process died, or
+untouched for a week, except that while a server refuses a key on this machine a
+bridge cache holding unsent writes is kept for up to 30 days; launch records a week
+after their host process died, or
 after 30 days), improve-state files untouched for a week, and files and
 directories older versions left behind (such as `improve-locks/`). It
 never touches another plugin's subdirectory. One `state_sweep` line in
@@ -750,6 +785,39 @@ python3 "${PLUGIN_ROOT}/scripts/cognee-plugin" metrics --json   # JSON
 
 It reports sessions, recalls and hit-rate, saves (prompt/trace/answer), the
 local-vs-cloud mode split, and how often an open recall breaker skipped recall.
+
+## Telemetry
+
+The plugin sends usage telemetry the same way the cognee SDK does: on by
+default, to the same endpoint, and off with the same switch. Set
+`TELEMETRY_DISABLED=1` in `~/.cognee/.env` or your shell to turn it off (it is
+also off when `ENV` is `test` or `dev`); the local cognee server reads the same
+variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
+
+The first session in which telemetry is on shows a notice once that says what
+is sent and how to turn it off. Nothing is sent before that notice, and nothing
+for the session that shows it: telemetry starts with the next session.
+
+Two events are sent, `Plugin Session Started` (how the session began, whether
+the server is `local` or `cloud`, whether coding memory is on) and
+`Plugin Session Ended`. Each carries the plugin version, `plugin` and
+`platform` (`codex`), the operating system, the Python version, a random id of
+your Cognee plugins (`~/.cognee-plugin/.plugin_id`, one id for all of a user's
+plugins) and a session token, a fingerprint of the session id under a random
+secret that never leaves the machine (`~/.cognee-plugin/.session_secret`). An event also carries the cognee SDK's machine id
+(`~/.cognee/.persistent_id`) when the SDK has created one on this machine, so
+the plugin's events and the SDK's events of one machine count as one install
+and can be joined; the plugin only reads that file. `TRACKING_ID`, when set, is the telemetry id of the plugin and of the cognee SDK alike.
+A start event is sent on every startup, resume, clear and compact, and the end
+event by the session-end hook and by the exit watcher, so count sessions by distinct
+session tokens, and take the latest end event of a token. Codex keeps no session counters, so its events carry no usage
+counts. Prompts, answers, tool calls, paths, dataset or
+session names, memory text and keys are never sent: the code
+(`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of
+words as values. A hook only appends to
+`~/.cognee-plugin/codex/telemetry/queue.jsonl`; a detached process posts it.
+See the [Claude Code telemetry section](../claude-code/README.md#telemetry) for
+the full contract.
 
 ## Updating
 
@@ -786,8 +854,8 @@ When a newer version is published, the plugin surfaces it automatically:
 - **In-context status:** a short `⬆ Cognee update available <installed>→<latest>`
   segment appears in Cognee's status line (which Codex injects into the model's
   context) and disappears once you update.
-- **SessionStart:** a one-time note per new version — *"Cognee update available
-  1.0.3 → 1.1.0 — run `codex plugin marketplace upgrade cognee`."*
+- **SessionStart:** a one-time note per new version — *"Cognee · update available
+  · 1.0.3 → 1.1.0 (run `codex plugin marketplace upgrade cognee`)"*
 
 A background check in the idle watcher runs **at most once per day** and fetches a
 single public file — the plugin manifest on `main`, via `raw.githubusercontent.com`
@@ -875,7 +943,7 @@ Keys are letters, digits, and underscores. Values are taken literally — no `$V
 | `api_key` | `COGNEE_API_KEY` | unset | API key; auto-minted if absent in local mode |
 | mode switch | `COGNEE_BACKEND` | unset | `local` or `cloud` — pins the terminal's mode, overriding the URL rule; flips the Codex **and** Claude Code plugins |
 | plugin-only mode switch | `COGNEE_CODEX_BACKEND` | unset | Same, for this plugin only; beats `COGNEE_BACKEND` |
-| local URL override | `COGNEE_LOCAL_API_URL` | `http://localhost:8011` | Local API base URL |
+| local URL override | `COGNEE_LOCAL_API_URL` | `http://localhost:8011` | Local API base URL, used when `COGNEE_BASE_URL` is unset (`COGNEE_BASE_URL` wins when both are set). The hooks, and the session start that boots and registers on it, all follow it |
 | local LLM | `LLM_API_KEY`, `LLM_MODEL` | unset | Required for local mode runtime |
 | idle watcher poll | `COGNEE_IDLE_POLL` | `10` | Idle watcher poll interval in seconds |
 | improve cooldown | `COGNEE_IMPROVE_COOLDOWN` | `86400` (24 h) | Minimum seconds between auto improves of one session |
@@ -970,7 +1038,21 @@ Prompt recall enforces an elapsed-time deadline as well as socket timeouts.
 ### Project tags and companion sessions
 
 `COGNEE_PROJECT_NODE_SET=auto` tags captured QA and traces with a readable project
-name plus a hash of the canonical path; a fixed value provides an explicit tag.
+name plus a hash of the repository's git remote, so every worktree and clone of a
+repository is one project and shares its lessons. The remote is `origin`, or the only
+remote when there is exactly one; `COGNEE_PROJECT_REMOTE` names another. A repository
+with no such remote is named by the path of its checkout, also for a session opened in
+a subfolder, which used to be named by the subfolder. A fixed value provides an explicit tag.
+
+Three things follow from naming a project by its remote:
+
+- **Earlier lessons stay with their folder.** What a checkout stored under its path
+  before is still read there, by the lessons and by graph recall, but another worktree
+  does not get it. Worktrees share what is stored from now on.
+- **The remote is taken as it is written.** A clone through an ssh host alias
+  (`git@github-work:acme/app.git`) is a different project from a clone through
+  `github.com`.
+- **A renamed or moved repository starts a new project,** because its remote changed.
 The setting is pinned for the session, including buffered writes and detached
 improve workers. The backend must expose `node_set` on typed QA/trace entries and
 preserve it through improve. Older backends leave capture queued with an explicit
@@ -993,6 +1075,7 @@ name works where capture tagging is not available yet.
 
 | Env var | Default | Effect |
 |---|---|---|
+| `COGNEE_PROJECT_REMOTE` | unset | The git remote `COGNEE_PROJECT_NODE_SET=auto` names a project by, e.g. `upstream` for a fork that should share lessons with the repository it came from. Unset: `origin`, or the only remote when there is exactly one. A remote named here that does not exist gives the checkout's path. |
 | `COGNEE_RECALL_PROJECT_NODE_SET` | unset | Names the project for **recall only**, without tagging capture. `COGNEE_PROJECT_NODE_SET` wins when both are set; `auto`, `off` and blank are ignored. |
 | `COGNEE_RECALL_SHARED_NODE_SETS` | `global,user_context` | Comma-separated node sets every project may read. `user_context` keeps what `cognee-remember` saved about you (preferences, facts) recallable in every project. |
 | `COGNEE_RECALL_PROJECT_SCOPE` | `true` | Set `false` to keep project tagging on capture but leave recall unfiltered. |

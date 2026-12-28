@@ -109,7 +109,7 @@ def test_boot_point_refuses_before_any_install(session_start, closed_port_url, m
 
 
 def test_down_managed_endpoint_reports_offline_and_never_boots(
-    session_start, payloads, temp_home, closed_port_url, monkeypatch
+    suite, session_start, payloads, temp_home, closed_port_url, monkeypatch
 ):
     monkeypatch.setenv("COGNEE_MANAGED_ENDPOINT", "true")
     result, heavy = _run_start(
@@ -120,10 +120,14 @@ def test_down_managed_endpoint_reports_offline_and_never_boots(
         verdict=session_start.PRESENCE_ABSENT,
     )
     assert not heavy
-    # Claude Code displays the top-level systemMessage; keep the hook-specific copy.
-    assert "Cognee Memory OFFLINE" in result["systemMessage"]
     hso = result["hookSpecificOutput"]
-    assert "Cognee Memory OFFLINE" in hso["systemMessage"]
+    if suite.name == "claude-code":
+        # A lasting state (SDK-2022): the status line shows it from the marker below,
+        # and chat does not.
+        assert "systemMessage" not in result and "systemMessage" not in hso
+    else:
+        assert "Cognee · memory is offline" in result["systemMessage"]
+        assert "Cognee · memory is offline" in hso["systemMessage"]
     assert "OFFLINE" in hso["additionalContext"]
     marker = json.loads((plugin_root(temp_home) / "server-ready.json").read_text())
     assert marker["state"] == "unreachable"
@@ -142,7 +146,7 @@ def test_live_managed_endpoint_connects_normally(
         verdict=session_start.PRESENCE_READY,
     )
     assert heavy == [True]  # connect only
-    assert "OFFLINE" not in json.dumps(result)
+    assert "OFFLINE" not in json.dumps(result) and "offline" not in result.get("systemMessage", "")
 
 
 def test_failed_connect_is_not_retried_by_a_boot(
@@ -219,5 +223,9 @@ def test_hook_reports_offline_without_building_a_venv(
     )
     assert result.returncode == 0, result.stderr
     output = json.loads(result.stdout)
-    assert "Cognee Memory OFFLINE" in output["systemMessage"]
+    if suite.name == "claude-code":  # the status line shows it, not chat
+        assert "OFFLINE" in output["hookSpecificOutput"]["additionalContext"]
+        assert "systemMessage" not in output
+    else:
+        assert "Cognee · memory is offline" in output["systemMessage"]
     assert not (plugin_root(temp_home) / "venv").exists()

@@ -18,7 +18,13 @@ def file_lock(path: Path, timeout: float = 0.0):
             import msvcrt
 
             if os.fstat(fd).st_size == 0:
-                os.write(fd, b"\0")
+                # Two processes can both find the new file empty. If the other one
+                # has already written and locked byte 0, Windows refuses this write
+                # with PermissionError; the loop below then waits for that lock.
+                try:
+                    os.write(fd, b"\0")
+                except OSError:
+                    pass
 
             def lock():
                 os.lseek(fd, 0, os.SEEK_SET)

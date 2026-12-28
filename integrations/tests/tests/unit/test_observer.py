@@ -712,7 +712,7 @@ def test_note_carries_the_model_warning(session_start, fake_claude, monkeypatch)
     assert decision["active"] is True and decision["model"] == "haiku"
     note = session_start._observer_note(decision)
     assert "model haiku" in note
-    assert "Warning: COGNEE_OBSERVER_MODEL='opus --verbose' is not a valid model name" in note
+    assert "Cognee · COGNEE_OBSERVER_MODEL='opus --verbose' is not a valid model name" in note
 
 
 def test_running_keyed_server_is_not_claimed(session_start, fake_claude, monkeypatch):
@@ -736,7 +736,7 @@ def test_running_server_of_unknown_origin_is_not_claimed(session_start, fake_cla
     decision = _decide(session_start, monkeypatch, running=True, stamp=None)
     note = session_start._observer_note(decision)
     assert "unknown which LLM" in note
-    assert not note.startswith("⚠ LLM: Claude Code")
+    assert not note.startswith("Cognee · LLM: Claude Code")
 
 
 # ── the idle watcher asks the shim, not litellm ──────────────────────────────

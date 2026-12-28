@@ -143,6 +143,18 @@ describe("tool registration", () => {
     expect(manifest.configSchema.properties.memoryTools.type).toBe("boolean");
     expect(manifest.configSchema.properties.improveOnSessionEnd.type).toBe("boolean");
   });
+
+  it("marks only memory_forget optional, so agents get the others without a tools.allow entry", () => {
+    // OpenClaw hides a tool whose manifest metadata says `optional: true`
+    // until the user allowlists it. memory_forget deletes documents and the
+    // model sets its `confirm` argument itself, so the user opts in to it; for
+    // the others the config options are the opt-out.
+    const manifest = JSON.parse(readFileSync(join(__dirname, "..", "..", "openclaw.plugin.json"), "utf-8"));
+    const optional = Object.entries(manifest.toolMetadata as Record<string, { optional?: boolean }>)
+      .filter(([, meta]) => meta.optional)
+      .map(([name]) => name);
+    expect(optional).toEqual(["memory_forget"]);
+  });
 });
 
 describe("memory_search through the plugin", () => {

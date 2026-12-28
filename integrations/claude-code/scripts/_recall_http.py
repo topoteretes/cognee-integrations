@@ -296,20 +296,29 @@ def do_recall(
     )
     _open = opener if opener is not None else _HTTPS_OPENER.open
     try:
-        with _open(req, timeout=timeout) as resp:
+        from _api_key_guard import guarded_open
+
+        with guarded_open(req, _open, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         # Reachable but rejected/failed. NOT an authoritative empty, and NOT a
         # reason to query a different backend via the CLI — report the error.
+        detail = _server_error_detail(e, limit=None)
         if e.code == 404:
-            # cognee >= 1.6.0 answers a dataset with no graph yet, or a dataset
-            # name that resolves to nothing, with 404 (DatasetNotFoundError)
-            # instead of an empty list. Nothing can be found there: an
-            # authoritative empty, not a failure, and not a reason to fall back.
-            sys.stderr.write(
-                "[cognee-search] no graph for this dataset yet (HTTP 404) — empty result\n"
+            # Older servers use NoDataError for a graph not built yet. A missing
+            # plugin default is also normal before its first write. Preserve
+            # mistakes in explicit names/IDs and unrelated endpoint 404s.
+            missing_default = (
+                not body.get("dataset_ids")
+                and (not body.get("datasets") or body["datasets"] == ["agent_sessions"])
+                and (detail.endswith("[DatasetNotFoundError]") or detail == "DatasetNotFoundError")
             )
-            return []
+            empty_graph = detail.endswith("[NoDataError]") or detail == "NoDataError"
+            if missing_default or empty_graph:
+                sys.stderr.write(
+                    "[cognee-search] no memory for this dataset yet (HTTP 404) — empty result\n"
+                )
+                return []
         if e.code in (401, 403):
             msg = "unauthorized (HTTP %s) — check COGNEE_API_KEY / credentials" % e.code
         else:
@@ -320,9 +329,8 @@ def do_recall(
             target = _searched_target(body)
             if target:
                 msg += " (searched %s)" % target
-            detail = _server_error_detail(e)
             if detail:
-                msg += ": " + detail
+                msg += ": " + detail[:400]
         sys.stderr.write("[cognee-search] %s — NOT falling back to local CLI\n" % msg)
         return _error(e.code, msg)
     except Exception as e:

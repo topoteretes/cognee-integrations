@@ -945,10 +945,7 @@ def test_the_shared_role_never_gets_delete(pc, suite, monkeypatch):
 @pytest.mark.parametrize("coding", [False, True])
 def test_the_coding_agent_gets_delete_on_its_write_target_only(pc, suite, monkeypatch, coding):
     _coding_only(suite)
-    if coding:
-        monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")
-    else:
-        monkeypatch.delenv("COGNEE_CODING_MEMORY", raising=False)
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true" if coding else "false")
     calls = _recording_control(pc, monkeypatch)
     marker = {}
     pc._grant_agent_delete(PRINCIPAL_KEY, "agent-1", "ds-write", marker)

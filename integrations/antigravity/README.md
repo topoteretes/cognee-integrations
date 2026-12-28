@@ -57,6 +57,32 @@ export COGNEE_ANTIGRAVITY_BACKEND=local  # or cloud
 This plugin-specific switch takes precedence over the shared `COGNEE_BACKEND`
 switch and does not change the configuration used by other Cognee plugins.
 
+**Coding mode of the shared local server.** Every Cognee plugin on this machine uses one
+local server, on `localhost:8011`, and the server keeps the mode it started in: whichever
+session starts it sets the mode for all of them. This plugin starts it in normal mode unless
+`COGNEE_CODING_MEMORY=true`, and so does the Codex plugin. The Claude Code plugin starts it in
+coding mode by default in local mode. So with default settings, when a Claude Code session starts
+the server, Antigravity session start says that its memory learns less while that server runs: no
+learning from feedback on its answers, and new lessons only when a session ends.
+
+To have every plugin use one mode again, set `COGNEE_CODING_MEMORY` in `~/.cognee/.env`, which
+this plugin, Claude Code and Codex all read:
+
+| Goal | Setting |
+|---|---|
+| Every plugin in normal mode: the behaviour before Claude Code made coding mode its default | `COGNEE_CODING_MEMORY=false` |
+| Every plugin except Hermes in coding mode | `COGNEE_CODING_MEMORY=true` |
+
+Hermes is the exception: it does not read this setting and always starts the server in normal
+mode.
+
+A server started with `COGNEE_CODING_MEMORY=true` accepts local file paths
+(`ACCEPT_LOCAL_FILE_PATH=true`, unless you set it): every client that can log in to it can have it
+read any file you can read. The server Claude Code starts by default does not.
+
+The running server keeps its mode until it restarts: close every session that uses Cognee (the
+server stops on its own when the last one closes) and start a new one.
+
 **Default user and its password.** The local server is started with `DEFAULT_USER_EMAIL=default_user@example.com` and `DEFAULT_USER_PASSWORD=default_password`, which is how cognee 1.6.0 and later create the default user at all (a server started without `DEFAULT_USER_PASSWORD` creates no default account, and the password is set once and never rewritten). The plugin logs in as that user to mint its owner API key, so a fresh install needs no manual step and an existing install keeps working. Exporting `DEFAULT_USER_EMAIL`/`DEFAULT_USER_PASSWORD` yourself overrides what the plugin passes; `COGNEE_USER_EMAIL`/`COGNEE_USER_PASSWORD` pick the user the plugin logs in as, and a non-default user must already exist on the server. When pointing at a server you run yourself (`COGNEE_BASE_URL`), either start it with `DEFAULT_USER_PASSWORD` set to the same value as `COGNEE_USER_PASSWORD`, or set `COGNEE_API_KEY` so no login is needed; a server without either answers the login with an error that says so.
 
 ## Plugin identity and shared agent memory
@@ -164,6 +190,39 @@ while recall is auto and `cognee: <dataset> · cloud` once it is pinned. A confi
 non-default `COGNEE_PLUGIN_DATASET` with no recall mode set gets a one-time notice at
 session start (once per machine and dataset) that recall now searches every dataset
 you can read.
+
+## Telemetry
+
+The plugin sends usage telemetry the same way the cognee SDK does: on by default, to the
+same endpoint, and off with the same switch. Set `TELEMETRY_DISABLED=1` in `~/.cognee/.env`
+or your shell to turn it off (it is also off when `ENV` is `test` or `dev`); the local
+cognee server reads the same variable when it starts. A local server that is already running keeps sending the SDK's telemetry until it restarts (it stops once every session using it has closed), and a session start says so while that is the case. Any value turns telemetry off, `0` and `false` included.
+
+The first conversation in which telemetry is on gets a notice once that says what is sent
+and how to turn it off. Antigravity hooks can only inject a message into the agent's
+context, so the notice is added there for the agent to pass on. Nothing is sent before
+that notice, and nothing for the conversation that gets it: telemetry starts with the next
+conversation.
+
+Two events are sent. `Plugin Session Started` is sent once for each conversation, with
+whether the server is `local` or `cloud`; Antigravity names no source for a session start,
+so the event carries none. `Plugin Session Ended` is sent by the exit watcher when
+Antigravity exits, because Antigravity has no session-end hook; it carries the token of the
+conversation that was open last. Each event carries the plugin version, `plugin` and
+`platform` (`antigravity`), the operating system, the Python version, a random id of your
+Cognee plugins (`~/.cognee-plugin/.plugin_id`, one id for all of a user's plugins) and a
+session token, a fingerprint of the conversation id under a random secret that never leaves
+the machine (`~/.cognee-plugin/.session_secret`). An event also
+carries the cognee SDK's machine id (`~/.cognee/.persistent_id`) when the SDK has created
+one on this machine, so the plugin's events and the SDK's events of one machine count as
+one install and can be joined; the plugin only reads that file. `TRACKING_ID`, when set, is
+the telemetry id of the plugin and of the cognee SDK alike. Antigravity keeps no session
+counters and has no coding memory switch, so its events carry neither. Prompts, answers,
+tool calls, paths, dataset or session names, memory text and keys are never sent: the code
+(`scripts/_telemetry.py`) accepts only numbers, booleans and a fixed list of words as
+values. A hook only appends to `~/.cognee-plugin/antigravity/telemetry/queue.jsonl`; a
+detached process posts it. See the
+[Claude Code telemetry section](../claude-code/README.md#telemetry) for the full contract.
 
 ## Verify
 

@@ -1,11 +1,12 @@
 # Hook event names
 
-Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`. The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
+Every structured logger emits `event_name` (canonical namespace) and `event_schema: 2`, and stamps `ts` in UTC to the millisecond (`2026-12-09T10:43:15.482+00:00`, `_logfiles.log_stamp`). The existing `event` field remains unchanged for log consumers. Set `COGNEE_LOG_EVENT_SCHEMA=2` to use canonical names in `event`; the original then appears in `legacy_event`. Consumers should read `event_name` first during migration. Unknown dynamic events receive the logger namespace; CI inventories literal call sites.
 
 Names cover current hooks, configuration, transcript cleanup, and both watchers. Removed client-side bridge hooks are not reintroduced.
 
 | Logger and legacy name | Canonical name |
 |---|---|
+| `hook:context_lookup_machine_prompt_skipped` | `recall.lookup_machine_prompt_skipped` |
 | `clear-transcript-context:claude_context_cleared` | `transcript.cleared` |
 | `clear-transcript-context:clear_context_failed` | `transcript.failed` |
 | `clear-transcript-context:clear_context_invalid_payload` | `transcript.invalid_payload` |
@@ -76,10 +77,12 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:code_reingest_submitted` | `code.reingest_submitted` |
 | `hook:code_reingest_unchanged` | `code.reingest_unchanged` |
 | `hook:cognee_data_dir_mkdir_failed` | `cognee.data_dir_mkdir_failed` |
+| `hook:cognee_extras_missing_at_newer` | `cognee.extras_missing_at_newer` |
 | `hook:cognee_extras_missing_at_pin` | `cognee.extras_missing_at_pin` |
 | `hook:cognee_install_failed` | `cognee.install_failed` |
 | `hook:cognee_install_ready` | `cognee.install_ready` |
 | `hook:cognee_install_skipped_at_pin` | `cognee.install_skipped_at_pin` |
+| `hook:cognee_install_skipped_newer` | `cognee.install_skipped_newer` |
 | `hook:cognee_venv_unusable` | `cognee.venv_unusable` |
 | `hook:cognee_version_probe_failed` | `cognee.version_probe_failed` |
 | `hook:cognify_poll_transient` | `cognify.poll_transient` |
@@ -224,6 +227,9 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:server_exited_before_healthy` | `server.exited_before_healthy` |
 | `hook:server_pidfile_clear_failed` | `server.pidfile_clear_failed` |
 | `hook:server_pidfile_write_failed` | `server.pidfile_write_failed` |
+| `hook:server_mode_probe_failed` | `server.mode_probe_failed` |
+| `hook:coding_server_notice_shown` | `coding.server_notice_shown` |
+| `hook:coding_server_notice_failed` | `coding.server_notice_failed` |
 | `hook:server_ready_clear_failed` | `server.ready_clear_failed` |
 | `hook:session_detail_error` | `session.detail_error` |
 | `hook:session_map_read_failed` | `session.map_read_failed` |
@@ -308,6 +314,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:watcher_sigterm_failed` | `watcher.sigterm_failed` |
 | `hook:watcher_stop_unlink_failed` | `watcher.stop_unlink_failed` |
 | `hook:watcher_stop_write_failed` | `watcher.stop_write_failed` |
+| `hook_runner:hook_run` | `runner.hook_run` |
 | `idle-watcher:activity_read_failed` | `idle_watcher.activity_read_failed` |
 | `idle-watcher:bridge_failed` | `idle_watcher.bridge_failed` |
 | `idle-watcher:bridge_done` | `idle_watcher.bridge_done` |
@@ -342,7 +349,15 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `idle-watcher:stopfile_unlink_failed` | `idle_watcher.stopfile_unlink_failed` |
 | `idle-watcher:throttle_check_failed` | `idle_watcher.throttle_check_failed` |
 | `idle-watcher:update_check_error` | `idle_watcher.update_check_error` |
+| `hook:telemetry_flushed` | `telemetry.flushed` |
+| `hook:telemetry_flush_failed` | `telemetry.flush_failed` |
+| `hook:telemetry_record_failed` | `telemetry.record_failed` |
+| `hook:telemetry_send_failed` | `telemetry.send_failed` |
+| `hook:telemetry_spawn_failed` | `telemetry.spawn_failed` |
+| `exit-watcher:telemetry_send_failed` | `exit_watcher.telemetry_send_failed` |
 
 - `capture.trace_skipped_low_signal`: cloud trace omitted as low signal; counted in stats.
 
 `memory.credit`: the Stop hook's credit check, `{injected, credited}`. `injected` is whether the turn injected memory with the credit instruction (`injected_turn` in the session's `credit.json` is the current turn); `credited` whether the answer carries the logo-led credit line. Only a credit on an injected turn is counted. Logged when either is true.
+
+`recall.lookup_machine_prompt_skipped` records only a fixed `reason` (the envelope tag or host-prefix category); it never includes the prompt. Count it to measure automatic recalls avoided. Mixed envelopes that retain user text, including `command-args`, are not counted as skips.

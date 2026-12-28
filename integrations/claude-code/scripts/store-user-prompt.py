@@ -36,6 +36,7 @@ from _plugin_common import (
     resolve_runtime_mode,
     resolve_session_key_from_payload,
     server_usable,
+    service_url_is_local,
     set_session_key,
     touch_activity,
 )
@@ -49,17 +50,34 @@ _WATCHER_STOP = _STATE_DIR / "watcher.stop"
 _WATCHER_SCRIPT = Path(__file__).with_name("idle-watcher.py")
 
 
-def _load_session() -> tuple[str, str, str, str]:
-    resolved = load_resolved(identity=False) if cloud_enabled() else load_resolved()
+def _load_session() -> tuple[str, str]:
+    """The session id and the dataset, from local state: no request to the server."""
+    resolved = load_resolved(identity=False)
     session_id = resolved.get("session_id", "")
     dataset = resolved.get("dataset", "")
-    user_id = resolved.get("user_id", "")
-    tenant_id = resolved.get("tenant_id", "")
     if not session_id or not dataset:
         config = load_config()
         session_id = session_id or get_session_id(config)
         dataset = dataset or get_dataset(config)
-    return session_id, dataset, user_id, tenant_id
+    return session_id, dataset
+
+
+_identity_answer: dict = {}
+
+
+def _identity() -> dict:
+    """This connection's ``user_id`` and ``tenant_id``, asked of the server once.
+
+    The lookup (``load_resolved``: connections/me, then users/me) waits up to 15 s
+    and 10 s per request, and a busy local server took 6 to 25 s to answer it on
+    every prompt. So only the step that uses an answer asks: a watcher being
+    started (``user_id``), the credits of a remote server (``tenant_id``).
+    """
+    if not _identity_answer:
+        resolved = load_resolved()
+        _identity_answer["user_id"] = resolved.get("user_id", "")
+        _identity_answer["tenant_id"] = resolved.get("tenant_id", "")
+    return _identity_answer
 
 
 def _watcher_alive() -> bool:
@@ -73,7 +91,7 @@ def _watcher_alive() -> bool:
     return pid_alive(pid)
 
 
-def _ensure_idle_watcher(session_id: str, dataset: str, user_id: str, config: dict) -> None:
+def _ensure_idle_watcher(session_id: str, dataset: str, config: dict) -> None:
     """Start the idle watcher on a new prompt if none is running.
 
     In cloud mode the per-user cloud worker replaces it; the prompt only marks
@@ -98,7 +116,7 @@ def _ensure_idle_watcher(session_id: str, dataset: str, user_id: str, config: di
     bootstrap = {
         "session_id": session_id,
         "dataset": dataset,
-        "user_id": user_id,
+        "user_id": _identity()["user_id"],
         "session_key": os.environ.get("COGNEE_SESSION_KEY", ""),
         "config": {
             "base_url": config.get("base_url", ""),
@@ -149,14 +167,13 @@ async def _store(prompt: str, payload: dict):
         return
     prompt = sanitize(prompt)
     payload = sanitize(payload)
-    session_id, dataset, user_id, tenant_id = _load_session()
+    session_id, dataset = _load_session()
     if not session_id:
         hook_log("no_session_id", {"event": "prompt"})
         return
 
     config = load_config()
     touch_activity()
-    _ensure_idle_watcher(session_id, dataset, user_id, config)
 
     runtime = resolve_runtime_mode()
     hook_log(
@@ -186,6 +203,9 @@ async def _store(prompt: str, payload: dict):
         )
     hook_log("prompt_pending", {"chars": len(prompt), "turn_id": payload.get("turn_id")})
     notify(f"user prompt pending ({len(prompt)} chars)")
+    # After the pending prompt: starting a watcher asks the server who the user is,
+    # and nothing above may wait for that answer.
+    _ensure_idle_watcher(session_id, dataset, config)
     if cloud_enabled(runtime):
         # A pending prompt is durable locally, but is not a server save yet.
         return
@@ -210,8 +230,10 @@ async def _store(prompt: str, payload: dict):
         # would misattribute the PREVIOUS turn's tail as this turn's recall.
         # tenant_id (from this turn's connections/me lookup) binds the marker
         # entry to our tenant, so the tenantless Stop-hook refresh can find it
-        # by base_url. Never raises; no-ops on a local server.
-        refresh_credits(tenant_id=tenant_id)
+        # by base_url. Never raises; no-ops on a local server, which is therefore
+        # not asked for the tenant.
+        if not service_url_is_local():
+            refresh_credits(tenant_id=_identity()["tenant_id"])
 
 
 def main():

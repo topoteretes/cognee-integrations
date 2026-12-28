@@ -187,7 +187,9 @@ def adapter_log(detail: dict[str, Any], root: Path | None = None) -> None:
                 path.write_text("", encoding="utf-8")
         except OSError:
             pass
-        record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "pid": os.getpid(), **detail}
+        seconds, millis = divmod(int(round(time.time() * 1000)), 1000)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds))
+        record = {"ts": f"{stamp}.{millis:03d}+00:00", "pid": os.getpid(), **detail}
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception:

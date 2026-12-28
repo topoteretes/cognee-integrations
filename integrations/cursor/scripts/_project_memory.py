@@ -69,7 +69,12 @@ def begin(dataset: str, session_id: str, cwd: str) -> None:
 
 
 def prepare(dataset: str, session_id: str) -> dict:
-    from _plugin_common import _json_http_request, _load_json_file, _write_json_file
+    from _plugin_common import (
+        _json_http_request,
+        _load_json_file,
+        _write_json_file,
+        datasets_path,
+    )
 
     path = _path(dataset, session_id)
     state = _load_json_file(path)
@@ -92,7 +97,7 @@ def prepare(dataset: str, session_id: str) -> dict:
                     "Backend does not support project node sets; capture remains queued"
                 )
         if state.get("companion"):
-            rows = _json_http_request("/api/v1/datasets", None, method="GET", timeout=5)
+            rows = _json_http_request(datasets_path(), None, method="GET", timeout=5)
             matches = [row for row in rows or [] if row.get("name") == dataset]
             if len(matches) != 1:
                 raise ValueError("Primary dataset is missing or ambiguous")

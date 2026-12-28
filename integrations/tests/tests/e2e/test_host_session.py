@@ -113,6 +113,32 @@ def test_a_full_session_works_the_way_the_host_runs_it(
     assert any(e.get("type") == "qa" and e.get("question") == first for e in entries), entries
 
 
+@pytest.mark.parametrize("mode", ["coding", "default", None])
+def test_a_local_session_with_nothing_set_uses_coding_memory(
+    suite, private_mock_server, tmp_path, mode
+):
+    """Claude Code's default, through every hook and whatever mode the server reports: no
+    recall and no entry while Claude works; the request is sent at Stop."""
+    if suite.name != "claude-code" or not hl.host_shell_available(suite):
+        pytest.skip("Claude Code's default, run through the host's shell")
+    mock = private_mock_server
+    if mode:
+        mock.set_health_modes({"distillation": mode, "auto_feedback": mode != "coding"})
+    home = make_home(tmp_path, "cognee")
+    write_env_file(home, mock.url, DEFAULT_TEST_API_KEY, coding_memory=None)
+    project = home / "project"
+    project.mkdir()
+
+    session = HostSession(suite, home, project, mock)
+    session.start()
+    session.prompt("what is the project codename?")
+    session.tool_call()
+
+    session.assert_every_hook_succeeded()
+    assert session.calls("/api/v1/recall") == []
+    assert session.calls("/api/v1/remember/entry") == []
+
+
 # --- text people type ---------------------------------------------------------
 
 
@@ -273,7 +299,14 @@ def test_each_setup_snippet_gives_a_working_first_prompt(
     project.mkdir()
     mock.set_recall_results([{"source": "graph", "text": MEMORY}])
 
-    session = HostSession(host, home, project, mock)
+    session = HostSession(
+        # The mock is on this machine: without this, Claude Code takes it for local mode.
+        host,
+        home,
+        project,
+        mock,
+        env_extra={"COGNEE_CODING_MEMORY": "false"},
+    )
     session.start()
     session.prompt("what is the project codename?")
 

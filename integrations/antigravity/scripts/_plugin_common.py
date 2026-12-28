@@ -7,7 +7,6 @@ they run on every user prompt / tool call.
 
 from __future__ import annotations
 
-import asyncio
 import errno
 import hashlib
 import json
@@ -18,7 +17,6 @@ import socket
 import ssl
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -32,8 +30,9 @@ from typing import Optional
 import _proc
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import load_env_file
+from _env_file import coding_mode_requested, load_env_file
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _recall_http import DOWN, SLOW, UNKNOWN, classify_transport_exception
 from event_names import event_fields
@@ -158,11 +157,21 @@ def apply_cognee_env() -> None:
     inherits a stable, upgrade-safe data location. CACHING and AUTO_FEEDBACK are
     already cognee's defaults but are set explicitly so a future default change
     can't silently disable session-context distillation.
+
+    ``COGNEE_CODING_MEMORY=true`` (``coding_mode_requested``) starts the shared
+    local server in coding mode, as the Claude Code and Codex plugins' coding
+    memory does. These are server settings, so they reach only a server this
+    plugin starts. Unset or any other value changes nothing.
     """
     os.environ.setdefault("SYSTEM_ROOT_DIRECTORY", str(_COGNEE_SYSTEM_DIR))
     os.environ.setdefault("DATA_ROOT_DIRECTORY", str(_COGNEE_DATA_DIR))
     os.environ.setdefault("CACHE_ROOT_DIRECTORY", str(_COGNEE_CACHE_DIR))
     os.environ.setdefault("CACHING", "true")
+    if coding_mode_requested():
+        # setdefault: an explicit setting still wins.
+        os.environ.setdefault("DISTILLATION_MODE", "coding")
+        os.environ.setdefault("AUTO_FEEDBACK", "false")
+        os.environ.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
     os.environ.setdefault("AUTO_FEEDBACK", "true")
 
 
@@ -1442,166 +1451,10 @@ async def resolve_user(user_id: str):
     return await get_default_user()
 
 
-# --- Embedding-dimension mismatch detection ---------------------------------
-# When the embedding model changes between writing and reading, stored vectors
-# and fresh query vectors have different dimensions, so recall silently matches
-# nothing. These helpers turn that silent miss into a one-line actionable error
-# naming both dimensions and the active embedder. Strictly best-effort and
-# fail-safe: any uncertainty returns None, preserving the normal "no matches"
-# behavior. Only valid against a *local* store this process can introspect
-# (gate callers with ``service_url_is_local``); a remote/cloud store is owned
-# by the server and isn't reflected by the in-process engine here.
-
-
 def service_url_is_local(url: str = "") -> bool:
     """True when the resolved service URL points at this machine (loopback)."""
     host = (urllib.parse.urlparse(url or _local_api_url()).hostname or "").lower()
     return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
-
-
-async def _sample_stored_vector_dim(engine) -> Optional[int]:
-    """Sample the dimension of a stored vector from any populated collection, or None.
-
-    Enumerates the store's actual collections via the vector interface's
-    ``get_connection().table_names()`` (the same path cognee's own ``has_collection``
-    uses) rather than assuming fixed collection names, so it also covers custom
-    pipelines. Never raises: each collection is probed independently and any
-    unreadable one is skipped. Covers cognee's default local backend (LanceDB); other
-    backends whose connection can't enumerate return None and fall back to the normal
-    empty-recall path.
-    """
-    try:
-        connection = await engine.get_connection()
-        names = await connection.table_names()
-    except Exception:
-        return None
-    for name in names:
-        try:
-            collection = await engine.get_collection(name)
-            rows = await collection.query().limit(1).to_list()
-            if rows:
-                vector = rows[0].get("vector")
-                if vector is not None:
-                    return len(vector)
-        except Exception:
-            continue
-    return None
-
-
-async def embedding_dimension_mismatch_hint(engine=None) -> Optional[str]:
-    """One-line diagnostic when the stored vectors differ in size from the active
-    embedder's query vectors (so recall can never match), else None.
-
-    Best-effort and fail-safe: any error, or an indeterminate/matching dimension,
-    returns None so the caller keeps the normal empty-recall behavior. ``engine``
-    is injectable for testing.
-    """
-    try:
-        if engine is None:
-            from cognee.infrastructure.databases.vector import get_vector_engine
-
-            engine = get_vector_engine()
-        embed = getattr(engine, "embedding_engine", None)
-        if embed is None:
-            return None
-        query_dim = int(embed.get_vector_size())
-        stored_dim = await _sample_stored_vector_dim(engine)
-        if not stored_dim or not query_dim or stored_dim == query_dim:
-            return None
-        model = getattr(embed, "model", None) or "unknown-model"
-        provider = getattr(embed, "provider", None) or "unknown-provider"
-        return (
-            "Cognee recall found nothing because the embedder changed: stored vectors are "
-            f"{stored_dim}-d but the active embedder '{model}' (provider '{provider}') produces "
-            f"{query_dim}-d queries. Re-index this data with the current embedder, or set "
-            f"EMBEDDING_MODEL/EMBEDDING_DIMENSIONS back to the {stored_dim}-d model that wrote it."
-        )
-    except Exception:
-        return None
-
-
-_DIM_MEMO_FILE = _PLUGIN_DIR / "dim_check.json"
-_DIM_MEMO_TTL = 300.0  # seconds; re-probe at most this often per embedder signature
-
-
-def _embedder_signature() -> str:
-    """Cheap identity of the active embedder, read from env WITHOUT importing cognee
-    — the only query-side input to the mismatch check. A change here (model, dimension,
-    or provider) invalidates any cached probe result."""
-    return "|".join(
-        os.getenv(k, "") for k in ("EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS", "EMBEDDING_PROVIDER")
-    )
-
-
-def _read_dim_memo(sig: str) -> Optional[dict]:
-    """Return the cached probe result for ``sig`` if present and fresh, else None.
-    Never raises."""
-    try:
-        data = json.loads(_DIM_MEMO_FILE.read_text(encoding="utf-8"))
-        if data.get("sig") == sig and (time.time() - float(data.get("ts", 0))) < _DIM_MEMO_TTL:
-            return data
-    except Exception:
-        pass
-    return None
-
-
-def _write_dim_memo(sig: str, message: Optional[str]) -> None:
-    """Persist a completed probe result keyed by embedder signature. Never raises."""
-    try:
-        _DIM_MEMO_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _DIM_MEMO_FILE.write_text(
-            json.dumps({"sig": sig, "message": message, "ts": time.time()}),
-            encoding="utf-8",
-        )
-    except Exception:
-        pass
-
-
-async def bounded_dim_mismatch_hint(timeout: float = 2.0) -> Optional[str]:
-    """``embedding_dimension_mismatch_hint`` made safe for the per-prompt hook path.
-
-    The probe's first step is a synchronous ``import cognee`` + ``get_vector_engine()``.
-    In the plugin's default http/local-server mode cognee is not otherwise imported, so
-    that is a cold ~1s import running *before the first await* — which a plain
-    ``asyncio.wait_for`` cannot bound (it blocks the event loop). So we run the whole
-    probe in a daemon thread and bound the *wait*: on timeout we return None and abandon
-    the daemon, so a slow import can never stall the hook or delay its process exit. The
-    completed result is memoized on disk per embedder signature (TTL-bounded) so repeated
-    empty recalls in a session don't each pay the import.
-
-    Fail-safe: any error, timeout, or indeterminate result returns None, so the caller
-    keeps the normal empty-recall behavior.
-    """
-    sig = _embedder_signature()
-    cached = _read_dim_memo(sig)
-    if cached is not None:
-        return cached.get("message")
-
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future = loop.create_future()
-
-    def _settle(value: Optional[str]) -> None:
-        if not future.done():
-            future.set_result(value)
-
-    def _worker() -> None:
-        message: Optional[str] = None
-        try:
-            message = asyncio.run(embedding_dimension_mismatch_hint())
-        except Exception:
-            message = None
-        try:
-            loop.call_soon_threadsafe(_settle, message)
-        except Exception:
-            pass  # loop already closed (we timed out); the daemon's result is discarded
-
-    threading.Thread(target=_worker, name="cognee-dim-probe", daemon=True).start()
-    try:
-        message = await asyncio.wait_for(future, timeout=timeout)
-    except Exception:
-        return None
-    _write_dim_memo(sig, message)
-    return message
 
 
 def hook_log(event: str, detail: Optional[dict] = None) -> None:
@@ -1613,7 +1466,7 @@ def hook_log(event: str, detail: Optional[dict] = None) -> None:
     try:
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "hook"),
@@ -1732,7 +1585,7 @@ def notify(msg: str) -> None:
     print(line, file=sys.stderr)
     if _verbose_enabled():
         try:
-            ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            ts = log_stamp()
             _append_log_line(_ACTIVITY_LOG, f"{ts} {line}")
         except Exception as exc:
             hook_log("activity_log_write_failed", {"error": str(exc)[:200]})
@@ -1990,7 +1843,7 @@ def remember_pending_prompt(
     entry = {
         "prompt": prompt[:8000],
         "context": context[:2000],
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ts": log_stamp(),
     }
     data[turn_key] = entry
     data[session_key] = entry
@@ -2287,13 +2140,13 @@ def sync_lock(owner: str):
 
 
 def _local_api_url_with_source() -> tuple[str, str]:
-    """Resolve the runtime endpoint without assuming hook env propagation."""
-    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
-    if local_env:
-        return local_env, "env_local_api_url"
+    """COGNEE_BASE_URL, else COGNEE_LOCAL_API_URL, else localhost: session start's order."""
     service_env = str(os.environ.get("COGNEE_BASE_URL", "") or "").strip()
     if service_env:
         return service_env, "env_service_url"
+    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
+    if local_env:
+        return local_env, "env_local_api_url"
 
     return _DEFAULT_LOCAL_SERVICE_URL, "default_local"
 
@@ -3274,20 +3127,105 @@ def _server_pidfile(port: int) -> Path:
     return _SHARED_PLUGIN_ROOT / f"server-{int(port)}.pid"
 
 
-def write_server_pidfile(port: int, pid: int, version: str = "") -> None:
-    """Record the uvicorn server spawned on ``port`` (presence evidence)."""
+def write_server_pidfile(
+    port: int,
+    pid: int,
+    version: str = "",
+    telemetry: Optional[bool] = None,
+    coding_memory: Optional[bool] = None,
+) -> None:
+    """Record the uvicorn server spawned on ``port`` (presence evidence).
+
+    ``telemetry`` records whether the server was started with the SDK's
+    telemetry on: it keeps that until it restarts, whatever a later session sets
+    (``_telemetry.server_note``). ``coding_memory`` does the same for coding
+    mode (DISTILLATION_MODE=coding), which the other plugins read too.
+    """
+    record = {
+        "pid": int(pid),
+        "port": int(port),
+        "version": version,
+        "created_at": datetime.now(timezone.utc).timestamp(),
+    }
+    if coding_memory is not None:
+        record["coding_memory"] = bool(coding_memory)
+    if telemetry is not None:
+        record["telemetry"] = bool(telemetry)
     try:
-        _write_json_file(
-            _server_pidfile(port),
-            {
-                "pid": int(pid),
-                "port": int(port),
-                "version": version,
-                "created_at": datetime.now(timezone.utc).timestamp(),
-            },
-        )
+        _write_json_file(_server_pidfile(port), record)
     except Exception as exc:
         hook_log("server_pidfile_write_failed", {"error": str(exc)[:200]})
+
+
+def live_server_record(port: int) -> dict:
+    """The pidfile record of the live server on ``port``, or {} (none / stale)."""
+    if not _live_server_pid(port):
+        return {}
+    try:
+        record = json.loads(_server_pidfile(port).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+_SERVER_MODE_TIMEOUT_SECONDS = 1.5
+
+
+def server_coding_mode(port: int) -> dict:
+    """The running local server's coding mode: ``{"coding": bool | None,
+    "auto_feedback": bool | None}``.
+
+    Asks ``GET /health`` first (``modes.distillation`` and
+    ``modes.auto_feedback``, which newer cognee servers report). When the
+    server does not say (an older server, or the request fails), falls back to
+    the ``coding_memory`` stamp in the server pidfile. None means unknown.
+    """
+    coding: Optional[bool] = None
+    auto_feedback: Optional[bool] = None
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{int(port)}/health", timeout=_SERVER_MODE_TIMEOUT_SECONDS
+        ) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+        modes = body.get("modes") if isinstance(body, dict) else None
+        if isinstance(modes, dict):
+            distillation = modes.get("distillation")
+            if isinstance(distillation, str) and distillation.strip():
+                coding = distillation.strip().lower() == "coding"
+            if isinstance(modes.get("auto_feedback"), bool):
+                auto_feedback = modes["auto_feedback"]
+    except Exception as exc:
+        hook_log("server_mode_probe_failed", {"port": port, "error": str(exc)[:200]})
+    if coding is None:
+        stamp = live_server_record(port).get("coding_memory")
+        if isinstance(stamp, bool):
+            coding = stamp
+    return {"coding": coding, "auto_feedback": auto_feedback}
+
+
+def coding_server_note(port: int, host: str = "Antigravity") -> str:
+    """The session-start line when the shared local server runs coding mode
+    that this plugin did not ask for, else "".
+
+    Coding mode makes every other client learn less: no per-turn feedback
+    analysis (when AUTO_FEEDBACK is off) and new lessons only at improve time.
+    Never restarts the server: other sessions are using it.
+    """
+    if coding_mode_requested():
+        return ""
+    mode = server_coding_mode(port)
+    if mode.get("coding") is not True:
+        return ""
+    feedback = ""
+    if mode.get("auto_feedback") is not True:
+        feedback = "it doesn't learn from feedback on its answers, and "
+    return (
+        "Cognee · the shared Cognee server runs in coding mode, started by another "
+        f"session, so {host}'s memory learns less while it runs: {feedback}it "
+        "adds new lessons only when a session ends. To change that, set "
+        "COGNEE_CODING_MEMORY=false in ~/.cognee/.env and close every session that uses "
+        "Cognee; the next session starts the server in normal mode."
+    )
 
 
 def clear_server_pidfile(port: int) -> None:
@@ -5344,11 +5282,13 @@ def recall_via_http(
 ) -> list:
     payload = {
         "query": query,
-        "session_id": session_id,
         "top_k": top_k,
         "scope": scope,
         "only_context": only_context,
     }
+    # The server takes an empty session id as a session and rejects it: omit the key.
+    if session_id:
+        payload["session_id"] = session_id
     # Deterministic code-graph lane (cognee >= 1.5.3). Only meaningful when
     # the scope includes "code": the server rejects code_query without it.
     if code_query:
@@ -5397,7 +5337,8 @@ def recall_via_http(
         payload.update(fields)
         payload.pop("session_id", None)
     elif routed:
-        payload.pop("session_id", None)
+        # Kept so neither shared-memory ids nor the dataset are sent: the server routes it.
+        pass
     elif ids and write_dataset == dataset:
         # Shared-memory ids describe the primary dataset; a companion-routed
         # session is addressed by its routed name instead.

@@ -91,14 +91,13 @@ def _payload(path, cwd=""):
 @pytest.fixture
 def wire(fc, repo, monkeypatch, isolated_modules, suite):
     """Fake the indexed repo + server; return (calls, run) where calls records recalls."""
-    # Each isolated_modules() call pops every isolated module first, so the one
-    # the hook imports lazily (_code_graph) must be loaded LAST to stay patched.
-    pc = isolated_modules(suite, "_plugin_common")
     code_graph = isolated_modules(suite, "_code_graph")
     calls: list[dict] = []
     state = {"repo_root": str(repo), "dataset": "codebase-repo-1234"}
     monkeypatch.setattr(
-        code_graph, "find_indexed_repo", lambda cwd: state if str(cwd).startswith(str(repo)) else {}
+        code_graph,
+        "find_indexed_repo",
+        lambda cwd, **_kw: state if str(cwd).startswith(str(repo)) else {},
     )
 
     def fake_recall(query, **kw):
@@ -108,13 +107,13 @@ def wire(fc, repo, monkeypatch, isolated_modules, suite):
         return [{"source": "graph", "text": "We decided Widget.run must stay idempotent."}]
 
     monkeypatch.setattr(fc, "recall_via_http", fake_recall)
+    monkeypatch.setitem(fc.recall_graph.__globals__, "recall_via_http", fake_recall)
     monkeypatch.setattr(
         fc,
         "load_resolved",
         lambda *a, **k: {"session_id": "cognee-sess", "dataset": "agent_sessions"},
     )
-    monkeypatch.setattr(fc, "read_connection_state", lambda: {})
-    monkeypatch.setattr(pc, "read_connection_state", lambda: {})
+    monkeypatch.setitem(fc.server_known_bad.__globals__, "read_connection_state", lambda: {})
     return calls
 
 
@@ -174,7 +173,7 @@ def test_read_in_indexed_repo_injects_code_context(fc, repo, wire, capsys, monke
     hso = out["hookSpecificOutput"]
     assert hso["hookEventName"] == "PreToolUse"
     assert "permissionDecision" not in hso  # additive only: never blocks the read
-    assert hso["additionalContext"].startswith("## Cognee: about mod.py")
+    assert hso["additionalContext"].startswith("## Cognee · about mod.py")
     assert "Widget:10" in hso["additionalContext"]
     assert "\n  classes: Widget:10\n" in hso["additionalContext"]
     assert 'cognee-search.sh "<symbol>" --code' in hso["additionalContext"]
@@ -186,6 +185,117 @@ def test_read_in_indexed_repo_injects_code_context(fc, repo, wire, capsys, monke
         "file": "pkg/mod.py",
         "limit": fc.CODE_LIMIT,
     }
+
+
+def test_with_the_credit_line_on_the_files_context_asks_for_it_once_a_turn(
+    fc, repo, wire, capsys, monkeypatch
+):
+    # Coding memory off: the code graph's context of the file. The shared environment
+    # turns the credit line off (``_credit``); it is on here.
+    monkeypatch.setenv("COGNEE_CREDIT_LINE", "on")
+    payload = {**_payload(repo / "pkg" / "mod.py", cwd=repo), "prompt_id": "prompt-0001"}
+    _run(fc, monkeypatch, payload)
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("## Cognee · about mod.py")
+    assert "\n\nCrediting Cognee: " in context
+
+    (repo / "pkg" / "other.py").write_text("y = 2\n", encoding="utf-8")
+    _run(fc, monkeypatch, {**payload, "tool_input": {"file_path": str(repo / "pkg" / "other.py")}})
+    out = capsys.readouterr().out
+    assert "Crediting Cognee" not in out, "the turn had it already"
+
+
+LATE_LINE = "Cognee · the code index did not answer in 2 s; this read went through unchanged"
+
+
+def test_a_late_line_and_the_graph_context_come_out_as_one_output(
+    fc, repo, wire, capsys, monkeypatch
+):
+    monkeypatch.setattr(
+        fc._read_gate,
+        "choose_read_response",
+        lambda payload, deadline=None: fc._read_gate.ContextAddition(line=LATE_LINE),
+    )
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)
+    assert out["systemMessage"] == LATE_LINE
+    assert "Widget:10" in out["hookSpecificOutput"]["additionalContext"]
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+
+
+def test_a_late_line_is_shown_without_coding_memory_context(fc, repo, wire, capsys, monkeypatch):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
+    monkeypatch.setattr(
+        fc._read_gate,
+        "choose_read_response",
+        lambda payload, deadline=None: fc._read_gate.ContextAddition(line=LATE_LINE),
+    )
+    # A file without lessons: no request leaves the test (a server on the
+    # default port would otherwise answer, or be late).
+    monkeypatch.setattr(fc, "_coding_lessons_for", lambda payload, deadline=None: ("", ""))
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    assert json.loads(capsys.readouterr().out) == {"systemMessage": LATE_LINE}
+    assert wire == []
+
+
+def test_a_refusal_still_ends_the_hook(fc, repo, wire, capsys, monkeypatch):
+    refusal = fc._read_gate.Denial("already read", "Cognee · skipped a repeated read of mod.py")
+    monkeypatch.setattr(
+        fc._read_gate, "choose_read_response", lambda payload, deadline=None: refusal
+    )
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny" and "additionalContext" not in out
+    assert wire == []
+
+
+LESSONS = "## Cognee · lessons for mod.py\n- [L-000001] Retry three times."
+LESSON_LINE = 'Cognee · 1 lesson for mod.py: "Retry three times."'
+
+
+def test_coding_memory_gives_a_late_line_and_lessons_in_one_output(
+    fc, repo, wire, capsys, monkeypatch
+):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
+    deadlines = []
+
+    def decide(payload, deadline=None):
+        deadlines.append(deadline)
+        return fc._read_gate.ContextAddition(line=LATE_LINE)
+
+    def lessons(payload, deadline):
+        deadlines.append(deadline)
+        return LESSONS, LESSON_LINE
+
+    monkeypatch.setattr(fc._read_gate, "choose_read_response", decide)
+    monkeypatch.setattr(fc, "_coding_lessons_for", lessons)
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    # One JSON document: Claude Code reads nothing from a hook that prints two.
+    assert json.loads(capsys.readouterr().out) == {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": LESSONS},
+        "systemMessage": f"{LATE_LINE}\n{LESSON_LINE}",
+    }
+    # The read gate and the lessons share one limit for the server.
+    assert len(deadlines) == 2 and deadlines[0] is not None and deadlines[0] == deadlines[1]
+    assert wire == []
+
+
+def test_a_refused_read_in_coding_memory_carries_the_files_lessons(
+    fc, repo, wire, capsys, monkeypatch
+):
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "1")
+    refusal = fc._read_gate.Denial("The map of mod.py: ...", "Cognee · mod.py from the code index")
+    monkeypatch.setattr(
+        fc._read_gate, "choose_read_response", lambda payload, deadline=None: refusal
+    )
+    monkeypatch.setattr(fc, "_coding_lessons_for", lambda payload, deadline: (LESSONS, LESSON_LINE))
+    _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == (
+        f"The map of mod.py: ...\n\n{LESSONS}"
+    )
+    assert out["systemMessage"] == f"Cognee · mod.py from the code index\n{LESSON_LINE}"
 
 
 def test_no_file_context_when_all_content_exceeds_budget(fc, repo, wire, capsys, monkeypatch):
@@ -273,7 +383,7 @@ def test_edit_after_index_flags_line_numbers(fc, repo, wire, capsys, monkeypatch
     state = {"repo_root": str(repo), "dataset": "codebase-repo-1234"}
     if offset is not None:
         state["last_index_at"] = mtime + offset
-    monkeypatch.setattr(sys.modules["_code_graph"], "find_indexed_repo", lambda cwd: state)
+    monkeypatch.setattr(sys.modules["_code_graph"], "find_indexed_repo", lambda cwd, **_kw: state)
     _run(fc, monkeypatch, _payload(target, cwd=repo))
     ctx = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert "Widget:10" in ctx  # the map is still served either way
@@ -322,7 +432,7 @@ def test_file_outside_indexed_repo_has_no_lane(fc, tmp_path, wire, capsys, monke
 
 
 def test_known_down_server_is_not_asked(fc, repo, wire, monkeypatch, capsys):
-    monkeypatch.setattr(fc, "read_connection_state", lambda: {"state": "unreachable"})
+    monkeypatch.setattr(fc, "server_known_bad", lambda: "unreachable")
     _run(fc, monkeypatch, _payload(repo / "pkg" / "mod.py", cwd=repo))
     assert capsys.readouterr().out == ""
     assert wire == []
@@ -378,3 +488,28 @@ class _Stdin:
 
     def read(self):
         return self._text
+
+
+@pytest.mark.parametrize(
+    ("server", "found"), [("https://cloud.example", True), ("https://other.example", False)]
+)
+def test_the_code_lane_reads_only_a_graph_on_the_server_it_asks(
+    suite, fc, repo, isolated_modules, monkeypatch, server, found
+):
+    """File context asks the server the hooks talk to, so only a graph built on
+    that server answers for the file."""
+    cg = isolated_modules(suite, "_code_graph")
+    monkeypatch.setenv("COGNEE_LOCAL_API_URL", "https://cloud.example")
+    root = repo.resolve()
+    cg.save_repo_state(
+        {
+            "spec": "https://github.com/acme/repo",
+            "spec_kind": "url",
+            "repo_root": str(root),
+            "server": cg.server_identity(server),
+            "dataset": "codebase-repo-1234",
+            "fingerprint": "seed",
+        }
+    )
+    lane = fc.code_lane_for(str(root / "pkg" / "mod.py"))
+    assert (lane.get("dataset") == "codebase-repo-1234") is found

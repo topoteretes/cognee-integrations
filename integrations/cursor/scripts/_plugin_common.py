@@ -28,10 +28,13 @@ from pathlib import Path
 from typing import Optional
 
 import _proc
+from _api_key_guard import is_cognee_cloud_url  # noqa: F401 (re-exported)
+from _api_key_guard import urlopen as guarded_urlopen
 from _dataset_access import dataset_id as parse_dataset_id
 from _dataset_access import recall_fields, write_fields
-from _env_file import load_env_file
+from _env_file import coding_mode_requested, load_env_file
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized
 from _recall_http import DOWN, SLOW, UNKNOWN, classify_transport_exception
 from event_names import event_fields
@@ -158,11 +161,21 @@ def apply_cognee_env() -> None:
     inherits a stable, upgrade-safe data location. CACHING and AUTO_FEEDBACK are
     already cognee's defaults but are set explicitly so a future default change
     can't silently disable session-context distillation.
+
+    ``COGNEE_CODING_MEMORY=true`` (``coding_mode_requested``) starts the shared
+    local server in coding mode, as the Claude Code and Codex plugins' coding
+    memory does. These are server settings, so they reach only a server this
+    plugin starts. Unset or any other value changes nothing.
     """
     os.environ.setdefault("SYSTEM_ROOT_DIRECTORY", str(_COGNEE_SYSTEM_DIR))
     os.environ.setdefault("DATA_ROOT_DIRECTORY", str(_COGNEE_DATA_DIR))
     os.environ.setdefault("CACHE_ROOT_DIRECTORY", str(_COGNEE_CACHE_DIR))
     os.environ.setdefault("CACHING", "true")
+    if coding_mode_requested():
+        # setdefault: an explicit setting still wins.
+        os.environ.setdefault("DISTILLATION_MODE", "coding")
+        os.environ.setdefault("AUTO_FEEDBACK", "false")
+        os.environ.setdefault("ACCEPT_LOCAL_FILE_PATH", "true")
     os.environ.setdefault("AUTO_FEEDBACK", "true")
 
 
@@ -1488,7 +1501,7 @@ def hook_log(event: str, detail: Optional[dict] = None) -> None:
     try:
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "hook"),
@@ -1611,7 +1624,7 @@ def notify(msg: str) -> None:
     print(line, file=sys.stderr)
     if _verbose_enabled():
         try:
-            ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            ts = log_stamp()
             _append_log_line(_ACTIVITY_LOG, f"{ts} {line}")
         except Exception as exc:
             hook_log("activity_log_write_failed", {"error": str(exc)[:200]})
@@ -1931,7 +1944,7 @@ def remember_pending_prompt(
     entry = {
         "prompt": prompt[:8000],
         "context": context[:2000],
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ts": log_stamp(),
     }
     data[turn_key] = entry
     data[session_key] = entry
@@ -2150,13 +2163,13 @@ def touch_activity() -> None:
 
 
 def _local_api_url_with_source() -> tuple[str, str]:
-    """Resolve the runtime endpoint without assuming hook env propagation."""
-    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
-    if local_env:
-        return local_env, "env_local_api_url"
+    """COGNEE_BASE_URL, else COGNEE_LOCAL_API_URL, else localhost: session start's order."""
     service_env = str(os.environ.get("COGNEE_BASE_URL", "") or "").strip()
     if service_env:
         return service_env, "env_service_url"
+    local_env = str(os.environ.get("COGNEE_LOCAL_API_URL", "") or "").strip()
+    if local_env:
+        return local_env, "env_local_api_url"
 
     return _DEFAULT_LOCAL_SERVICE_URL, "default_local"
 
@@ -2412,7 +2425,7 @@ def user_me_via_http(api_key: str) -> dict:
 def list_datasets_via_http(api_key: str, *, timeout: float = 15.0) -> list[dict]:
     """Every dataset the key can READ: ``[{"id", "name", "owner_id", "created_at"}]``."""
     status, body = _control_plane_request(
-        "/api/v1/datasets", api_key=api_key, method="GET", timeout=timeout
+        datasets_path(), api_key=api_key, method="GET", timeout=timeout
     )
     if status != 200 or not isinstance(body, list):
         return []
@@ -3087,9 +3100,7 @@ def probe_health(service_url: str = "", timeout: float = 1.0) -> str:
     if not base:
         return UNKNOWN
     try:
-        with urllib.request.urlopen(
-            f"{base}/health", timeout=timeout, context=_https_context()
-        ) as resp:
+        with guarded_urlopen(f"{base}/health", timeout=timeout, context=_https_context()) as resp:
             return "ready" if resp.status == 200 else UNKNOWN
     except Exception as exc:
         verdict = classify_transport_exception(exc)
@@ -3150,20 +3161,105 @@ def _server_pidfile(port: int) -> Path:
     return _SHARED_PLUGIN_ROOT / f"server-{int(port)}.pid"
 
 
-def write_server_pidfile(port: int, pid: int, version: str = "") -> None:
-    """Record the uvicorn server spawned on ``port`` (presence evidence)."""
+def write_server_pidfile(
+    port: int,
+    pid: int,
+    version: str = "",
+    telemetry: Optional[bool] = None,
+    coding_memory: Optional[bool] = None,
+) -> None:
+    """Record the uvicorn server spawned on ``port`` (presence evidence).
+
+    ``telemetry`` records whether the server was started with the SDK's
+    telemetry on: it keeps that until it restarts, whatever a later session sets
+    (``_telemetry.server_note``). ``coding_memory`` does the same for coding
+    mode (DISTILLATION_MODE=coding), which the other plugins read too.
+    """
+    record = {
+        "pid": int(pid),
+        "port": int(port),
+        "version": version,
+        "created_at": datetime.now(timezone.utc).timestamp(),
+    }
+    if coding_memory is not None:
+        record["coding_memory"] = bool(coding_memory)
+    if telemetry is not None:
+        record["telemetry"] = bool(telemetry)
     try:
-        _write_json_file(
-            _server_pidfile(port),
-            {
-                "pid": int(pid),
-                "port": int(port),
-                "version": version,
-                "created_at": datetime.now(timezone.utc).timestamp(),
-            },
-        )
+        _write_json_file(_server_pidfile(port), record)
     except Exception as exc:
         hook_log("server_pidfile_write_failed", {"error": str(exc)[:200]})
+
+
+def live_server_record(port: int) -> dict:
+    """The pidfile record of the live server on ``port``, or {} (none / stale)."""
+    if not _live_server_pid(port):
+        return {}
+    try:
+        record = json.loads(_server_pidfile(port).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+_SERVER_MODE_TIMEOUT_SECONDS = 1.5
+
+
+def server_coding_mode(port: int) -> dict:
+    """The running local server's coding mode: ``{"coding": bool | None,
+    "auto_feedback": bool | None}``.
+
+    Asks ``GET /health`` first (``modes.distillation`` and
+    ``modes.auto_feedback``, which newer cognee servers report). When the
+    server does not say (an older server, or the request fails), falls back to
+    the ``coding_memory`` stamp in the server pidfile. None means unknown.
+    """
+    coding: Optional[bool] = None
+    auto_feedback: Optional[bool] = None
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{int(port)}/health", timeout=_SERVER_MODE_TIMEOUT_SECONDS
+        ) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+        modes = body.get("modes") if isinstance(body, dict) else None
+        if isinstance(modes, dict):
+            distillation = modes.get("distillation")
+            if isinstance(distillation, str) and distillation.strip():
+                coding = distillation.strip().lower() == "coding"
+            if isinstance(modes.get("auto_feedback"), bool):
+                auto_feedback = modes["auto_feedback"]
+    except Exception as exc:
+        hook_log("server_mode_probe_failed", {"port": port, "error": str(exc)[:200]})
+    if coding is None:
+        stamp = live_server_record(port).get("coding_memory")
+        if isinstance(stamp, bool):
+            coding = stamp
+    return {"coding": coding, "auto_feedback": auto_feedback}
+
+
+def coding_server_note(port: int, host: str = "Cursor") -> str:
+    """The session-start line when the shared local server runs coding mode
+    that this plugin did not ask for, else "".
+
+    Coding mode makes every other client learn less: no per-turn feedback
+    analysis (when AUTO_FEEDBACK is off) and new lessons only at improve time.
+    Never restarts the server: other sessions are using it.
+    """
+    if coding_mode_requested():
+        return ""
+    mode = server_coding_mode(port)
+    if mode.get("coding") is not True:
+        return ""
+    feedback = ""
+    if mode.get("auto_feedback") is not True:
+        feedback = "it doesn't learn from feedback on its answers, and "
+    return (
+        "Cognee · the shared Cognee server runs in coding mode, started by another "
+        f"session, so {host}'s memory learns less while it runs: {feedback}it "
+        "adds new lessons only when a session ends. To change that, set "
+        "COGNEE_CODING_MEMORY=false in ~/.cognee/.env and close every session that uses "
+        "Cognee; the next session starts the server in normal mode."
+    )
 
 
 def clear_server_pidfile(port: int) -> None:
@@ -3635,7 +3731,7 @@ def with_base_url_notice(output: dict | None, hook_event: str) -> dict | None:
     Covers ``base_url_change_notice`` and ``capture_policy_notice``.
     """
     notices = []
-    for source in (base_url_change_notice, capture_policy_notice):
+    for source in (base_url_change_notice, capture_policy_notice, rejected_key_notice):
         try:
             text = source()
         except Exception as exc:
@@ -3659,6 +3755,31 @@ def with_base_url_notice(output: dict | None, hook_event: str) -> dict | None:
     return result
 
 
+def rejected_key_notice() -> str:
+    """The notice for a key of the user's that this workspace refuses, once per host.
+
+    Asked for every principal key the session can resolve, not for the key it
+    sends: session start aborts on a refused principal key while the hooks still
+    send a working agent key. A refused agent key gets no notice: it is not the
+    user's to fix, and session start replaces it.
+    """
+    from _api_key_guard import take_notice
+
+    url = _local_api_url()
+    agent_key = load_cached_agent_key(_normalize_service_url(url))
+    keys = [
+        str(os.environ.get("COGNEE_API_KEY", "") or "").strip(),
+        str(os.environ.get("COGNEE_PRINCIPAL_API_KEY", "") or "").strip(),
+        load_cached_api_key(_normalize_service_url(url)),
+    ]
+    for key in dict.fromkeys(keys):
+        if key and key != agent_key:
+            text = take_notice(url, key, PLUGIN_KEY)
+            if text:
+                return text
+    return ""
+
+
 def read_connection_state() -> dict:
     """Return the connection marker dict (with 'state'), or {} — for hook use.
 
@@ -3675,6 +3796,18 @@ def read_connection_state() -> dict:
     if "state" not in raw and raw.get("ready_at"):
         raw["state"] = "ready"
     return raw
+
+
+def datasets_path(service_url: str = "") -> str:
+    """The path of the dataset collection as ``service_url`` routes it.
+
+    Cognee Cloud registers the collection with a trailing slash and the
+    open-source server without one, and each answers the other spelling with a
+    307, which costs a second request. Decided by host name: a Cloud tenant on
+    a domain of its own gets the bare path and that one redirect.
+    """
+    cloud = is_cognee_cloud_url(service_url or _local_api_url())
+    return "/api/v1/datasets/" if cloud else "/api/v1/datasets"
 
 
 def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1.5) -> str:
@@ -3698,15 +3831,18 @@ def authed_liveness(service_url: str = "", api_key: str = "", timeout: float = 1
     base = _normalize_service_url(service_url or _local_api_url())
     if not base:
         return "unknown"
-    key = str(api_key or _api_key() or "").strip()
+    try:
+        key = str(api_key or _api_key() or "").strip()
+    except Exception:
+        key = ""  # plugin identity is required and not connected yet
     if not key:
         # No key to authenticate with — can't classify auth; let the caller
         # fall back to an unauthenticated reachability check.
         return "unknown"
-    req = urllib.request.Request(f"{base}/api/v1/datasets", method="GET")
+    req = urllib.request.Request(base + datasets_path(base), method="GET")
     req.add_header("X-Api-Key", key)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_https_context()) as resp:
+        with guarded_urlopen(req, timeout=timeout, context=_https_context()) as resp:
             status = resp.status
             if 200 <= status < 300:
                 return "ready"
@@ -3913,6 +4049,10 @@ def server_usable(service_url: str = "", probe_timeout: float = 1.0) -> bool:
     hooks keep the marker fresh for the whole turn and the buffer only fills
     when the server is actually unreachable.
     """
+    from _api_key_guard import is_rejected
+
+    if is_rejected(service_url or _local_api_url(), _api_key()):
+        return False
     if server_ready_hint(service_url):
         return True
     now = datetime.now(timezone.utc).timestamp()
@@ -4424,7 +4564,7 @@ def _fetch_published_version(repo: str, ref: str, etag: str) -> tuple:
     if etag:
         req.add_header("If-None-Match", etag)
     try:
-        with urllib.request.urlopen(req, timeout=5.0, context=_https_context()) as resp:
+        with guarded_urlopen(req, timeout=5.0, context=_https_context()) as resp:
             body = resp.read().decode("utf-8")
             new_etag = resp.headers.get("ETag", "") or etag
             data = json.loads(body)
@@ -4590,7 +4730,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
 
     for _ in range(_MAX_REDIRECT_REPLAYS):
         try:
-            return urllib.request.urlopen(req, timeout=timeout, context=context)
+            return guarded_urlopen(req, timeout=timeout, context=context)
         except urllib.error.HTTPError as exc:
             if exc.code not in _REDIRECT_REPLAY_CODES:
                 raise
@@ -4612,7 +4752,7 @@ def urlopen_following_307(req, *, timeout: float, context=None):
                 target, data=req.data, headers=dict(req.headers), method=req.get_method()
             )
             req = replay
-    return urllib.request.urlopen(req, timeout=timeout, context=context)
+    return guarded_urlopen(req, timeout=timeout, context=context)
 
 
 _FALSE = {"0", "false", "no", "off"}
@@ -5163,11 +5303,13 @@ def recall_via_http(
 ) -> list:
     payload = {
         "query": query,
-        "session_id": session_id,
         "top_k": top_k,
         "scope": scope,
         "only_context": only_context,
     }
+    # The server takes an empty session id as a session and rejects it: omit the key.
+    if session_id:
+        payload["session_id"] = session_id
     # Deterministic code-graph lane (cognee >= 1.5.3). Only meaningful when
     # the scope includes "code": the server rejects code_query without it.
     if code_query:
@@ -5216,7 +5358,8 @@ def recall_via_http(
         payload.update(fields)
         payload.pop("session_id", None)
     elif routed:
-        payload.pop("session_id", None)
+        # Kept so neither shared-memory ids nor the dataset are sent: the server routes it.
+        pass
     elif ids and write_dataset == dataset:
         # Shared-memory ids describe the primary dataset; a companion-routed
         # session is addressed by its routed name instead.
@@ -5267,7 +5410,7 @@ def _backend_reachable(base_url: str, timeout: float | None = None) -> bool:
     if timeout is None:
         timeout = positive_float_env("COGNEE_REACHABLE_TIMEOUT", REACHABLE_TIMEOUT_DEFAULT_SECONDS)
     try:
-        with urllib.request.urlopen(
+        with guarded_urlopen(
             f"{base_url.rstrip('/')}/health", timeout=timeout, context=_https_context()
         ) as resp:
             return 200 <= resp.status < 500
@@ -5472,6 +5615,10 @@ def drain_warmup_entries(
     snapshot = list(state.get("pending_entries") or [])
     if not snapshot:
         return 0, 0
+    from _api_key_guard import is_rejected
+
+    if is_rejected(_local_api_url(), _api_key()):
+        return 0, len(snapshot)
     fail_count = int(state.get("drain_fail_count") or 0)
     if fail_count > 0:
         wait = min(
@@ -5552,7 +5699,9 @@ def drain_warmup_entries(
                 )
                 drained += 1
             except urllib.error.HTTPError as exc:
-                http_failure = True
+                from _api_key_guard import is_rejection
+
+                http_failure = not is_rejection(exc)
                 if exc.code == 402:
                     record_payment_required("save")
                 hook_log(
@@ -5715,7 +5864,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
     if dataset_id_for(dataset):
         return
     try:
-        _json_http_request("/api/v1/datasets", {"name": dataset}, timeout=15.0)
+        _json_http_request(datasets_path(), {"name": dataset}, timeout=15.0)
         hook_log("dataset_ensured", {"dataset": dataset})
         return
     except urllib.error.HTTPError as exc:
@@ -5725,7 +5874,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
         if exc.code in (301, 302, 307, 308):
             base_url = _local_api_url().rstrip("/")
             target = urllib.parse.urljoin(
-                f"{base_url}/api/v1/datasets", str(exc.headers.get("Location") or "")
+                base_url + datasets_path(base_url), str(exc.headers.get("Location") or "")
             )
             if urllib.parse.urlparse(target).netloc == urllib.parse.urlparse(base_url).netloc:
                 headers = {"Content-Type": "application/json"}
@@ -5739,9 +5888,7 @@ def ensure_dataset_via_http(dataset: str) -> None:
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(
-                        req, timeout=15.0, context=_https_context()
-                    ) as resp:
+                    with guarded_urlopen(req, timeout=15.0, context=_https_context()) as resp:
                         resp.read()
                     hook_log("dataset_ensured", {"dataset": dataset, "via": "redirect"})
                     return
@@ -5905,6 +6052,23 @@ def _sweep_remove(path: Path, counts: dict, key: str) -> None:
         counts.setdefault("errors", []).append(f"{path.name}: {str(exc)[:80]}")
 
 
+# A refused key can outlive a session, and what that session buffered is unsent
+# user data. So while a server refuses a key on this machine, a bridge file that
+# holds buffered writes is kept past its week, for this long at most.
+_UNSENT_BUFFER_MAX_AGE = 30 * 86400
+
+
+def _holds_unsent_writes(path) -> bool:
+    from _api_key_guard import any_rejected
+
+    cache = _load_json_file(path)
+    return (
+        isinstance(cache, dict)
+        and any(isinstance(v, dict) and v.get("pending_entries") for v in cache.values())
+        and any_rejected()
+    )
+
+
 def _sweep_dir_by_age(directory: Path, max_age: float, now: float, counts: dict, key: str) -> None:
     try:
         entries = list(directory.glob("*.json"))
@@ -5916,6 +6080,8 @@ def _sweep_dir_by_age(directory: Path, max_age: float, now: float, counts: dict,
         except OSError:
             continue
         if age > max_age:
+            if key == "bridge" and age <= _UNSENT_BUFFER_MAX_AGE and _holds_unsent_writes(path):
+                continue
             _sweep_remove(path, counts, key)
 
 
@@ -5997,6 +6163,11 @@ def sweep_stale_state(now: Optional[float] = None) -> dict:
                         f"sessions/{directory.name}: {str(exc)[:80]}"
                     )
         _sweep_pending_husks(counts)
+        from _api_key_guard import prune_expired
+
+        pruned = prune_expired(now)
+        if pruned:
+            counts["rejected_keys"] = pruned
         _sweep_launch_records(now, counts)
         for name in _SWEEP_LEGACY_FILES:
             legacy_file = _PLUGIN_DIR / name

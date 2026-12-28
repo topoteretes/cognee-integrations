@@ -31,6 +31,7 @@ from .suites import Suite
 #: Module names the suites expose under their scripts dir. All carry import-time
 #: state (dir constants, env reads), so they are popped/reloaded together.
 ISOLATED_MODULES = (
+    "_api_key_guard",
     "config",
     "_plugin_common",
     "_update_check",
@@ -44,12 +45,44 @@ ISOLATED_MODULES = (
     "_capture_policy",
     "event_names",
     "_project_memory",
+    "_project_identity",
     "_dataset_access",
     "_proc",
     "_recall_http",
     "_recall_text",
+    "_recall_prompt",
     "_injection_budget",
     "_injection_ledger",
+    "_context_record",
+    "_read_intent",
+    "_read_decision",
+    "_read_gate",
+    "_enola",
+    "_index_age",
+    "_hold",
+    "_edit_verdict",
+    "_edits",
+    "_edit_area",
+    "_command_edits",
+    "_edit_stop",
+    "_edit_check",
+    "_edit_handover",
+    "_edit_after",
+    "_edit_structure",
+    "_edit_record",
+    "_edit_checkout",
+    "_run_notes",
+    "_conclusions",
+    "_agent_report",
+    "_read_answers",
+    "_read_memory",
+    "_turn_lines",
+    "_credit",
+    "_server_wait",
+    "_plugin_loader",
+    "_adhoc",
+    "_review",
+    "_messages",
     "_evidence",
     "_auto_memory",
     "_session_stats",
@@ -58,6 +91,11 @@ ISOLATED_MODULES = (
     "_remember_http",
     "_code_graph",
     "_coding_memory",
+    "_coding_server",
+    "_coding_lessons",
+    "_coding_learning",
+    "_turn_reader",
+    "_telemetry",
     "_observer",
     "cognee_plugin",
     "cognee_statusline_render",
@@ -83,6 +121,15 @@ ISOLATED_MODULES = (
 #:   - COGNEE_LLM_OBSERVER=false keeps SessionStart from starting the Claude
 #:     observer shim (a detached process) on a machine with `claude` on PATH;
 #:     the observer tests opt back in.
+#:   - TELEMETRY_DISABLED=1: no test may post to the telemetry proxy or start
+#:     the detached flush; the telemetry tests opt back in with the post faked.
+#:   - COGNEE_CREDIT_LINE=off keeps the credit instruction (``_credit``) out of the
+#:     text a hook gives Claude, which many tests compare whole; the credit
+#:     tests opt back in.
+#:   - COGNEE_CODING_MEMORY=false keeps the classic capture and recall that most
+#:     tests are about: unset, coding memory is on in local mode, which is the
+#:     mode of every test without a COGNEE_BASE_URL. The coding-memory tests set
+#:     it to true, and the tests of the default remove it.
 DETERMINISTIC_ENV = {
     "COGNEE_PLUGIN_IN_VENV": "1",
     "COGNEE_IDLE_DISABLED": "1",
@@ -90,6 +137,9 @@ DETERMINISTIC_ENV = {
     "COGNEE_LAZY_BOOTSTRAP": "0",
     "PYTHONIOENCODING": "utf-8",
     "COGNEE_LLM_OBSERVER": "false",
+    "TELEMETRY_DISABLED": "1",
+    "COGNEE_CREDIT_LINE": "off",
+    "COGNEE_CODING_MEMORY": "false",
 }
 
 #: Env-var prefixes scrubbed from the inherited environment so a developer's
@@ -117,7 +167,7 @@ def build_env(
     api_key: str | None = None,
     cwd: Path | str | None = None,
     deterministic: bool = True,
-    extra: dict[str, str] | None = None,
+    extra: dict[str, str | None] | None = None,
 ) -> dict[str, str]:
     """Build a subprocess environment with HOME redirected into ``home``.
 
@@ -125,7 +175,8 @@ def build_env(
     _ENV_MAP reads) and also as ``COGNEE_PLATFORM_API_URL`` so billing calls
     (credits-refresh) can never escape to the real cloud platform API. When
     ``service_url`` is None, COGNEE_BASE_URL is genuinely absent (local mode) —
-    inherited COGNEE_*/LLM_* exports are always scrubbed first.
+    inherited COGNEE_*/LLM_* exports are always scrubbed first. A ``None`` in ``extra``
+    removes the variable, such as a DETERMINISTIC_ENV pin that would win over ``~/.cognee/.env``.
     """
     env = scrub_env_dict(dict(os.environ))
     env["HOME"] = str(home)
@@ -138,8 +189,11 @@ def build_env(
         env.setdefault("COGNEE_PLATFORM_API_URL", service_url)
     if api_key is not None:
         env["COGNEE_API_KEY"] = api_key
-    if extra:
-        env.update(extra)
+    for key, value in (extra or {}).items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     return env
 
 
@@ -152,7 +206,7 @@ def run_hook(
     cwd: Path | str | None = None,
     service_url: str | None = None,
     api_key: str | None = None,
-    extra_env: dict[str, str] | None = None,
+    extra_env: dict[str, str | None] | None = None,
     timeout: float = 30.0,
     python: str | None = None,
 ) -> subprocess.CompletedProcess:

@@ -11,6 +11,91 @@ reports an update only when the published npm version changes. Tag releases as
 The format is based on [Keep a Changelog](https://keepachangelog.com/). Versions are
 date-based (`YYYY.M.D`), matching the OpenClaw plugin ecosystem.
 
+## [2026.12.23]
+
+### Changed
+- **Bundled cognee is 1.6.19** (was 1.6.13; `COGNEE_VERSION` in `src/server.ts`), and
+  `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.19`. The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the two
+  migrations added since 1.6.13 (memory withdrawals and the OMP revision store). No route
+  was removed from the server's API. The Claude Code, Codex, Cursor and Antigravity
+  plugins, which share the venv, move to 1.6.19 at the same time. Hermes, which shares the
+  database, needs 1.6.17 or later: 1.6.19 adds no migration to it. Since 1.6.17 a memory file
+  is split at 2048 tokens (4096 before) when `chunkSize` is unset, so a longer file can take
+  more LLM calls; `chunkSize: 4096` keeps the earlier size.
+
+### Fixed
+- **`openclaw cognee setup` works again on current OpenClaw.** It failed with
+  `Config validation failed: plugins.entries.cognee-openclaw.hooks: Unrecognized key:
+  "allowPromptInjection"` and wrote nothing (seen on OpenClaw 2026.12.17, with and without
+  `--hybrid`): OpenClaw renamed that hook permission to `allowPromptModification` and rejects
+  the old name. Setup no longer writes a prompt permission key at all. It defaults to allowed
+  under both names, and each host rejects the name it does not know. If the config already
+  holds the key, under either name, setup sets it to `true`, so a `false` left there no
+  longer blocks recall. `allowConversationAccess` is written as before. A config that still
+  has `allowPromptInjection` after an OpenClaw upgrade is renamed by `openclaw doctor --fix`.
+
+## [2026.12.18]
+
+### Changed
+- **Bundled cognee is 1.6.13** (was 1.6.6; `COGNEE_VERSION` in `src/server.ts`), and
+  `cognee-docker-compose.yaml` uses `cognee/cognee:1.6.13`. The shared
+  `~/.cognee-plugin/venv` is upgraded on the next cold boot, which runs the four
+  migrations added since 1.6.6 (pipeline run shards, integration sync policies, refresh
+  tokens, and who revoked an integration credential). No endpoint the plugin calls was
+  removed and no request field it sends was dropped or newly required. The Claude Code,
+  Codex, Cursor and Antigravity plugins, which share the venv, move to 1.6.13 in their
+  own change. **Update every Cognee plugin on the machine together.** A Cognee plugin
+  still on an older release can put 1.6.6 back into the shared venv when it starts the
+  server. 1.6.6 cannot start on a database that 1.6.13 has migrated (Alembic reports
+  `Can't locate revision`), so that plugin's local memory stays off until it is updated
+  too.
+- **The shared venv is never downgraded.** When `~/.cognee-plugin/venv` already holds a
+  cognee newer than `COGNEE_VERSION`, the boot script keeps it instead of reinstalling
+  the older pin.
+
+- **`memory_switch_dataset`, `memory_code_search` and `memory_recap` are available to
+  agents by default.** The manifest marked them `optional`, which on OpenClaw means hidden
+  from the model until the user lists them in `tools.allow`. The README and the config
+  options (`datasetSwitchTool` and the others, default `true`) described them as on, but an
+  agent on a default install had only `memory_search` and `memory_get`. Their `optional`
+  flags are gone. To keep one from agents, set its config option to `false` or list it in
+  OpenClaw's `tools.deny`. `memory_forget` stays `optional`, because it deletes documents
+  and the model sets `confirm: true` itself: to give it to agents, add
+  `tools.allow: ["memory_forget"]` to the OpenClaw config. The README now says so.
+- **`index-repo` needs a server setting on cognee 1.6.13.** That server reads a local
+  repository path only with `ACCEPT_LOCAL_FILE_PATH=true` and clones a git URL only with
+  `ALLOW_HTTP_REQUESTS=true`; 1.6.6 took both. The plugin sets neither on the server it
+  starts (as the Claude Code and Codex plugins). When the server refuses a repository,
+  `openclaw cognee index-repo` now adds where to turn the setting on (`~/.cognee/.env`)
+  and how to make the server read it: stop the server
+  (`pkill -f "uvicorn cognee.api.client:app"`), then restart the gateway, which starts a
+  new one. The README says so instead of promising that the default local server accepts
+  local paths, and shows `COGNEE_ALLOWED_LOCAL_FILE_ROOTS`, which limits the local paths
+  the shared server reads.
+
+### Fixed
+- **A repository indexed while the gateway runs is found without a restart.** The gateway
+  read `~/.openclaw/memory/cognee/code-graphs.json` once at start, and `openclaw cognee
+  index-repo` writes it from its own process. `memory_code_search` so answered "No code
+  graph is indexed" for a repository indexed a moment earlier, and the code recall lane
+  stayed off, until the gateway restarted. The registry is now read again when the file
+  changes.
+- **A tool call is captured once.** With an OpenAI model, OpenClaw's Codex harness reports
+  each plugin tool call twice under one `toolCallId`: as `memory_search`, then as
+  `openclawmemory_search`. Both were stored, so recaps counted such calls twice and listed
+  the prefixed names. Only the first report of a tool call is captured now. The second
+  name also got past `captureDenyTools`; it no longer does.
+- **A memory file sync that times out is no longer sent again.** When Cognee did not
+  answer `/remember`, `/add` or `/update` within `ingestionTimeoutMs`, the plugin sent
+  the same upload up to two more times while the server was still working on the first
+  one. A slow server so ran up to three ingestions of the same files side by side, and
+  the sync failed only after three times the timeout (15 minutes by default) with
+  `This operation was aborted` for every file. The upload is now sent once, and the
+  failure says that Cognee did not answer within `ingestionTimeoutMs`, and to check the
+  server's log and its LLM and embedding settings or raise the timeout. Files that
+  failed are picked up by the next sync.
+
 ## [2026.11.3]
 
 ### Added

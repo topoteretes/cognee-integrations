@@ -568,6 +568,22 @@ def test_translate_stdout_converts_additional_context_to_antigravity_inject_step
     assert translated == {"injectSteps": [{"ephemeralMessage": "Remember this decision."}]}
 
 
+def test_translate_stdout_passes_a_session_start_notice_on_next_to_the_context(adapter):
+    """SessionStart puts the status line in ``additionalContext``; a notice next
+    to it (the one-time telemetry notice) must reach the agent too."""
+    reply = json.dumps(
+        {
+            "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "status"},
+            "systemMessage": "the notice",
+        }
+    )
+    (step,) = adapter.translate_stdout(reply, with_notice=True)["injectSteps"]
+    assert step["ephemeralMessage"] == "status\n\n[cognee notice] the notice"
+    # Other hooks keep their context as it was.
+    (step,) = adapter.translate_stdout(reply)["injectSteps"]
+    assert step["ephemeralMessage"] == "status"
+
+
 def test_translate_stdout_uses_top_level_system_message_as_additional_context_fallback(adapter):
     translated = adapter.translate_stdout(json.dumps({"systemMessage": "Fallback memory context."}))
 

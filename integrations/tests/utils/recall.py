@@ -96,7 +96,7 @@ def arm_code_lane(monkeypatch, lane: dict | None = None) -> dict:
     """
     lane = dict(lane or CODE_LANE)
     fake = types.ModuleType("_code_graph")
-    fake.auto_code_lane = lambda prompt, cwd: dict(lane)
+    fake.auto_code_lane = lambda prompt, cwd, **_kw: dict(lane)
     monkeypatch.setitem(sys.modules, "_code_graph", fake)
     return lane
 
@@ -160,6 +160,7 @@ def drive_recall(
     prompt: str = "please recall something relevant",
     breaker_open: tuple[bool, int] = (False, 0),
     prior_state: dict | None = None,
+    shared_state: dict | None = None,
     ready_hint: bool = False,
     slow_streak: int = 1,
     slow_threshold: int = 3,
@@ -168,13 +169,15 @@ def drive_recall(
     sdk_recall: Callable[..., Any] | dict[str, list] | None = None,
     saves_last_turn: dict | None = None,
     auto_route: bool | Callable[..., bool] = False,
+    turn: tuple[str, str] | None = None,
 ) -> RecallRun:
     """Run ``module._run(prompt)`` with every seam captured.
 
     ``recall`` is either a callable used as ``recall_via_http``, or a
     ``{scope: results}`` map for the common case of fixed per-scope results.
     ``prior_state``/``ready_hint`` set what the hook believes about the server
-    before the attempt; ``slow_streak``/``slow_threshold`` drive timeout
+    before the attempt (``shared_state`` sets the shared marker apart from the
+    session's own record, which Cloud mode reads); ``slow_streak``/``slow_threshold`` drive timeout
     escalation without touching real streak files.
 
     ``auto_route`` is what ``auto_recall_active`` answers (recall not pinned),
@@ -183,16 +186,19 @@ def drive_recall(
     ``saves_last_turn`` is what the hook reads back from the save counter (all
     kinds zero by default), so a header test can hand it buffered writes.
 
+    ``turn`` is the host's ``(session_id, prompt_id)``, passed on to ``_run`` for the
+    credit line (Claude Code); left out, ``_run`` is called as every suite takes it.
+
     ``mode="http"`` (the default) drives cloud/HTTP mode, the only mode where
     the health accounting runs. ``mode="local_sdk"`` drives the in-process SDK
     branch of suites that still carry one (``Suite.has_local_sdk_recall``): a
     fake ``cognee`` package is installed whose ``recall`` coroutine is
     ``sdk_recall`` — an ``async`` callable ``(prompt, **kwargs)`` or a
     ``{scope: results}`` map — and the local-only seams (readiness, user
-    resolution, the trace fallback and the dim-mismatch probe) are stubbed to
-    no-ops so the test sees the fan-out alone. Calls land in ``run.calls`` /
-    ``run.kwargs`` either way; ``run.timeouts`` is HTTP-only, because the SDK
-    branch bounds each call with ``asyncio.wait_for`` rather than a kwarg.
+    resolution and the trace fallback) are stubbed to no-ops so the test sees
+    the fan-out alone. Calls land in ``run.calls`` / ``run.kwargs`` either way;
+    ``run.timeouts`` is HTTP-only, because the SDK branch bounds each call with
+    ``asyncio.wait_for`` rather than a kwarg.
     """
     run = RecallRun()
     local_sdk = mode == "local_sdk"
@@ -228,7 +234,9 @@ def drive_recall(
             if local_sdk
             else (lambda: {"mode": "http", "base_url": URL})
         ),
-        "read_connection_state": lambda: dict(prior_state or {}),
+        "read_connection_state": lambda: dict(
+            (prior_state if shared_state is None else shared_state) or {}
+        ),
         "server_ready_hint": lambda url: ready_hint,
         "mark_server_ready": lambda url: run.writes.append(("ready", url, "")),
         "write_connection_state": lambda state, url, detail="": run.writes.append(
@@ -245,6 +253,9 @@ def drive_recall(
     }
     for name, impl in seams.items():
         monkeypatch.setattr(module, name, impl)
+    if hasattr(module, "connection_state_for"):
+        # Cloud mode reads the session's own record (Claude Code only).
+        monkeypatch.setattr(module, "connection_state_for", lambda url: dict(prior_state or {}))
     if hasattr(module, "stash_turn_status"):
         monkeypatch.setattr(
             module, "stash_turn_status", lambda _dir, _key, text: setattr(run, "status", text)
@@ -272,7 +283,8 @@ def drive_recall(
     )
     monkeypatch.setitem(sys.modules, "_cognee_client", fake_client)
 
-    run.output = asyncio.run(module._run(prompt, cwd))
+    extra = {"turn": turn} if turn else {}
+    run.output = asyncio.run(module._run(prompt, cwd, **extra))
     return run
 
 
@@ -315,8 +327,6 @@ def _install_local_sdk(module, monkeypatch, run: RecallRun, sdk_recall) -> None:
         "resolve_user": _noop_async,
         "_load_user_id": lambda: "user-1",
         "_recent_trace_fallback": _empty_async,
-        "service_url_is_local": lambda url="": False,
-        "bounded_dim_mismatch_hint": _noop_async,
     }.items():
         monkeypatch.setattr(module, name, impl)
 

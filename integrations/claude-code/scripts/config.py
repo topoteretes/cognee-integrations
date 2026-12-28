@@ -36,8 +36,10 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from _env_file import load_env_file
+import _messages
+from _env_file import coding_area_requested, coding_memory_on, load_env_file
 from _logfiles import append_line as _append_log_line
+from _logfiles import log_stamp
 from event_names import event_fields
 
 # Must run before the _ENV_MAP scan in load_config() and before any importer's
@@ -92,11 +94,9 @@ _DEFAULTS = {
 
 def _config_log(event: str, detail: dict | None = None) -> None:
     try:
-        from datetime import datetime, timezone
-
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         line = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": log_stamp(),
             "pid": os.getpid(),
             "event": event,
             **event_fields(event, "config"),
@@ -132,8 +132,9 @@ _ENV_MAP = {
     "COGNEE_PREFER_MEMORY": "prefer_cognee_memory",
     "COGNEE_PLUGIN_IDENTITY": "plugin_identity",
     "COGNEE_SHARED_AGENT_MEMORY": "shared_agent_memory",
-    # Coding memory mode (SDK-1336): capture once per request, one lesson block
-    # per session. Off unless set to true.
+    # Coding memory mode (SDK-1336): capture once per request, and lessons at
+    # session start, on each prompt and on a file's first read (SDK-2027). Unset, a
+    # local session gets the lessons.
     # Background remember + cognify polling (read at the call sites via _float_env;
     # registered here for config-file support and discoverability).
     "COGNEE_COGNIFY_POLL_INTERVAL": "cognify_poll_interval",
@@ -207,13 +208,55 @@ def load_config() -> dict:
 
 
 def coding_memory_enabled() -> bool:
-    """True when ``COGNEE_CODING_MEMORY`` is on (see ``_coding_memory``)."""
-    return str(os.environ.get("COGNEE_CODING_MEMORY", "")).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    """True when coding memory runs (see ``_coding_memory``).
+
+    ``COGNEE_CODING_MEMORY=true`` or ``false`` decides; unset, it is off in cloud mode,
+    and on in local mode (``_env_file.coding_memory_on``).
+    """
+    return coding_memory_on()
+
+
+#: Areas of coding memory with an off switch of their own, ``COGNEE_CODING_<AREA>``.
+CODING_AREAS = ("lessons", "reads", "edits", "review")
+
+
+#: Areas that run only when their switch turns them on. The reads area can refuse a
+#: tool call of Claude's, so it stays off until the user asks for it (SDK-2227).
+OPT_IN_CODING_AREAS = ("reads",)
+_SWITCH_ON = ("1", "true", "yes", "on")
+_SWITCH_OFF = ("0", "false", "no", "off")
+
+
+def coding_area_enabled(area: str) -> bool:
+    """Whether ``COGNEE_CODING_<AREA>`` leaves this area on.
+
+    Unset means on for ``lessons``, and off for ``reads`` until ``COGNEE_CODING_READS``
+    is set to a true value. ``edits`` and ``review`` follow an explicit
+    ``COGNEE_CODING_MEMORY=true``, and are off while coding memory is on only by
+    default (``_env_file.coding_area_requested``). Whether coding memory runs at all
+    is ``coding_memory_enabled``, which callers check as before.
+    """
+    if area not in CODING_AREAS:
+        raise ValueError("unknown coding-memory area: {!r}".format(area))
+    value = str(os.environ.get("COGNEE_CODING_" + area.upper(), "")).strip().lower()
+    if area in OPT_IN_CODING_AREAS:
+        return value in _SWITCH_ON
+    if area in ("edits", "review"):
+        return coding_area_requested(area)
+    return value not in _SWITCH_OFF
+
+
+def file_context_lanes() -> list:
+    """The lanes of ``COGNEE_FILE_CONTEXT_SCOPES``: ``"code"``, ``"graph"`` or both.
+
+    Unset or unknown means ``["code"]``. The ``graph`` lane asks memory before the first
+    ``Read`` of a file (``file-context.py``) and for a search, ``git log`` or ``git blame``
+    (``_read_memory``). It is off by default because each question costs a round trip
+    to the server.
+    """
+    raw = os.environ.get("COGNEE_FILE_CONTEXT_SCOPES", "code")
+    wanted = [part.strip().lower() for part in raw.split(",") if part.strip()]
+    return [lane for lane in ("code", "graph") if lane in wanted] or ["code"]
 
 
 def get_session_id(config: dict, cwd: Optional[str] = None) -> str:
@@ -390,7 +433,7 @@ async def ensure_cognee_ready(config: dict) -> None:
     status, text = _cloud_http_request(f"{url.rstrip('/')}/health", timeout=10.0)
     if status >= 400:
         raise RuntimeError(f"backend health check failed ({status}: {text[:200]})")
-    print(f"cognee-plugin: connected to {url}", file=sys.stderr)
+    print(_messages.line(f"connected to {url}"), file=sys.stderr)
 
 
 def _get_git_branch(cwd: str) -> str:

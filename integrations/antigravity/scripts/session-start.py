@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -41,6 +42,7 @@ from _plugin_common import (
     PRESENCE_ABSENT,
     PRESENCE_READY,
     _https_context,
+    _local_api_url,
     _reexec_into_venv,
     apply_cognee_env,
     auto_recall_active,
@@ -81,8 +83,8 @@ _WATCHER_STOP = _STATE_DIR / "watcher.stop"
 _WATCHER_SCRIPT = Path(__file__).with_name("idle-watcher.py")
 _EXIT_WATCHER_SCRIPT = Path(__file__).with_name("exit-watcher.py")
 _EXIT_WATCHERS_DIR = _STATE_DIR / "exit-watchers"
+# The default local server; ``_local_service_url`` reads the override.
 _LOCAL_SERVICE_URL = "http://localhost:8011"
-_HEALTH_URL = f"{_LOCAL_SERVICE_URL}/health"
 _HEALTH_TIMEOUT_SECONDS = 30
 _HEALTH_POLL_SECONDS = 1.0
 _SERVER_BOOT_LOCK = _GLOBAL_STATE_DIR / "server-bootstrap.lock"
@@ -147,7 +149,7 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
-_PINNED_COGNEE_VERSION = "1.6.6"
+_PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
 # Maps a configured backend provider env var to the cognee package "extra" that
@@ -187,15 +189,31 @@ def _detect_required_extras() -> list:
     return extras
 
 
-def _cognee_install_spec() -> str:
-    """The pip requirement to install: the pinned cognee, plus the extras the
-    configured providers need."""
+def _cognee_install_spec(version: str = "") -> str:
+    """The pip requirement to install: cognee at ``version`` (the pin when not
+    given), plus the extras the configured providers need."""
+    version = version or _PINNED_COGNEE_VERSION
     extras = ",".join(_detect_required_extras())
-    return (
-        f"cognee[{extras}]=={_PINNED_COGNEE_VERSION}"
-        if extras
-        else f"cognee=={_PINNED_COGNEE_VERSION}"
-    )
+    return f"cognee[{extras}]=={version}" if extras else f"cognee=={version}"
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The numeric release of a version string: "1.6.13.dev1" and "1.6.13+local"
+    -> (1, 6, 13); () when it has none."""
+    match = re.match(r"\s*v?(\d+(?:\.\d+)*)", str(version or ""))
+    return tuple(int(part) for part in match.group(1).split(".")) if match else ()
+
+
+def _newer_than_pin(version: str) -> bool:
+    """True when ``version`` is a release above _PINNED_COGNEE_VERSION.
+
+    The venv is shared with the other Cognee plugins, and another plugin's
+    newer pin may already have migrated the database: an older cognee then
+    finds a revision it does not know and its server does not start. So the
+    venv is never moved down to this plugin's pin.
+    """
+    release = _release(version)
+    return bool(release) and release > _release(_PINNED_COGNEE_VERSION)
 
 
 # Install single-flight. Distinct from the server boot lock (which is short): a
@@ -298,6 +316,82 @@ def _refuse_fallback_venv() -> None:
         hook_log("host_python_marker_write_failed", {"error": str(exc)[:200]})
 
 
+def _apply_telemetry_notice(output: dict) -> dict:
+    """Tell the user once (systemMessage) what the usage telemetry sends and
+    how to turn it off. ``_telemetry`` queues no event before this has been
+    shown, and none for the session that shows it, so an install that updates
+    is told first and can turn it off before anything is sent.
+
+    With telemetry off, it says instead when the running local server was
+    started with telemetry on and still sends the SDK's events
+    (``_telemetry.server_note``)."""
+    try:
+        import _telemetry
+
+        message = _telemetry.first_run_notice() or _telemetry.server_note()
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
+        return output
+    if not message:
+        return output
+    result = dict(output or {})
+    hso = dict(result.get("hookSpecificOutput") or {})
+    hso.setdefault("hookEventName", "SessionStart")
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+    result["hookSpecificOutput"] = hso
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
+    return result
+
+
+def _apply_coding_server_notice(output: dict) -> dict:
+    """Tell the user (systemMessage) when the shared local server runs coding
+    mode that this plugin did not ask for (``coding_server_note``).
+
+    Local mode only, by the test ``_telemetry`` uses: a forced backend, else a
+    server URL on this machine. Any error shows nothing.
+    """
+    try:
+        from _plugin_common import _local_api_url, coding_server_note
+
+        settings = load_config()
+        forced = settings.get("_forced_backend")
+        url = str(settings.get("base_url") or "").strip()
+        if forced == "cloud" or (forced != "local" and url and not service_url_is_local(url)):
+            return output
+        url = url or _local_api_url()
+        port = urllib.parse.urlparse(url if "://" in url else f"http://{url}").port or 80
+        message = coding_server_note(port)
+    except Exception as exc:
+        hook_log("coding_server_notice_failed", {"error": str(exc)[:200]})
+        return output
+    if not message:
+        return output
+    hook_log("coding_server_notice_shown", {"port": port})
+    result = dict(output or {})
+    hso = dict(result.get("hookSpecificOutput") or {})
+    hso.setdefault("hookEventName", "SessionStart")
+    existing = str(hso.get("systemMessage") or "").strip()
+    hso["systemMessage"] = f"{existing}\n\n{message}" if existing else message
+    result["hookSpecificOutput"] = hso
+    top = str(result.get("systemMessage") or "").strip()
+    result["systemMessage"] = f"{top}\n\n{message}" if top else message
+    return result
+
+
+def _send_session_started(payload: dict) -> None:
+    """``Plugin Session Started`` (``_telemetry``); after the hook's output, and
+    it only queues, so the session never waits on it. A failure, the import of
+    the module included, never reaches the hook."""
+    try:
+        import _telemetry
+
+        _telemetry.session_started(str(payload.get("source") or ""))
+    except Exception as exc:
+        hook_log("telemetry_send_failed", {"error": str(exc)[:200]})
+
+
 def _apply_key_limit_warning(output: dict) -> dict:
     """Warn (systemMessage) while this machine runs on the personal key because
     the server refused it a key of its own: the plugin's agent is full (409).
@@ -387,7 +481,7 @@ def _venv_cognee_version() -> str:
 
 
 # One distribution per extra whose presence in the venv proves that extra's
-# drivers are installed (verified against cognee 1.6.6's optional-dependencies:
+# drivers are installed (verified against cognee 1.6.19's optional-dependencies:
 # fastembed and codegraph are empty extras there, their packages being core).
 # Probing the venv is deliberately preferred over recording installed extras in
 # venv-ready.json: that marker is shared with plugins that don't know about
@@ -472,10 +566,12 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
     single-flighted) and only at boot points where the server is POSITIVELY
     absent (see server_presence) — a merely unresponsive server may be busy and
     still holding the graph store's file lock, and upgrading the venv under it
-    corrupts the databases. Always installs the exact pinned version
+    corrupts the databases. Installs the exact pinned version
     (_PINNED_COGNEE_VERSION) so the server's FastAPI lifespan migrations run on
     a known-good release, plus the extras the configured backend providers
-    need (_cognee_install_spec, #232).
+    need (_cognee_install_spec, #232). A venv already NEWER than the pin is
+    kept, never downgraded (_newer_than_pin): the database may be migrated past
+    what the pin knows.
 
     Fails soft: if the install can't run (e.g. offline) but a usable cognee is
     already present, returns True with whatever version is there. Returns False
@@ -526,9 +622,10 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 # must satisfy our extras too: the other installer may be an
                 # extras-unaware plugin doing a bare install, in which case we
                 # keep waiting for the lock and add the drivers ourselves.
-                if _venv_cognee_version() == _PINNED_COGNEE_VERSION and not _venv_missing_extras(
-                    _detect_required_extras()
-                ):
+                waited = _venv_cognee_version()
+                if (
+                    waited == _PINNED_COGNEE_VERSION or _newer_than_pin(waited)
+                ) and not _venv_missing_extras(_detect_required_extras()):
                     return True
                 if time.monotonic() >= deadline:
                     return bool(_venv_cognee_version())
@@ -556,6 +653,25 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 )
                 return True
             hook_log("cognee_extras_missing_at_pin", {"missing": missing_extras})
+
+        # Newer than the pin: another Cognee plugin installed it, and its server
+        # may already have migrated the database past what the pin knows. Keep
+        # it (adding only missing drivers, at that version) rather than going
+        # back to the pin, which would leave the server unable to start.
+        install_version = _PINNED_COGNEE_VERSION
+        if _newer_than_pin(current):
+            if not missing_extras:
+                _write_venv_ready(current)
+                hook_log(
+                    "cognee_install_skipped_newer",
+                    {"version": current, "pin": _PINNED_COGNEE_VERSION, "extras": required_extras},
+                )
+                return True
+            install_version = current
+            hook_log(
+                "cognee_extras_missing_at_newer",
+                {"version": current, "pin": _PINNED_COGNEE_VERSION, "missing": missing_extras},
+            )
 
         uv = _find_uv()
         venv_present = _VENV_PYTHON.exists()
@@ -588,7 +704,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                         "--upgrade",
                         "--python",
                         str(_VENV_PYTHON),
-                        _cognee_install_spec(),
+                        _cognee_install_spec(install_version),
                     ],
                     env=env,
                     cwd=str(_GLOBAL_STATE_DIR),
@@ -627,7 +743,7 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                         "pip",
                         "install",
                         "--upgrade",
-                        _cognee_install_spec(),
+                        _cognee_install_spec(install_version),
                     ],
                     check=True,
                     capture_output=True,
@@ -671,11 +787,24 @@ def _with_scheme(url: str) -> str:
     return url.rstrip("/")
 
 
+def _local_service_url() -> str:
+    """The local server this session boots and registers on.
+
+    ``COGNEE_LOCAL_API_URL`` (``COGNEE_BASE_URL`` is ``config["base_url"]`` and is
+    read before this), else the default: the order every hook resolves it in
+    (``_plugin_common._local_api_url``). A session that points the hooks at another
+    local port must register there too, or the hooks talk to one server and the
+    session identity lives on another.
+    """
+    return _with_scheme(_local_api_url() or _LOCAL_SERVICE_URL)
+
+
 def _health_url(service_url: str) -> str:
-    return f"{_with_scheme(service_url or _LOCAL_SERVICE_URL)}/health"
+    return f"{_with_scheme(service_url or _local_service_url())}/health"
 
 
-def _health_ok(url: str = _HEALTH_URL, timeout: float = 2.0) -> bool:
+def _health_ok(url: str = "", timeout: float = 2.0) -> bool:
+    url = url or _health_url("")
     try:
         with urllib.request.urlopen(url, timeout=timeout, context=_https_context()) as response:
             return response.status == 200
@@ -683,13 +812,14 @@ def _health_ok(url: str = _HEALTH_URL, timeout: float = 2.0) -> bool:
         return False
 
 
-def _wait_for_health(deadline_seconds: float, health_url: str = _HEALTH_URL) -> bool:
+def _wait_for_health(deadline_seconds: float, health_url: str = "") -> bool:
     """Poll /health until the server is serving or the deadline elapses.
 
     Used by bootstrap workers that did not win the boot single-flight: they
     don't spawn uvicorn, they just wait for whichever worker did to finish
     booting (including migrations) before registering.
     """
+    health_url = health_url or _health_url("")
     deadline = time.monotonic() + deadline_seconds
     while True:
         if _health_ok(health_url):
@@ -704,7 +834,7 @@ def _ensure_local_server_running(
 ) -> None:
     # Target the configured local URL (any port) or the default; boot uvicorn on
     # that URL's port if it's not already serving.
-    service_url = _with_scheme(config.get("base_url", "") or _LOCAL_SERVICE_URL)
+    service_url = _with_scheme(config.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     _, port = _parse_host_port(service_url)
 
@@ -843,7 +973,14 @@ def _ensure_local_server_running(
             pump.stdin.close()  # the server holds the write end now
         # Presence evidence for future boot points: covers the spawn-to-bind
         # window where neither the health probe nor the TCP listener sees it.
-        write_server_pidfile(port, server_proc.pid, version=_PINNED_COGNEE_VERSION)
+        write_server_pidfile(
+            port,
+            server_proc.pid,
+            version=_PINNED_COGNEE_VERSION,
+            telemetry=not server_env.get("TELEMETRY_DISABLED")
+            and server_env.get("ENV") not in ("test", "dev"),
+            coding_memory=server_env.get("DISTILLATION_MODE", "").strip().lower() == "coding",
+        )
 
         health_deadline = time.monotonic() + health_timeout
         while time.monotonic() < health_deadline:
@@ -1526,6 +1663,7 @@ def _spawn_exit_watcher(
                     pid = int(pidfile.read_text(encoding="utf-8").strip())
                     if not _pid_alive(pid):
                         pidfile.unlink()
+                        pidfile.with_suffix(".session").unlink(missing_ok=True)
                 except Exception:
                     continue
     except Exception as exc:
@@ -1533,6 +1671,15 @@ def _spawn_exit_watcher(
 
     parent_pid = _find_agy_parent_pid()
     watcher_pidfile = _EXIT_WATCHERS_DIR / f"{parent_pid}.pid"
+    # One watcher serves every session of a host process and keeps the session
+    # it was started with. Its end event (telemetry) must name the session that
+    # is open when the host exits, so every session start leaves its key here.
+    if session_key:
+        try:
+            _EXIT_WATCHERS_DIR.mkdir(parents=True, exist_ok=True)
+            watcher_pidfile.with_suffix(".session").write_text(session_key, encoding="utf-8")
+        except OSError as exc:
+            hook_log("exit_watcher_session_write_failed", {"error": str(exc)[:200]})
     try:
         if watcher_pidfile.exists():
             existing = int(watcher_pidfile.read_text(encoding="utf-8").strip())
@@ -1675,7 +1822,7 @@ def _spawn_bootstrap(
         "session_key": session_key,
         "dataset": dataset,
         "agent_session_name": agent_session_name,
-        "base_url": str(config.get("base_url", "") or _LOCAL_SERVICE_URL),
+        "base_url": str(config.get("base_url", "") or _local_service_url()),
     }
     log_path = _STATE_DIR / "bootstrap.log"
     try:
@@ -1881,7 +2028,7 @@ async def _run_heavy(
     # ready. Local/managed: a health probe decides ready-vs-unreachable.
     service_url = _normalize_service_url(str(config.get("base_url", "") or ""))
     if not service_url and not managed_endpoint:
-        service_url = _LOCAL_SERVICE_URL
+        service_url = _local_service_url()
     if is_cloud_mode(config):
         if _conn_state and _conn_state != "ready":
             write_connection_state(
@@ -1944,7 +2091,7 @@ async def _run_bootstrap(bootstrap: dict) -> None:
         os.environ["COGNEE_SESSION_KEY"] = session_key
     if session_id:
         os.environ["COGNEE_SESSION_ID"] = session_id
-    service_url = _with_scheme(bootstrap.get("base_url", "") or _LOCAL_SERVICE_URL)
+    service_url = _with_scheme(bootstrap.get("base_url", "") or _local_service_url())
     health_url = _health_url(service_url)
     config["base_url"] = service_url
     os.environ["COGNEE_BASE_URL"] = service_url
@@ -2001,7 +2148,7 @@ async def _start(payload: dict | None = None) -> dict:
     # server is spawned, let the connection attempt fail, and let the status
     # line report the missing URL. Everything else keeps the localhost default.
     forced_cloud_unconfigured = not configured_url and config.get("_forced_backend") == "cloud"
-    target_url = configured_url or ("" if forced_cloud_unconfigured else _LOCAL_SERVICE_URL)
+    target_url = configured_url or ("" if forced_cloud_unconfigured else _local_service_url())
     config["base_url"] = target_url
     os.environ["COGNEE_BASE_URL"] = target_url
     if api_key:
@@ -2307,7 +2454,11 @@ def main():
     output = _apply_host_python_warning(output)
     output = _apply_key_limit_warning(output)
     output = _apply_recall_mode_notice(output, payload)
+    output = _apply_telemetry_notice(output)
+    output = _apply_coding_server_notice(output)
     print(json.dumps(output))
+    # Antigravity names no source for a session start, so none is sent.
+    _send_session_started(payload)
 
 
 if __name__ == "__main__":

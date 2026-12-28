@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 EVENT_NAMES = {
+    "hook:context_lookup_machine_prompt_skipped": "recall.lookup_machine_prompt_skipped",
     "hook:users_me_lookup_failed": "config.users_me_lookup_failed",
     "hook:trace_skipped_low_signal": "capture.trace_skipped_low_signal",
     "clear-transcript-context:claude_context_cleared": "transcript.cleared",
@@ -76,10 +77,12 @@ EVENT_NAMES = {
     "hook:code_reingest_submitted": "code.reingest_submitted",
     "hook:code_reingest_unchanged": "code.reingest_unchanged",
     "hook:cognee_data_dir_mkdir_failed": "cognee.data_dir_mkdir_failed",
+    "hook:cognee_extras_missing_at_newer": "cognee.extras_missing_at_newer",
     "hook:cognee_extras_missing_at_pin": "cognee.extras_missing_at_pin",
     "hook:cognee_install_failed": "cognee.install_failed",
     "hook:cognee_install_ready": "cognee.install_ready",
     "hook:cognee_install_skipped_at_pin": "cognee.install_skipped_at_pin",
+    "hook:cognee_install_skipped_newer": "cognee.install_skipped_newer",
     "hook:cognee_venv_unusable": "cognee.venv_unusable",
     "hook:cognee_version_probe_failed": "cognee.version_probe_failed",
     "hook:cognify_poll_transient": "cognify.poll_transient",
@@ -224,6 +227,9 @@ EVENT_NAMES = {
     "hook:server_exited_before_healthy": "server.exited_before_healthy",
     "hook:server_pidfile_clear_failed": "server.pidfile_clear_failed",
     "hook:server_pidfile_write_failed": "server.pidfile_write_failed",
+    "hook:server_mode_probe_failed": "server.mode_probe_failed",
+    "hook:coding_server_notice_shown": "coding.server_notice_shown",
+    "hook:coding_server_notice_failed": "coding.server_notice_failed",
     "hook:server_ready_clear_failed": "server.ready_clear_failed",
     "hook:session_detail_error": "session.detail_error",
     "hook:session_map_read_failed": "session.map_read_failed",
@@ -342,6 +348,14 @@ EVENT_NAMES = {
     "idle-watcher:stopfile_unlink_failed": "idle_watcher.stopfile_unlink_failed",
     "idle-watcher:throttle_check_failed": "idle_watcher.throttle_check_failed",
     "idle-watcher:update_check_error": "idle_watcher.update_check_error",
+    "hook:telemetry_flushed": "telemetry.flushed",
+    "hook:telemetry_flush_failed": "telemetry.flush_failed",
+    "hook:telemetry_record_failed": "telemetry.record_failed",
+    "hook:telemetry_send_failed": "telemetry.send_failed",
+    "hook:telemetry_spawn_failed": "telemetry.spawn_failed",
+    "exit-watcher:telemetry_send_failed": "exit_watcher.telemetry_send_failed",
+    # Written by hook_runner.py itself (stdlib only, so it spells the name out).
+    "hook_runner:hook_run": "runner.hook_run",
 }
 
 

@@ -168,7 +168,11 @@ def test_a_skipped_stop_is_made_up_at_the_next_capture(cm, sent, tmp_path, repo)
     ]
 
 
-def test_session_end_sends_what_the_stops_missed(cm, sent, tmp_path, repo):
+def test_session_end_sends_what_the_stops_missed(cm, sent, tmp_path, repo, monkeypatch):
+    # The prompt hook records every request of coding memory. Without one, the session is
+    # from before coding memory was on, and its end sends nothing.
+    monkeypatch.setattr(cm, "now_iso", lambda: "2026-11-05T10:00:00+00:00")
+    cm.begin_turn(KEY, "Request A", str(repo))
     records = [user("ua", "Request A", A_PROMPT), said("aa", "Answer A", "2026-11-05T10:01Z")]
     path = write_records(tmp_path / "s.jsonl", records)
     cm.capture(_payload(path, repo), final=True)  # SessionEnd carries no final message

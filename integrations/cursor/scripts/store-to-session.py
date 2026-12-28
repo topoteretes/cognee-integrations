@@ -243,7 +243,9 @@ async def _store_tool_call(payload: dict) -> None:
         # drain stops at the first entry it cannot send and a permanently
         # rejected one would block every entry behind it.
         status_code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
-        retryable = status_code is None or status_code >= 500
+        from _api_key_guard import is_rejection
+
+        retryable = is_rejection(exc) or status_code is None or status_code >= 500
         if retryable:
             # A timeout or gateway error may have landed server-side; mark the
             # buffered copy so the drain verifies before re-sending —
@@ -383,7 +385,9 @@ async def _store_assistant_stop(payload: dict) -> None:
         # be rejected the same way next time. Transport failures and 5xx are
         # retryable, so those are buffered and anything else is dropped loudly.
         status = exc.code if isinstance(exc, urllib.error.HTTPError) else None
-        retryable = status is None or status >= 500
+        from _api_key_guard import is_rejection
+
+        retryable = is_rejection(exc) or status is None or status >= 500
         if retryable:
             # Ambiguous outcomes (timeout / gateway error after the request
             # went out) are verified against the server before replay — see

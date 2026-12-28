@@ -80,6 +80,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from _api_key_guard import urlopen as guarded_urlopen
+
 # The one line that differs between the claude-code and codex copies.
 _INTEGRATION = "cursor"
 
@@ -465,7 +467,7 @@ def do_index_repo(
     *,
     index_vectors=False,
     run_in_background=True,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
     timeout=120.0,
 ):
     """Submit one repository for code-graph indexing.
@@ -505,7 +507,11 @@ def do_index_repo(
             detail = str(payload.get("detail") or payload.get("error") or "")[:300]
         except Exception:
             pass
-        if e.code in (401, 403):
+        if e.code == 403 and "ALLOW_HTTP_REQUESTS" in detail:
+            # Not a credentials problem: the server may not fetch the URL
+            # (cognee >= 1.6.13 refuses it unless ALLOW_HTTP_REQUESTS is set).
+            msg = "server refused to clone the repository (HTTP 403) — " + detail
+        elif e.code in (401, 403):
             msg = "unauthorized (HTTP %s) — check COGNEE_API_KEY / credentials" % e.code
         elif e.code == 400 and "unsupported content_type" in detail.lower():
             # An older server rejects the content_type value outright, and says
@@ -580,7 +586,7 @@ def poll_code_graph_status(
     dataset_id,
     deadline_seconds,
     *,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
     interval_seconds=3.0,
     request_timeout=10.0,
 ):
@@ -638,7 +644,7 @@ def index_repo(
     *,
     index_vectors=False,
     wait_seconds=0.0,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
 ):
     """Index one repo AND record its state file (the opt-in the hooks honor).
 
@@ -749,7 +755,7 @@ def _clear_retry_failure(state: dict) -> None:
         state.pop(field, None)
 
 
-def reingest_if_changed(cwd, service_url, api_key, *, opener=urllib.request.urlopen) -> dict:
+def reingest_if_changed(cwd, service_url, api_key, *, opener=guarded_urlopen) -> dict:
     """Stop-hook freshness pass: re-submit the cwd's indexed repo if it changed.
 
     Returns a small outcome dict for logging; {} when there is nothing to do
@@ -873,7 +879,7 @@ def autoindex_on_session_start(
     api_key,
     *,
     is_local_server=True,
-    opener=urllib.request.urlopen,
+    opener=guarded_urlopen,
 ) -> dict:
     """Index (or refresh) the repo a session opened in. Never raises.
 

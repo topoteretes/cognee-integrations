@@ -271,6 +271,65 @@ def test_install_runs_when_venv_holds_another_version(session_start, monkeypatch
     assert any(f"cognee=={pin}" in " ".join(argv) for argv in runs), runs
 
 
+def _newer_than(pin: str) -> str:
+    major, minor, *_ = (int(part) for part in pin.split("."))
+    return f"{major}.{minor + 1}.0"
+
+
+def test_install_keeps_a_venv_newer_than_the_pin(session_start, monkeypatch):
+    """Another Cognee plugin with a newer pin installed this venv, and its server
+    may have migrated the database past what the pin knows. Going back to the
+    pin would leave the server unable to start (Alembic: "Can't locate
+    revision"), so nothing is installed and the marker records what is there."""
+    newer = _newer_than(session_start._PINNED_COGNEE_VERSION)
+    monkeypatch.setattr(session_start, "_venv_cognee_version", lambda: newer)
+
+    def no_install(*a, **k):
+        raise AssertionError(f"install ran over a newer venv ({newer}): {a[0]}")
+
+    monkeypatch.setattr(session_start.subprocess, "run", no_install)
+    monkeypatch.setattr(session_start, "_find_uv", no_install)
+    assert session_start.ensure_cognee_installed() is True
+    marker = json.loads(session_start._VENV_READY_MARKER.read_text(encoding="utf-8"))
+    assert marker["cognee_version"] == newer
+
+
+def test_missing_extras_on_a_newer_venv_install_at_that_version(session_start, monkeypatch):
+    """Drivers missing from a newer venv are added at the venv's own version,
+    never by reinstalling the older pin."""
+    pin = session_start._PINNED_COGNEE_VERSION
+    newer = _newer_than(pin)
+    monkeypatch.setattr(session_start, "_venv_cognee_version", lambda: newer)
+    monkeypatch.setattr(session_start, "_detect_required_extras", lambda: ["neo4j"])
+    monkeypatch.setattr(session_start, "_venv_missing_extras", lambda required: list(required))
+    monkeypatch.setattr(session_start, "_find_uv", lambda: "/fake/uv")
+    runs: list[str] = []
+
+    def record(argv, **kwargs):
+        runs.append(" ".join(str(a) for a in argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(session_start.subprocess, "run", record)
+    assert session_start.ensure_cognee_installed() is True
+    assert any(f"cognee[neo4j]=={newer}" in argv for argv in runs), runs
+    assert not any(f"=={pin}" in argv for argv in runs), runs
+
+
+@pytest.mark.parametrize(
+    ("version", "newer"),
+    [("", False), ("not-a-version", False), ("0.9.0", False)],
+)
+def test_only_a_real_higher_release_counts_as_newer(session_start, version, newer):
+    assert session_start._newer_than_pin(version) is newer
+
+
+def test_a_local_build_of_the_pin_is_not_newer(session_start):
+    pin = session_start._PINNED_COGNEE_VERSION
+    assert session_start._newer_than_pin(f"{pin}.dev1") is False
+    assert session_start._newer_than_pin(f"{pin}+local") is False
+    assert session_start._newer_than_pin(_newer_than(pin)) is True
+
+
 def test_boot_failure_message_carries_the_console_tail(session_start, closed_port_url, monkeypatch):
     """An import error or bad port bind shows up in the RuntimeError, not only
     in a file the user has to know about."""

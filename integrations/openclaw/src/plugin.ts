@@ -41,6 +41,7 @@ import {
   createMemoryCodeSearchTool,
   defaultCodeDataset,
   extractIdentifiers,
+  indexRefusalHint,
   isRemoteRepo,
   renderCodeGraphSection,
 } from "./code-graph.js";
@@ -53,6 +54,10 @@ import { DigestTracker, formatFooter, sourceLabel } from "./digest.js";
 import { cogneeSessionId, datasetNameForScope, isMultiScopeEnabled, normalizeAgentId, routeFileToScope } from "./scope.js";
 import { syncFiles, syncFilesScoped } from "./sync.js";
 import { bootServerIfNeeded, waitForServerHealth, isLocalUrl, readBootError, resolveOrMintApiKey, spawnExitWatcher, exitWatcherPidfilePath, writeExitWatcherBridge } from "./server.js";
+
+// The key under plugins.entries.<id>.hooks that gates prompt hooks, as OpenClaw
+// names it today and as it named it before the rename.
+const PROMPT_PERMISSION_KEYS = ["allowPromptModification", "allowPromptInjection"] as const;
 
 /** Expand a leading `~` in a workspace path to the user's home directory. */
 function expandHome(p: string | undefined): string | undefined {
@@ -474,7 +479,7 @@ const memoryCogneePlugin = {
               ? createMemoryCodeSearchTool(
                   {
                     cfg,
-                    codeDatasets: async () => { await codeRegistry.ready(); return codeDatasetNames(); },
+                    codeDatasets: async () => { await codeRegistry.refresh(); return codeDatasetNames(); },
                     resolveDatasetId: async (name) => {
                       const state = await loadDatasetState();
                       return state[name] ?? codeRegistry.get(name)?.datasetId ?? await resolveDatasetIdFromServer(name);
@@ -943,9 +948,10 @@ const memoryCogneePlugin = {
             // age (what the old /\(400\)/ test did) relabels the current
             // server's own code-branch errors, which name the offending field
             // and are the actionable message; those print verbatim.
+            const hint = indexRefusalHint(msg, isLocalUrl(cfg.baseUrl));
             console.log(/unsupported content_type/i.test(msg)
               ? `Index failed: ${msg}\nThe server rejected content_type=code — code indexing requires Cognee >= 1.5.4.`
-              : `Index failed: ${msg}`);
+              : `Index failed: ${msg}${hint ? `\n${hint}` : ""}`);
             process.exit(1);
             return;
           }
@@ -1137,32 +1143,40 @@ const memoryCogneePlugin = {
                 entries["memory-lancedb"] = { enabled: false };
               }
 
-              // Ensure cognee-openclaw is enabled with both hook permissions:
+              // Ensure cognee-openclaw is enabled with its hook permissions.
               // allowConversationAccess is mandatory for installed (non-bundled)
               // plugins to receive conversation hooks (llm_output, agent_end) —
               // without it Q&A capture and post-agent sync are silently skipped.
-              // allowPromptInjection defaults to allowed, but setting it
-              // explicitly also signals hook runtime startup intent to OpenClaw.
+              //
+              // The prompt permission (before_prompt_build, used for recall)
+              // defaults to allowed, and OpenClaw renamed its key from
+              // allowPromptInjection to allowPromptModification. Each host
+              // rejects the other's name as an unrecognized key, which fails
+              // the whole write, so setup never adds it. It only lifts a block
+              // that is already in the config, under the name found there.
               const cogneeEntry = (entries["cognee-openclaw"] ??= { enabled: true });
               cogneeEntry.enabled = true;
-              cogneeEntry.hooks = {
+              const hooks: Record<string, unknown> = {
                 ...cogneeEntry.hooks,
-                allowPromptInjection: true,
                 allowConversationAccess: true,
               };
+              for (const key of PROMPT_PERMISSION_KEYS) {
+                if (Object.hasOwn(hooks, key)) hooks[key] = true;
+              }
+              cogneeEntry.hooks = hooks;
             },
           });
 
           if (opts.hybrid) {
             console.log("Cognee memory setup complete (hybrid mode):");
             console.log("  - Memory slot set to cognee-openclaw");
-            console.log("  - Hook permissions set (allowPromptInjection, allowConversationAccess)");
+            console.log("  - Hook permission set (allowConversationAccess)");
             console.log("  - memory-core enabled in config");
             console.log("\nNote: if your OpenClaw version enforces exclusive memory slots, only the slot winner loads at runtime.");
           } else {
             console.log("Cognee memory setup complete:");
             console.log("  - Memory slot set to cognee-openclaw");
-            console.log("  - Hook permissions set (allowPromptInjection, allowConversationAccess)");
+            console.log("  - Hook permission set (allowConversationAccess)");
             console.log("  - memory-core disabled");
             console.log("  - memory-lancedb disabled");
           }
@@ -1549,6 +1563,8 @@ const memoryCogneePlugin = {
     const FINAL_DRAIN_BUDGET_MS = 120_000;
     const MAX_PARAM_CHARS = 4_000;
     const MAX_RETURN_CHARS = 8_000;
+    // Tool calls remembered for the one-trace-per-call guard (oldest dropped first).
+    const MAX_REPORTED_TOOL_CALLS = 2_000;
     const MAX_QA_CHARS = 8_000;
 
     // Pending user prompts awaiting their assistant answer, keyed by host
@@ -1687,8 +1703,28 @@ const memoryCogneePlugin = {
     }
 
     if (captureEnabled) {
+      // One trace per tool call. OpenClaw's Codex harness (OpenAI models)
+      // reports a plugin tool twice with one toolCallId: as `memory_search`
+      // from the tool's execution, then as `openclawmemory_search` from the
+      // model's own post-tool report. The first report wins, and it is claimed
+      // before the capture policy runs, so a tool the policy denies is not
+      // captured under the second name either.
+      const reportedToolCalls = new Set<string>();
+      const firstReportOf = (sessionId: string, toolCallId: unknown): boolean => {
+        if (typeof toolCallId !== "string" || !toolCallId) return true;
+        const key = `${sessionId}::${toolCallId}`;
+        if (reportedToolCalls.has(key)) return false;
+        reportedToolCalls.add(key);
+        if (reportedToolCalls.size > MAX_REPORTED_TOOL_CALLS) {
+          reportedToolCalls.delete(reportedToolCalls.values().next().value as string);
+        }
+        return true;
+      };
+
       api.on("after_tool_call", async (event, ctx) => {
         if (!ctx.sessionId) return;
+        const toolCallId = (event as { toolCallId?: unknown }).toolCallId ?? (ctx as { toolCallId?: unknown }).toolCallId;
+        if (!firstReportOf(ctx.sessionId, toolCallId)) return;
 
         // Capture policy first: tool allow/deny lists and secret-bearing paths.
         if (!capturePolicy.allowTool(event.toolName, event.params ?? {})) return;
@@ -1828,8 +1864,8 @@ const memoryCogneePlugin = {
     // preferred long-term memory and naming the memory tools (claude-code's
     // COGNEE_PREFER_MEMORY equivalent). Goes into appendSystemContext so
     // providers cache it; skipped on harness-noise turns. before_prompt_build
-    // is a prompt-injection hook — `openclaw cognee setup` grants
-    // allowPromptInjection (it defaults to allowed anyway). Registered as its
+    // is a prompt hook, allowed by default (allowPromptModification, formerly
+    // allowPromptInjection; `openclaw cognee setup` un-blocks it). Registered as its
     // own handler (OpenClaw concatenates system-context from every
     // before_prompt_build result) rather than on before_agent_start, which
     // was deprecated in 2026.7 and removed from the plugin hook API in
@@ -1911,9 +1947,12 @@ const memoryCogneePlugin = {
         const codeLane: Promise<string[]> = (() => {
           if (!cfg.codeGraphRecall) return Promise.resolve([] as string[]);
           const identifier = extractIdentifiers(event.prompt, 1)[0];
-          const codeDataset = codeDatasetNames()[0];
-          if (!identifier || !codeDataset) return Promise.resolve([] as string[]);
+          if (!identifier) return Promise.resolve([] as string[]);
           return (async () => {
+            // A repository indexed by the CLI since the gateway started.
+            await codeRegistry.refresh();
+            const codeDataset = codeDatasetNames()[0];
+            if (!codeDataset) return [] as string[];
             const state = await loadDatasetState();
             const dsId = state[codeDataset] ?? codeRegistry.get(codeDataset)?.datasetId ?? await resolveDatasetIdFromServer(codeDataset);
             if (!dsId) return [] as string[];

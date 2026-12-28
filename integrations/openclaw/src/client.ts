@@ -78,6 +78,21 @@ export class CogneeRequestError extends Error {
   }
 }
 
+/**
+ * An ingestion request (/add, /update, /remember) got no answer within
+ * `ingestionTimeoutMs`. The server may still be working on the upload.
+ */
+export class CogneeIngestionTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(
+      `Cognee did not answer within ${Math.round(timeoutMs / 1000)}s (ingestionTimeoutMs). ` +
+        "The upload was not sent again, because the server may still be processing it. " +
+        "Check the Cognee server log and its LLM and embedding settings, or raise ingestionTimeoutMs.",
+    );
+    this.name = "CogneeIngestionTimeoutError";
+  }
+}
+
 /** HTTP status of a failed Cognee request, or undefined for transport errors. */
 export function requestErrorStatus(error: unknown): number | undefined {
   return error instanceof CogneeRequestError ? error.status : undefined;
@@ -291,6 +306,23 @@ export class CogneeHttpClient {
     throw lastError;
   }
 
+  /**
+   * Send an ingestion request once. These calls change data and are not
+   * idempotent: the server keeps working on an upload after the client's
+   * timeout, so sending it again starts a second ingestion of the same files
+   * beside the first. A timeout therefore fails at once, with a message that
+   * names the setting, instead of going through fetchAPI's timeout retries.
+   */
+  private async fetchIngestion<T>(path: string, init: RequestInit): Promise<T> {
+    try {
+      return await this.fetchAPI<T>(path, init, this.ingestionTimeoutMs, undefined, 0);
+    } catch (error) {
+      const isTimeout = error instanceof DOMException || (error instanceof Error && error.name === "AbortError");
+      if (isTimeout) throw new CogneeIngestionTimeoutError(this.ingestionTimeoutMs);
+      throw error;
+    }
+  }
+
   // -- Health ---------------------------------------------------------------
 
   async health(): Promise<{ status: string }> {
@@ -331,11 +363,7 @@ export class CogneeHttpClient {
       formData.append("datasetId", params.datasetId);
     }
 
-    data = await this.fetchAPI<CogneeAddResponse>(
-      addPath,
-      { method: "POST", body: formData },
-      this.ingestionTimeoutMs,
-    );
+    data = await this.fetchIngestion<CogneeAddResponse>(addPath, { method: "POST", body: formData });
 
     let dataId = extractDataId(data.data_id ?? data.data_ingestion_info);
 
@@ -402,11 +430,7 @@ export class CogneeHttpClient {
     // /update; never send one.
     for (const node of cleanNodeSet(params.nodeSet)) formData.append("node_set", node);
 
-    const response = await this.fetchAPI<CogneeRememberResponse>(
-      path,
-      { method: "POST", body: formData },
-      this.ingestionTimeoutMs,
-    );
+    const response = await this.fetchIngestion<CogneeRememberResponse>(path, { method: "POST", body: formData });
 
     const datasetId = response.dataset_id ?? params.datasetId ?? "";
     const datasetName = response.dataset_name ?? params.datasetName;
@@ -462,11 +486,7 @@ export class CogneeHttpClient {
     const fileName = sanitizeFilePath(params.filePath);
     formData.append("data", new Blob([params.data], { type: "text/plain" }), fileName);
 
-    const data = await this.fetchAPI<CogneeAddResponse>(
-      `/api/v1/update?${query.toString()}`,
-      { method: "PATCH", body: formData },
-      this.ingestionTimeoutMs,
-    );
+    const data = await this.fetchIngestion<CogneeAddResponse>(`/api/v1/update?${query.toString()}`, { method: "PATCH", body: formData });
 
     let dataId = extractDataId(data.data_id ?? data.data_ingestion_info);
     if (!dataId) {
@@ -987,7 +1007,7 @@ export class CogneeHttpClient {
     formData.append("raw_data", params.repository);
     formData.append("run_in_background", params.runInBackground === false ? "false" : "true");
     formData.append("index_vectors", params.indexVectors ? "true" : "false");
-    return this.fetchAPI<CogneeRememberResponse>(path, { method: "POST", body: formData }, this.ingestionTimeoutMs);
+    return this.fetchIngestion<CogneeRememberResponse>(path, { method: "POST", body: formData });
   }
 
   /**

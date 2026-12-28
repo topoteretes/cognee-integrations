@@ -258,14 +258,14 @@ def _active_base_url() -> str:
     """The server URL this session is actually talking to — never empty.
 
     Mirrors the hooks' resolution (``_plugin_common._local_api_url_with_source``)
-    exactly, including the ``COGNEE_LOCAL_API_URL`` precedence and the localhost
+    exactly, including ``COGNEE_BASE_URL`` before ``COGNEE_LOCAL_API_URL`` and the localhost
     default, because the value is compared against the ``base_url`` those hooks stamp
     into the markers. It used to return "" when nothing was configured — the common
     local setup — which made the mismatch guard below toothless: with no URL of our
     own to compare, a marker written for someone else's *cloud* tenant was accepted by
     a *local* session. Defaulting here is what gives that guard teeth.
     """
-    for var in ("COGNEE_LOCAL_API_URL", "COGNEE_BASE_URL"):
+    for var in ("COGNEE_BASE_URL", "COGNEE_LOCAL_API_URL"):
         url = os.environ.get(var, "").strip()
         if url:
             return url.rstrip("/")
@@ -307,9 +307,14 @@ def _connection_marker(session_id: str) -> dict:
         if session_id and marked and marked != session_id:
             return {}
         return shared
-    if str(shared.get("state") or "") in _SERVER_WIDE_FAIL_STATES and _checked_at(
-        shared
-    ) > _checked_at(mine):
+    if (
+        str(shared.get("state") or "") in _SERVER_WIDE_FAIL_STATES
+        and _checked_at(shared) > _checked_at(mine)
+        # A failure another host or another server's session recorded is not this
+        # session's outage. The worker no longer rewrites the shared marker every
+        # 20 seconds (CLO-1811), so such a record would otherwise hide our "ready".
+        and not _url_mismatch(_active_base_url(), str(shared.get("base_url") or "").rstrip("/"))
+    ):
         return shared
     return mine
 
@@ -847,6 +852,56 @@ def _activity_segment(session_id: str, style: str = "") -> str:
     return f" · {style}{shown['text']}{_RESET}" if style else f" · {shown['text']}"
 
 
+#: The status line's words for ``_code_graph.read_code_index_status``.
+_CODE_INDEX_LABELS = {
+    "on": "code index on",
+    "off": "code index off",
+    "not_indexed": "not indexed",
+    "indexing": "indexing repository",
+    "refreshing": "index refreshing",
+}
+
+
+def _code_index(session_id: str) -> str:
+    """Whether this session's checkout has a code index: a lasting state (SDK-2022).
+
+    SessionStart notes the checkout (``sessions/<id>/code-index.json``); whether it
+    is indexed, or being indexed, is read from the local index state each time, so
+    an index built during the session shows. No git, no network; "" outside a
+    repository with code.
+    """
+    if not _path_safe(session_id) or session_id in {".", ".."}:
+        return ""
+    base = _read_json(_SESSIONS_DIR / session_id / "code-index.json")
+    if not base.get("root"):
+        return ""
+    try:
+        from _code_graph import read_code_index_status
+
+        status = read_code_index_status(base)
+    except Exception:
+        status = str(base.get("status") or "")
+    return _CODE_INDEX_LABELS.get(status, "")
+
+
+def _review(session_id: str) -> str:
+    """Which reviewer is working and which has returned, while a review runs (SDK-2028).
+
+    ``review: behaviour working, cross-system returned``, read from the session's
+    review record; "" when no review is running.
+    """
+    if not _path_safe(session_id) or session_id in {".", ".."}:
+        return ""
+    if not (_SESSIONS_DIR / session_id / "review.json").is_file():
+        return ""
+    try:
+        from _review import status
+
+        return status(session_id)
+    except Exception:
+        return ""
+
+
 def _icon() -> str:
     """An optional brain in front of the name (``COGNEE_STATUSLINE_ICON=brain``).
 
@@ -1206,8 +1261,15 @@ def _tetris_line(session_id: str, *, now: float | None = None) -> str:
         lead = f"{_DIM}○{_RESET} "
     dataset = _clean_label(_dataset_label(session_id, _recall_auto(session_id)))
     badge = f"{lead}{purple}\033[1mcognee{_RESET}"
-    brand = f"{badge} {dataset} · {purple}\033[1m{_active_mode()}{_RESET}"
+    brand = f"{badge} · {dataset} · {purple}\033[1m{_active_mode()}{_RESET}"
     core = health + brand
+    # Whether the code index is on: a lasting state, so it lives here, not in
+    # chat (SDK-2022). Dropped before the activity when the line runs short.
+    index = _code_index(session_id)
+    index = f" · {index}" if index else ""
+    # A running review, with the code index: dropped with it when the line runs short.
+    review = _review(session_id)
+    index += f" · {review}" if review else ""
     # No counters: the activity segment says what the last recall did. (The
     # classic line keeps its own.)
     credits, update = _credits_segment(), _update_segment()
@@ -1220,6 +1282,8 @@ def _tetris_line(session_id: str, *, now: float | None = None) -> str:
     # Keep the badge at every width: compact the spacing before dropping the
     # activity.
     candidates = [
+        core + index + activity + credits + update,
+        (core + index).replace(" · ", "·") + activity + credits + update,
         core + activity + credits + update,
         core.replace(" · ", "·") + activity + credits + update,
     ]
@@ -1258,6 +1322,16 @@ def _plain(text: str) -> str:
     return _ANSI.sub("", text)
 
 
+def _asks_about_memory(mode: str) -> bool:
+    """Whether the row asks which memory to use (``_auto_memory.should_ask``)."""
+    try:
+        from _auto_memory import should_ask
+
+        return should_ask(mode == "cloud")
+    except Exception:
+        return False
+
+
 def _snapshot(session_id: str, enabled: bool) -> dict:
     """The bar as structured data (``--json``), for the Claude Code mod.
 
@@ -1284,8 +1358,10 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
     update = _plain(_update_segment()).strip(" ·")
     dataset = _active_dataset(session_id)
     mode = _active_mode()
-    line = f"cognee: {dataset} · {mode}"
-    for segment in (credits, activity.get("text", ""), update):
+    code_index = _code_index(session_id)
+    review = _review(session_id)
+    line = f"cognee · {dataset} · {mode}"
+    for segment in (code_index, review, credits, activity.get("text", ""), update):
         if segment:
             line += f" · {segment}"
     return {
@@ -1297,11 +1373,14 @@ def _snapshot(session_id: str, enabled: bool) -> dict:
         # "auto (<dataset>)" from its first draw, before the server's listing.
         "recall": "auto" if _recall_auto(session_id) else "pinned",
         "mode": mode,
+        "code_index": code_index,
+        "review": review,
         "credits": credits,
         "credits_exhausted": credits_exhausted,
         "billing_url": billing_url,
         "activity": activity,
         "update": update,
+        "ask_memory": _asks_about_memory(mode),
         "text": line,
     }
 

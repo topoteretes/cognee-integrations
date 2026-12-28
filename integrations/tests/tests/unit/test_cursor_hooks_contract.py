@@ -443,8 +443,11 @@ def test_runtime_copy_tracks_the_codex_runtime(plugin_root):
     if not CODEX_SCRIPTS.is_dir():
         pytest.skip("codex runtime not present")
     # Coding memory (SDK-1336) ships for Claude Code and Codex only; Cursor's
-    # hooks never call it, so the copy does not carry it.
-    codex_only = {"_coding_memory.py", "send-unit.py"}
+    # hooks never call it, so the copy does not carry it. Nor the project
+    # identity (SDK-2022): Cursor keeps its own tags. The message module is
+    # carried for the shared _api_key_guard.py; Cursor's own lines keep their
+    # wording.
+    codex_only = {"_coding_memory.py", "send-unit.py", "_project_identity.py"}
     missing = [
         p.name
         for p in CODEX_SCRIPTS.iterdir()

@@ -26,6 +26,8 @@ import os
 import sys
 import time
 
+from _logfiles import log_stamp
+
 # Add scripts dir to path for helper imports
 sys.path.insert(0, os.path.dirname(__file__))
 import _plugin_common
@@ -782,9 +784,7 @@ async def _run(prompt: str, cwd: str = "") -> dict | None:
             {
                 "session_id": session_id,
                 "session_key": _session_key,
-                "ts": __import__("datetime")
-                .datetime.now(__import__("datetime").timezone.utc)
-                .isoformat(timespec="seconds"),
+                "ts": log_stamp(),
                 "hits": counts,
                 "per_scope": per_scope,
                 "saves_last_turn": saves_last_turn,
@@ -895,8 +895,6 @@ async def _run(prompt: str, cwd: str = "") -> dict | None:
 
     # Audit log: persist full recall details per turn for debugging.
     try:
-        from datetime import datetime as _dt
-        from datetime import timezone as _tz
         from pathlib import Path as _Path
 
         from _capture_policy import sanitize as _sanitize
@@ -911,7 +909,7 @@ async def _run(prompt: str, cwd: str = "") -> dict | None:
             _audit,
             json.dumps(
                 {
-                    "ts": _dt.now(_tz.utc).isoformat(timespec="seconds"),
+                    "ts": log_stamp(),
                     "session_id": session_id,
                     "prompt": _audit_clip(prompt, _AUDIT_PROMPT_CHARS),
                     "hits": counts,
@@ -964,6 +962,18 @@ def main():
         payload = json.loads(payload_raw)
     except json.JSONDecodeError:
         return
+
+    from _recall_prompt import recall_user_prompt
+
+    prompt = recall_user_prompt(
+        payload,
+        on_skip=lambda reason: hook_log(
+            "context_lookup_machine_prompt_skipped", {"reason": reason}
+        ),
+    )
+    if not prompt:
+        return
+    payload = {**payload, "prompt": prompt}
 
     session_key_candidate, session_key_source = resolve_session_key_from_payload(payload)
     if session_key_candidate:

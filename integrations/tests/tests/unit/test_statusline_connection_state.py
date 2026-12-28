@@ -137,6 +137,27 @@ def test_our_fresher_ready_beats_a_stale_shared_failure(sl):
     assert sl._health_prefix(_MINE) == ok_glyph(sl)
 
 
+@pytest.mark.parametrize("state", ["unreachable", "ready"])
+def test_another_servers_shared_marker_does_not_hide_our_ready(sl, suite, state):
+    """The Cloud worker no longer rewrites the shared marker every 20 seconds
+    (CLO-1811), so what a session of another server wrote there can stay."""
+    if suite.name != "claude-code":
+        pytest.skip("Cloud worker")
+    other = _rec(state, _THEIRS, age=1, base_url="http://127.0.0.1:8011")
+    _markers(sl, shared=other, mine=_rec("ready", _MINE, age=600))
+    assert sl._health_prefix(_MINE) == ok_glyph(sl)
+
+
+def test_a_fresher_shared_failure_without_an_address_still_overrides(sl):
+    """Unknown address: it may be this server, as the recall hook reads it."""
+    _markers(
+        sl,
+        shared=_rec("unreachable", _THEIRS, age=1, base_url=""),
+        mine=_rec("ready", _MINE, age=600),
+    )
+    assert sl._health_prefix(_MINE) == fail_glyph(sl, "unreachable")
+
+
 def test_a_fresher_shared_ready_does_not_clear_our_failure(sl):
     """Only failures cross session boundaries — their working key is not ours."""
     _markers(sl, shared=_rec("ready", _THEIRS, age=1), mine=_rec("auth_failed", _MINE, age=600))
@@ -259,10 +280,14 @@ def test_active_base_url_defaults_to_localhost(statusline):
     assert statusline._active_base_url() == statusline._DEFAULT_LOCAL_BASE_URL
 
 
-def test_active_base_url_honours_the_local_api_url_var_first(sl, monkeypatch):
+def test_active_base_url_honours_the_base_url_var_first(sl, monkeypatch):
     """Mirrors _plugin_common._local_api_url_with_source, which stamps the markers."""
+    monkeypatch.delenv("COGNEE_BASE_URL", raising=False)
     monkeypatch.setenv("COGNEE_LOCAL_API_URL", "http://127.0.0.1:9999/")
     assert sl._active_base_url() == "http://127.0.0.1:9999"
+
+    monkeypatch.setenv("COGNEE_BASE_URL", "http://127.0.0.1:8000/")
+    assert sl._active_base_url() == "http://127.0.0.1:8000"
 
 
 def test_a_cloud_marker_is_rejected_by_a_default_local_session(statusline):

@@ -87,6 +87,9 @@ _TEMPLATE = """\
 ## Optional:
 # COGNEE_PLUGIN_DATASET="agent_sessions"
 # COGNEE_PLUGIN_RECALL_MODE="auto"   # auto | pinned (recall only from the dataset above)
+## The plugins send usage telemetry (see the README, "Telemetry").
+## Uncomment to turn it off, for the plugins and, from its next start, the local server:
+# TELEMETRY_DISABLED=1
 """
 
 
@@ -190,6 +193,20 @@ def forced_backend_with_source() -> tuple[str, str]:
 def forced_backend() -> str:
     """ "local", "cloud", or "" — the exported backend switch, if any."""
     return forced_backend_with_source()[0]
+
+
+_ON_VALUES = ("1", "true", "yes", "on")
+
+
+def coding_memory_on() -> bool:
+    """Whether coding memory runs: ``COGNEE_CODING_MEMORY`` is 1, true, yes or on.
+
+    Only an explicit setting turns it on, in either mode. The Claude Code plugin
+    turns it on by default in local mode; this one does not, so a Codex session
+    starts the shared local server in normal mode unless asked. Reads the
+    environment alone, so call ``load_env_file`` first for the env file to count.
+    """
+    return os.environ.get("COGNEE_CODING_MEMORY", "").strip().lower() in _ON_VALUES
 
 
 def _apply_backend_switch() -> None:
