@@ -777,13 +777,19 @@ def ensure_cognee_installed(timeout: float = _INSTALL_TIMEOUT_SECONDS) -> bool:
                 hook_log("cognee_install_failed", _install_failure("venv_pip", exc))
 
         if upgrading:
+            # An install error was logged above. The original environment is still usable.
+            if not installed:
+                return True
             drivers = [_EXTRA_SENTINEL_DISTS[extra] for extra in required_extras]
-            if not installed or not _windows_runtime.verified(python, install_version, drivers):
-                hook_log("windows_runtime_upgrade_failed", {"python": str(python)})
+            if not _windows_runtime.verified(python, install_version, drivers):
+                hook_log("cognee_venv_unusable", {"venv_python": str(python)})
                 return True
             _write_venv_ready(install_version, python)
             if _server_python() == python:
-                hook_log("windows_runtime_upgraded", {"python": str(python)})
+                hook_log(
+                    "cognee_install_ready",
+                    {"version": install_version, "extras": required_extras, "python": str(python)},
+                )
             return True
 
         version = _venv_cognee_version()
