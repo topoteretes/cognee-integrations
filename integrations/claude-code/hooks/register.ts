@@ -327,6 +327,14 @@ const FIX_GUIDES: Record<string, FixGuide> = {
     ],
     field: { name: 'COGNEE_BASE_URL', placeholder: 'https://your-instance.cognee.ai' },
   },
+  cognee_needs_python_3_14_11: {
+    title: 'Cognee local memory is offline',
+    what: 'On Windows the local server requires Python 3.14.11 or a later 3.14 patch.',
+    steps: [
+      'Run `uv python install 3.14.11` or install Python from python.org and add it to PATH.',
+      'Start a new Claude Code session.',
+    ],
+  },
   cognee_needs_python_3_10: {
     title: 'Local mode needs a Python the server can run on',
     what: 'The hooks run on any Python 3.9+, but the Cognee server itself needs Python 3.10 to 3.14, and none was found on this machine. The plugin never downloads one.',
@@ -960,6 +968,9 @@ async function runPython($: any, args: string[], init: { stdin?: string; timeout
   for (const python of candidates) {
     try {
       const ran = (await $.process.run([python, ...args], init)) as Ran
+      // The Windows Store alias can shadow a working python.exe. Only retry the read-only renderer.
+      const storeAlias = ran.exitCode === 9009 || (ran.exitCode === 49 && /Python was not found/i.test(ran.stderr))
+      if (storeAlias && args[0]?.endsWith('/cognee_statusline_render.py')) continue
       rendererPython = python
       return ran
     } catch (err) {
@@ -993,7 +1004,7 @@ async function runSearch($: any, query: string, args: string[]): Promise<Ran | n
 // One run of the plugin's own renderer in --json mode: the dataset, mode,
 // connection state, credits and update nudge, as the terminal bar shows them.
 // Local process, no network. Runs only on events, never on a timer.
-async function refreshSnapshot($: any): Promise<void> {
+async function refreshSnapshot($: any, sessionStart = false): Promise<void> {
   if (!sessionId || snapshotInFlight) return
   if (rendererFailures >= 3) {
     if ((await $.clock.now()) - rendererFailedAt < RENDERER_RETRY_MS) return
@@ -1004,12 +1015,21 @@ async function refreshSnapshot($: any): Promise<void> {
     const script = `${$.plugin.root}/scripts/cognee_statusline_render.py`
     const stdin = JSON.stringify({ session_id: sessionId })
     const ran = await runPython($, [script, '--json'], { stdin, timeoutMs: RENDERER_TIMEOUT_MS })
+    if (sessionStart && (ran === null || rendererPython === 'py')) {
+      // The hooks in hooks.json need python or python3 even if the renderer can use py.
+      $.ui.toast('Cognee needs python or python3 on PATH. Local Windows servers require Python 3.14.11 or a later 3.14 patch. Restart Claude Code after installing.')
+    }
     if (ran && ran !== 'timeout' && ran.exitCode === 0 && ran.stdout.trim()) {
       try {
         const before = snapshot?.dataset ?? ''
+        const previousReason = snapshot?.reason
         const previous = snapshot === null ? null : JSON.stringify(snapshot)
         snapshot = JSON.parse(ran.stdout) as Snapshot
         rendererFailures = 0
+        // A detached install can fail after SessionStart has already returned.
+        if (!sessionStart && snapshot?.reason === 'cognee_needs_python_3_14_11' && previousReason !== snapshot.reason) {
+          $.ui.toast('Cognee local memory is offline. Run uv python install 3.14.11 or install from python.org, then start a new session.')
+        }
         // The session moved to another dataset without the picker (the
         // cognee-switch-datasets skill runs the switch script from a shell):
         // the listing still marks the old one current and may lack the new
@@ -1278,7 +1298,7 @@ export const register: Register = (on, options) => {
     }
     await bindSession($)
     await readPhase($)
-    await refreshSnapshot($)
+    await refreshSnapshot($, true)
     await $.command.register({
       name: 'cognee-dataset',
       description: 'Switch this session to another Cognee dataset (recall is then restricted to it); "pin" restricts recall to the active dataset; "auto" lets the server pick the best-matching dataset for each recall when it can; without a name, list them.',

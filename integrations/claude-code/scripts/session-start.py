@@ -157,6 +157,11 @@ _HOST_PYTHON_CANDIDATES = (
 # refusal reaches the user as a systemMessage (the worker that hits it runs
 # detached, with nothing it prints visible). Cleared once a venv is ready.
 _HOST_PYTHON_MARKER = _GLOBAL_STATE_DIR / "host-python-unsupported.json"
+_WINDOWS_PYTHON_HELP = (
+    "Local Cognee memory on Windows requires Python 3.14.11 or a later 3.14 patch. "
+    "If needed, run `uv python install 3.14.11` or install it from python.org and add it "
+    "to PATH, then start a new session."
+)
 _PINNED_COGNEE_VERSION = "1.6.19"
 _INSTALL_TIMEOUT_SECONDS = float(os.environ.get("COGNEE_INSTALL_TIMEOUT", "") or 600.0)
 
@@ -304,11 +309,7 @@ def _refuse_fallback_venv() -> None:
         "such requirement.".format(_host_python_label(), "/".join(_HOST_PYTHON_CANDIDATES[:5]))
     )
     if _WINDOWS:
-        message = (
-            "The local Cognee server on Windows requires Python 3.14.11 or a later 3.14 patch. "
-            "Install it from python.org or run `uv python install 3.14.11`, then start a new "
-            "session. Cloud mode does not require a local server."
-        )
+        message = _WINDOWS_PYTHON_HELP
     detail = {
         "python": sys.executable,
         "version": "{}.{}.{}".format(*sys.version_info[:3]),
@@ -413,19 +414,12 @@ def _apply_host_python_warning(output: dict) -> dict:
     except Exception as exc:
         hook_log("host_python_marker_read_failed", {"error": str(exc)[:200]})
         return output
-    if not message:
+    if _WINDOWS:
+        # An older plugin may have left instructions to install Python 3.12.
+        message = _WINDOWS_PYTHON_HELP
+    if message in str(output.get("systemMessage") or ""):
         return output
-    result = dict(output or {})
-    hso = dict(result.get("hookSpecificOutput") or {})
-    hso.setdefault("hookEventName", "SessionStart")
-    existing = str(hso.get("systemMessage") or "").strip()
-    hso["systemMessage"] = "{}\n\n{}".format(existing, message) if existing else message
-    result["hookSpecificOutput"] = hso
-    # Also at the top level: that is where Claude Code documents the universal
-    # ``systemMessage`` field, and where the Antigravity adapter reads it.
-    top = str(result.get("systemMessage") or "").strip()
-    result["systemMessage"] = "{}\n\n{}".format(top, message) if top else message
-    return result
+    return _with_system_note(output, message)
 
 
 def _install_failure(via: str, exc: BaseException) -> dict:
@@ -3126,11 +3120,20 @@ async def _start_session(payload: dict | None, setup: dict) -> dict:
         hook_log("bootstrap_owns_ready", {"session_id": session_id, "ready_now": bool(ready)})
     else:
         phase_end("connecting", session_key=session_key, ok=bool(ready))
+    guidance = _session_start_guidance(mode, dataset, session_id, ready)
+    # The detached installer can discover a missing Python after this hook returns.
+    # Show the requirement during first setup without waiting for it or probing PATH.
+    if (
+        _WINDOWS
+        and worker_owns_ready
+        and presence_verdict == PRESENCE_ABSENT
+        and not _VENV_PYTHON.is_file()
+        and not _cognee_supports(tuple(sys.version_info[:3]))
+    ):
+        guidance = _with_system_note(guidance, _WINDOWS_PYTHON_HELP)
     return _with_system_note(
         _with_system_note(
-            _with_observer_note(
-                _session_start_guidance(mode, dataset, session_id, ready), observer
-            ),
+            _with_observer_note(guidance, observer),
             coding_note,
         ),
         _project_memory_note(dataset, session_id),

@@ -1134,6 +1134,35 @@ test('a red ✕ (reason) on the row has a see-fix button beside it that opens th
   }
 })
 
+test('a late Windows Python failure alerts once and offers installation steps', async ($, on) => {
+  let failed = false
+  const clock = wire(on, [], {
+    'cognee_statusline_render.py': () => ok(JSON.stringify(failed
+      ? { ...FAIL_SNAPSHOT, reason: 'cognee_needs_python_3_14_11' }
+      : { ...SNAPSHOT, state: '' })),
+  })
+  const alerts: string[] = []
+  on('ui.toast', ($, e) => {
+    alerts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  expect(alerts).toEqual([])
+  failed = true
+  for (let i = 0; i < 11; i += 1) await clock.advance(1000)
+  expect(alerts.filter(t => t.includes('uv python install 3.14.11'))).toHaveLength(1)
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await $.ui.press({ plugin: PLUGIN, key: 'fix' })
+  await band.unmount()
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const pane = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'cognee-fix', props: FIX_PROPS })
+    expect(await pane.find({ type: 'Markdown', text: /uv python install 3\.14\.11/ })).toBeDefined()
+    expect(await pane.find({ type: 'Markdown', text: /Start a new Claude Code session/ })).toBeDefined()
+    await pane.unmount()
+  }
+})
+
 test('a healthy row has no fix button', async ($, on) => {
   const calls: Call[] = []
   wire(on, calls)
@@ -1227,6 +1256,32 @@ test('a missing interpreter still moves on to the next candidate', async ($, on)
   await ui.unmount()
   const interpreters = calls.filter(c => argvOf([c], 'cognee_statusline_render.py')).map(c => c.argv[0])
   expect(interpreters.slice(0, 2)).toEqual(['python3', 'python'])
+})
+
+const STORE_ALIAS = { value: { ...ok('').value, exitCode: 9009, stderr: 'Python was not found; run without arguments to install from the Microsoft Store' } }
+
+test('a Store alias for python3 does not hide a working python on PATH', async ($, on) => {
+  const calls: Call[] = []
+  wire(on, calls, {
+    'cognee_statusline_render.py': argv => argv[0] === 'python3' ? STORE_ALIAS : ok(JSON.stringify(SNAPSHOT)),
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const interpreters = calls.filter(c => argvOf([c], 'cognee_statusline_render.py')).map(c => c.argv[0])
+  expect(interpreters.slice(0, 2)).toEqual(['python3', 'python'])
+})
+
+test('Claude Code can show the PATH requirement even when Python cannot run', async ($, on) => {
+  const clock = wire(on, [], {
+    'cognee_statusline_render.py': argv => argv[0] === 'py' ? { deny: 'spawn py ENOENT' } : STORE_ALIAS,
+  })
+  const alerts: string[] = []
+  on('ui.toast', ($, e) => {
+    alerts.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 11; i += 1) await clock.advance(1000)
+  expect(alerts.filter(t => t.includes('PATH') && t.includes('3.14.11'))).toHaveLength(1)
 })
 
 test('a remember call cut off by its timeout is reported as outcome unknown, never as not stored', async ($, on) => {
