@@ -140,6 +140,6 @@ LLM_API_KEY=your-openai-api-key-here
 ## Requirements
 
 - Python 3.10+
-- Cognee `>=1.0.0,<=1.1.2`
+- Cognee `>=1.6.0,<1.7.0`
 - Strands Agents `>=1.42.0` (`strands-agents[openai]` for the examples)
 - OpenAI API key (for the example model)

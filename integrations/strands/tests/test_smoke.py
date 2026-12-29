@@ -32,9 +32,25 @@ def test_render_results_handles_each_source():
     results = [
         SimpleNamespace(source="graph", text="graph hit"),
         SimpleNamespace(source="session", answer="ans", question="q"),
-        SimpleNamespace(source="graph_context", content="ctx"),
+        SimpleNamespace(source="session_context", content="ctx"),
         SimpleNamespace(source="trace", memory_context="trace blob"),
     ]
     assert render_results(results) == ["graph hit", "ans", "ctx", "trace blob"]
     assert render_results(None) == []
     assert render_results([]) == []
+
+
+def test_render_results_reads_every_source_cognee_returns():
+    """Built from cognee's own response types, so a renamed field or a new source fails here."""
+    from typing import get_args
+
+    from cognee.modules.recall.types import RecallResponse as types
+    from cognee_integration_strands.tools import _TEXT_FIELDS, render_results
+
+    union = get_args(types.RecallResponse)[0]
+    models = {get_args(m.model_fields["source"].annotation)[0]: m for m in get_args(union)}
+    assert set(models) == set(_TEXT_FIELDS)
+    for source, fields in _TEXT_FIELDS.items():
+        assert set(fields) <= set(models[source].model_fields), source
+        item = models[source].model_construct(source=source, **{fields[0]: "the text"})
+        assert render_results([item]) == ["the text"], source

@@ -10,7 +10,7 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = [
-    "cognee>=1.0.0,<=1.1.2",
+    "cognee>=1.6.0,<1.7.0",
     "strands-agents>=1.42.0,<2.0.0",
     "python-dotenv>=1.0.0",
 ]

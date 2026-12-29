@@ -12,21 +12,27 @@ logger = logging.getLogger(__name__)
 _write_lock = asyncio.Lock()
 
 
+# cognee.recall returns a union keyed on ``source``; the field that holds the text differs.
+_TEXT_FIELDS = {
+    "graph": ("text",),
+    "code": ("text",),
+    "tools": ("text",),
+    "skills": ("text",),
+    "system": ("text",),
+    "session": ("answer", "question"),
+    "session_context": ("content",),
+    "trace": ("memory_context",),
+}
+
+
 def _render(item: Any) -> Optional[str]:
-    # cognee.recall returns a discriminated union keyed on `source`; pull the
-    # text field each source type carries.
     source = getattr(item, "source", None)
     if source is None:
         return str(item) if item is not None else None
-    if source == "graph":
-        return item.text
-    if source == "session":
-        return item.answer or item.question or None
-    if source == "graph_context":
-        return item.content
-    if source == "trace":
-        return getattr(item, "memory_context", None)
-    return str(item)
+    fields = _TEXT_FIELDS.get(source)
+    if fields is None:
+        return str(item)
+    return next((value for name in fields if (value := getattr(item, name, None))), None)
 
 
 def render_results(results: Any) -> List[str]:
