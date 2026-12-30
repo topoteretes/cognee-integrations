@@ -656,6 +656,139 @@ def test_another_error_of_the_sessions_dataset_is_still_a_failure(
     assert str(code) in failed[0]["error"]
 
 
+# -- The project's lessons in the other datasets it learned in --------------------------------
+
+
+def test_a_new_conversation_gets_the_lessons_its_project_learned_in_another_dataset(
+    suite, cl, server, temp_home
+):
+    """An earlier session of the project had switched datasets and learned there."""
+    server.rows[DATASET] = [lesson(1, "Pin the cognee version in CI.", sets=OTHER, distance=0.1)]
+    server.rows[OTHER_DATASET] = [
+        lesson(2, "Run the tests with ENV=test.", distance=0.3),
+        lesson(3, "Of another project.", sets=OTHER, distance=0.1),
+        lesson(4, "Stored without a project.", sets=[], distance=0.1),
+    ]
+    cl.project["other_dataset_ids"] = [OTHER_DATASET]
+    cl.at_start(SESSION, str(cl.root), "startup")
+
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do I run the tests?", str(cl.root))
+
+    assert context.startswith("## Cognee · lessons for shop\n")
+    assert "Run the tests with ENV=test." in context
+    assert "Of another project." not in context and "Stored without a project." not in context
+    assert line.startswith("Cognee · shop · 1 lesson\n")
+    asked = [(dataset, body["projectNodeSets"]) for dataset, body in server.requests]
+    assert sorted(asked) == sorted([(DATASET, SCOPE), (OTHER_DATASET, SCOPE)])
+    assert _events(suite, temp_home, "coding_start_lessons")[0]["total"] == 1
+    assert _events(suite, temp_home, "coding_cross_project_lessons") == []
+    # A use is sent to the dataset the lesson is in.
+    assert _state(suite, temp_home)["known"][lesson(2, "")["dataId"]]["d"] == OTHER_DATASET
+
+
+def test_lessons_in_another_dataset_are_given_at_start_on_later_prompts_and_for_a_file(
+    suite, cl, server, temp_home
+):
+    server.names_stamped_files = True
+    server.rows[OTHER_DATASET] = [
+        lesson(1, "Most used.", uses=5, distance=0.9),
+        lesson(2, "Retry a queue job three times.", distance=0.2, files=["queue.py"]),
+    ]
+    cl.project["other_dataset_ids"] = [OTHER_DATASET]
+    cl.START_LIMIT = 1
+
+    context, _line = cl.at_start(SESSION, str(cl.root), "resume")
+    assert "Most used." in context and "Retry a queue job" not in context
+    assert _state(suite, temp_home)["own_total"] == 2
+    assert _state(suite, temp_home)["stamped"]["files"] == ["queue.py"]
+
+    context, _line = cl.for_file(SESSION, PROMPT, AGENT, str(cl.root / "queue.py"), str(cl.root))
+    assert "Retry a queue job three times." in context
+
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do we retry a job?", str(cl.root))
+    assert "Retry a queue job three times." in context
+    assert line.startswith("Cognee · 1 lesson for this prompt")
+
+
+def test_the_other_datasets_are_not_asked_for_the_lessons_without_a_project(cl, server):
+    """With an empty scope the server answers the lessons that carry no project, and
+    in another dataset those are of any project."""
+    server.rows[OTHER_DATASET] = [lesson(1, "Stored without a project.", sets=[], distance=0.1)]
+    cl.project["scopes"] = [[]]
+    cl.project["other_dataset_ids"] = [OTHER_DATASET]
+    cl.at_start(SESSION, str(cl.root), "resume")
+    cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert OTHER_DATASET not in [
+        dataset for dataset, body in server.requests if body.get("projects") != "others"
+    ]
+
+
+def test_an_earlier_scope_is_asked_only_in_the_sessions_dataset(cl, server):
+    cl.project["scopes"] = [SCOPE, OLD_SCOPE]
+    cl.project["other_dataset_ids"] = [OTHER_DATASET]
+    cl.at_start(SESSION, str(cl.root), "resume")
+    asked = [(dataset, body["projectNodeSets"]) for dataset, body in server.requests]
+    assert sorted(asked) == sorted([(DATASET, SCOPE), (DATASET, OLD_SCOPE), (OTHER_DATASET, SCOPE)])
+
+
+def test_no_more_datasets_are_asked_than_the_bound_and_the_first_recorded_are(cl, server):
+    listed = [str(uuid.UUID(int=number)) for number in range(1, 10)]
+    cl.project["first_lessons_dataset_id"] = REPOSITORY_DATASET
+    cl.project["other_dataset_ids"] = [REPOSITORY_DATASET, DATASET, *listed]
+    cl.at_start(SESSION, str(cl.root), "resume")
+    assert [dataset for dataset, _body in server.requests] == [
+        DATASET,
+        REPOSITORY_DATASET,
+        *listed[: cl.CROSS_DATASETS - 2],
+    ]
+
+
+def _refuse(cl, server, monkeypatch, code) -> None:
+    ask = server.ask
+
+    def refuse(dataset_id, body, timeout):
+        if dataset_id == OTHER_DATASET:
+            raise urllib.error.HTTPError("http://x", code, "error", {}, None)
+        return ask(dataset_id, body, timeout)
+
+    monkeypatch.setattr(cl, "_ask", refuse)
+
+
+def test_another_dataset_that_fails_costs_no_lesson_of_the_sessions(cl, server, monkeypatch):
+    server.rows[DATASET] = [lesson(1, "Learned in a session.", distance=0.2)]
+    cl.project["other_dataset_ids"] = [OTHER_DATASET]
+    forgotten = []
+    monkeypatch.setattr(
+        cl, "_forget_learning_datasets", lambda project, gone: forgotten.append(gone)
+    )
+    _refuse(cl, server, monkeypatch, 500)
+    assert "Learned in a session." in cl.for_prompt(SESSION, PROMPT, "q", str(cl.root))[0]
+    assert forgotten == []
+
+
+def test_another_dataset_the_server_refuses_to_read_is_not_asked_again(
+    suite, cl, server, temp_home, monkeypatch
+):
+    """403: the dataset was deleted, or is no longer shared with this user."""
+    plugin_common = __import__("_plugin_common")
+    monkeypatch.setattr(plugin_common, "auto_recall_active", lambda *a: True)
+    monkeypatch.setattr(cl, "_session_folder", lambda: str(cl.root))
+    kept = str(uuid.UUID(int=7))
+    cl.note_learning_dataset(OTHER_DATASET)
+    cl.note_learning_dataset(kept)
+    key = __import__("_project_identity").identify_project_and_checkout(str(cl.root))["key"]
+    cl.project["key"] = key
+    cl.project["other_dataset_ids"] = cl._other_datasets(key, DATASET)
+    assert sorted(cl.project["other_dataset_ids"]) == sorted([OTHER_DATASET, kept])
+    server.rows[DATASET] = [lesson(1, "Learned in a session.", distance=0.2)]
+    _refuse(cl, server, monkeypatch, 403)
+
+    assert "Learned in a session." in cl.for_prompt(SESSION, PROMPT, "q", str(cl.root))[0]
+
+    assert cl._other_datasets(key, DATASET) == [kept]
+    assert _events(suite, temp_home, "coding_lessons_dataset_forgotten") == [{"datasets": 1}]
+
+
 CHECK_FAILED = (
     "Cognee · lessons are not checked against your code (the Cognee server failed to "
     "check them, HTTP 500)"

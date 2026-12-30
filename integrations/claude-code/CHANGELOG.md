@@ -13,6 +13,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A session gets its project's lessons whichever dataset they were learned in.** Lessons are
+  stored in the dataset of the session that learned them. After a session had been switched to
+  another dataset, later sessions in the same project started on the default dataset and were
+  asked for the project's lessons only there: they got none, until the user switched to the
+  other dataset by hand. The plugin now records on this machine which datasets a project's
+  learning runs were sent to, and at session start, on each prompt and on the first read of a
+  file it also asks those, at most 6 datasets in all. While recall is restricted to one
+  dataset, only that one is asked, as before. The record starts with this version and is not
+  shared between machines.
 - **A dataset that has no lessons yet no longer counts as a failed lookup of lessons.** Cognee
   answers a question about lessons in a dataset without any stored text with a 404; before
   cognee #7458 it answered 422, and the plugin knew only that one. In a dataset that was just

@@ -98,10 +98,131 @@ def test_the_project_carries_the_checkout_only_for_a_local_server(cl, monkeypatc
     monkeypatch.setattr(
         _project_identity,
         "identify_project_and_checkout",
-        lambda cwd: {"name": "shop", "checkout": "/repo/shop"},
+        lambda cwd: {"key": "shop", "name": "shop", "checkout": "/repo/shop"},
     )
     monkeypatch.setattr(_plugin_common, "service_url_is_local", lambda: local)
     assert cl.project_of("/repo/shop")["checkout"] == checkout
+
+
+OTHER_DATASET = "22222222-2222-4222-8222-222222222222"
+THIRD_DATASET = "44444444-4444-4444-8444-444444444444"
+KEY = "github.com/acme/shop"
+
+
+@pytest.fixture
+def learning(cl, sent, monkeypatch, temp_home, tmp_path):
+    """A coding session in project ``shop`` whose recall is auto unless a test pins it."""
+    import _plugin_common
+    import _project_identity
+
+    monkeypatch.setattr(_plugin_common, "auto_recall_active", lambda *a: True)
+    monkeypatch.setattr(cl, "_session_folder", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        _project_identity,
+        "identify_project_and_checkout",
+        lambda cwd: {"key": KEY, "name": "shop", "checkout": "/repo/shop"},
+    )
+    return cl
+
+
+def test_a_later_session_knows_the_other_datasets_its_project_learned_in(learning, sent):
+    learning.note_learning_dataset(OTHER_DATASET)
+    learning.note_learning_dataset(DATASET)
+    assert learning._other_datasets(KEY, DATASET) == [OTHER_DATASET]
+    assert learning._other_datasets(KEY, OTHER_DATASET) == [DATASET]
+    assert learning._other_datasets("github.com/acme/another", DATASET) == []
+    # From this machine's record: no request, not even to list the datasets.
+    assert sent == []
+
+
+def test_a_project_that_learned_in_one_dataset_has_no_other(learning):
+    learning.note_learning_dataset(DATASET)
+    assert learning._other_datasets(KEY, DATASET) == []
+
+
+def test_while_recall_is_restricted_no_other_dataset_is_read(learning, monkeypatch):
+    import _plugin_common
+
+    learning.note_learning_dataset(OTHER_DATASET)
+    monkeypatch.setattr(_plugin_common, "auto_recall_active", lambda *a: False)
+    assert learning._other_datasets(KEY, DATASET) == []
+
+
+def test_the_last_datasets_learned_in_are_kept_newest_first(learning, monkeypatch):
+    import uuid
+
+    ids = [str(uuid.UUID(int=number)) for number in range(1, learning.CROSS_DATASETS + 3)]
+    now = learning.time.time()
+    for number, dataset_id in enumerate(ids):
+        monkeypatch.setattr(learning.time, "time", lambda number=number: now + number)
+        learning.note_learning_dataset(dataset_id)
+    assert learning._other_datasets(KEY, DATASET) == ids[::-1][: learning.CROSS_DATASETS]
+
+
+def test_a_dataset_named_by_name_is_recorded_by_its_id(learning, monkeypatch):
+    import _coding_memory
+
+    monkeypatch.setattr(_coding_memory, "resolve_dataset_id", lambda name, deadline: OTHER_DATASET)
+    learning.note_learning_dataset("lab")
+    assert learning._other_datasets(KEY, DATASET) == [OTHER_DATASET]
+
+
+def test_the_datasets_of_another_server_are_not_this_servers(learning, monkeypatch):
+    learning.note_learning_dataset(OTHER_DATASET)
+    monkeypatch.setattr(learning, "_server", lambda: "https://another.example")
+    assert learning._other_datasets(KEY, DATASET) == []
+    learning.note_learning_dataset(THIRD_DATASET)
+    assert learning._other_datasets(KEY, DATASET) == [THIRD_DATASET]
+
+
+def test_a_run_outside_a_coding_session_records_nothing(learning, monkeypatch):
+    monkeypatch.setattr(learning, "_session_folder", lambda: "")
+    learning.note_learning_dataset(OTHER_DATASET)
+    assert learning._other_datasets(KEY, DATASET) == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "answer", "recorded"),
+    [("true", {"status": "started"}, True), ("true", {}, False), ("false", {"ok": 1}, False)],
+)
+def test_an_improve_that_reached_the_server_records_its_dataset(
+    learning, sent, monkeypatch, setting, answer, recorded
+):
+    """Every learning run of a local or self-hosted server goes through this submit:
+    a turn's signal, the automatic one, the end of the session, a sync and a switch."""
+    import _plugin_common
+
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", setting)
+    monkeypatch.setattr(_plugin_common, "dataset_id_for", lambda name, *a: OTHER_DATASET)
+    sent.replies["/api/v1/improve"] = answer
+    _plugin_common.improve_session_via_http("lab", "session")
+    assert learning._other_datasets(KEY, DATASET) == ([OTHER_DATASET] if recorded else [])
+
+
+@pytest.mark.parametrize("coding", [True, False])
+def test_the_cloud_workers_improve_records_its_dataset(learning, sent, monkeypatch, coding):
+    # Imported, not isolated again: the worker must send through the recorded request.
+    import _cloud_worker as worker
+    import _plugin_common
+
+    assert _plugin_common._json_http_request.__name__ == "request"
+    monkeypatch.setattr(_plugin_common, "dataset_id_for", lambda name, *a: OTHER_DATASET)
+    sent.replies["/api/v1/improve"] = {"status": "completed"}
+    item = {"host_key": "host-1", "dataset": "lab", "session_id": "session", "coding": coding}
+    assert worker.submit_improve(item) == {"status": "completed"}
+    assert learning._other_datasets(KEY, DATASET) == ([OTHER_DATASET] if coding else [])
+
+
+def test_the_project_names_its_key_and_the_other_datasets(learning, monkeypatch):
+    import _coding_memory
+
+    monkeypatch.setattr(_coding_memory, "_session", lambda: ("claude_s1", "agent_sessions"))
+    monkeypatch.setattr(_coding_memory, "resolve_dataset_id", lambda name, deadline: DATASET)
+    monkeypatch.setattr(_coding_memory, "project_read_scopes", lambda *a: [SCOPE])
+    monkeypatch.setattr(_coding_memory, "git_branch", lambda cwd: "main")
+    learning.note_learning_dataset(OTHER_DATASET)
+    project = learning.project_of("/repo/shop")
+    assert (project["key"], project["other_dataset_ids"]) == (KEY, [OTHER_DATASET])
 
 
 def test_a_use_is_sent_to_its_dataset(cl, sent):
