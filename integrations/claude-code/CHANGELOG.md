@@ -13,6 +13,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **The prompt hook waits for one round of requests for lessons, not for two or three.** Before
+  it asked for lessons, the hook asked the server for the list of datasets, on every prompt and
+  on every first read of a file. A session now asks for the id of its dataset once. In a project
+  without lessons of its own, the hook then asked for the project's lessons and, after that
+  answer, for those of the other projects. It now sends these two requests at the same time.
+  The first prompt of a conversation is not faster: most of its time is the server's.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in
