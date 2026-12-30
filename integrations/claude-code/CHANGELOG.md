@@ -13,6 +13,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **The lessons learned at the end of a session are now shown.** The learning run that ends a
+  session stored its lessons, but the line that names them is shown at the next prompt of the
+  session that started the run, and a session that has ended gets no more prompts. The next
+  session of the same project now shows them once, at a prompt: `Cognee · learned "…" and 1 more
+  at the end of an earlier session`. A run that stored nothing shows nothing, and sessions of
+  other projects do not show it.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

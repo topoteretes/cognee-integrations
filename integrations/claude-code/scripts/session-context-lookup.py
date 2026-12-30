@@ -1446,7 +1446,8 @@ def _coding_prompt(payload: dict) -> dict | None:
     The text for the model is the lessons near the prompt that the conversation
     lacks (and the start lessons, when SessionStart could not give them). The
     lines for the user went through the turn's budget: the lessons given, and
-    what the last learning run stored. Both requests share one limit for the
+    what the last learning run stored (this session's, or the one that ended an
+    earlier session of the project). Both requests share one limit for the
     server, and the lessons are asked first, because Claude needs them.
     """
     import _coding_learning
@@ -1470,7 +1471,9 @@ def _coding_prompt(payload: dict) -> dict | None:
                 context, given = _coding_lessons.for_prompt(
                     session_id, prompt_id, str(sanitize(prompt)), cwd, deadline=deadline
                 )
-                learned = _coding_learning.learned(session_id, prompt_id, deadline=deadline)
+                learned = _coding_learning.learned(
+                    session_id, prompt_id, deadline=deadline, cwd=cwd
+                )
                 lines = [line for line in (learned, given) if line]
     except Exception as exc:
         hook_log("coding_delivery_failed", {"error": str(exc)[:200]})
