@@ -859,7 +859,9 @@ lines quote the first lesson and count the rest:
 - **Other projects.** While the project has no lessons of its own, each prompt asks for lessons
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their
-  project: `Cognee · 1 lesson from cognee: "…"`.
+  project: `Cognee · 1 lesson from cognee: "…"`. Only lessons learned in a session are given,
+  not the text of another repository's documents, and not what this checkout's instruction
+  files already say. A statement that several projects hold is given once, with their names.
 - **Applied lessons.** Every lesson carries a tag, `[L-3f2a1c]` (the start of its id), and
   Claude is asked to write the tag where it follows the lesson. When a turn ends, a lesson counts
   as used when the turn's text (Claude's or a subagent's) cites its tag in brackets. A bare

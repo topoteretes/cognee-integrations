@@ -709,11 +709,150 @@ def test_a_project_without_lessons_gets_unstamped_lessons_of_other_projects(
     assert len(cross) == 2 and all(
         body["onlyUnstampedFromOtherProjects"]
         and body["maxDistance"] == 0.8
-        and body["limit"] == 5
+        and body["limit"] == cl.CROSS_CANDIDATES
         and "checkout" not in body
         for body in cross
     )
     assert len(_events(suite, temp_home, "coding_cross_project_lessons")[0]["lessons"]) == 2
+
+
+def _other_datasets(monkeypatch) -> None:
+    plugin_common = __import__("_plugin_common")
+    monkeypatch.setattr(
+        plugin_common, "resolve_active_dataset_ids", lambda *a: (DATASET, [DATASET, OTHER_DATASET])
+    )
+
+
+def test_a_statement_that_several_other_projects_hold_is_given_once(
+    suite, cl, server, temp_home, monkeypatch
+):
+    """The same text stored once per project, each under its own id, filled all five
+    places with one statement and left none for the next."""
+    _other_datasets(monkeypatch)
+    record = __import__("_context_record")
+    held = "Pin the  cognee version in CI."
+    projects = ["cognee", "brain", "notes", "protocol", "lab"]
+    server.rows[DATASET] = [
+        lesson(
+            number,
+            held if number % 2 else held.upper(),
+            sets=[f"project-{name}-00000000000000aa"],
+            distance=0.3 + number / 100,
+        )
+        for number, name in enumerate(projects[:4], start=1)
+    ]
+    server.rows[OTHER_DATASET] = [
+        lesson(5, held, sets=["project-lab-00000000000000aa"], distance=0.2),
+        lesson(6, "Keep secrets out of fixtures.", sets=OTHER, distance=0.7),
+    ]
+    cl.at_start(SESSION, str(cl.root))
+
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do I pin versions?", str(cl.root))
+
+    assert context.count("in CI.") == 1
+    # The nearest one, with the projects that hold it.
+    assert "- [L-000005] Pin the cognee version in CI. (from the projects lab," in context
+    assert "(from the projects lab, cognee and 3 more)" in context
+    assert "- [L-000006] Keep secrets out of fixtures. (from the project cognee)" in context
+    assert line == (
+        'Cognee · 2 lessons from other projects: "Pin the cognee version in CI." and 1 more'
+    )
+    given = [str(uuid.UUID(int=number << 104)) for number in (5, 6)]
+    assert _events(suite, temp_home, "coding_cross_project_lessons") == [{"lessons": given}]
+    assert sorted(_state(suite, temp_home)["known"]) == sorted(given)
+    # Every copy counts as received: a later prompt, nearest to another copy, gets none.
+    copies = {str(uuid.UUID(int=number << 104)) for number in range(1, 7)}
+    assert set(record.lessons(SESSION, record.MAIN)) == copies
+    server.rows[OTHER_DATASET][0]["distance"] = 0.79
+    assert cl.for_prompt(SESSION, "prompt-0002", "and in CI?", str(cl.root)) == ("", "")
+
+
+def test_two_other_projects_with_one_statement_are_both_named(cl, server, monkeypatch):
+    _other_datasets(monkeypatch)
+    server.rows[DATASET] = [
+        lesson(1, "Pin the cognee version in CI.", sets=OTHER, distance=0.3),
+        lesson(2, "Pin the cognee version in CI.", sets=["repo:brain"], distance=0.4),
+    ]
+    cl.at_start(SESSION, str(cl.root))
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do I pin versions?", str(cl.root))
+    assert "(from the projects cognee and brain)" in context
+    assert line == 'Cognee · 1 lesson from other projects: "Pin the cognee version in CI."'
+
+
+def test_duplicates_among_the_candidates_cost_no_place(cl, server, monkeypatch):
+    """More are asked for than given, so that copies do not use up the places."""
+    _other_datasets(monkeypatch)
+    server.rows[DATASET] = [
+        lesson(number, "Pin the cognee version in CI.", sets=[f"repo:p{number}"], distance=0.1)
+        for number in range(1, 7)
+    ] + [
+        lesson(number, f"Lesson {number}.", sets=OTHER, distance=0.2 + number / 100)
+        for number in range(7, 14)
+    ]
+    assert cl.CROSS_CANDIDATES > cl.CROSS_LIMIT
+    cl.at_start(SESSION, str(cl.root))
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do I pin versions?", str(cl.root))
+    assert line.startswith(f"Cognee · {cl.CROSS_LIMIT} lessons from other projects")
+    assert [f"Lesson {number}." in context for number in range(7, 14)] == [True] * 4 + [False] * 3
+
+
+def test_the_documents_of_another_project_are_not_its_lessons(cl, server, monkeypatch):
+    """A first lesson is a paragraph of a repository's own documents: in another
+    project it describes code and commands that project does not have."""
+    _other_datasets(monkeypatch)
+    server.rows[DATASET] = [
+        lesson(1, "Run `uv run pytest cognee/tests`.", sets=OTHER, distance=0.1, origin="markdown"),
+        lesson(2, "Pin the cognee version in CI.", sets=OTHER, distance=0.6),
+    ]
+    cl.at_start(SESSION, str(cl.root))
+    context, line = cl.for_prompt(SESSION, PROMPT, "how do I run the tests?", str(cl.root))
+    assert "uv run pytest" not in context
+    assert line == 'Cognee · 1 lesson from cognee: "Pin the cognee version in CI."'
+
+
+def test_a_lesson_of_another_project_that_restates_the_instructions_is_not_given(
+    suite, cl, server, temp_home, monkeypatch
+):
+    """These requests carry no checkout, so the server does not compare them."""
+    _other_datasets(monkeypatch)
+    (cl.root / "CLAUDE.md").write_text(
+        "# Shop\n\nRun the pricing tests before\ncompleting a change.\n", encoding="utf-8"
+    )
+    server.rows[DATASET] = [
+        lesson(1, "Run the pricing tests before completing a change.", sets=OTHER, distance=0.1),
+        lesson(2, "Pin the cognee version in CI.", sets=OTHER, distance=0.6),
+    ]
+    cl.at_start(SESSION, str(cl.root))
+    context, _line = cl.for_prompt(SESSION, PROMPT, "how do I run the tests?", str(cl.root))
+    assert "pricing tests" not in context and "Pin the cognee version" in context
+    assert _events(suite, temp_home, "coding_lessons_restated") == [
+        {"lessons": [str(uuid.UUID(int=1 << 104))]}
+    ]
+
+
+def test_a_statement_in_two_scopes_or_datasets_of_the_project_is_given_once(cl, server):
+    """At start, on a prompt and on a file's first read: all merge the same answers."""
+    cl.project["scopes"] = [SCOPE, OLD_SCOPE]
+    cl.project["first_lessons_dataset_id"] = REPOSITORY_DATASET
+    held = "Run the tests with ENV=test."
+    server.rows[DATASET] = [
+        lesson(1, held, uses=1, distance=0.3, files=["queue.py"]),
+        lesson(2, held, uses=5, distance=0.2, sets=OLD_SCOPE, files=["queue.py"]),
+        lesson(3, "Another lesson.", uses=0, distance=0.4),
+    ]
+    server.rows[REPOSITORY_DATASET] = [lesson(4, held, distance=0.1, origin="markdown")]
+    (cl.root / "queue.py").write_text("pass\n", encoding="utf-8")
+
+    context, message = cl.at_start(SESSION, str(cl.root), "resume")
+    # The most used of them.
+    assert context.count(held) == 1 and "[L-000002]" in context
+    assert message.count("ENV=test") == 1 and "Another lesson." in message
+    # None of the copies comes later, nearest first or by file.
+    assert cl.for_prompt(SESSION, PROMPT, "how do I run the tests?", str(cl.root)) == ("", "")
+    assert cl.for_file(SESSION, PROMPT, "", str(cl.root / "queue.py"), str(cl.root)) == ("", "")
+    # A subagent has received nothing: its first read gets the statement once.
+    context, _line = cl.for_file(SESSION, PROMPT, AGENT, str(cl.root / "queue.py"), str(cl.root))
+    assert context.count(held) == 1
 
 
 def test_no_lesson_of_another_project_within_the_cutoff_shows_no_line(cl, server):

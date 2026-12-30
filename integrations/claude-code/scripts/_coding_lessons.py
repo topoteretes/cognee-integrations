@@ -21,7 +21,9 @@ SDK-2023, capability ``coding_lessons_v1``):
 
 A lesson whose statement one of the checkout's instruction files already holds word
 for word (``CLAUDE.md`` and what it imports, which Claude Code gives Claude itself)
-is given at none of them (``instruction_texts``).
+is given at none of them (``instruction_texts``). Lessons with the same statement
+(the same text stored once per project or dataset, each under its own id) are given
+once (``_once_per_statement``).
 
 A context (the main conversation, or one subagent) gets a lesson at most once:
 ``_context_record`` keeps the ids. Every lesson carries a tag such as
@@ -65,8 +67,10 @@ PROMPT_RANKED_SOURCES = ("startup", "clear")
 #: nearest were given before).
 PROMPT_LIMIT = 3
 PROMPT_CANDIDATES = 10
-#: Lessons of other projects one prompt gives.
+#: Lessons of other projects one prompt gives, of ``CROSS_CANDIDATES`` asked for from
+#: each dataset (some of the nearest are left out: ``fetch_others``).
 CROSS_LIMIT = 5
+CROSS_CANDIDATES = 20
 #: Datasets asked for lessons of other projects.
 CROSS_DATASETS = 6
 #: Open to-do items shown at session start.
@@ -223,8 +227,13 @@ def _update_state(session_id: str, change) -> None:
 
 
 def _remember(session_id: str, context: str, lessons: list, **fields) -> None:
-    """Record that ``context`` received ``lessons``, and what Stop needs of them."""
-    record.record_lessons_received(session_id, context, [item["id"] for item in lessons])
+    """Record that ``context`` received ``lessons``, and what Stop needs of them.
+
+    The lessons with the same statement as one of them (``_once_per_statement``) count
+    as received too: another request may answer one of those first.
+    """
+    received = [each["id"] for item in lessons for each in (item, *item.get("same", []))]
+    record.record_lessons_received(session_id, context, received)
 
     def change(data: dict) -> None:
         known = data.setdefault("known", {})
@@ -406,6 +415,25 @@ def _without_restated(project: dict, lessons: list) -> list:
     return kept
 
 
+def _once_per_statement(lessons: list) -> list:
+    """``lessons`` with each statement once: the first that has it, in the order given.
+
+    The same text can be stored several times, each time under its own id: once per
+    project that holds the same document, or in two datasets. Two statements are the
+    same when they differ only in whitespace (``_lesson``) and in case. The lesson that
+    stays keeps the others in ``same``, for their projects (``_projects``) and ids
+    (``_remember``).
+    """
+    first: dict = {}
+    for item in lessons:
+        key = item["statement"].casefold()
+        if key in first:
+            first[key]["same"].append(item)
+        else:
+            first[key] = {**item, "same": []}
+    return list(first.values())
+
+
 def _ask(dataset_id: str, body: dict, timeout: float) -> dict:
     from _plugin_common import _json_http_request
 
@@ -456,7 +484,9 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     writes with: its failure is the caller's; an earlier scope's is ignored.
     A lesson that restates the checkout's instruction files is left out
     (``_without_restated``), after the server's ``limit``: the server cannot leave
-    it out, so fewer than ``limit`` may come back. ``total`` still counts it.
+    it out, so fewer than ``limit`` may come back. ``total`` still counts it. So it is
+    with a statement that two scopes or datasets hold: it comes once, the first in that
+    order (``_once_per_statement``).
     """
     options = {key: value for key, value in options.items() if value not in (None, "")}
 
@@ -509,6 +539,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     else:
         merged.sort(key=lambda item: item["date"], reverse=True)
         merged.sort(key=lambda item: item["uses"], reverse=True)
+    merged = _once_per_statement(merged)
     if options.get("limit"):
         merged = merged[: int(options["limit"])]
     return {
@@ -534,8 +565,16 @@ def fetch_others(project: dict, query: str) -> list:
     """Lessons of the user's other projects near ``query`` that name no code.
 
     One request per dataset recall may read; the nearest ``CROSS_LIMIT`` within
-    the cutoff. A lesson of this project under an earlier scope is not another
-    project's.
+    the cutoff, of ``CROSS_CANDIDATES`` asked for from each. A lesson of this project
+    under an earlier scope is not another project's. Left out here, because the
+    server cannot:
+
+    * a first lesson (``origin`` ``markdown``): it is the text of another repository's
+      documents, about that repository, and no session learned it;
+    * a lesson this checkout's instruction files hold (``_without_restated``): these
+      requests carry no checkout, so the server does not compare them;
+    * all but the nearest of the lessons with one statement, which several projects
+      or datasets can hold (``_once_per_statement``).
     """
     from _plugin_common import resolve_active_dataset_ids
 
@@ -547,7 +586,7 @@ def fetch_others(project: dict, query: str) -> list:
         "projects": "others",
         "onlyUnstampedFromOtherProjects": True,
         "maxDistance": _distance_env(ENV_CROSS_CUTOFF, DEFAULT_CROSS_CUTOFF),
-        "limit": CROSS_LIMIT,
+        "limit": CROSS_CANDIDATES,
     }
     answers = _together(
         [
@@ -564,9 +603,13 @@ def fetch_others(project: dict, query: str) -> list:
             continue
         for row in answer.get("lessons") or []:
             item = _lesson(row, dataset_id) if isinstance(row, dict) else None
-            if item and item["distance"] is not None and sorted(item["sets"]) not in own:
+            if not item or item["distance"] is None or sorted(item["sets"]) in own:
+                continue
+            if item["origin"] != "markdown":
                 found.setdefault(item["id"], item)
-    return sorted(found.values(), key=lambda item: item["distance"])[:CROSS_LIMIT]
+    others = _without_restated(project, list(found.values()))
+    others.sort(key=lambda item: item["distance"])
+    return _once_per_statement(others)[:CROSS_LIMIT]
 
 
 # -- What a lesson looks like ---------------------------------------------------------
@@ -615,11 +658,28 @@ def project_name(sets: list) -> str:
     return "another project"
 
 
+def _projects(lesson: dict) -> list:
+    """The names of the projects that hold the lesson's statement, the lesson's own first."""
+    holders = [lesson, *lesson.get("same", [])]
+    return list(dict.fromkeys(project_name(item["sets"]) for item in holders))
+
+
+def _from_projects(lesson: dict) -> str:
+    """``from the project cognee``, or every project that holds the statement:
+    ``from the projects cognee and shop``, ``from the projects cognee, shop and 2 more``."""
+    names = _projects(lesson)
+    if len(names) == 1:
+        return f"from the project {names[0]}"
+    if len(names) == 2:
+        return f"from the projects {names[0]} and {names[1]}"
+    return f"from the projects {names[0]}, {names[1]} and {len(names) - 2} more"
+
+
 def _model_line(lesson: dict, *, other: bool = False) -> str:
     statement = lesson["statement"]
     if len(statement) > STATEMENT_CAP:
         statement = statement[: STATEMENT_CAP - 1].rstrip() + "…"
-    source = f"from the project {project_name(lesson['sets'])}" if other else learned(lesson)
+    source = _from_projects(lesson) if other else learned(lesson)
     note = status_note(lesson)
     return f"- [{tag(lesson['id'])}] {statement} ({source})" + (f" {note}" if note else "")
 
@@ -909,7 +969,7 @@ def for_prompt(
         others = [item for item in answers.get("others") or [] if item["id"] not in have]
         others, lines = _fit(others, other=True)
         if others:
-            names = list(dict.fromkeys(project_name(item["sets"]) for item in others))
+            names = list(dict.fromkeys(name for item in others for name in _projects(item)))
             where = names[0] if len(names) == 1 else "other projects"
             blocks.append(_block("lessons from your other projects", lines))
             shown.append(
