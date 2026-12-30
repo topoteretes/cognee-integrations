@@ -386,7 +386,9 @@ def test_the_prompt_hook_writes_one_context_carrying_the_block(
         )
         monkeypatch.setitem(sys.modules, "_coding_lessons", lessons)
         learning = types.SimpleNamespace(
-            learned=lambda session_id, prompt_id, deadline: deadlines.append(deadline) or ""
+            learned=lambda session_id, prompt_id, deadline, cwd: (
+                deadlines.append((deadline, cwd)) or ""
+            )
         )
         monkeypatch.setitem(sys.modules, "_coding_learning", learning)
     payload = {"session_id": "s-1", "prompt": "Fix the parser", "cwd": str(tmp_path)}
@@ -403,4 +405,4 @@ def test_the_prompt_hook_writes_one_context_carrying_the_block(
     if suite.name == "claude-code":
         assert outputs[0]["systemMessage"] == "Cognee · 1 lesson for this prompt"
         # The learning run's request shares the lessons' limit for the server.
-        assert deadlines == [123.0]
+        assert deadlines == [(123.0, str(tmp_path))]

@@ -302,6 +302,126 @@ def test_the_lesson_a_run_stored_is_shown_once_and_an_empty_run_is_silent(
     assert learning.learned(SESSION, "prompt-0004") == "" and asked == []  # no longer pending
 
 
+def test_the_lessons_of_a_sessions_last_run_are_shown_once_in_the_projects_next_session(
+    suite, learning, temp_home, monkeypatch
+):
+    import _coding_memory
+    import _plugin_common
+
+    monkeypatch.setattr(_coding_memory, "_session", lambda: ("claude_s2", "agent_sessions"))
+    rows: list = []
+    asked: list = []
+
+    def request(path, payload=None, **kwargs):
+        asked.append(path)
+        return rows
+
+    monkeypatch.setattr(_plugin_common, "_json_http_request", request)
+    feed = "/api/v1/activity/pipeline-runs?session_id=claude_s1&limit=20"
+    ended = time.time() - 3 * 86400  # the next session starts days later
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ended + 2))
+    lessons = {"stored": [{"data_id": "d1", "statement": "Set `MODE=sandbox`."}], "rejected": []}
+
+    learning.note_final_run("/work/shop", "claude_s1", ended)
+    assert learning.learned(SESSION, PROMPT) == "" and asked == []  # a hook without a folder
+    assert learning.learned(SESSION, PROMPT, cwd="/work/other") == ""  # another project
+    assert asked == []
+
+    rows.append({"started_at": started, "lessons": lessons})
+    assert learning.learned(SESSION, PROMPT, cwd="/work/shop") == (
+        'Cognee · learned "Set `MODE=sandbox`." at the end of an earlier session'
+    )
+    assert asked == [feed]  # the run is asked for by the session that it ended
+    assert learning.learned(SESSION, "prompt-0002", cwd="/work/shop") == ""  # shown once
+    assert learning.learned("session-learning-2", PROMPT, cwd="/work/shop") == ""
+    assert asked == [feed]
+    assert _events(suite, temp_home, "coding_lesson_learned") == [
+        {"lessons": ["d1"], "final": True}
+    ]
+
+
+def test_a_last_run_waits_for_its_report_and_an_empty_one_is_silent(
+    suite, learning, temp_home, monkeypatch
+):
+    import _coding_memory
+    import _plugin_common
+
+    monkeypatch.setattr(_coding_memory, "_session", lambda: ("claude_s2", "agent_sessions"))
+    rows: list = []
+    asked: list = []
+
+    def request(path, payload=None, **kwargs):
+        asked.append(path)
+        return rows
+
+    monkeypatch.setattr(_plugin_common, "_json_http_request", request)
+    now = time.time()
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+
+    learning.note_final_run("/work/shop", "claude_s1", now)
+    assert learning.learned(SESSION, PROMPT, cwd="/work/shop") == ""  # not reported yet
+    assert len(asked) == 1
+    rows.append({"started_at": started, "lessons": {"stored": [], "rejected": []}})
+    assert learning.learned(SESSION, "prompt-0002", cwd="/work/shop") == ""  # stored nothing
+    assert len(asked) == 2
+    assert learning.learned(SESSION, "prompt-0003", cwd="/work/shop") == ""  # no longer kept
+    assert len(asked) == 2
+
+    # A run that never reported is asked for once more after an hour, then dropped.
+    rows.clear()
+    learning.note_final_run("/work/shop", "claude_s1", now - 2 * learning.PENDING_SECONDS)
+    assert learning.learned(SESSION, "prompt-0004", cwd="/work/shop") == ""
+    assert learning.learned(SESSION, "prompt-0005", cwd="/work/shop") == ""
+    assert len(asked) == 3
+
+    # The session's own run comes first; the project's waits for the next prompt.
+    learning.note_final_run("/work/shop", "claude_s1", now)
+    learning.note_run(SESSION)
+    stored = [{"data_id": "d2", "statement": "Own lesson."}]
+    rows.append({"started_at": started, "lessons": {"stored": stored, "rejected": []}})
+    assert learning.learned(SESSION, "prompt-0006", cwd="/work/shop") == (
+        'Cognee · learned "Own lesson."'
+    )
+    assert asked[-1].endswith("session_id=claude_s2&limit=20")
+    assert learning.learned(SESSION, "prompt-0007", cwd="/work/shop") == (
+        'Cognee · learned "Own lesson." at the end of an earlier session'
+    )
+    assert _events(suite, temp_home, "coding_lesson_learned") == [
+        {"lessons": ["d2"]},
+        {"lessons": ["d2"], "final": True},
+    ]
+
+
+def test_the_sync_that_ends_a_session_keeps_its_runs_with_the_project(
+    suite, learning, hook_module, temp_home, monkeypatch, tmp_path
+):
+    import asyncio
+
+    sync = hook_module(suite, "sync-session-to-graph.py")
+    monkeypatch.setenv("COGNEE_CODING_MEMORY", "true")  # loading the hook cleared it
+    targets = [("claude_s1", "agent_sessions"), ("claude_s1__2", "lab"), ("claude_s1__3", "busy")]
+    monkeypatch.setattr(
+        sync, "_load_resolved", lambda: ("claude_s1", "lab", "uid", "", True, True, "key")
+    )
+    monkeypatch.setattr(sync, "_sync_targets", lambda *a, **k: targets)
+    monkeypatch.setattr(sync, "http_api_ready", lambda: True)
+    monkeypatch.setattr(
+        sync,
+        "run_session_improve_detailed",
+        lambda ds, sid, trigger: {"ok": ds != "busy", "reason": "busy" if ds == "busy" else ""},
+    )
+    monkeypatch.chdir(tmp_path)
+
+    asyncio.run(sync._sync(stop_watcher=False))  # a sync by hand ends no session
+    assert learning._final_run(str(tmp_path))[1] is None
+
+    asyncio.run(sync._sync(stop_watcher=False, strict=True))
+    assert _events(suite, temp_home, "coding_learning_failed") == []
+    path = learning.project_dir(learning._final_run(str(tmp_path))[0]) / "final_runs.json"
+    kept = json.loads(path.read_text(encoding="utf-8"))["runs"]
+    assert [run["session"] for run in kept] == ["claude_s1", "claude_s1__2"]
+
+
 # -- The turn's transcript ------------------------------------------------------------------------
 
 

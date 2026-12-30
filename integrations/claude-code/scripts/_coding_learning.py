@@ -19,6 +19,10 @@ time and one per ``gap_seconds()`` (10 minutes, ``COGNEE_LEARNING_GAP``), in
 ``coding/projects/<project>/``. While ``COGNEE_LEARNING_SIGNALS=log`` a signal
 is only logged. ``learning-run.py`` does the run; ``learned`` later says what
 it stored.
+
+The run that ends a session has no later prompt in that session, so it is kept
+with the project (``note_final_run``) and ``learned`` says what it stored in the
+project's next session.
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ ENV_GAP = "COGNEE_LEARNING_GAP"
 ENV_SIGNALS = "COGNEE_LEARNING_SIGNALS"
 #: A run that reported nothing after this long is no longer waited for.
 PENDING_SECONDS = 3600.0
+#: Runs at the end of a session that a project keeps for its next session.
+MAX_FINAL_RUNS = 5
 #: Edited files compared for imports, and bytes of a file read for its imports.
 MAX_EDITED_FILES = 20
 MAX_IMPORT_BYTES = 512 * 1024
@@ -347,12 +353,75 @@ def _stored(rows, since: float) -> list | None:
     return list(stored.values()) if reported else None
 
 
-def learned(session_id: str, prompt_id: str, deadline: float | None = None) -> str:
+def _change_final_runs(project_key: str, change):
+    """Run ``change`` on the project's list of final runs under its lock; its result."""
+    path = project_dir(project_key) / "final_runs.json"
+    with file_lock(path.with_name(path.name + ".lock"), timeout=0.5) as acquired:
+        if not acquired:
+            raise OSError("the project's final runs are busy")
+        before = [run for run in _read(path).get("runs") or [] if isinstance(run, dict)]
+        runs = list(before)
+        result = change(runs)
+        if runs != before:
+            atomic_json(path, {"runs": runs})
+    return result
+
+
+def note_final_run(cwd: str, cognee_session: str, started_at: float) -> None:
+    """Remember the run that ended a session, for ``learned`` in the project's next one.
+
+    Kept with the project of ``cwd`` and not with the session, which gets no more
+    prompts. The run is named by its Cognee session and its time, as the server's
+    activity feed lists it.
+    """
+    import _coding_lessons
+    from _project_identity import identify_project_and_checkout
+
+    if not cognee_session or not _coding_lessons.enabled():
+        return
+
+    def change(runs: list) -> None:
+        runs[:] = [run for run in runs if run.get("session") != cognee_session]
+        runs.append({"session": cognee_session, "started_at": started_at})
+        del runs[:-MAX_FINAL_RUNS]
+
+    _change_final_runs(identify_project_and_checkout(cwd)["key"], change)
+
+
+def _final_run(cwd: str) -> tuple:
+    """``(project key, run)`` of the oldest final run the project of ``cwd`` keeps."""
+    from _project_identity import identify_project_and_checkout
+
+    if not cwd:
+        return "", None
+    project_key = identify_project_and_checkout(cwd)["key"]
+    runs = _read(project_dir(project_key) / "final_runs.json").get("runs") or []
+    runs = [run for run in runs if isinstance(run, dict) and run.get("session")]
+    return project_key, (runs[0] if runs else None)
+
+
+def _take_final_run(project_key: str, run: dict) -> bool:
+    """Drop ``run`` from the project's list; False when another session already did."""
+
+    def change(runs: list) -> bool:
+        if run not in runs:
+            return False
+        runs.remove(run)
+        return True
+
+    return _change_final_runs(project_key, change)
+
+
+def learned(session_id: str, prompt_id: str, deadline: float | None = None, cwd: str = "") -> str:
     """The line for what the session's last learning run stored, once; else "".
 
     Asks the server's activity feed for the run started by ``note_run``. Silent
     while the run has not reported and when it stored nothing. ``deadline`` ends
     the prompt hook's limit for the server, which the lessons share.
+
+    A session that waits for no run of its own asks for a run that ended an
+    earlier session of the project of ``cwd`` (``note_final_run``): one run per
+    prompt, and each run is shown by one session only.
     """
     import _coding_lessons
     import _coding_memory
@@ -361,12 +430,18 @@ def learned(session_id: str, prompt_id: str, deadline: float | None = None) -> s
 
     try:
         pending = _coding_lessons.read_state(session_id).get("pending_run")
-        if not isinstance(pending, dict):
-            return ""
+        project_key, final = "", None
+        if isinstance(pending, dict):
+            cognee_session, _dataset = _coding_memory._session()
+        else:
+            project_key, final = _final_run(cwd)
+            if not final:
+                return ""
+            pending, cognee_session = final, str(final["session"])
         since = float(pending.get("started_at") or 0)
-        cognee_session, _dataset = _coding_memory._session()
         stored = None
-        if cognee_session and time.time() - since < PENDING_SECONDS:
+        # A session can start long after the run that ended the one before it.
+        if cognee_session and (final or time.time() - since < PENDING_SECONDS):
             answer = _server_wait.read_within_limit(
                 lambda: _json_http_request(
                     f"/api/v1/activity/pipeline-runs?session_id={cognee_session}&limit=20",
@@ -383,21 +458,29 @@ def learned(session_id: str, prompt_id: str, deadline: float | None = None) -> s
             if answer.late:
                 return answer.line
             stored = _stored(answer.value, since)
-            if stored is None:
+            if stored is None and time.time() - since < PENDING_SECONDS:
                 return ""  # still running
-        _coding_lessons._update_state(session_id, lambda data: data.pop("pending_run", None))
+        if final:
+            if not _take_final_run(project_key, final):
+                return ""  # another session of the project showed it
+        else:
+            _coding_lessons._update_state(session_id, lambda data: data.pop("pending_run", None))
     except Exception as exc:
         hook_log("coding_learning_failed", {"step": "learned", "error": str(exc)[:200]})
         return ""
     if not stored:
         return ""
-    hook_log("coding_lesson_learned", {"lessons": [str(item.get("data_id")) for item in stored]})
+    detail: dict = {"lessons": [str(item.get("data_id")) for item in stored]}
+    if final:
+        detail["final"] = True
+    hook_log("coding_lesson_learned", detail)
     more = f" and {len(stored) - 1} more" if len(stored) > 1 else ""
+    when = " at the end of an earlier session" if final else ""
     return _turn_lines.admit_chat_line(
         session_id,
         prompt_id,
         "lesson_learned",
-        _messages.line("learned " + _messages.shorten_quote(stored[0]["statement"]) + more),
+        _messages.line("learned " + _messages.shorten_quote(stored[0]["statement"]) + more + when),
         count=len(stored),
     )
 

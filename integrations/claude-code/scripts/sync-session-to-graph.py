@@ -307,6 +307,18 @@ def _unregister_handles(session_key: str, agent_session_name: str) -> list[str]:
     return handles
 
 
+def _note_final_run(session_id: str, started_at: float) -> None:
+    """Coding memory (SDK-2027): keep the run that ends the session with the project,
+    so that the project's next session says what it stored. This session gets no
+    more prompts. A failure never reaches the sync."""
+    try:
+        import _coding_learning
+
+        _coding_learning.note_final_run(os.getcwd(), session_id, started_at)
+    except Exception as exc:
+        hook_log("coding_learning_failed", {"step": "note_final_run", "error": str(exc)[:200]})
+
+
 async def _sync(
     stop_watcher: bool,
     unregister_on_finish: bool = False,
@@ -355,8 +367,11 @@ async def _sync(
         # Only the auto trigger honours the improve cooldown/backoff.
         trigger = "final" if strict else "manual"
         for sid, ds in targets:
+            started_at = time.time()
             outcome = run_session_improve_detailed(ds, sid, trigger=trigger)
             wrote = bool(outcome.get("ok"))
+            if wrote and strict:
+                _note_final_run(sid, started_at)
             why = str(outcome.get("reason") or "")
             if why == "busy":
                 # Another improve of this session is in flight server-side (an
@@ -552,6 +567,8 @@ def main():
                 request_improve(
                     dataset, sid, "final" if is_session_end or detached_final else "manual"
                 )
+                if is_session_end or detached_final:
+                    _note_final_run(sid, time.time())
         return
 
     if detached_final:

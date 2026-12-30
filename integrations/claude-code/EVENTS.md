@@ -601,9 +601,10 @@ these records. It is in the `turn.line` record of the line that showed it (see
   local run first waits for a drain another process is running and sends what it left
   (no event of its own: the drain's `warmup.drained`), so `reason` `incomplete_drain`
   means entries the server did not take, not ones a hook was still sending.
-- `coding.learning_failed`: `step` (`spawn`, `payload`, `run`, `start` or `learned`) and
-  `error`.
-- `coding.lesson_learned`: a run's stored lessons were shown; `lessons` (ids).
+- `coding.learning_failed`: `step` (`spawn`, `payload`, `run`, `start`, `learned` or
+  `note_final_run`) and `error`.
+- `coding.lesson_learned`: a run's stored lessons were shown; `lessons` (ids), and
+  `final` (true) when the run ended an earlier session of the project.
 - `improve.checkout_failed`: the checkout could not be added to an improve; `error`.
 
 ## Turn lines
