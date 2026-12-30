@@ -13,6 +13,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A dataset that has no lessons yet no longer counts as a failed lookup of lessons.** Cognee
+  answers a question about lessons in a dataset without any stored text with a 404; before
+  cognee #7458 it answered 422, and the plugin knew only that one. In a dataset that was just
+  made, for example by a switch, every prompt therefore logged `coding.lessons_failed` and got
+  no lessons at all, not those of the indexed repository or of other projects either. Such a
+  dataset now has no lessons, and the other lessons are given. Any other error is still a failure.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

@@ -7,6 +7,7 @@ it filters, orders and cuts as the real one does, and records every request.
 from __future__ import annotations
 
 import datetime
+import io
 import json
 import os
 import threading
@@ -574,8 +575,8 @@ def test_a_failing_dataset_of_the_repository_costs_no_lesson_of_the_sessions(
 def test_first_lessons_are_given_while_the_sessions_dataset_is_still_empty(
     cl, server, monkeypatch, code, given
 ):
-    """cognee answers 422 to a query on a dataset without text: a new user's. Another
-    failure of that dataset is one, as before."""
+    """cognee before #7458 answers 422 to a query on a dataset without text: a new
+    user's. Another failure of that dataset is one, as before."""
     server.rows[REPOSITORY_DATASET] = [lesson(2, "Run the tests with ENV=test.", distance=0.1)]
     cl.project["first_lessons_dataset_id"] = REPOSITORY_DATASET
     ask = server.ask
@@ -588,6 +589,71 @@ def test_first_lessons_are_given_while_the_sessions_dataset_is_still_empty(
     monkeypatch.setattr(cl, "_ask", answer)
     context, _line = cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
     assert ("Run the tests with ENV=test." in context) is given
+
+
+def _nothing_to_search() -> urllib.error.HTTPError:
+    """cognee's answer to a query on a dataset without any stored text (cognee #7458)."""
+    detail = {"detail": "No searchable memory in dataset 'shop' (id: 1): empty [NoDataError]"}
+    body = io.BytesIO(json.dumps(detail).encode())
+    return urllib.error.HTTPError("http://x", 404, "Not Found", {}, body)
+
+
+def test_a_dataset_with_nothing_to_search_yet_has_no_lessons(
+    suite, cl, server, monkeypatch, temp_home
+):
+    """A dataset that was just made: no lessons, no failure, and no line that says the
+    lessons are not checked."""
+    monkeypatch.setattr(cl, "_ask", lambda *args: (_ for _ in ()).throw(_nothing_to_search()))
+    assert cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root)) == ("", "")
+    assert _events(suite, temp_home, "coding_lessons_failed") == []
+    assert _events(suite, temp_home, "coding_lessons_unchecked") == []
+    state = _state(suite, temp_home)
+    assert state["start_given"] is True and state["own_total"] == 0
+
+
+@pytest.mark.parametrize("source", ["repository", "other project"])
+def test_a_dataset_with_nothing_to_search_yet_costs_no_lesson_of_another(
+    suite, cl, server, monkeypatch, temp_home, source
+):
+    """The first lessons of the repository and the lessons of other projects still come."""
+    import _plugin_common as plugin_common
+
+    monkeypatch.setattr(
+        plugin_common, "resolve_active_dataset_ids", lambda *a: (DATASET, [DATASET, OTHER_DATASET])
+    )
+    if source == "repository":
+        server.rows[REPOSITORY_DATASET] = [lesson(2, "From elsewhere.", distance=0.1)]
+        cl.project["first_lessons_dataset_id"] = REPOSITORY_DATASET
+    else:
+        server.rows[OTHER_DATASET] = [lesson(4, "From elsewhere.", sets=OTHER, distance=0.2)]
+    ask = server.ask
+
+    def answer(dataset_id, body, timeout):
+        if dataset_id == DATASET and "query" in body:
+            raise _nothing_to_search()
+        return ask(dataset_id, body, timeout)
+
+    monkeypatch.setattr(cl, "_ask", answer)
+    context, _line = cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert "From elsewhere." in context
+    assert _events(suite, temp_home, "coding_lessons_failed") == []
+
+
+@pytest.mark.parametrize("code", [403, 404, 500])
+def test_another_error_of_the_sessions_dataset_is_still_a_failure(
+    suite, cl, server, monkeypatch, temp_home, code
+):
+    """A 404 that does not name the empty dataset (a route the server lacks) is one too."""
+
+    def refuse(dataset_id, body, timeout):
+        body = io.BytesIO(b'{"detail": "Not Found"}')
+        raise urllib.error.HTTPError("http://x", code, "error", {}, body)
+
+    monkeypatch.setattr(cl, "_ask", refuse)
+    assert cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root)) == ("", "")
+    failed = _events(suite, temp_home, "coding_lessons_failed")
+    assert [event["moment"] for event in failed] == ["prompt"]
+    assert str(code) in failed[0]["error"]
 
 
 CHECK_FAILED = (
