@@ -722,6 +722,43 @@ def test_no_lesson_of_another_project_within_the_cutoff_shows_no_line(cl, server
     assert cl.for_prompt(SESSION, PROMPT, "an unrelated question", str(cl.root)) == ("", "")
 
 
+def test_a_project_without_lessons_and_the_other_projects_are_asked_at_the_same_time(
+    cl, server, monkeypatch
+):
+    """Each of the two requests waits for the other to arrive: one after the other,
+    the first would wait in vain."""
+    server.rows[DATASET] = [lesson(1, "Pin the cognee version in CI.", sets=OTHER, distance=0.6)]
+    cl.at_start(SESSION, str(cl.root))
+    arrived = {"own": threading.Event(), "others": threading.Event()}
+    met: list = []
+
+    def ask(dataset_id, body, timeout):
+        mine, other = ("others", "own") if body.get("projects") == "others" else ("own", "others")
+        arrived[mine].set()
+        met.append(arrived[other].wait(5))
+        return server.ask(dataset_id, body, timeout)
+
+    monkeypatch.setattr(cl, "_ask", ask)
+
+    _context, line = cl.for_prompt(SESSION, PROMPT, "how do I pin versions?", str(cl.root))
+
+    assert met == [True, True]
+    assert line == 'Cognee · 1 lesson from cognee: "Pin the cognee version in CI."'
+
+
+def test_lessons_the_project_got_since_the_last_prompt_are_given_and_no_other_projects(cl, server):
+    cl.at_start(SESSION, str(cl.root))
+    server.rows[DATASET] = [
+        lesson(1, "Run the tests with make test.", distance=0.1),
+        lesson(2, "Pin the cognee version in CI.", sets=OTHER, distance=0.05),
+    ]
+
+    context, _line = cl.for_prompt(SESSION, PROMPT, "how do I run the tests?", str(cl.root))
+
+    assert "Run the tests with make test." in context
+    assert "Pin the cognee version in CI." not in context
+
+
 # -- The first read of a file --------------------------------------------------------------------
 
 

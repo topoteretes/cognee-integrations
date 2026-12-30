@@ -13,6 +13,7 @@ import sys
 import pytest
 
 DATASET = "11111111-1111-4111-8111-111111111111"
+OTHER_DATASET = "22222222-2222-4222-8222-222222222222"
 SCOPE = ["project-shop-0123456789abcdef"]
 LESSON = "33333333-3333-4333-8333-333333333333"
 
@@ -102,6 +103,77 @@ def test_the_project_carries_the_checkout_only_for_a_local_server(cl, monkeypatc
     )
     monkeypatch.setattr(_plugin_common, "service_url_is_local", lambda: local)
     assert cl.project_of("/repo/shop")["checkout"] == checkout
+
+
+def _a_session_in_shop(monkeypatch, dataset: str = "agent_sessions") -> None:
+    import _coding_memory
+    import _project_identity
+
+    monkeypatch.setenv("COGNEE_SESSION_KEY", "session-lessons-1")
+    monkeypatch.setattr(_coding_memory, "_session", lambda: ("claude_s1", dataset))
+    monkeypatch.setattr(_coding_memory, "project_read_scopes", lambda *a: [SCOPE])
+    monkeypatch.setattr(_coding_memory, "git_branch", lambda cwd: "main")
+    monkeypatch.setattr(
+        _project_identity,
+        "identify_project_and_checkout",
+        lambda cwd: {"name": "shop", "checkout": "/repo/shop"},
+    )
+
+
+def _paths(sent) -> list:
+    return [path for path, _body, _method in sent]
+
+
+def test_a_session_asks_for_the_id_of_its_dataset_once(cl, sent, monkeypatch):
+    """Without shared memory the launch record has no id, and every prompt and
+    every first read listed the datasets before it asked for lessons."""
+    _a_session_in_shop(monkeypatch)
+    sent.replies["/api/v1/datasets"] = [{"id": DATASET, "name": "agent_sessions"}]
+
+    assert cl.project_of("/repo/shop")["dataset_id"] == DATASET
+    assert cl.project_of("/repo/shop")["dataset_id"] == DATASET
+
+    assert _paths(sent) == ["/api/v1/datasets"]
+
+
+def test_a_switch_to_another_dataset_asks_for_its_id(cl, sent, monkeypatch):
+    _a_session_in_shop(monkeypatch)
+    sent.replies["/api/v1/datasets"] = [
+        {"id": DATASET, "name": "agent_sessions"},
+        {"id": OTHER_DATASET, "name": "lab"},
+    ]
+    assert cl.project_of("/repo/shop")["dataset_id"] == DATASET
+
+    _a_session_in_shop(monkeypatch, "lab")
+
+    assert cl.project_of("/repo/shop")["dataset_id"] == OTHER_DATASET
+    assert cl.project_of("/repo/shop")["dataset_id"] == OTHER_DATASET
+    assert _paths(sent) == ["/api/v1/datasets"] * 2
+
+
+def test_an_id_the_server_refuses_is_asked_for_again(cl, sent, monkeypatch):
+    """403 is the server's answer for a dataset that is gone or that this key may
+    not read: the id the session keeps is then not used again."""
+    import urllib.error
+
+    import _plugin_common
+
+    _a_session_in_shop(monkeypatch)
+    sent.replies["/api/v1/datasets"] = [{"id": DATASET, "name": "agent_sessions"}]
+    project = cl.project_of("/repo/shop")
+    answer = _plugin_common._json_http_request
+
+    def refuse(path, payload=None, method="POST", **kwargs):
+        if path.endswith("/lessons"):
+            raise urllib.error.HTTPError(path, 403, "Forbidden", None, None)
+        return answer(path, payload, method, **kwargs)
+
+    monkeypatch.setattr(_plugin_common, "_json_http_request", refuse)
+    with pytest.raises(urllib.error.HTTPError):
+        cl.fetch(project, limit=3)
+    cl.project_of("/repo/shop")
+
+    assert _paths(sent) == ["/api/v1/datasets"] * 2
 
 
 def test_a_use_is_sent_to_its_dataset(cl, sent):

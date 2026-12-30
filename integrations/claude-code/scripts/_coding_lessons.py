@@ -203,7 +203,7 @@ def _state_path(session_id: str) -> Path:
 
 def read_state(session_id: str) -> dict:
     """``{"start_given", "own_total", "stamped": {"root", "files"}, "known": {id:
-    {"s", "d"}}, "counted"}``."""
+    {"s", "d"}}, "counted", "dataset": {"name", "server", "id"}}``."""
     import _coding_memory
 
     try:
@@ -256,7 +256,7 @@ def project_of(cwd: str) -> dict | None:
     session_id, dataset = _coding_memory._session()
     if not dataset:
         return None
-    dataset_id = _coding_memory.resolve_dataset_id(dataset, time.monotonic() + CALL_TIMEOUT)
+    dataset_id = _dataset_id(dataset)
     if not dataset_id:
         return None
     identity = identify_project_and_checkout(cwd)
@@ -270,6 +270,53 @@ def project_of(cwd: str) -> dict | None:
         "branch": _coding_memory.git_branch(cwd),
         "first_lessons_dataset_id": _first_lessons_dataset(cwd),
     }
+
+
+def _dataset_id(dataset: str) -> str:
+    """The id of the session's dataset, which the session asks the server for once.
+
+    Only a launch with shared memory has the id on its record. Any other asked for
+    the list of datasets before every request for lessons, on each prompt and each
+    first read of a file. The session's state keeps the id with the dataset's name
+    and the server, so a switch to another dataset or server asks again, and so
+    does a session whose id the server refused (``_forget_dataset_id``).
+    """
+    import _coding_memory
+    from _plugin_common import _local_api_url, _normalize_service_url, get_session_key
+
+    session_id = get_session_key()
+    server = _normalize_service_url(_local_api_url())
+    kept = read_state(session_id).get("dataset") if session_id else None
+    if isinstance(kept, dict) and (kept.get("name"), kept.get("server")) == (dataset, server):
+        if kept.get("id"):
+            return str(kept["id"])
+    dataset_id = _coding_memory.resolve_dataset_id(dataset, time.monotonic() + CALL_TIMEOUT)
+    if dataset_id and session_id:
+        entry = {"name": dataset, "server": server, "id": dataset_id}
+        try:
+            _update_state(session_id, lambda data: data.update(dataset=entry))
+        except (OSError, ValueError):
+            pass  # not kept: the next request asks again
+    return dataset_id
+
+
+def _forget_dataset_id(dataset_id: str) -> None:
+    """Drop the id the session keeps when the server refused it (403: the dataset is
+    gone, or this key may not read it), so that the next request asks for it again."""
+    from _plugin_common import get_session_key
+
+    def change(data: dict) -> None:
+        kept = data.get("dataset")
+        if isinstance(kept, dict) and kept.get("id") == dataset_id:
+            del data["dataset"]
+
+    session_id = get_session_key()
+    kept = read_state(session_id).get("dataset") if session_id else None
+    if isinstance(kept, dict) and kept.get("id") == dataset_id:
+        try:
+            _update_state(session_id, change)
+        except (OSError, ValueError):
+            pass  # still kept: the next refusal drops it
 
 
 def _first_lessons_dataset(cwd: str) -> str:
@@ -409,7 +456,12 @@ def _without_restated(project: dict, lessons: list) -> list:
 def _ask(dataset_id: str, body: dict, timeout: float) -> dict:
     from _plugin_common import _json_http_request
 
-    answer = _json_http_request(f"/api/v1/datasets/{dataset_id}/lessons", body, timeout=timeout)
+    try:
+        answer = _json_http_request(f"/api/v1/datasets/{dataset_id}/lessons", body, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            _forget_dataset_id(dataset_id)
+        raise
     return answer if isinstance(answer, dict) else {}
 
 
@@ -796,18 +848,29 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
     total = state.get("own_total")
     query = prompt[:QUERY_CAP]
     owed = not state.get("start_given")
+    others = None
     if owed or not total:
         # The start lessons are still owed, or the project had none: look again.
         # Owed, they are ranked by this prompt, the first the conversation asks,
         # and they are the prompt's lessons too: no second request for those.
         ranked = {"query": query, "projects": "own"} if owed else {}
-        answers["start"] = fetch(
-            project,
-            timeout=START_TIMEOUT if owed else CALL_TIMEOUT,
-            limit=START_LIMIT,
-            gitBranch=project["branch"],
-            **ranked,
-        )
+        calls = [
+            lambda: fetch(
+                project,
+                timeout=START_TIMEOUT if owed else CALL_TIMEOUT,
+                limit=START_LIMIT,
+                gitBranch=project["branch"],
+                **ranked,
+            )
+        ]
+        if not owed:
+            # A project that had no lessons most likely still has none, so the other
+            # projects are asked at the same time, not after this answer.
+            calls.append(lambda: fetch_others(project, query))
+        start, *others = _together(calls)
+        if isinstance(start, Exception):
+            raise start
+        answers["start"] = start
         answers["stamped"] = _stamped_state(project, answers["start"])
         total = answers["start"]["total"]
         if owed and total:
@@ -824,7 +887,9 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
         answers["near_answer"] = near
         answers["stamped"].update(_stamped_state(project, near))
     else:
-        answers["others"] = fetch_others(project, query)
+        answers["others"] = others[0] if others else fetch_others(project, query)
+        if isinstance(answers["others"], Exception):
+            raise answers["others"]
     return answers
 
 
