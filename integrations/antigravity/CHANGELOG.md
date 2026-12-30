@@ -10,6 +10,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **Memory captured after a dataset switch keeps the project's node set.** This concerns a session
+  that has a project node set (`COGNEE_PROJECT_NODE_SET`). A switch starts a new session on the
+  new dataset, and the project of a session is kept per dataset and session, so the new session
+  had none: its turns were sent without the node set and its recall was not filtered to the
+  project. The switch now pins the project of the session it leaves on the new one.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it could delete the server's
   pidfile and start another server next to it. It now looks up the name of the process in

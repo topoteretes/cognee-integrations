@@ -13,6 +13,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **Lessons learned after a dataset switch belong to the project again.** A switch starts a new
+  session on the new dataset, and the project of a session is kept per dataset and session, so the
+  new session had none. Its turns were sent without the project's node set, and the server stored
+  what it learned from them under no project: the project's own lessons stayed at 0, and the same
+  lessons came back labelled as another project's. The recall of that session was not filtered to
+  the project either. The switch now pins the project of the session it leaves on the new one,
+  before any turn is sent. Lessons stored under no project before this fix stay as they are.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it could delete the server's
   pidfile and start another server next to it. It now looks up the name of the process in

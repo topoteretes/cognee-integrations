@@ -486,6 +486,14 @@ def test_a_new_conversation_in_a_project_without_lessons_asks_other_projects(cl,
     assert "A lesson of another project." in context and "from cognee" in line
 
 
+def test_a_lesson_stored_under_no_project_is_not_given_a_project_name(cl, server):
+    server.rows[DATASET] = [lesson(3, "A lesson without a project.", distance=0.1, sets=[])]
+    cl.at_start(SESSION, str(cl.root), "startup")
+    context, line = cl.for_prompt(SESSION, PROMPT, "a question", str(cl.root))
+    assert "A lesson without a project. (from another project)" in context
+    assert "from another project" in line
+
+
 def test_the_first_prompt_of_a_new_conversation_says_when_the_checkout_cannot_be_read(
     cl, server, monkeypatch
 ):

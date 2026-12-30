@@ -473,8 +473,14 @@ def _switch(host_key: str, rec: dict, target: str, *, force: bool) -> dict:
     new_session = mint_switch_session_id(host_key)
     new_conn = _register_new(new_session, target, write_id)
 
-    # 4. ... repoint the launch record (atomic) ...
+    # 4. ... pin the project on it, so its turns carry the project's tag from
+    #    the first one, then repoint the launch record (atomic) ...
     try:
+        from _project_memory import carry_over
+
+        project_state = carry_over(old_dataset, old_session, target, new_session)
+        if project_state:
+            hook_log("project_memory_prepared", project_state)
         switch_launch_record(
             host_key,
             session_id=new_session,
