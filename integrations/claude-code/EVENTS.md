@@ -452,6 +452,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `hook:coding_lessons_check_failed` | `coding.lessons_check_failed` |
 | `hook:coding_lessons_unchecked` | `coding.lessons_unchecked` |
 | `hook:coding_lessons_restated` | `coding.lessons_restated` |
+| `hook:coding_lessons_dataset_forgotten` | `coding.lessons_dataset_forgotten` |
 | `hook:coding_start_lessons` | `coding.start_lessons` |
 | `hook:coding_prompt_lessons` | `coding.prompt_lessons` |
 | `hook:coding_cross_project_lessons` | `coding.cross_project_lessons` |
@@ -577,7 +578,12 @@ these records. It is in the `turn.line` record of the line that showed it (see
   file of the checkout (`CLAUDE.md` and what it imports) holds their statement word for word;
   `lessons` (ids). Written by every request that left one out.
 - `coding.lessons_failed`: a moment gave nothing because of an error; `moment` (`start`,
-  `prompt`, `file`, `stop` or `use`) and `error`.
+  `prompt`, `file`, `stop` or `use`) and `error`. Two more values of `moment` cost no lesson
+  of the session's dataset: `learned_in` (the dataset of a learning run could not be recorded
+  for the project) and `datasets` (that record could not be read or changed).
+- `coding.lessons_dataset_forgotten`: the server refused (403) to read datasets the project
+  had learned in, so they were taken out of the project's record and are not asked again;
+  `datasets` (how many).
 - `coding.start_lessons`: the lessons given at session start, or on the first prompt when the
   start could not; `lessons` (ids), `total` (the project's lessons), `open_items` (to-do items
   shown), `stamps_checked`, `source` (the SessionStart source, or `prompt`).

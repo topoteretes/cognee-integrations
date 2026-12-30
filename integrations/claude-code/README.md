@@ -856,6 +856,14 @@ lines quote the first lesson and count the rest:
   each prompt (cognee #7313) is asked only on the first read of those files; a lesson stamped
   during a session is found by file from the next prompt on. A server that does not name them
   is asked on the first read of every file.
+- **Other datasets.** A project's lessons are in the dataset of the session that learned them,
+  which is another one after a switch (`/cognee-memory:cognee-switch-datasets`). The plugin
+  records, on this machine, the datasets a learning run of the project was sent to (the last 6,
+  per server), and while recall is auto each of these moments also asks those for the project's
+  lessons. So a session gets them whichever dataset it writes to, and a project that learned in
+  one dataset costs no extra request. While recall is restricted to a dataset, only that one is
+  asked. The record is local: lessons that a session on another machine learned in another
+  dataset are not found this way, and neither are those learned before this version.
 - **Other projects.** While the project has no lessons of its own, each prompt asks for lessons
   of the user's other projects, from the datasets recall may read: only lessons that name no code,
   at most 5, within distance 0.8 (`COGNEE_LESSON_CROSS_CUTOFF`). They are shown with their

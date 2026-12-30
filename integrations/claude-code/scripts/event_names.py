@@ -412,6 +412,7 @@ EVENT_NAMES = {
     "hook:coding_lessons_check_failed": "coding.lessons_check_failed",
     "hook:coding_lessons_unchecked": "coding.lessons_unchecked",
     "hook:coding_lessons_restated": "coding.lessons_restated",
+    "hook:coding_lessons_dataset_forgotten": "coding.lessons_dataset_forgotten",
     "hook:coding_start_lessons": "coding.start_lessons",
     "hook:coding_prompt_lessons": "coding.prompt_lessons",
     "hook:coding_cross_project_lessons": "coding.cross_project_lessons",

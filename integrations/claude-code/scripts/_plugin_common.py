@@ -5920,6 +5920,10 @@ def improve_session_via_http(dataset: str, session_id: str, *, timeout: float = 
         # is picked up by the next trigger.
         return {"ok": False, "busy": True}
 
+    if coding_memory_on():
+        from _coding_lessons import note_learning_dataset
+
+        note_learning_dataset(canonical_id or dataset)
     return {"ok": True, "result": result if isinstance(result, dict) else {}}
 
 

@@ -11,6 +11,10 @@ SDK-2023, capability ``coding_lessons_v1``):
   nearest to that prompt first (``for_prompt``). A resumed or compacted one gets
   them at SessionStart (``at_start``), the most used first; so does any session
   whose SessionStart could not ask the server, at its first prompt.
+  The project's lessons are read from the session's dataset and, while recall is
+  auto, from the other datasets a learning run of the project was sent to on this
+  machine (``note_learning_dataset``): a session that had switched datasets learned
+  them there.
 * **Each prompt** (``for_prompt``): the project's lessons near the prompt. While
   the project has no lessons of its own, lessons of the user's other projects
   that name no code, from the datasets recall may read.
@@ -67,7 +71,7 @@ PROMPT_LIMIT = 3
 PROMPT_CANDIDATES = 10
 #: Lessons of other projects one prompt gives.
 CROSS_LIMIT = 5
-#: Datasets asked for lessons of other projects.
+#: Datasets asked for lessons of other projects, and for the project's own lessons.
 CROSS_DATASETS = 6
 #: Open to-do items shown at session start.
 OPEN_ITEMS_SHOWN = 5
@@ -263,6 +267,7 @@ def project_of(cwd: str) -> dict | None:
         return None
     identity = identify_project_and_checkout(cwd)
     return {
+        "key": identity["key"],
         "dataset_id": dataset_id,
         "scopes": _coding_memory.project_read_scopes(dataset, session_id, cwd),
         "name": identity["name"],
@@ -271,6 +276,7 @@ def project_of(cwd: str) -> dict | None:
         "checkout": identity["checkout"] if service_url_is_local() else "",
         "branch": _coding_memory.git_branch(cwd),
         "first_lessons_dataset_id": _first_lessons_dataset(cwd),
+        "other_dataset_ids": _other_datasets(identity["key"], dataset_id),
     }
 
 
@@ -286,19 +292,123 @@ def _first_lessons_dataset(cwd: str) -> str:
         return ""
 
 
-def session_checkout() -> str:
-    """The checkout this session works in, for a learning run on a server on this
-    machine (the server judges and stamps lessons against it); else ""."""
+def _learning_datasets_file(project_key: str) -> Path:
+    import _coding_learning
+
+    return _coding_learning.project_dir(project_key) / "datasets.json"
+
+
+def _server() -> str:
+    from _plugin_common import _local_api_url, _normalize_service_url
+
+    return _normalize_service_url(_local_api_url())
+
+
+def _change_learning_datasets(project_key: str, change) -> None:
+    """Apply ``change`` to the project's datasets of this server, ``{id: time}``."""
     import _coding_memory
-    from _plugin_common import get_session_key, service_url_is_local
+
+    path = _learning_datasets_file(project_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(path.with_name(path.name + ".lock"), timeout=0.5) as acquired:
+        if not acquired:
+            raise OSError("the project's datasets are busy")
+        data = _coding_memory._read_json(path)
+        known = data.get(_server()) if isinstance(data.get(_server()), dict) else {}
+        change(known)
+        newest = sorted(known, key=lambda each: float(known[each] or 0), reverse=True)
+        data[_server()] = {each: known[each] for each in newest[:CROSS_DATASETS]}
+        atomic_json(path, data)
+
+
+def note_learning_dataset(dataset: str) -> None:
+    """Remember that a learning run of this session's project was sent to ``dataset``
+    (a name or an id): its lessons are stored there.
+
+    Called where a session's ``improve`` reached the server, for a coding session. A
+    later session of the project reads its lessons from there too, whichever dataset
+    it writes to (``_other_datasets``). Kept on this machine, by project and server,
+    in ``coding/projects/<project>/datasets.json``: the last ``CROSS_DATASETS``
+    datasets. Never raises: a failure is logged and the run goes on.
+    """
+    import _coding_memory
+    from _plugin_common import dataset_id_for, parse_dataset_id
     from _project_identity import identify_project_and_checkout
 
-    if not _coding_memory.enabled() or not service_url_is_local():
+    try:
+        cwd = _session_folder()
+        if not dataset or not cwd:
+            return
+        dataset_id = parse_dataset_id(dataset) or dataset_id_for(dataset)
+        if not dataset_id:
+            deadline = time.monotonic() + CALL_TIMEOUT
+            dataset_id = _coding_memory.resolve_dataset_id(dataset, deadline)
+        if not dataset_id:
+            return
+        key = identify_project_and_checkout(cwd)["key"]
+        _change_learning_datasets(key, lambda known: known.update({dataset_id: time.time()}))
+    except Exception as exc:
+        hook_log("coding_lessons_failed", {"moment": "learned_in", "error": str(exc)[:200]})
+
+
+def _other_datasets(project_key: str, dataset_id: str) -> list:
+    """The ids of the other datasets the project's lessons are in, the last learned in
+    first: those a learning run of the project was sent to (``note_learning_dataset``).
+
+    Read from this machine's record, so it costs no request, and a project that
+    learned in one dataset only has none. None while recall is restricted (a picked
+    dataset, ``COGNEE_PLUGIN_RECALL_MODE=pinned``, an explicit read set): nothing
+    outside it is read. A run on another machine is not known here.
+    """
+    import _coding_memory
+
+    try:
+        from _plugin_common import auto_recall_active
+
+        if not auto_recall_active():
+            return []
+        known = _coding_memory._read_json(_learning_datasets_file(project_key)).get(_server())
+        known = known if isinstance(known, dict) else {}
+        newest = sorted(known, key=lambda each: float(known[each] or 0), reverse=True)
+        return [each for each in newest if each != dataset_id]
+    except Exception as exc:
+        hook_log("coding_lessons_failed", {"moment": "datasets", "error": str(exc)[:200]})
+        return []
+
+
+def _forget_learning_datasets(project: dict, gone: list) -> None:
+    """Drop the datasets the server refuses to read (403: deleted, or no longer
+    shared), so that they are not asked on every prompt."""
+    try:
+        _change_learning_datasets(
+            project["key"], lambda known: [known.pop(each, None) for each in gone]
+        )
+        hook_log("coding_lessons_dataset_forgotten", {"datasets": len(gone)})
+    except Exception as exc:
+        hook_log("coding_lessons_failed", {"moment": "datasets", "error": str(exc)[:200]})
+
+
+def _session_folder() -> str:
+    """The folder of this session's last turn, or "" outside coding memory."""
+    import _coding_memory
+    from _plugin_common import get_session_key
+
+    if not _coding_memory.enabled():
         return ""
     state = _coding_memory.read_state(get_session_key())
     turns = [turn for turn in state.get("turns") or [] if isinstance(turn, dict)]
     cwd = str(turns[-1].get("cwd") or "") if turns else ""
-    return identify_project_and_checkout(cwd)["checkout"] if cwd and os.path.isdir(cwd) else ""
+    return cwd if cwd and os.path.isdir(cwd) else ""
+
+
+def session_checkout() -> str:
+    """The checkout this session works in, for a learning run on a server on this
+    machine (the server judges and stamps lessons against it); else ""."""
+    from _plugin_common import service_url_is_local
+    from _project_identity import identify_project_and_checkout
+
+    cwd = _session_folder() if service_url_is_local() else ""
+    return identify_project_and_checkout(cwd)["checkout"] if cwd else ""
 
 
 def _together(calls: list) -> list:
@@ -457,8 +567,16 @@ def _has_nothing_to_search(answer) -> bool:
 
 
 def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
-    """The project's lessons: one request per scope, and one for the first lessons of an
-    indexed repository, which are in the dataset of its code graph. Merged.
+    """The project's lessons: one request per scope, one for the first lessons of an
+    indexed repository, which are in the dataset of its code graph, and one for each
+    other dataset the project learned in (``_other_datasets``). Merged.
+
+    At most ``CROSS_DATASETS`` datasets are asked. The other datasets are asked for
+    the scope the project writes with, and not at all when that scope is empty: there
+    it names the lessons without a project, which in another dataset are of any
+    project. They are sent the checkout too, since their lessons have stamps like any
+    other. One that fails costs no lesson of the session's; one the server refuses to
+    read (403) is forgotten (``_forget_learning_datasets``).
 
     ``options`` are the request's own (``query``, ``file``, ``limit``,
     ``maxDistance``, ``projects``, ``gitBranch``). Returns ``{"lessons", "total",
@@ -483,10 +601,24 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         return lambda: _ask_unchecked_if_failed(dataset_id, body, timeout)
 
     asked = [(project["dataset_id"], scope) for scope in project["scopes"]]
-    first_lessons = project.get("first_lessons_dataset_id")
-    if first_lessons and first_lessons != project["dataset_id"]:
-        asked.append((first_lessons, project["scopes"][0]))
+    written = project["scopes"][0]
+    others = list(project.get("other_dataset_ids") or []) if written else []
+    elsewhere = [
+        dataset_id
+        for dataset_id in dict.fromkeys([project.get("first_lessons_dataset_id"), *others])
+        if dataset_id and dataset_id != project["dataset_id"]
+    ][: CROSS_DATASETS - 1]
+    asked.extend((dataset_id, written) for dataset_id in elsewhere)
     answers = _together([one(*each) for each in asked])
+    gone = [
+        dataset_id
+        for (dataset_id, _scope), answer in zip(asked, answers)
+        if dataset_id in others
+        and isinstance(answer, urllib.error.HTTPError)
+        and answer.code == 403
+    ]
+    if gone:
+        _forget_learning_datasets(project, gone)
     if isinstance(answers[0], Exception) and not _has_nothing_to_search(answers[0]):
         raise answers[0]
     lessons: dict = {}

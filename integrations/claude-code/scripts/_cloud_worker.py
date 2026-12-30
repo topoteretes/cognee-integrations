@@ -905,11 +905,17 @@ def submit_improve(item: dict):
     fields = write_fields(dataset_id_for(dataset) or dataset)
     if item.get("coding"):
         fields = {**fields, "distillation_mode": "coding"}
-    return _json_http_request(
+    result = _json_http_request(
         "/api/v1/improve",
         {**fields, "session_ids": [item["session_id"]], "run_in_background": False},
         timeout=improve_submit_timeout(),
     )
+    if item.get("coding") and result:
+        # The session's project learned in this dataset: later sessions read it too.
+        from _coding_lessons import note_learning_dataset
+
+        note_learning_dataset(dataset_id_for(dataset) or dataset)
+    return result
 
 
 IMPROVE_PASS_ARG = "--improve-pass"
