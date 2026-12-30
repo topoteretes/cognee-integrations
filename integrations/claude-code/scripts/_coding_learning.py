@@ -7,7 +7,9 @@ in the background, with no model involved:
 * **A command was fixed** (``command_fixed``): a command failed, and a later run
   of the same program in the turn succeeded (``pytest``, then ``ENV=test
   pytest``). Programs that answer with exit code 1 (``grep``, ``test``,
-  ``diff``) do not fail that way.
+  ``diff``) do not fail that way. A run piped into another program
+  (``pytest | tail``) ends with that program's exit code, so its failure is
+  read from the summary a test runner printed.
 * **A change reached a file that uses it** (``change_reached``): Claude edited a
   file and also a file that imports it. Tests are left out: a test changes with
   the code it tests in most turns.
@@ -57,14 +59,27 @@ _WRAPPER_PAIRS = {
     ("pdm", "run"),
     ("pnpm", "exec"),
     ("npm", "exec"),
-    ("python", "-m"),
-    ("python3", "-m"),
     ("bash", "-c"),
     ("sh", "-c"),
     ("zsh", "-c"),
 }
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_SEGMENT_RE = re.compile(r"&&|\|\||[;|\n]")
+#: ``NAME=$(program …``: the variable takes the output of the program that follows.
+_TAKES_OUTPUT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\$\((?=[^(])")
+_SEGMENT_RE = re.compile(r"(&&|\|\||[;|\n])")
+#: An interpreter before ``-m``: by name, with a version, or held in a variable (``"$PY"``).
+_PYTHON_RE = re.compile(r"^(?:(?:python|pypy)[\d.]*|\$\{?\w+\}?)$")
+#: Flags of ``env`` and ``sudo`` that take a value (``env -u NAME``).
+_FLAGS_WITH_VALUE = {"-u", "--unset", "-C", "--chdir"}
+#: The summary of a test run that failed: pytest, unittest, jest and vitest, cargo, go.
+_FAILED_RUN_RE = re.compile(
+    r"^(?:=+ )?(?=[^\n]*\b(?:failed|errors?)\b)\d+ [a-z]+(?:, \d+ [a-z]+)* in \d"
+    r"|^FAILED \((?:failures|errors)="
+    r"|^\s*Tests:?\s+\d+ failed\b"
+    r"|^test result: FAILED"
+    r"|^FAIL(?:\t|$)",
+    re.MULTILINE,
+)
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 _PYTHON = {".py", ".pyi"}
 _SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"}
@@ -89,15 +104,16 @@ def _program(words: list) -> str:
     """The program a simple command runs, without variables and wrappers."""
     index = 0
     while index < len(words):
-        word = words[index]
+        word = _TAKES_OUTPUT_RE.sub("", words[index])
         name = os.path.basename(word)
         pair = (name, words[index + 1]) if index + 1 < len(words) else None
         if _ASSIGNMENT_RE.match(word) or name in _WRAPPERS:
             index += 1
-        elif pair in _WRAPPER_PAIRS:
+        elif pair in _WRAPPER_PAIRS or (pair and pair[1] == "-m" and _PYTHON_RE.match(name)):
             index += 2
         elif word.startswith("-") and index:
-            index += 1  # a wrapper's own flag
+            # A wrapper's own flag, and the value it takes.
+            index += 2 if word in _FLAGS_WITH_VALUE else 1
         else:
             inner = word.split()  # the quoted command of ``bash -c``
             return os.path.basename(inner[0]) if inner else ""
@@ -106,11 +122,18 @@ def _program(words: list) -> str:
 
 def programs(command: str) -> list:
     """The programs of a command line, in order, one per ``&&``, ``;`` or ``|`` part."""
+    return [program for program, _piped in _parts(command)]
+
+
+def _parts(command: str) -> list:
+    """``(program, piped)`` per part: ``piped`` for the first program of a pipe."""
+    pieces = _SEGMENT_RE.split(str(command or ""))
     found = []
-    for part in _SEGMENT_RE.split(str(command or "")):
-        program = _program(_words(part.strip()))
+    for index in range(0, len(pieces), 2):
+        program = _program(_words(pieces[index].strip()))
         if program:
-            found.append(program)
+            starts_pipe = pieces[index + 1 : index + 2] == ["|"] and pieces[index - 1] != "|"
+            found.append((program, starts_pipe))
     return found
 
 
@@ -122,6 +145,24 @@ def _failed(call: dict) -> bool:
     ran = programs((call.get("input") or {}).get("command"))
     # The exit code of a line is its last program's.
     return not (call.get("exit_code") == 1 and ran and ran[-1] in ANSWERS_WITH_ONE)
+
+
+def _failed_unseen(call: dict) -> set:
+    """The programs of a call that did not fail whose failed run a pipe hid.
+
+    ``pytest | tail`` ends with ``tail``'s exit code, so the call is no error.
+    The run failed when the output holds a test runner's summary of a failure;
+    it is counted for each program that starts a pipe, as the output does not
+    say which of them printed it.
+    """
+    piped = {
+        program
+        for program, is_piped in _parts(call["input"].get("command"))
+        if is_piped and program not in _SCENE and program not in ANSWERS_WITH_ONE
+    }
+    if piped and _FAILED_RUN_RE.search(str(call.get("output") or "")):
+        return piped
+    return set()
 
 
 def command_fixed(calls: list) -> dict | None:
@@ -136,8 +177,11 @@ def command_fixed(calls: list) -> dict | None:
                 if program not in ANSWERS_WITH_ONE:
                     failed.setdefault(program, call["id"])
         elif not call.get("is_error"):
+            unseen = _failed_unseen(call)
+            for program in sorted(unseen):
+                failed.setdefault(program, call["id"])
             for program in ran:
-                if program in failed:
+                if program in failed and program not in unseen:
                     return {
                         "signal": "command_fixed",
                         "reason": "a command failed, then passed",

@@ -891,7 +891,9 @@ signals in its tool calls start one in the background, with no model involved:
 - **A command was fixed:** a command failed and a later run of the same program in the turn
   passed (`pytest`, then `ENV=test pytest`). Programs that answer with exit code 1 (`grep`, `rg`,
   `test`, `diff`, `cmp`) do not fail that way, and a call that never ran (denied, or blocked
-  before it started) has no exit code and is not a failure.
+  before it started) has no exit code and is not a failure. A test run piped into another
+  program (`pytest | tail`) ends with that program's exit code, so its failure is read from the
+  summary the test runner printed.
 - **A change reached a file that uses it:** Claude edited a file and also a file that imports it
   (Python and JavaScript/TypeScript imports, read from the edited files). Tests are left out,
   since a test changes with its code in most turns.
