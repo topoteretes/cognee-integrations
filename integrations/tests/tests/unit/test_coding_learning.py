@@ -25,11 +25,12 @@ def learning(suite, isolated_modules, monkeypatch):
     return module
 
 
-def bash(command: str, *, exit_code: int = 0, call_id: str = "") -> dict:
+def bash(command: str, *, exit_code: int = 0, call_id: str = "", output: str = "") -> dict:
     return {
         "id": call_id or command,
         "name": "Bash",
         "input": {"command": command},
+        "output": output,
         "is_error": exit_code != 0,
         "exit_code": exit_code,
     }
@@ -86,10 +87,97 @@ def test_what_is_not_a_fixed_command(learning, calls):
         ("cd integrations/tests && ./run.sh; echo done", ["cd", "run.sh", "echo"]),
         ("/usr/bin/env FOO=1 make test", ["make"]),
         ("", []),
+        # An interpreter with a version or held in a variable, and a flag that takes a value.
+        ('MODE=lab "$PY" -m pytest -q', ["pytest"]),
+        ("${PY} -m pytest", ["pytest"]),
+        ("/opt/venv/bin/python3.13 -m pytest -q", ["pytest"]),
+        ('env -u MODE CI=1 "$PY" -m pytest -q 2>&1 | tail -5', ["pytest", "tail"]),
+        ("sudo -u app make install", ["make"]),
+        ("PY=$(find ~/venvs -name python3 | head -1)", ["find", "head"]),
+        ("PY=/opt/venv/bin/python", []),
+        ("N=$((1+2))", []),
     ],
 )
 def test_the_program_of_a_command_line(learning, command, expected):
     assert learning.programs(command) == expected
+
+
+PYTEST_FAILED = (
+    "F..\nFAILED test_shop.py::test_mode - AssertionError\n1 failed, 2 passed in 0.02s\n"
+)
+PYTEST_PASSED = "...\n3 passed in 0.01s\n"
+FIXED = {"signal": "command_fixed", "reason": "a command failed, then passed", "program": "pytest"}
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        # The pipe's last program ends the call with exit code 0; the summary says it failed.
+        [
+            bash('cd shop\nenv -u MODE "$PY" -m pytest -q 2>&1 | tail -14', output=PYTEST_FAILED),
+            bash(
+                "cd shop\nMODE=lab /opt/venv/bin/python -m pytest -q 2>&1 | tail -6\ngit status",
+                output=PYTEST_PASSED,
+            ),
+        ],
+        [
+            bash("pytest | tee run.log", output="==== 1 passed, 2 errors in 1.20s ===="),
+            bash("pytest", call_id="second"),
+        ],
+        [
+            bash("python -m pytest | tail -3", output="Ran 3 tests\n\nFAILED (failures=1)\n"),
+            bash("python -m pytest | tail -3", call_id="second", output="Ran 3 tests\n\nOK\n"),
+        ],
+    ],
+)
+def test_a_failed_run_behind_a_pipe_and_a_later_pass_is_a_signal(learning, calls):
+    assert learning.command_fixed(calls) == FIXED
+
+
+@pytest.mark.parametrize(
+    ("output", "failed"),
+    [
+        ("1 failed, 13 passed in 0.02s", True),
+        ("===== 2 failed, 1 passed, 3 warnings in 1.50s (0:00:01) =====", True),
+        ("1 error in 0.10s", True),
+        ("FAILED (errors=2)", True),
+        ("Tests:       1 failed, 2 passed, 3 total", True),
+        (" Tests  1 failed | 3 passed (4)", True),
+        ("test result: FAILED. 1 passed; 1 failed; 0 ignored", True),
+        ("FAIL\texample.com/shop\t0.012s", True),
+        ("14 passed in 0.01s", False),
+        ("2 passed, 1 warning in 0.30s", False),
+        ("test result: ok. 2 passed; 0 failed", False),
+        ("the import failed in 3 places", False),
+        ("", False),
+    ],
+)
+def test_the_summary_of_a_failed_test_run(learning, output, failed):
+    call = bash("pytest | tail", output=output)
+    assert learning._failed_unseen(call) == ({"pytest"} if failed else set())
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        # Still failing behind the pipe: never passed.
+        [
+            bash("pytest | tail", output=PYTEST_FAILED),
+            bash("pytest | tail -3", output=PYTEST_FAILED),
+        ],
+        # Nothing was piped: the exit code is the program's own, and it was 0.
+        [bash("cat run.log", output=PYTEST_FAILED), bash("cat run.log", call_id="second")],
+        # Only the program before the pipe failed, not the one after it.
+        [bash("pytest | tail", output=PYTEST_FAILED), bash("tail notes.txt")],
+        # A program that answers with 1, and one that sets the scene, fail no run.
+        [bash("grep -c x run.log | cat", output=PYTEST_FAILED), bash("grep -c x run.log")],
+        [bash("echo done | cat", output=PYTEST_FAILED), bash("echo done")],
+        # A program in the middle of a pipe is not the one that ran the tests.
+        [bash("pytest | cut -c1-80 | tail", output=PYTEST_FAILED), bash("cut -c1-9 notes.txt")],
+    ],
+)
+def test_what_is_not_a_failed_run_behind_a_pipe(learning, calls):
+    assert learning.command_fixed(calls) is None
 
 
 # -- A change reached a file that imports the changed one -----------------------------------

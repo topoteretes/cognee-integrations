@@ -13,6 +13,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A test run that failed behind a pipe and then passed starts a learning run.** A command such
+  as `pytest | tail` ends with the exit code of `tail`, so a failed test run did not count as a
+  failed command and the turn was not learned from. The failure is now read from the summary the
+  test runner printed (pytest, unittest, jest, vitest, cargo, go). The program is also found when
+  the interpreter is held in a variable (`"$PY" -m pytest`) or named with a version
+  (`python3.13 -m pytest`), and after `env -u NAME`.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in
