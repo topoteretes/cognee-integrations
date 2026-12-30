@@ -13,6 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A long request is stored with its start and its end, and says what was left out.** With coding
+  memory on, a request longer than 8,000 characters (a pasted log, for example) was stored as its
+  first 8,000 characters with no sign that it was cut, so what the user asked after the paste was
+  lost. It is still stored in 8,000 characters, now as its start and its end, with a line between
+  them that says how many characters were left out.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it could delete the server's
   pidfile and start another server next to it. It now looks up the name of the process in
