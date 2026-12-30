@@ -828,29 +828,35 @@ def _prompt_answers(state: dict, prompt: str, cwd: str) -> dict | None:
     return answers
 
 
-def prompt_deadline(session_id: str) -> float:
-    """When the prompt hook's limit for the server ends, on the monotonic clock.
+def prompt_wait(session_id: str) -> float:
+    """The prompt hook's limit for the server, in seconds.
 
     ``START_WAIT`` while the start lessons are still owed, because that request
     also loads the checkout. Otherwise the usual wait of ``_server_wait``. Every
-    request of the hook shares this limit.
+    request of the hook shares this limit, and a late answer's line names it.
     """
     import _server_wait
 
     if session_id and not read_state(session_id).get("start_given"):
-        return time.monotonic() + START_WAIT
-    return _server_wait.start_deadline()
+        return START_WAIT
+    return _server_wait.wait_seconds()
 
 
 def for_prompt(
-    session_id: str, prompt_id: str, prompt: str, cwd: str, deadline: float | None = None
+    session_id: str,
+    prompt_id: str,
+    prompt: str,
+    cwd: str,
+    deadline: float | None = None,
+    wait: float | None = None,
 ) -> tuple[str, str]:
     """UserPromptSubmit: the lessons near the prompt that the conversation lacks.
 
     Returns the text for the model and the line for the user (already through
     the turn's line budget). Also gives the start lessons when SessionStart
     could not, and lessons of other projects while this one has none.
-    ``deadline`` ends the hook's limit for the server (``prompt_deadline``).
+    ``deadline`` ends the hook's limit for the server and ``wait`` is that limit
+    (``prompt_wait``).
     """
     import _server_wait
 
@@ -859,7 +865,8 @@ def for_prompt(
     try:
         state = read_state(session_id)
         if deadline is None:
-            deadline = prompt_deadline(session_id)
+            wait = prompt_wait(session_id)
+            deadline = time.monotonic() + wait
         answer = _server_wait.read_within_limit(
             lambda: _prompt_answers(state, prompt, cwd),
             session_id=session_id,
@@ -868,6 +875,7 @@ def for_prompt(
             waited_for="Cognee's lessons",
             instead="this prompt got none",
             seconds=_server_wait.seconds_left(deadline),
+            hook_seconds=wait,
         )
         if answer.late or not answer.value:
             return "", answer.line

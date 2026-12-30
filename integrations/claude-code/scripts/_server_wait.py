@@ -122,6 +122,7 @@ def read_within_limit(
     waited_for: str,
     instead: str,
     seconds: float | None = None,
+    hook_seconds: float | None = None,
     slow_key: str = "",
 ) -> Answer:
     """Run ``request`` (a read) and wait for it at most ``wait_seconds()``.
@@ -133,7 +134,8 @@ def read_within_limit(
     socket that timed out): only this function's limit makes an answer late.
 
     A hook that asks several questions shares one limit among them and passes what is
-    left as ``seconds``. The line names the whole limit either way. A late answer
+    left as ``seconds``. The line names the whole limit either way: ``wait_seconds()``,
+    or ``hook_seconds`` from a hook whose limit is another one. A late answer
     pauses later requests with the same nonempty ``slow_key`` for a minute. A request
     with less than ``MIN_REQUEST_SECONDS`` left is not sent: it comes back as an empty
     ``late`` answer, without a pause or a line, because the server was never asked.
@@ -182,6 +184,7 @@ def read_within_limit(
     )
     if not first:
         return Answer(late=True)
-    line = _messages.line(f"{waited_for} did not answer in {wait_seconds():g} s; {instead}")
+    whole = wait_seconds() if hook_seconds is None else hook_seconds
+    line = _messages.line(f"{waited_for} did not answer in {whole:g} s; {instead}")
     shown = _turn_lines.admit_chat_line(session_id, prompt_id, "problem", line, agent_id=agent_id)
     return Answer(late=True, line=shown)
