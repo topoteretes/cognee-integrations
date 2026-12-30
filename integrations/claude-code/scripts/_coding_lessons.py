@@ -619,7 +619,13 @@ def _model_line(lesson: dict, *, other: bool = False) -> str:
     statement = lesson["statement"]
     if len(statement) > STATEMENT_CAP:
         statement = statement[: STATEMENT_CAP - 1].rstrip() + "…"
-    source = f"from the project {project_name(lesson['sets'])}" if other else learned(lesson)
+    if not other:
+        source = learned(lesson)
+    elif any(lesson["sets"]):
+        source = f"from the project {project_name(lesson['sets'])}"
+    else:
+        # Stored under no project: there is no name to give.
+        source = "from another project"
     note = status_note(lesson)
     return f"- [{tag(lesson['id'])}] {statement} ({source})" + (f" {note}" if note else "")
 

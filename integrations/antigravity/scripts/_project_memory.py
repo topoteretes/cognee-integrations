@@ -37,19 +37,22 @@ def _identity() -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def begin(dataset: str, session_id: str, cwd: str) -> None:
-    from _plugin_common import _load_json_file, _write_json_file
-
-    setting = os.environ.get("COGNEE_PROJECT_NODE_SET", "")
-    companion = os.environ.get("COGNEE_SESSION_COMPANION_DATASET", "").lower() in (
+def _companion_wanted(dataset: str) -> bool:
+    """Whether ``dataset`` gets a companion dataset for its sessions (opt-in)."""
+    wanted = os.environ.get("COGNEE_SESSION_COMPANION_DATASET", "").lower() in (
         "1",
         "true",
         "yes",
         "on",
     )
-    companion = (
-        companion and dataset != "agent_sessions" and not dataset.endswith("-agent_sessions")
-    )
+    return wanted and dataset != "agent_sessions" and not dataset.endswith("-agent_sessions")
+
+
+def begin(dataset: str, session_id: str, cwd: str) -> None:
+    from _plugin_common import _load_json_file, _write_json_file
+
+    setting = os.environ.get("COGNEE_PROJECT_NODE_SET", "")
+    companion = _companion_wanted(dataset)
     tag = project_tag(cwd, setting)
     if not tag and not companion:
         return
@@ -117,6 +120,35 @@ def prepare(dataset: str, session_id: str) -> dict:
             state["error"] = "Project tag capability could not be verified; capture remains queued"
     _write_json_file(path, state)
     return state
+
+
+def carry_over(old_dataset: str, old_session_id: str, dataset: str, session_id: str) -> dict:
+    """Pin the project of the session a dataset switch leaves on the one it starts.
+
+    A switch starts a new session on the new dataset, and the state is kept per
+    dataset and session: without this the new session has none, its turns are
+    sent without the project's tag, and the server stores what it learns from
+    them under no project. The project is the launch's, so its names are copied
+    as session start pinned them; what the server and the new dataset allow is
+    confirmed again (``prepare``). Returns the new state, or {} when the session
+    left has no project and the new dataset no companion.
+    """
+    from _plugin_common import _load_json_file, _write_json_file
+
+    old = _load_json_file(_path(old_dataset, old_session_id)) or {}
+    companion = _companion_wanted(dataset)
+    node_set = [str(tag) for tag in old.get("node_set") or []]
+    if not node_set and not companion:
+        return {}
+    state = {
+        "pending": True,
+        "primary": dataset,
+        "write": dataset,
+        "node_set": node_set,
+        "companion": companion,
+    }
+    _write_json_file(_path(dataset, session_id), state)
+    return prepare(dataset, session_id)
 
 
 def pinned_project(dataset: str, session_id: str) -> dict:
