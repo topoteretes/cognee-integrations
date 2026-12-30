@@ -16,9 +16,10 @@ in the background, with no model involved:
 
 ``signal`` finds the first of them. ``claim`` allows one run per project at a
 time and one per ``gap_seconds()`` (10 minutes, ``COGNEE_LEARNING_GAP``), in
-``coding/projects/<project>/``. While ``COGNEE_LEARNING_SIGNALS=log`` a signal
-is only logged. ``learning-run.py`` does the run; ``learned`` later says what
-it stored.
+``coding/projects/<project>/``. A signal that ``claim`` refuses is kept for the
+session (``_owe``) and starts its run at the session's first Stop after the gap.
+While ``COGNEE_LEARNING_SIGNALS=log`` a signal is only logged.
+``learning-run.py`` does the run; ``learned`` later says what it stored.
 """
 
 from __future__ import annotations
@@ -304,15 +305,58 @@ def claim(project_key: str) -> str:
     return ""
 
 
+# -- A signal that started no run is kept for the session ------------------------------------
+
+
+def _owe(session_id: str, found: dict) -> None:
+    """Keep the signal ``claim`` refused, for the session's first Stop after the gap.
+
+    Without it the turn was learned from only when the session ended, which for a
+    session left open is hours later. The last refused signal is the one kept: a
+    run learns from the whole session, so one run covers every turn before it.
+    """
+    import _coding_lessons
+
+    def change(data: dict) -> None:
+        data["owed_run"] = {**found, "at": time.time()}
+
+    _coding_lessons._update_state(session_id, change)
+
+
+def _owed(session_id: str) -> dict | None:
+    """The signal the session is still owed a run for, or None.
+
+    None once the session was learned from after the signal for another reason
+    (a sync the user asked for, a dataset switch): that run covered the turn.
+    """
+    import _coding_lessons
+    import _coding_memory
+    from _plugin_common import read_improve_state
+
+    owed = _coding_lessons.read_state(session_id).get("owed_run")
+    if not isinstance(owed, dict) or not owed.get("signal") or not owed.get("reason"):
+        return None
+    cognee_session, _dataset = _coding_memory._session()
+    learned_at = float(read_improve_state(cognee_session).get("last_improved_at") or 0)
+    if learned_at > float(owed.get("at") or 0):
+        _coding_lessons._update_state(session_id, lambda data: data.pop("owed_run", None))
+        return None
+    return owed
+
+
 # -- What the run learned ----------------------------------------------------------------------
 
 
 def note_run(session_id: str) -> None:
-    """Remember that a run was started for the session, for ``learned``."""
+    """Remember that a run was started for the session, for ``learned``.
+
+    The run learns from the whole session, so no earlier signal is owed one.
+    """
     import _coding_lessons
 
     def change(data: dict) -> None:
         data["pending_run"] = {"started_at": time.time()}
+        data.pop("owed_run", None)
 
     _coding_lessons._update_state(session_id, change)
 
@@ -409,9 +453,11 @@ def end_of_turn(session_id: str, prompt_id: str, turn: dict, cwd: str, spawn) ->
     """Stop: start a learning run when the turn holds a signal; the line to show.
 
     ``spawn()`` starts the detached run (``learning-run.py``) and says whether it
-    did. Without a signal, inside the gap or while a run of the project is going,
-    nothing starts and nothing is shown: the turn is learned from at the end of
-    the session.
+    did. Inside the gap or while a run of the project is going, nothing starts
+    and nothing is shown; the signal is kept (``_owe``), and the first Stop of
+    the session after the gap starts the run for it, whether or not that turn
+    holds a signal of its own. A turn without a signal in a session that is owed
+    nothing is learned from at the end of the session.
     """
     import _coding_lessons
 
@@ -419,17 +465,26 @@ def end_of_turn(session_id: str, prompt_id: str, turn: dict, cwd: str, spawn) ->
         return ""
     try:
         found = signal(turn.get("calls") or []) or review_problem(session_id, prompt_id)
-        if not found:
-            return ""
-        evidence = {key: value for key, value in found.items() if key != "reason"}
-        hook_log("coding_learning_signal", {**evidence, "log_only": log_only()})
+        earlier = False
+        if found:
+            evidence = {key: value for key, value in found.items() if key != "reason"}
+            hook_log("coding_learning_signal", {**evidence, "log_only": log_only()})
         if log_only():
             return ""
+        if not found:
+            found = _owed(session_id)
+            if not found:
+                return ""
+            earlier = True
+            evidence = {k: v for k, v in found.items() if k not in ("reason", "at")}
+            evidence["earlier_turn"] = True
         from _project_identity import identify_project_and_checkout
 
         refused = claim(identify_project_and_checkout(cwd)["key"])
         if refused:
-            hook_log("coding_learning_skipped", {"reason": refused, **evidence})
+            if not earlier:
+                hook_log("coding_learning_skipped", {"reason": refused, **evidence})
+                _owe(session_id, found)
             return ""
         if not spawn():
             return ""
@@ -442,5 +497,8 @@ def end_of_turn(session_id: str, prompt_id: str, turn: dict, cwd: str, spawn) ->
         session_id,
         prompt_id,
         "learning_started",
-        _messages.line("learning from this turn", reason=found["reason"]),
+        _messages.line(
+            "learning from an earlier turn" if earlier else "learning from this turn",
+            reason=found["reason"],
+        ),
     )

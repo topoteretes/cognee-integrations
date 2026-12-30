@@ -903,9 +903,11 @@ session's queued capture to reach the server: for a hook that is sending it at t
 then for what that hook left, for up to `COGNEE_DRAIN_BUDGET_FINAL` (120 s). What is still queued
 after that is tried up to twice more, each try with the same limit, so on a very slow server a run
 can take about 6 minutes before it asks. A project runs one learning run at a time and at most one every
-10 minutes (`COGNEE_LEARNING_GAP`, seconds); a turn that signals inside that time is learned
-from at the end of the session, like every turn without a signal. `COGNEE_LEARNING_SIGNALS=log`
-only logs the signals (`coding.learning_signal` in `hook.log`), and `off` ignores them.
+10 minutes (`COGNEE_LEARNING_GAP`, seconds). A turn that signals inside that time starts no run
+then; its signal is kept, and the first turn of the session that ends after those 10 minutes
+starts the run, shown as `Cognee · learning from an earlier turn (…)`. If the session ends
+before that, the turn is learned from at the end of the session, like every turn without a
+signal. `COGNEE_LEARNING_SIGNALS=log` only logs the signals (`coding.learning_signal` in `hook.log`), and `off` ignores them.
 
 **Server.** Coding mode needs a cognee server with PR #6568. On an older one (no event-time
 fields in `/openapi.json`), memory is off: nothing is captured or injected, and session start

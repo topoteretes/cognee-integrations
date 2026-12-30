@@ -13,6 +13,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A turn worth learning from is no longer left until the session ends because a learning run
+  had just run.** A project starts at most one learning run every 10 minutes
+  (`COGNEE_LEARNING_GAP`). A turn that signalled inside that time, for example one in which a
+  reviewer proved a problem, started no run, and nothing started one later: the turn was learned
+  from only when the session ended, which in a session left open is hours later. The signal is
+  now kept, and the first turn of the session that ends after the 10 minutes starts the run,
+  shown as `Cognee · learning from an earlier turn (…)`. Runs are not more frequent than before,
+  and no run is started when the session was learned from in the meantime.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in
