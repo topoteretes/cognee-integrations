@@ -19,7 +19,9 @@ An edit is classified only against the content the index holds, by hash
 Against any other content enola would place the changed lines in the wrong symbols.
 When the index holds neither, two edits still get their verdict at once
 (``_edit_verdict.explain_missing_side``): one that creates a file is trivial, and one
-to a file the index leaves out is ``not_indexed``.
+to a file the index leaves out is ``not_indexed``. When it holds other content of the
+file and a build is under way, as right after the session's own edit to that file,
+the hook waits for the build within its limit (``wait_for_index_to_hold_side``).
 
 An edit that happened is always recorded: as ``unknown`` when anything about its
 verdict fails. A missing record would read as "no edit", which says less. The area
@@ -80,6 +82,15 @@ _KEPT_COMMAND_SECONDS = 15 * 60
 _MAX_LINES_DIFFED = 2000
 #: How long ``classify_from_diff`` has for all its files, unless its caller says.
 FROM_DIFF_SECONDS = 8.0
+#: How long the hook of an edit tool waits for a build that is under way to bring the
+#: index to a side of the edit. The server starts a build 1 s after it is asked for one.
+INDEX_CATCH_UP_SECONDS = 1.5
+#: What that wait leaves of the hook's limit for the questions about the edit.
+_QUESTION_SECONDS = 0.5
+_INDEX_POLL_SECONDS = 0.1
+#: After a build that did not end within that wait, the builds of its checkout are not
+#: waited for this long: a large repository would pay the wait at every such edit.
+INDEX_SLOW_SECONDS = 60
 
 
 class EditCall(NamedTuple):
@@ -375,6 +386,57 @@ def _read_text_before_edit(kept) -> str | None:
     return kept["before"] if kept["existed"] else ""  # a new file: every line is added
 
 
+def wait_for_index_to_hold_side(
+    root: str, path: str, state: dict, before_hash, after_hash, deadline: float
+) -> tuple:
+    """``(state, side)`` once a build that is under way has ended, or the wait has.
+
+    For an edit the index holds neither side of (``side`` is ""), although it holds
+    other content of the file and a build runs or is asked for. That is the edit that
+    follows the session's own edit to the file: the hook after that one asked for the
+    build, which brings the file as this edit found it. ``state`` is what
+    ``_enola.index_state`` said, and the result is what it says last, with the side of
+    the edit that index holds, "" when it still holds neither.
+
+    Not waited for: a file the index has no content of (new, or left out), an index
+    that failed, and one nothing is building, since no wait would change those. The
+    wait ends ``_QUESTION_SECONDS`` before ``deadline``, the hook's one limit, and
+    after ``INDEX_CATCH_UP_SECONDS`` at most. Nothing is guessed: an index that did
+    not catch up leaves the edit ``index_behind``, for the end of the turn to settle.
+    """
+    import _edit_verdict as verdicts
+    import _enola
+    import _server_wait
+
+    def may_catch_up(state: dict) -> bool:
+        held = (state.get("hashes") or {}).get(path)
+        return bool(held and state.get("refreshing") and not state.get("last_error"))
+
+    slow = "index-slow:" + root
+    started = time.monotonic()
+    wait_end = min(deadline - _QUESTION_SECONDS, started + INDEX_CATCH_UP_SECONDS)
+    side, polls = "", 0
+    if _server_wait.is_marker_recent(slow, INDEX_SLOW_SECONDS):
+        return state, side
+    while not side and may_catch_up(state) and time.monotonic() < wait_end:
+        time.sleep(min(_INDEX_POLL_SECONDS, max(wait_end - time.monotonic(), 0.0)))
+        left = max(wait_end - time.monotonic(), _server_wait.MIN_REQUEST_SECONDS)
+        state = _enola.index_state(root, [path], left)
+        side = verdicts.find_side_index_holds(state, path, before_hash, after_hash)
+        polls += 1
+    if not polls:
+        return state, side
+    if not side and may_catch_up(state):
+        _server_wait.touch_marker(slow)
+    _log(
+        "index_waited",
+        path=name_file_in_checkout(root, path),
+        side=side,
+        waited_ms=round((time.monotonic() - started) * 1000),
+    )
+    return state, side
+
+
 def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classified:
     """The verdict for an edit to code enola reads, asked under the hook's one limit."""
     import _edit_verdict as verdicts
@@ -399,6 +461,10 @@ def _classify_code_edit(call: EditCall, root: str, kept, after: bytes) -> Classi
     deadline = _server_wait.start_deadline()
     state = _enola.index_state(root, [call.path], _server_wait.seconds_left(deadline))
     side = verdicts.find_side_index_holds(state, call.path, kept["before_hash"], after_hash)
+    if not side:
+        state, side = wait_for_index_to_hold_side(
+            root, call.path, state, kept["before_hash"], after_hash, deadline
+        )
     if not side:
         created, changed_at = not kept["existed"], kept.get("changed_at")
         verdict = verdicts.explain_missing_side(state, call.path, created, changed_at)

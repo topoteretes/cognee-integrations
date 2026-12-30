@@ -123,9 +123,9 @@ def _build_edit_digest(tool: str, tool_input: dict) -> str:
 def _ask_verdict_before_edit(call, root: str, kept: dict, after_text: str):
     """``(verdict, late line)`` for the change the tool is about to make.
 
-    The verdict is None when the index does not hold the file as it is now. Asked
-    under the hook's one limit; the line is the session's first late line, if this
-    is it.
+    The verdict is None when the index does not hold the file as it is now, also
+    after the wait for a build that is under way. Asked under the hook's one limit;
+    the line is the session's first late line, if this is it.
     """
     import _edit_verdict as verdicts
     import _enola
@@ -133,7 +133,13 @@ def _ask_verdict_before_edit(call, root: str, kept: dict, after_text: str):
 
     deadline = _server_wait.start_deadline()
     state = _enola.index_state(root, [call.path], _server_wait.seconds_left(deadline))
-    if verdicts.find_side_index_holds(state, call.path, kept["before_hash"], None) != "old":
+    side = verdicts.find_side_index_holds(state, call.path, kept["before_hash"], None)
+    if not side:
+        # Most often the edit before this one, to the same file: its build is under way.
+        state, side = _edits.wait_for_index_to_hold_side(
+            root, call.path, state, kept["before_hash"], None, deadline
+        )
+    if side != "old":
         return None, ""
     questions = _enola.EnolaCheckoutClient(
         root,

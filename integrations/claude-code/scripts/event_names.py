@@ -484,6 +484,7 @@ EVENT_NAMES = {
     "_edits:failed": "edit.failed",
     "_edits:stopped": "edit.stopped",
     "_edits:refused": "edit.refused",
+    "_edits:index_waited": "edit.index_waited",
     "_edit_handover:rewritten": "handover.rewritten",
     "_edit_handover:returned": "handover.returned",
     "_edit_handover:launched": "handover.launched",

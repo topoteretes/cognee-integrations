@@ -358,6 +358,87 @@ def test_an_edit_the_index_is_behind_for_is_unknown_until_the_index_has_it(
     assert _classified(claude, temp_home)[-1]["tool"] == "diff"
 
 
+STATUS = "/api/v1/enola/refresh/status"
+
+
+def _index_waits(suite, home) -> list:
+    return [detail for event, detail in hook_events(suite, home) if event == "index_waited"]
+
+
+def _build_under_way(session, held: str, ends_after=None) -> None:
+    """The index holds ``held`` of queue.py, and the build the edit before asked for is
+    under way; it ends after ``ends_after`` status requests with the file as it is now."""
+    session.server.set_enola_index({"app/queue.py": held}, refreshing=True)
+    if ends_after is not None:
+        session.server.end_enola_build_after(ends_after, {"app/queue.py": _hash(session.queue)})
+
+
+def test_an_edit_right_after_the_sessions_own_edit_waits_for_the_build_that_one_asked_for(
+    session, claude, temp_home
+):
+    # Seen in a real session: the edit subagent's second edit to a file, 300 ms after
+    # its first, was unknown (index_behind), although other files used the function.
+    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    session.serve("one_symbol")
+    before = _hash(session.queue)
+    session.try_edit(session.queue, INFO, DEBUG, **editor)
+    # The index still holds the file from before the first edit, and builds.
+    _build_under_way(session, before, ends_after=2)
+    session.try_edit(session.queue, "return len(batch)", "return len(batch) or 0", **editor)
+    second = session.edits(temp_home)[1]
+    assert (second["verdict"], second["reason"]) == ("trivial", "")
+    [waited] = _index_waits(claude, temp_home)
+    assert (waited["path"], waited["side"]) == ("app/queue.py", "old")
+    # Asked on the old side, of the index that holds the file as this edit found it.
+    locate = [c["json"] for c in session.server.calls if c["json"].get("tool") == "locate"][-1]
+    assert locate["arguments"]["side"] == "old"
+
+
+def test_a_second_edit_to_shared_code_is_stopped_once_the_build_has_the_first(session, temp_home):
+    session.serve("one_symbol")
+    before = _hash(session.queue)
+    assert session.try_edit(session.queue, INFO, DEBUG) == ({}, {"systemMessage": SMALL})
+    _build_under_way(session, before, ends_after=1)
+    session.serve("two_symbols")
+    shared = ("    if not items:\n", "    if items is None or not items:\n")
+    refused, after = session.try_edit(session.queue, *shared)
+    assert "used in 3 other files" in _denied(refused) and after is None
+
+
+def test_a_build_that_does_not_end_in_time_leaves_the_edit_unknown_and_is_not_waited_for_again(
+    session, claude, temp_home
+):
+    editor = {"agent_id": AGENT, "agent_type": "cognee-memory:cognee-edit"}
+    session.serve("one_symbol")
+    before = _hash(session.queue)
+    session.try_edit(session.queue, INFO, DEBUG, **editor)
+    _build_under_way(session, before)
+    asked = len(session.asked())
+    started = time.monotonic()
+    session.try_edit(session.queue, "return len(batch)", "return len(batch) or 0", **editor)
+    assert time.monotonic() - started < 10, "the wait is short, whatever the server's limit"
+    second = session.edits(temp_home)[1]
+    assert (second["verdict"], second["reason"]) == ("unknown", "index_behind")
+    assert len(session.asked()) == asked, "never a guess: enola is not asked"
+    [waited] = _index_waits(claude, temp_home)
+    assert waited["side"] == "" and waited["waited_ms"] >= 1000
+    # The builds of this checkout are slower than the wait: the next edit does not pay it.
+    statuses = [call["path"] for call in session.server.calls].count(STATUS)
+    session.try_edit(session.queue, DEBUG, INFO, **editor)
+    # (Its hooks ask what the index holds for the edit, and for the structure comparison.)
+    assert [call["path"] for call in session.server.calls].count(STATUS) < statuses + 5
+    assert len(_index_waits(claude, temp_home)) == 1
+
+
+def test_a_file_the_index_has_no_content_of_is_not_waited_for(session, claude, temp_home):
+    # A test file, among others: no build adds it, so no wait would change the answer.
+    session.server.set_enola_index({}, refreshing=True)
+    session.try_edit(session.queue, INFO, DEBUG, agent_id=AGENT, agent_type="general-purpose")
+    [edit] = session.edits(temp_home)
+    assert (edit["verdict"], edit["reason"]) == ("unknown", "index_behind")
+    assert _index_waits(claude, temp_home) == []
+
+
 def test_a_file_an_edit_creates_is_trivial_and_enola_is_not_asked(session, claude, temp_home):
     # Seen in a real session: each of ten new modules stayed "index_behind" until the
     # end of its turn. No file can use code that was not there before the edit.

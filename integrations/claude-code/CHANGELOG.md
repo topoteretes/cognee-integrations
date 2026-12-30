@@ -13,6 +13,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **An edit right after another edit to the same file gets its verdict.** The first edit asks
+  for a new build of the code index, and the second one arrived while that build was under
+  way: the index held the file from before the first edit, neither side of the second, and
+  the hooks gave up at once. The second edit was recorded as unknown (`index_behind`), and an
+  edit by the main conversation to code other files use was not stopped. The hooks before and
+  after an edit now wait for a build that is under way when the index holds other content of
+  the file, up to 1.5 s within their 2 seconds, and ask about the edit once the index holds
+  the file as the edit found it (`edit.index_waited`). A build that takes longer leaves the
+  edit unknown as before, for the end of the turn to settle, and that checkout's builds are
+  then not waited for during a minute. A file the index has no content of is not waited for.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

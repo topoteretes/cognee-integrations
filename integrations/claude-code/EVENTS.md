@@ -55,6 +55,7 @@ Names cover current hooks, configuration, transcript cleanup, and both watchers.
 | `_edits:failed` | `edit.failed` |
 | `_edits:stopped` | `edit.stopped` |
 | `_edits:refused` | `edit.refused` |
+| `_edits:index_waited` | `edit.index_waited` |
 | `_edit_handover:rewritten` | `handover.rewritten` |
 | `_edit_handover:returned` | `handover.returned` |
 | `_edit_handover:launched` | `handover.launched` |
@@ -762,6 +763,13 @@ index holds no content of its path, so no file can use what it has, and enola is
 asked. A path that was removed and written again is `index_behind` instead, and so is a file a
 command created while a code file of the last commit is gone: it may be that one, moved. The content of the edit is never logged. `edit.failed`: recording
 an edit failed, with `step` and `error`; the edit itself is never affected.
+`edit.index_waited`: a hook of an edit tool waited for a build of the code index that was
+under way, because the index held other content of the file than the edit's (most often
+the session's own edit to that file, a moment before). Its `detail`: `path`, `waited_ms`,
+and `side`: `old` or `new` when the build brought the file before or after the edit, so
+the edit was asked about, or empty when the wait ended first (1.5 s at most, within the
+hook's limit) and the edit stays `index_behind`. After an empty one the builds of that
+checkout are not waited for during 60 s.
 `edit.refused`: an edit to code that other files use was stopped once, before it ran
 (`_edit_stop.py`), with `path`, `tool`, the number of `users`, `prompt_id` and
 `agent_id`. With it comes `hold.held` (key `edit:<file>`), and later `hold.released`
