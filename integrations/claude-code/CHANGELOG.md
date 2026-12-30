@@ -13,6 +13,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **The lessons from other projects no longer repeat one text.** While a project has no lessons
+  of its own, a prompt gets up to 5 lessons of the user's other projects. Lessons were told
+  apart by id only, and the same text stored for several projects has one id per project: one
+  paragraph could fill all five places, each time under another project's name. A statement is
+  now given once, the nearest one, with the projects that hold it (`from the projects cognee and
+  shop`); statements that differ only in spaces or in upper and lower case count as the same.
+  The plugin asks each dataset for 20 candidates, so that copies do not use up the five places.
+  Two more kinds are left out there: the text of another repository's documents (its first
+  lessons), which describes that repository and was not learned in a session, and a lesson that
+  this checkout's `CLAUDE.md` already holds. The project's own lessons follow the same rule at
+  session start, on a prompt and on the first read of a file: a statement held under two project
+  tags or in two datasets is given once.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in
