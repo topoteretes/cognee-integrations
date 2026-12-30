@@ -832,7 +832,9 @@ _INPUT_NOTES = (
     "never a problem by itself.",
     "checks: what the edit and check subagents already concluded in these turns. A "
     "conclusion with the verdict passed, in an entry with unchanged true, was tested on "
-    "the code as it is now: do not test it again. checks_dropped counts the older entries "
+    "the code as it is now: do not test it again. A conclusion with the verdict problem, in "
+    "such an entry, was already reported to Claude and the code has not changed since: do "
+    "not test it again and do not list it. checks_dropped counts the older entries "
     "left out here, and conclusions_dropped the conclusions left out of an entry, starting "
     "with those that passed: test what they may have been about like anything else.",
 )

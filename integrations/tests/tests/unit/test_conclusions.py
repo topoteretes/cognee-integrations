@@ -90,5 +90,13 @@ def test_the_example_the_subagents_are_given_is_a_valid_list(conclusions, suite)
     assert [each["verdict"] for each in parsed["conclusions"]] == ["problem", "unchecked"]
     for verdict in conclusions.VERDICTS:
         assert f"`{verdict}`" in text
+    # A problem is tied to an input something produces; a made-up one is `unchecked`,
+    # and what a caller passes or the documentation promises stays a problem.
+    flat = " ".join(text.split())
+    assert "is a `problem` only for an input that something real gives it" in flat
+    assert "a caller in the repository, one of its tests" in flat
+    assert "is not a `problem`, even when a command shows it" in flat
+    assert "give it the verdict `unchecked` and say in the conclusion that nothing" in flat
+    assert "documented to accept any mapping" in flat and "stays `problem`" in flat
     # What every subagent shares, and nothing a subagent that edits could not keep.
     assert "only place you write" not in text

@@ -13,6 +13,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A check or a review no longer reports as a problem a failure for an input nothing produces,
+  and the review no longer repeats a problem the check already proved.** A change made a function
+  read an optional key with `.get`. The check subagent, and then a reviewer, reported as a proved
+  problem that an item without a `.get` method now fails, while both said that no code in the
+  repository passes such an item. The subagents are now told that a `problem` needs an input that
+  a caller in the repository, one of its tests, the code's documentation or the user's request
+  produces. A failure for a made-up input is reported as `unchecked`, with the note that nothing
+  produces that input, so it does not count as a problem. The reviewers are also told to leave
+  out a problem the check subagent already proved when the code has not changed since: Claude
+  was told of it once and answers for it.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

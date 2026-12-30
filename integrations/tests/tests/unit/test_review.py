@@ -1008,6 +1008,10 @@ def test_each_reviewer_is_told_what_a_stale_run_and_a_passed_check_mean(claude, 
     assert "not a problem by itself" in text or "never a problem by itself" in text
     assert "judge" in text and "the code as it is now" in text
     assert "whose `unchanged` is true" in text and "do not test it again" in text
+    # A problem the check proved on the code as it is now is Claude's to answer, once.
+    assert "A conclusion with the verdict `problem`, in such an entry, was already reported" in text
+    assert "do not list it, even when a test of your own shows the same thing" in text
+    assert "what an entry with `unchanged` false concluded" in text
     if name == "behaviour":
         assert "A script that passed before and fails now is a problem" not in text
         assert "Report a `problem` only when a test of your own shows" in text
@@ -1108,6 +1112,61 @@ def test_the_behaviour_reviewer_is_asked_for_unless_all_shared_code_was_checked_
     assert state["shared_checked"] is False
     if after:
         assert [check["unchanged"] for check in _inputs(turn)["checks"]] == [False]
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_a_problem_the_check_proved_reaches_the_reviewers_with_whether_the_code_changed(
+    turn, fixed
+):
+    """The session this is for: the check proved a problem, Claude answered it without
+    an edit, and a reviewer then reported the same problem a second time."""
+    turn.edits(("sender.py", "nontrivial"), ("queue.py", "trivial"), ("worker.py", "trivial"))
+    _checked(turn, "Changed: src/sender.py", SKIPPED, ("a row without get fails", "problem"))
+    if fixed:
+        _edit_sender_again(turn)
+
+    turn.stop()
+
+    inputs = _inputs(turn)
+    [check] = inputs["checks"]
+    # Not edited since: the problem stands as the check reported it, and is not
+    # reported again. Edited since: a reviewer tests whether it is still there.
+    assert check["unchanged"] is not fixed
+    assert [(each["conclusion"], each["verdict"]) for each in check["conclusions"]] == [
+        ("a row without get fails", "problem"),
+        SKIPPED,
+    ]
+    [about_checks] = [note for note in inputs["notes"] if note.startswith("checks:")]
+    assert "A conclusion with the verdict problem, in such an entry, was already" in about_checks
+    assert "do not test it again and do not list it" in about_checks
+
+
+def test_an_input_nothing_produces_reported_as_unchecked_is_not_counted_as_a_problem(turn):
+    """What the rules now ask of a subagent that found such an input, as the plugin
+    counts it: the check approves, and the review finds no problem."""
+    made_up = ("a row without get fails; nothing in the repository produces one", "unchecked")
+    turn.edits(("sender.py", "nontrivial"), ("queue.py", "trivial"), ("worker.py", "trivial"))
+    _checked(turn, "Changed: src/sender.py", SKIPPED, made_up)
+
+    turn.stop()
+
+    [returned] = [each for each in turn.events("returned") if each.get("agent") == "cognee-check"]
+    assert (returned["problem"], returned["passed"], returned["unchecked"]) == (0, 1, 1)
+    [check] = _inputs(turn)["checks"]
+    assert [each["verdict"] for each in check["conclusions"]] == ["unchecked", "passed"]
+
+
+@pytest.mark.parametrize(
+    "name", ["check", "review-behaviour", "review-cross-system", "review-security"]
+)
+def test_each_subagent_that_tests_ties_a_problem_to_an_input_something_produces(claude, name):
+    text = (claude.scripts_dir.parent / "agents" / f"cognee-{name}.md").read_text(encoding="utf-8")
+
+    assert "A `problem` also needs an input that something real gives the code" in text
+    for producer in ("a caller in the repository", "one of its tests", "documented to accept"):
+        assert producer in text
+    assert "the user's request" in text
+    assert "A failure that needs an input nothing produces is not a `problem`" in text
 
 
 def test_the_inputs_keep_a_limited_number_of_conclusions_the_problems_first(turn):
