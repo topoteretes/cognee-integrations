@@ -1722,6 +1722,13 @@ is what the review at the end of a turn reads.
 | code in a language enola does not read (`.sh`, `.sql`, a notebook) | unknown | nothing |
 | anything, while the code index is behind the file or does not answer in 2 seconds | unknown, with the reason | nothing |
 
+An edit that follows another edit to the same file finds the index one edit behind: the
+build the first one asked for is still under way. The hook waits for that build, up to
+1.5 s within its 2 seconds, and asks about the edit once the index holds the file as the
+edit found it. When the build takes longer, the edit is unknown (`index_behind`), the
+end of the turn settles it, and the builds of that checkout are not waited for during
+the next minute.
+
 A change to many symbols, a whole-file rewrite for one, is asked about up to 64 of them,
 the module's public classes and functions first, then public members, then private ones.
 One of them used in another file makes it non-trivial, and it is stopped as any other.

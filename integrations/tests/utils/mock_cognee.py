@@ -89,6 +89,9 @@ class MockCogneeServer:
         # None: a server from before the route that says what the index holds
         # (SDK-2026a). A dict is the body of POST /api/v1/enola/refresh/status.
         self._enola_index: dict | None = None
+        # ``end_enola_build_after``: the status requests left before the build ends, and
+        # the hashes the index holds from then on.
+        self._enola_build_ends: tuple | None = None
         # What POST /api/v1/enola/call says of the files a question names (cognee #7314).
         self._enola_answer_hashes = HASHES_OF_INDEX
         # (method, path) -> (status, body): short-circuits the normal handler.
@@ -400,6 +403,12 @@ class MockCogneeServer:
                 "last_error": last_error,
             }
 
+    def end_enola_build_after(self, status_requests: int, hashes: dict) -> None:
+        """A build that is under way ends: the next ``status_requests`` requests to the
+        status route still get the index ``set_enola_index`` gave, and every later one
+        an index that holds ``hashes`` and is not ``refreshing``."""
+        self._enola_build_ends = (status_requests, dict(hashes))
+
     def set_enola_answer_hashes(self, hashes) -> None:
         """Say which content the index that answers POST /api/v1/enola/call holds.
 
@@ -426,6 +435,12 @@ class MockCogneeServer:
         self._record(req)
         if self._enola_index is None:
             return _json(404, {"detail": "Not Found"})
+        if self._enola_build_ends is not None:
+            left, built = self._enola_build_ends
+            self._enola_build_ends = (left - 1, built)
+            if left <= 0:
+                self._enola_build_ends = None
+                self._enola_index = {**self._enola_index, "hashes": built, "refreshing": False}
         files = (req.get_json(silent=True) or {}).get("files") or []
         hashes = {str(each): self._enola_index["hashes"].get(str(each)) for each in files}
         return _json(200, {"available": True, **self._enola_index, "hashes": hashes})
