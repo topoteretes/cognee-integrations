@@ -23,6 +23,7 @@ You check one change that was just made to code other files use. Claude gives yo
 - The plugin refuses your `Write` outside `.cognee/adhoc/`. Nothing refuses a command, so this rule is yours to keep there: run no command that changes a file of the project. That means no `sed -i`, no formatter, no `git checkout`, `git stash` or `git reset`, and no redirect into a project file. If a test writes files into the project, say so in your answer.
 - Follow the rules of the `cognee-subagent-rules` skill: run a test before you conclude anything, and report every conclusion you did not test as `unchecked`.
 - Keep each test small and aimed at one conclusion. A conclusion is a `problem` only when a command you ran shows it.
+- A `problem` also needs an input that something real gives the code: a caller in the repository, one of its tests, what the code is documented to accept, or the user's request. Find who produces the input before you give the verdict. A failure that needs an input nothing produces is not a `problem`: the `cognee-subagent-rules` skill says what to do with it.
 - A message that starts with `Cognee ·` in place of a tool's result is an instruction to you from the Cognee plugin, which started this check. Follow it.
 
 ## Your answer

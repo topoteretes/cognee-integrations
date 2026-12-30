@@ -54,6 +54,23 @@ Every conclusion has one of three verdicts:
 A suspicion, however likely, is `unchecked`. So is anything you ran out of time for.
 Never give `problem` or `passed` without the command and its output.
 
+### A `problem` needs an input something produces
+
+Code that now does something else is a `problem` only for an input that something real
+gives it: a caller in the repository, one of its tests, what the code is documented to
+accept, or the user's request. Find who produces the input before you give the verdict,
+and name it in the conclusion.
+
+A failure that needs an input you made up, which nothing in the repository produces and
+no documentation promises to accept, is not a `problem`, even when a command shows it.
+Do not look for such inputs. When you came across one and it is worth knowing, give it
+the verdict `unchecked` and say in the conclusion that nothing in the repository
+produces that input.
+
+This does not make a real finding smaller. A function documented to accept any mapping,
+or a caller in the repository that passes such an input, is something real: the verdict
+stays `problem`.
+
 ## The conclusion list
 
 End your answer with exactly one fenced block named `cognee-conclusions` that holds
