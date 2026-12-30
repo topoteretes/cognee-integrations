@@ -25,6 +25,11 @@ dataset; ``auto`` unpins it. Neither ``pin`` nor ``auto`` starts a new session
 or moves saves, which always go to the active dataset. "auto" is reserved: no
 dataset can be named so.
 
+A dataset that holds the code graph of an indexed repository is not a place for a
+session: its saves and lessons would land beside the graph. ``--list`` leaves
+such datasets out (``hidden_code`` counts them) and a switch to one is refused
+(exit 6). The dataset the session is already on is always listed.
+
 ``--list --json`` reports ``recall`` ("auto" or "pinned") as in effect and, when
 pinned, ``reason``: ``dataset_picked``, ``configured_pin`` or
 ``read_dataset_ids``. Every successful result, ``--list`` included, carries
@@ -39,6 +44,7 @@ Exit codes:
     0  switched / listed            3  (retired: the switch no longer waits for its sync)
     1  unexpected error              4  registering the new session failed (nothing changed)
     2  launch record not found       5  dataset not writable / not found for this principal
+    6  the dataset holds a code graph (nothing changed)
 """
 
 from __future__ import annotations
@@ -56,6 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import _code_graph  # noqa: E402
 from _logfiles import rotate_if_oversized as _rotate_log_if_oversized  # noqa: E402
 from _plugin_common import (  # noqa: E402
     _new_conn_uuid,
@@ -99,6 +106,7 @@ EXIT_OK, EXIT_ERROR, EXIT_NO_RECORD, EXIT_SYNC_FAILED, EXIT_REGISTER_FAILED, EXI
     4,
     5,
 )
+EXIT_CODE_DATASET = 6
 
 
 class SwitchError(Exception):
@@ -129,6 +137,14 @@ def _resolve_launch(explicit_key: str) -> tuple[str, dict]:
     return host_key, rec
 
 
+# ── code-graph datasets ────────────────────────────────────────────────────
+
+
+def _recorded_code_datasets() -> frozenset:
+    """The code-graph datasets this plugin indexed on the server in use."""
+    return _code_graph.recorded_code_datasets(resolved_http_endpoint_auth()[0])
+
+
 # ── listing ────────────────────────────────────────────────────────────────
 
 
@@ -155,6 +171,17 @@ def _list(host_key: str, rec: dict) -> dict:
         rows = [
             {**row, "current": current in (row["name"], row["id"])} for row in listing["datasets"]
         ]
+    # A code-graph dataset is no place for a session, so it is not offered. The
+    # one the session is on stays: the listing always shows where the session is.
+    recorded = _recorded_code_datasets()
+    offered = [
+        row
+        for row in rows
+        if row["current"]
+        or not _code_graph.is_code_dataset(str(row["name"]), str(row["id"]), recorded)
+    ]
+    hidden_code = len(rows) - len(offered)
+    rows = offered
     mode, reason = recall_mode(host_key)
     result = {
         "current": current,
@@ -163,6 +190,7 @@ def _list(host_key: str, rec: dict) -> dict:
         "session_id": str(rec.get("session_id") or ""),
         "datasets": rows,
         "hidden_readonly": listing["hidden_readonly"],
+        "hidden_code": hidden_code,
         "filtered": listing["filtered"],
     }
     return {**result, "message": _message("list", result)}
@@ -447,6 +475,18 @@ def _switch(host_key: str, rec: dict, target: str) -> dict:
         if row["writable"] is not True:
             raise SwitchError(EXIT_NOT_WRITABLE, "Write permission could not be verified")
 
+    # Refused before anything is synced, created or registered. Naming the
+    # active dataset returned above, so a session already on one can still pin.
+    named = matches[0] if matches else {"name": target, "id": ""}
+    if _code_graph.is_code_dataset(str(named["name"]), str(named["id"]), _recorded_code_datasets()):
+        raise SwitchError(
+            EXIT_CODE_DATASET,
+            f"{named['name']!r} holds the code graph of an indexed repository, so a session "
+            "cannot switch to it: its saves would go in with the code graph. Nothing was "
+            "changed. Ask about the code with the cognee-code skill, or search that dataset "
+            "once with the cognee-search skill.",
+        )
+
     if dataset_id(target):
         from _plugin_common import require_typed_dataset_id_support
 
@@ -587,6 +627,11 @@ def _print_listing(result: dict, as_json: bool) -> None:
         print(f" {mark} {row['name']}")
     if result["hidden_readonly"]:
         print(f"({result['hidden_readonly']} read-only dataset(s) not shown)")
+    if result["hidden_code"]:
+        print(
+            f"({result['hidden_code']} code-graph dataset(s) not shown: "
+            "a session cannot switch to one)"
+        )
     if not result["filtered"]:
         print("(write access could not be verified — showing every readable dataset)")
 

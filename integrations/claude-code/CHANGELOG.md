@@ -13,6 +13,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A session can no longer be switched to the dataset of an indexed repository.** The dataset
+  switch listed every writable dataset, the code-graph ones (`codebase-<repo-name>-<digest>`)
+  included, and switched to whichever was named. The session's turns and lessons were then saved
+  in with the code graph and its recall was pinned to it. The listing now leaves these datasets
+  out and says how many, and a switch to one is refused with the reason, before anything is
+  changed. Searching such a dataset with the cognee-code and cognee-search skills works as before.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

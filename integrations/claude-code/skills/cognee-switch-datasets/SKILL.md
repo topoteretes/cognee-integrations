@@ -79,8 +79,10 @@ The JSON has `current`, `recall` (`"auto"` or `"pinned"`, the mode in effect),
 `reason` when pinned (`dataset_picked`, `configured_pin` or
 `read_dataset_ids`), `message` (one or two sentences saying which recall is on
 and why: relay it as is), `datasets` (`[{name, id, writable, current}]`),
-`hidden_readonly` (datasets you can read but not write — never offered) and
-`filtered` (`true` when write access was verified for every row).
+`hidden_readonly` (datasets you can read but not write — never offered),
+`hidden_code` (datasets that hold the code graph of an indexed repository — never
+offered, see below) and `filtered` (`true` when write access was verified for
+every row).
 
 Present the choice with **AskUserQuestion** (single select), listing the
 dataset names from `datasets` (never one named `auto`) with the current one marked "(current)", plus an
@@ -122,6 +124,7 @@ On failure the JSON is `{"error", "code"}`:
 | 2 | launch record not found | the plugin did not initialise this session; run `"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-doctor.sh"`. If several Claude Code sessions share this directory, rerun with `--session-key <host session id>` |
 | 4 | registering the new session failed | nothing was changed; the server rejected the registration — check the connection |
 | 5 | dataset not writable | the name is readable but owned by another principal; pick from `--list` |
+| 6 | the dataset holds a code graph | nothing was changed; relay `error` as is. Do not retry under another name or id. For a question about the code use the **cognee-code** skill; to look in that dataset once, the **cognee-search** skill |
 
 ## What the switch does
 
@@ -133,6 +136,11 @@ On failure the JSON is `{"error", "code"}`:
 
 ## Notes
 
+- A dataset that holds the code graph of an indexed repository (by default named
+  `codebase-<repo-name>-<digest>`, see the **cognee-code** skill) is not a place for a
+  session: the session's saves and lessons would go in with the code graph. The listing
+  leaves these out and a switch to one is refused (code 6). If the user asks for one,
+  they most likely mean to search it: use **cognee-code** or a one-off search.
 - A switch is not needed just to *look* in another dataset: a one-off graph search
   leaves the session where it is — `"${CLAUDE_PLUGIN_ROOT}/scripts/cognee-search.sh" "<query>" 10 --graph --dataset-id <id> --user-picked`, for a dataset the user named or picked (see the **cognee-search** skill).
 
