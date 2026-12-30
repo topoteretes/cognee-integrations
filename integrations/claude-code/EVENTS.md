@@ -594,8 +594,9 @@ these records. It is in the `turn.line` record of the line that showed it (see
   `review_problem`), and `log_only`.
 - `coding.learning_skipped`: a signal started no run; `reason` (`busy`: a run of the project
   holds the lock; `gap`: the project ran one less than `COGNEE_LEARNING_GAP` ago) and the
-  signal's fields.
-- `coding.learning_started`: a run was started; the signal's fields.
+  signal's fields. The signal is kept for the session, and a later turn starts its run.
+- `coding.learning_started`: a run was started; the signal's fields, and `earlier_turn: true`
+  when the signal is one an earlier turn of the session was skipped for.
 - `coding.learning_run`: the run asked the server to learn; `ok`, and `reason` for a local
   run, or `cloud: true` when it was handed to the cloud worker (which may defer it). A
   local run first waits for a drain another process is running and sends what it left

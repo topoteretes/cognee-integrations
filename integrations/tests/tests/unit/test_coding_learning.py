@@ -174,6 +174,78 @@ def test_a_signal_starts_one_run_and_a_second_within_the_gap_starts_none(
     ]
 
 
+def _started_long_ago(learning, cwd="/work/shop"):
+    """Move the project's last run out of the gap, as ten minutes would."""
+    from _project_identity import identify_project_and_checkout
+
+    state = learning.project_dir(identify_project_and_checkout(cwd)["key"]) / "learning.json"
+    state.write_text(json.dumps({"started_at": time.time() - 3600}))
+
+
+def test_a_signal_inside_the_gap_starts_its_run_at_the_first_stop_after_the_gap(
+    suite, learning, temp_home
+):
+    fixed = [bash("pytest", exit_code=1), bash("ENV=test pytest")]
+    quiet = [bash("ls")]
+    spawned: list = []
+    _end(learning, fixed, spawned)
+    assert _end(learning, fixed, spawned, prompt="prompt-0002") == ""
+
+    # Still inside the gap: a turn without a signal starts nothing and logs no second skip.
+    assert _end(learning, quiet, spawned, prompt="prompt-0003") == ""
+    assert spawned == [PROMPT]
+    assert len(_events(suite, temp_home, "coding_learning_skipped")) == 1
+
+    _started_long_ago(learning)
+    line = _end(learning, quiet, spawned, prompt="prompt-0004")
+    assert line == "Cognee · learning from an earlier turn (a command failed, then passed)"
+    assert spawned == [PROMPT, "prompt-0004"]
+    assert _events(suite, temp_home, "coding_learning_started")[-1] == {
+        "signal": "command_fixed",
+        "program": "pytest",
+        "earlier_turn": True,
+    }
+
+    # One run for the kept signal, and the gap holds for it too.
+    _started_long_ago(learning)
+    assert _end(learning, quiet, spawned, prompt="prompt-0005") == ""
+    assert spawned == [PROMPT, "prompt-0004"]
+
+
+def test_a_kept_signal_starts_no_run_once_the_session_was_learned_from(
+    suite, learning, temp_home, monkeypatch
+):
+    import _plugin_common
+
+    fixed = [bash("pytest", exit_code=1), bash("ENV=test pytest")]
+    spawned: list = []
+    _end(learning, fixed, spawned)
+    _end(learning, fixed, spawned, prompt="prompt-0002")
+    _started_long_ago(learning)
+
+    monkeypatch.setattr(
+        _plugin_common, "read_improve_state", lambda _sid: {"last_improved_at": time.time() + 5}
+    )
+    assert _end(learning, [bash("ls")], spawned, prompt="prompt-0003") == ""
+    monkeypatch.setattr(_plugin_common, "read_improve_state", lambda _sid: {})
+    assert _end(learning, [bash("ls")], spawned, prompt="prompt-0004") == ""
+    assert spawned == [PROMPT]
+
+
+def test_a_turn_with_its_own_signal_after_the_gap_leaves_nothing_owed(suite, learning, temp_home):
+    fixed = [bash("pytest", exit_code=1), bash("ENV=test pytest")]
+    spawned: list = []
+    _end(learning, fixed, spawned)
+    _end(learning, fixed, spawned, prompt="prompt-0002")
+    _started_long_ago(learning)
+
+    line = _end(learning, fixed, spawned, prompt="prompt-0003")
+    assert line == "Cognee · learning from this turn (a command failed, then passed)"
+    _started_long_ago(learning)
+    assert _end(learning, [bash("ls")], spawned, prompt="prompt-0004") == ""
+    assert spawned == [PROMPT, "prompt-0003"]
+
+
 def test_another_project_has_its_own_gap_and_a_running_run_is_busy(learning, monkeypatch):
     assert learning.claim("github.com/acme/shop") == ""
     assert learning.claim("github.com/acme/shop") == "gap"
