@@ -1666,6 +1666,7 @@ REVIEWED_INFO_EVENTS = frozenset(
     recall_context_trimmed recall_context_unparsed recall_graph_not_built
     recall_guidance_absent recall_mode_notice_shown recall_mode_set
     recall_skipped_not_ready retire runtime_state_connection_lookup_failed
+    runtime_state_connection_not_found
     runtime_state_users_me_failed server_bootstrap_lock_acquired
     server_bootstrap_lock_released server_bootstrap_lock_stale_reaped
     server_bootstrap_warning server_console_capture_unavailable session_bridge_done

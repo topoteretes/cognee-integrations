@@ -13,6 +13,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **A session that has not registered yet is no longer logged as a failed connection lookup.**
+  The dataset list and the first prompt can ask the server for the session's connection before
+  session start has registered it. The server then answers 404, which was logged as
+  `runtime.state_connection_lookup_failed` at every session start and counted by `/cognee-report`
+  as a connectivity failure, although the user was found by the next request. That answer is now
+  logged as `runtime.state_connection_not_found`. A refused key, a server error, a server that
+  cannot be reached and a server without the route are reported as failures as before.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in

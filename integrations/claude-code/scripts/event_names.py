@@ -262,6 +262,7 @@ EVENT_NAMES = {
     "hook:recall_skipped_not_ready": "recall.skipped_not_ready",
     "hook:run_exception": "run.exception",
     "hook:runtime_state_connection_lookup_failed": "runtime.state_connection_lookup_failed",
+    "hook:runtime_state_connection_not_found": "runtime.state_connection_not_found",
     "hook:runtime_state_users_me_failed": "runtime.state_users_me_failed",
     "hook:save_counter_read_failed": "save.counter_read_failed",
     "hook:save_counter_reset_read_failed": "save.counter_reset_read_failed",

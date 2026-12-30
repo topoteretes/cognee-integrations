@@ -215,6 +215,7 @@ ROUTINE = frozenset(
         "sync_session_key",
         "sync_payload",
         "runtime_state_connection_lookup_failed",
+        "runtime_state_connection_not_found",
         "runtime_state_users_me_failed",
         "state_sweep",
         "observer_skipped",
