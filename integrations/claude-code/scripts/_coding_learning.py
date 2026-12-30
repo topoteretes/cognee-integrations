@@ -347,12 +347,15 @@ def _stored(rows, since: float) -> list | None:
     return list(stored.values()) if reported else None
 
 
-def learned(session_id: str, prompt_id: str, deadline: float | None = None) -> str:
+def learned(
+    session_id: str, prompt_id: str, deadline: float | None = None, wait: float | None = None
+) -> str:
     """The line for what the session's last learning run stored, once; else "".
 
     Asks the server's activity feed for the run started by ``note_run``. Silent
     while the run has not reported and when it stored nothing. ``deadline`` ends
-    the prompt hook's limit for the server, which the lessons share.
+    the prompt hook's limit for the server, which the lessons share, and ``wait``
+    is that limit.
     """
     import _coding_lessons
     import _coding_memory
@@ -379,6 +382,7 @@ def learned(session_id: str, prompt_id: str, deadline: float | None = None) -> s
                 waited_for="Cognee's learning run",
                 instead="its result is shown later",
                 seconds=None if deadline is None else _server_wait.seconds_left(deadline),
+                hook_seconds=wait,
             )
             if answer.late:
                 return answer.line

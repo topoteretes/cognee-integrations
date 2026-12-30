@@ -1466,11 +1466,14 @@ def _coding_prompt(payload: dict) -> dict | None:
             if _coding_lessons.enabled() and _coding_memory.server_supported():
                 from _capture_policy import sanitize
 
-                deadline = _coding_lessons.prompt_deadline(session_id)
+                wait = _coding_lessons.prompt_wait(session_id)
+                deadline = time.monotonic() + wait
                 context, given = _coding_lessons.for_prompt(
-                    session_id, prompt_id, str(sanitize(prompt)), cwd, deadline=deadline
+                    session_id, prompt_id, str(sanitize(prompt)), cwd, deadline=deadline, wait=wait
                 )
-                learned = _coding_learning.learned(session_id, prompt_id, deadline=deadline)
+                learned = _coding_learning.learned(
+                    session_id, prompt_id, deadline=deadline, wait=wait
+                )
                 lines = [line for line in (learned, given) if line]
     except Exception as exc:
         hook_log("coding_delivery_failed", {"error": str(exc)[:200]})

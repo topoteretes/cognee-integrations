@@ -673,11 +673,20 @@ def test_a_late_server_costs_the_prompt_nothing_but_one_line(cl, server, monkeyp
 
 def test_the_prompt_hook_waits_longer_only_while_the_start_lessons_are_owed(cl, server):
     server_wait = __import__("_server_wait")
-    owed = cl.prompt_deadline(SESSION) - time.monotonic()
-    assert server_wait.wait_seconds() < owed <= cl.START_WAIT
+    assert cl.prompt_wait(SESSION) == cl.START_WAIT > server_wait.wait_seconds()
     server.rows[DATASET] = [lesson(1, "A lesson.")]
     cl.at_start(SESSION, str(cl.root))
-    assert cl.prompt_deadline(SESSION) - time.monotonic() <= server_wait.wait_seconds()
+    assert cl.prompt_wait(SESSION) == server_wait.wait_seconds()
+
+
+def test_a_late_first_prompt_names_the_longer_wait_it_was_given(cl, server, monkeypatch):
+    # The start lessons are still owed, so the prompt waits START_WAIT, not the usual limit.
+    monkeypatch.setenv("COGNEE_HOOK_SERVER_WAIT", "0.2")
+    monkeypatch.setattr(cl, "START_WAIT", 0.4)
+    server.delay = 1.0
+    context, line = cl.for_prompt(SESSION, PROMPT, "a question about it", str(cl.root))
+    assert context == ""
+    assert line == "Cognee · Cognee's lessons did not answer in 0.4 s; this prompt got none"
 
 
 # -- Lessons of other projects ----------------------------------------------------------------

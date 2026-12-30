@@ -87,6 +87,16 @@ def test_the_late_line_names_the_whole_limit_not_what_was_left_of_it(sw, monkeyp
     )
 
 
+def test_the_late_line_names_the_limit_of_a_hook_that_waits_longer(sw):
+    # The first prompt of a session waits 8 s for the start lessons, not the usual 2 s.
+    late = sw.read_within_limit(
+        _slow(), session_id=SESSION, prompt_id=PROMPT, seconds=0.05, hook_seconds=8.0, **LATE
+    )
+    assert late.line == (
+        "Cognee · the code index did not answer in 8 s; this read went through unchanged"
+    )
+
+
 def test_the_first_late_answer_of_a_session_is_a_line_and_later_ones_only_logged(
     suite, sw, temp_home
 ):

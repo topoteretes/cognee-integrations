@@ -13,6 +13,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **The line for an answer that came too late names the time the hook really waited.** The first
+  prompt of a conversation waits 8 s for its lessons, not the usual 2 s, but the line said
+  "did not answer in 2 s". It now names the limit that applied.
 - **On Windows, a running local server is no longer taken for gone (#812).** The plugin read its
   command line with `ps -o`, which Git Bash's `ps` does not have, so it deleted the server's
   pidfile and started another server next to it. It now looks up the name of the process in
