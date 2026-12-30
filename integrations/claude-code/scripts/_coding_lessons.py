@@ -94,6 +94,8 @@ UNSUPPORTED_TTL = 300.0
 STATEMENT_CAP = 400
 BLOCK_CAP = 6000
 QUERY_CAP = 2000
+#: Bytes read of the detail of an error the server answers.
+MAX_ERROR_DETAIL = 4000
 
 INSTRUCTION = (
     "Cognee learned these in earlier sessions. Each has a tag such as [L-3f2a1c]: when "
@@ -432,15 +434,26 @@ def _ask_unchecked_if_failed(dataset_id: str, body: dict, timeout: float) -> dic
         return {**_ask(dataset_id, unchecked, timeout), "check_failed": exc.code}
 
 
-def _is_empty_beside_others(answers: list) -> bool:
-    """Whether the sessions' dataset only has nothing yet, while another request answered.
+def _has_nothing_to_search(answer) -> bool:
+    """Whether ``answer`` is the server's error for a query on a dataset without any
+    stored text: a new user's sessions' dataset, or one that was just made.
 
-    cognee answers 422 to a query on a dataset without any stored text, which is the
-    sessions' dataset of a new user. The first lessons of the repository still count.
+    Such a dataset has no lessons yet, which is not a failure. cognee answers it as a
+    search of that dataset: 404, with a detail that names ``NoDataError``; before
+    cognee #7458 it answered 422. Another 404 (a route the server lacks) is a failure.
+    The detail is read from the error, so ask once for each error.
     """
-    first = answers[0]
-    empty = isinstance(first, urllib.error.HTTPError) and first.code == 422
-    return empty and any(isinstance(answer, dict) for answer in answers[1:])
+    if not isinstance(answer, urllib.error.HTTPError):
+        return False
+    if answer.code == 422:
+        return True
+    if answer.code != 404:
+        return False
+    try:
+        detail = answer.read(MAX_ERROR_DETAIL).decode("utf-8", "replace")
+    except Exception:
+        return False
+    return "NoDataError" in detail
 
 
 def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
@@ -449,11 +462,14 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
 
     ``options`` are the request's own (``query``, ``file``, ``limit``,
     ``maxDistance``, ``projects``, ``gitBranch``). Returns ``{"lessons", "total",
-    "todo", "stamps_checked", "stamped_files", "check_failed"}``, in the server's order:
-    nearest first with a query, else most used first. ``check_failed`` is the HTTP status
-    of a request the server failed because of the checkout, or 0
+    "todo", "stamps_checked", "stamped_files", "check_failed", "empty"}``, in the
+    server's order: nearest first with a query, else most used first. ``check_failed``
+    is the HTTP status of a request the server failed because of the checkout, or 0
     (``_ask_unchecked_if_failed``). The first scope is the one the project
     writes with: its failure is the caller's; an earlier scope's is ignored.
+    A dataset with nothing to search yet (``_has_nothing_to_search``) has no lessons,
+    and the other requests still count. ``empty`` says that no request answered for
+    that reason alone: nothing then tells whether the server read the checkout.
     A lesson that restates the checkout's instruction files is left out
     (``_without_restated``), after the server's ``limit``: the server cannot leave
     it out, so fewer than ``limit`` may come back. ``total`` still counts it.
@@ -471,7 +487,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
     if first_lessons and first_lessons != project["dataset_id"]:
         asked.append((first_lessons, project["scopes"][0]))
     answers = _together([one(*each) for each in asked])
-    if isinstance(answers[0], Exception) and not _is_empty_beside_others(answers):
+    if isinstance(answers[0], Exception) and not _has_nothing_to_search(answers[0]):
         raise answers[0]
     lessons: dict = {}
     todo: dict = {}
@@ -518,6 +534,7 @@ def fetch(project: dict, *, timeout: float = CALL_TIMEOUT, **options) -> dict:
         "stamps_checked": checked,
         "stamped_files": None if stamped is None else sorted(stamped),
         "check_failed": check_failed,
+        "empty": not any(isinstance(answer, dict) for answer in answers),
     }
 
 
@@ -556,7 +573,10 @@ def fetch_others(project: dict, query: str) -> list:
         ]
     )
     if all(isinstance(answer, Exception) for answer in answers):
-        raise answers[0]
+        # A dataset with nothing to search yet has no lessons: only another error fails.
+        failed = [answer for answer in answers if not _has_nothing_to_search(answer)]
+        if failed:
+            raise failed[0]
     own = [sorted(scope) for scope in project["scopes"]]
     found: dict = {}
     for dataset_id, answer in zip(dataset_ids, answers):
@@ -766,11 +786,14 @@ def _unchecked_notice(project: dict, answer: dict) -> str:
     with the start lessons. The cause and its fix, when the server refuses local
     paths, are in the line of the reads area (session-start.py), so this line
     names no fix. Not said while coding memory is on only by default: the plugin then
-    starts the server without access to files on purpose.
+    starts the server without access to files on purpose. Not said either when no
+    request answered because the dataset has nothing to search yet (``empty``).
     """
     from _env_file import coding_memory_is_default
 
     if not project["checkout"] or answer["stamps_checked"] or coding_memory_is_default():
+        return ""
+    if answer.get("empty"):
         return ""
     failed = answer.get("check_failed") or 0
     hook_log("coding_lessons_unchecked", {"checkout_sent": True, "status": failed})
