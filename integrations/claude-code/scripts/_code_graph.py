@@ -637,6 +637,37 @@ def default_code_dataset(spec: str, branch: str = "") -> str:
     return f"codebase-{tail}-{digest}"
 
 
+#: A name as ``default_code_dataset`` writes it.
+_DEFAULT_CODE_DATASET_RE = re.compile(r"^codebase-.+-[0-9a-f]{8}$")
+
+
+def recorded_code_datasets(service_url: str) -> frozenset:
+    """The names and ids of the datasets this plugin indexed a repository into on the
+    server at ``service_url``. A state that predates ``server`` counts for any server."""
+    server = server_identity(service_url)
+    found = set()
+    for state in load_repo_states():
+        if str(state.get("server") or "") not in ("", server):
+            continue
+        for value in (state.get("dataset"), state.get("dataset_id")):
+            found.add(str(value or ""))
+        found.add(str(_pending_run(state).get("dataset_id") or ""))
+    found.discard("")
+    return frozenset(found)
+
+
+def is_code_dataset(name: str, dataset_id: str = "", recorded=frozenset()) -> bool:
+    """Whether a dataset holds the code graph of an indexed repository.
+
+    One of ``recorded`` (``recorded_code_datasets``), which also knows a dataset the
+    user named with ``--dataset``, or one named as ``default_code_dataset`` names
+    them: indexed from another machine, or by a plugin whose state is gone.
+    """
+    if name in recorded or (dataset_id and dataset_id in recorded):
+        return True
+    return bool(_DEFAULT_CODE_DATASET_RE.match(name or ""))
+
+
 def is_remote_repo(spec: str) -> bool:
     return isinstance(spec, str) and spec.startswith(("https://", "http://", "git@", "ssh://"))
 
