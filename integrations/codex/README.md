@@ -469,7 +469,9 @@ transcript and queues:
 - every tool call not sent yet, as a `trace` entry: failed calls, reads and `ls` included,
   with the same byte caps as per-call capture. Only `COGNEE_CAPTURE_TOOLS` and the plugin's own
   commands are filtered out, and everything is redacted. Commands are sent as `Bash` (an exit code other than 0 is a failed call) and file changes as `Edit`. Subagent threads are not read yet. Codex runs hooks synchronously, so the hook hands the work to a detached process and returns at once.
-- one `qa` entry: the request, the final message (at most 8,000 bytes) and the context
+- one `qa` entry: the request (at most 8,000 characters: of a longer one, the start and the end,
+  with a line between them that says how many characters were left out), the final message (at
+  most 8,000 bytes) and the context
   `{"cwd", "transcript_path", "date", "start_commit", "end_commit", "branch"}`.
 
 Each entry carries the time of its event (`time`; `prompt_time` on the QA entry), and the server

@@ -745,7 +745,9 @@ transcript and queues:
   with the same byte caps as per-call capture. Only what the
   [capture controls](#automatic-capture-controls) exclude and the plugin's own commands are
   left out, and everything is redacted. Subagent calls come from the session's `subagents/` transcripts.
-- one `qa` entry: the request, the final message (at most 8,000 bytes) and the context
+- one `qa` entry: the request (at most 8,000 characters: of a longer one, the start and the end,
+  with a line between them that says how many characters were left out), the final message (at
+  most 8,000 bytes) and the context
   `{"cwd", "transcript_path", "date", "start_commit", "end_commit", "branch"}`.
 
 At session end the `SessionEnd` hook reads the transcript once more and queues what the last

@@ -242,6 +242,49 @@ def test_codex_late_stop_sends_each_request_with_its_own_answer(
     assert _ctx(qa[0])["start_commit"] == first and _ctx(qa[1])["start_commit"] == second
 
 
+# -- A request longer than the cap ---------------------------------------------------------
+
+
+def test_a_request_within_the_cap_is_sent_whole(cm):
+    request = "a" * cm.MAX_PROMPT_CHARS
+    assert cm.cut_request(request) == request
+    assert cm.cut_request("") == ""
+
+
+def test_a_long_request_keeps_its_start_and_end_and_says_what_was_left_out(
+    cm, sent, tmp_path, repo
+):
+    # A pasted log of 562,000 characters, with what the user asks before and after it.
+    request = "Why does this fail?\n" + "x" * 562_000 + "\nLook at the last line."
+    records = [user("ua", request, A_PROMPT), said("aa", "Answer A", "2026-11-05T10:01:00.000Z")]
+    cm.capture(_payload(write_records(tmp_path / "s.jsonl", records), repo, "Answer A"))
+
+    (qa,) = _qa(sent)
+    question = qa["question"]
+    assert len(question) == cm.MAX_PROMPT_CHARS
+    assert question.startswith("Why does this fail?\n")
+    assert question.endswith("\nLook at the last line.")
+    head, marker, tail = question.partition(
+        "\n[... 554107 characters of this request were left out here ...]\n"
+    )
+    assert marker, question[5900:6100]
+    assert (len(head), len(tail)) == (5952, 1984)
+    assert len(head) + 554_107 + len(tail) == len(request)
+    assert request.startswith(head) and request.endswith(tail)
+
+
+def test_a_private_span_in_the_part_left_out_of_a_request_is_removed_first(
+    cm, sent, tmp_path, repo
+):
+    # The span opens in the start that is kept and closes in the end that is kept.
+    request = "Go <private>TOPSECRET" + "y" * 20_000 + "</private> now"
+    records = [user("ua", request, A_PROMPT), said("aa", "Answer A", "2026-11-05T10:01:00.000Z")]
+    cm.capture(_payload(write_records(tmp_path / "s.jsonl", records), repo, "Answer A"))
+
+    (qa,) = _qa(sent)
+    assert "TOPSECRET" not in qa["question"] and "left out" not in qa["question"]
+
+
 # -- Sanitize before slicing -------------------------------------------------------------
 
 

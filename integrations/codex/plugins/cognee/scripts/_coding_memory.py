@@ -962,6 +962,22 @@ def _truncate(value, cap: int) -> str:
     return encoded[: cap - 3].decode("utf-8", errors="ignore") + "..."
 
 
+def cut_request(text: str) -> str:
+    """A request within ``MAX_PROMPT_CHARS``: one that is longer keeps its start and its end.
+
+    A long request is mostly a pasted log or file, with what the user asks before
+    it or after it. So the middle is left out, and a line in its place says how
+    many characters that was: whoever reads the entry can tell that it was cut.
+    """
+    if len(text) <= MAX_PROMPT_CHARS:
+        return text
+    marker = "\n[... {} characters of this request were left out here ...]\n"
+    room = MAX_PROMPT_CHARS - len(marker.format(len(text)))
+    head = room * 3 // 4
+    tail = room - head
+    return text[:head] + marker.format(len(text) - room) + text[len(text) - tail :]
+
+
 def _event_time(stamp: str) -> str:
     """An aware ISO timestamp (the server rejects naive ones); "" when unparseable."""
     stamp = str(stamp or "").strip()
@@ -1236,7 +1252,7 @@ def _qa_entries(payload: dict, parsed: dict, data: dict, cwd: str, sanitize, fin
         turn = matched[index]
         qa = {
             "type": "qa",
-            "question": str(sanitize(str(unit.get("request") or "")))[:MAX_PROMPT_CHARS],
+            "question": cut_request(str(sanitize(str(unit.get("request") or "")))),
             "answer": _truncate(sanitize(answer), MAX_ANSWER_BYTES),
             "time": _event_time(str(unit.get("answer_time") or "")) or now_iso(),
         }
