@@ -1355,6 +1355,16 @@ def load_resolved(session_key: str = "", *, identity: bool = True) -> dict:
                     resolved["tenant_id"] = tenant_id
                 status = str(agent.get("status") or "").strip().lower()
                 resolved["registered"] = status == "active"
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404 and conn_uuid:
+            # The server's answer for "no connection of this name": the launch
+            # has not registered yet (the dataset list and the first prompt can
+            # ask before session start does), or never did. Not a failure; the
+            # lookup below asks for any connection of the key, and reports a
+            # server that has no such route.
+            hook_log("runtime_state_connection_not_found", {"status": exc.code})
+        else:
+            hook_log("runtime_state_connection_lookup_failed", {"error": str(exc)[:200]})
     except Exception as exc:
         hook_log("runtime_state_connection_lookup_failed", {"error": str(exc)[:200]})
 
