@@ -384,7 +384,7 @@ options = ClaudeAgentOptions(
 
 ## Requirements
 
-- Python 3.13+
+- Python 3.10+
 - OpenAI API key (or other LLM provider supported by Cognee)
 
 ## Related Projects
